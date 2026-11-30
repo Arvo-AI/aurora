@@ -30,17 +30,13 @@ _ACTIONS_QUERY = """
 
 
 _FIRST_ADMIN_SQL = "SELECT id FROM users WHERE org_id = %s AND role = %s ORDER BY created_at LIMIT 1"
+_BACKFILL_LOCK = "system-actions-backfill"
 
 
 def _seed_missing_system_actions(cur, org_id: str, fallback_user_id: str) -> int:
     """Give the org any built-in action it doesn't have yet. Returns how many were added.
 
-    Built-in actions are rows per org, so one added in a release reaches an org
-    only when its rows are seeded. That used to happen only when someone loaded
-    the action list or resolved an incident, so a new built-in (e.g. the
-    Monitoring Coverage Scan) could stay missing for most orgs indefinitely.
-    Checking here, every minute, makes it reach every org, existing and new.
-    The check is one query; seeding runs only when a key is missing.
+    One query when nothing is missing; seeding runs only when a key is.
     """
     from services.actions.system_actions import SYSTEM_ACTIONS, seed_system_actions
     from utils.auth import ROLE_ADMIN
@@ -57,6 +53,58 @@ def _seed_missing_system_actions(cur, org_id: str, fallback_user_id: str) -> int
     cur.execute(_FIRST_ADMIN_SQL, (org_id, ROLE_ADMIN))
     admin = cur.fetchone()
     return seed_system_actions(org_id, str(admin[0]) if admin else fallback_user_id)
+
+
+@celery_app.task(name="services.actions.scheduler.backfill_system_actions")
+def backfill_system_actions() -> int:
+    """Celery entry point for backfill_missing_system_actions."""
+    return backfill_missing_system_actions()
+
+
+def backfill_missing_system_actions() -> int:
+    """Give every existing org the built-in actions it is missing. Returns orgs changed.
+
+    Built-ins are rows per org. New orgs get them when they are created; this
+    covers orgs that existed before a release added a built-in. It is enqueued
+    once per server start (after the schema migration), not on a schedule.
+
+    Seeding only inserts rows. What starts work is the scheduler, and a
+    built-in that has never run first runs at a point spread across its
+    interval (_first_run_at), so seeding every org at once does not start the
+    same run everywhere in the same minute.
+    """
+    import time
+
+    changed = 0
+    with db_pool.get_admin_connection() as conn:
+        with conn.cursor() as cur:
+            # Several pods start together; one backfill is enough.
+            cur.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (_BACKFILL_LOCK,))
+            if not cur.fetchone()[0]:
+                return 0
+            try:
+                cur.execute(
+                    "SELECT DISTINCT ON (org_id) id, org_id FROM users "
+                    "WHERE org_id IS NOT NULL ORDER BY org_id, id"
+                )
+                for user_id, org_id in cur.fetchall():
+                    try:
+                        if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
+                            continue
+                        if _seed_missing_system_actions(cur, org_id, user_id):
+                            changed += 1
+                        conn.commit()
+                    except Exception:
+                        logger.exception("%s Backfill failed for org %s", _LOG, sanitize(org_id))
+                        conn.rollback()
+                    # Gentle on the database: a few hundred small transactions, paced.
+                    time.sleep(0.05)
+            finally:
+                cur.execute("SELECT pg_advisory_unlock(hashtext(%s))", (_BACKFILL_LOCK,))
+                conn.commit()
+    if changed:
+        logger.info("%s Seeded missing built-in actions for %d org(s)", _LOG, changed)
+    return changed
 
 
 def _first_run_at(action_id, created_at, interval_seconds):
@@ -119,16 +167,6 @@ def run_scheduled_actions():
                         )
                         conn.rollback()
                         # Rollback drops session SETs that were not yet committed.
-                        if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
-                            continue
-                    try:
-                        if _seed_missing_system_actions(cur, org_id, user_id):
-                            logger.info("[ActionScheduler] Seeded missing built-in actions for org %s",
-                                        sanitize(org_id))
-                    except Exception:
-                        logger.exception("[ActionScheduler] Seeding built-in actions failed for org %s",
-                                         sanitize(org_id))
-                        conn.rollback()
                         if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
                             continue
                     # Filter by org explicitly: if the DB role bypasses RLS, every

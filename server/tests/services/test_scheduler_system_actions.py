@@ -77,3 +77,59 @@ def test_first_runs_of_many_orgs_do_not_land_together():
 def test_a_naive_created_at_is_read_as_utc():
     naive = CREATED.replace(tzinfo=None)
     assert scheduler._first_run_at("act-1", naive, WEEK) == scheduler._first_run_at("act-1", CREATED, WEEK)
+
+
+# --- the backfill runs once, not every minute -----------------------------
+
+def _backfill_db(monkeypatch, got_lock=True, orgs=(("u1", "org-1"), ("u2", "org-2"))):
+    from contextlib import contextmanager
+
+    cur = MagicMock()
+    cur.fetchone.return_value = (got_lock,)
+    cur.fetchall.return_value = list(orgs)
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+
+    @contextmanager
+    def _admin():
+        yield conn
+
+    monkeypatch.setattr(scheduler.db_pool, "get_admin_connection", _admin)
+    monkeypatch.setattr(scheduler, "set_rls_context", lambda *_a, **_k: "org")
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    return cur
+
+
+def test_backfill_seeds_each_org_missing_something(monkeypatch):
+    _backfill_db(monkeypatch)
+    seen = []
+    monkeypatch.setattr(scheduler, "_seed_missing_system_actions",
+                        lambda _cur, org, _user: seen.append(org) or 1)
+    assert scheduler.backfill_missing_system_actions() == 2
+    assert seen == ["org-1", "org-2"]
+
+
+def test_only_one_pod_runs_the_backfill(monkeypatch):
+    _backfill_db(monkeypatch, got_lock=False)
+    seeded = MagicMock()
+    monkeypatch.setattr(scheduler, "_seed_missing_system_actions", seeded)
+    assert scheduler.backfill_missing_system_actions() == 0
+    seeded.assert_not_called()
+
+
+def test_one_failing_org_does_not_stop_the_others(monkeypatch):
+    _backfill_db(monkeypatch)
+
+    def _seed(_cur, org, _user):
+        if org == "org-1":
+            raise RuntimeError("boom")
+        return 1
+
+    monkeypatch.setattr(scheduler, "_seed_missing_system_actions", _seed)
+    assert scheduler.backfill_missing_system_actions() == 1
+
+
+def test_the_minute_scheduler_no_longer_seeds():
+    import inspect
+
+    assert "_seed_missing_system_actions" not in inspect.getsource(scheduler.run_scheduled_actions)
