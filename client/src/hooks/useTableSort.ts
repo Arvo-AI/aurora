@@ -31,16 +31,19 @@ export function sortRows<T>(
   sort: SortState | null,
   values: Record<string, (row: T) => string | number>,
 ): T[] {
-  // The column name comes from the URL, so it is looked up in a Map of the columns
-  // this list declares. Indexing the object with it would let ?sort=__proto__
-  // or ?sort=constructor reach something every object inherits and call it.
-  const value = sort ? new Map(Object.entries(values)).get(sort.key) : undefined;
-  if (!sort || typeof value !== 'function') return [...rows];
-  const sign = sort.dir === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    const x = value(a);
-    const y = value(b);
-    if (typeof x === 'number' && typeof y === 'number') return (x - y) * sign;
-    return String(x).localeCompare(String(y), undefined, { sensitivity: 'base', numeric: true }) * sign;
-  });
+  if (!sort) return [...rows];
+  // The column name comes from the URL. It is only ever compared with the names of
+  // the columns this list declares, never used to look one up: ?sort=__proto__ or
+  // ?sort=constructor matches no column, and the list keeps its default order.
+  for (const [name, value] of Object.entries(values)) {
+    if (name !== sort.key) continue;
+    const sign = sort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const x = value(a);
+      const y = value(b);
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * sign;
+      return String(x).localeCompare(String(y), undefined, { sensitivity: 'base', numeric: true }) * sign;
+    });
+  }
+  return [...rows];
 }
