@@ -1,15 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Radar, XCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Radar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import LoopsHeader, { CHECKS_KEY, checksFetcher, ChecksResponse } from '@/components/LoopsHeader';
-import { PageShell } from '@/components/page/PageShell';
-import { List, ListHeader, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
+import { FilterBar, HeaderSlot, PageShell } from '@/components/page/PageShell';
+import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
-import { StatCard } from '@/components/ui/stat-card';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag, type Tone } from '@/components/ui/tag';
 import AuroraInSlack from './AuroraInSlack';
 
@@ -63,6 +63,10 @@ const HEALTH_LABEL: Record<Health, string> = {
 const HEALTH_TONES: Record<Health, Tone> = {
   ok: 'green', firing: 'red', error: 'amber', pending: 'zinc', paused: 'sky', retired: 'zinc',
 };
+
+// The status filter: every state a listed check can be in.
+const STATUS_FILTERS = ['all', 'firing', 'error', 'ok', 'paused', 'pending'] as const;
+type StatusFilter = typeof STATUS_FILTERS[number];
 
 // Sorted high to low, the checks that need a look come first.
 const HEALTH_RANK: Record<Health, number> = { firing: 5, error: 4, paused: 3, pending: 2, ok: 1, retired: 0 };
@@ -275,13 +279,20 @@ export default function ChecksPage() {
   );
   const checks = data?.checks ?? [];
   const canEdit = data?.can_edit ?? false;
-  // A paused check is not running: it waits for an editor to resume it.
-  const active = checks.filter((c) => c.state !== 'retired' && !c.paused_reason);
-  const firing = active.filter((c) => c.last_status === 'fail').length;
-  const erroring = active.filter((c) => c.last_status === 'error').length;
+
+  // The filters, kept in the URL like the incidents list's.
+  const [statusParam, setStatus] = useUrlParam('status', 'all');
+  const [query, setQuery] = useUrlParam('q', '');
+  const status = (STATUS_FILTERS as readonly string[]).includes(statusParam) ? (statusParam as StatusFilter) : 'all';
+  const words = query.trim().toLowerCase();
+  // Search narrows the list; the status counts are counts of what is left.
+  const matching = checks.filter((c) => !words || `${c.name} ${c.prediction} ${c.asset}`.toLowerCase().includes(words));
+  const countOf = (health: Health) => matching.filter((c) => healthOf(c) === health).length;
+  const shown = matching.filter((c) => status === 'all' || healthOf(c) === status);
+
   const { sort, toggle } = useTableSort();
   // No sort chosen: the order the server sends.
-  const rows = sortRows(checks, sort, {
+  const rows = sortRows(shown, sort, {
     check: (c) => c.name,
     asset: (c) => c.asset,
     status: (c) => HEALTH_RANK[healthOf(c)],
@@ -309,6 +320,14 @@ export default function ChecksPage() {
         </div>
       );
     }
+    if (rows.length === 0) {
+      return (
+        <div className="py-12 text-center">
+          <p className="text-sm text-zinc-400">No checks match these filters</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => { setStatus('all'); setQuery(''); }}>Clear filters</Button>
+        </div>
+      );
+    }
     return (
       <List
         header={
@@ -331,13 +350,26 @@ export default function ChecksPage() {
   return (
     <PageShell>
       <LoopsHeader active="checks" />
-      <p className="mb-4 text-sm text-zinc-500">What Aurora watches by itself, and why</p>
-
-      <div className="grid grid-cols-3 gap-4 mb-6">
-        <StatCard label="Running" value={String(active.length)} icon={Radar} />
-        <StatCard label="Firing" value={String(firing)} icon={AlertTriangle} sub="Found the problem they look for" />
-        <StatCard label="Errors" value={String(erroring)} icon={XCircle} sub="Could not run or read their output" />
-      </div>
+      {checks.length > 0 && (
+        <>
+          <HeaderSlot>
+            <ListSearch value={query} onChange={setQuery} label="Search checks" />
+          </HeaderSlot>
+          <FilterBar>
+            <FilterPills
+              label="Status"
+              value={status}
+              onChange={setStatus}
+              options={STATUS_FILTERS.map((value) => {
+                const count = value === 'all' ? matching.length : countOf(value);
+                // A status with nothing in it is not a choice: it would only show an empty list.
+                return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
+              })}
+            />
+            {(status !== 'all' || query !== '') && <ClearFilters onClear={() => { setStatus('all'); setQuery(''); }} />}
+          </FilterBar>
+        </>
+      )}
 
       {renderBody()}
       {data?.enabled !== false && <AuroraInSlack />}

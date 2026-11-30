@@ -76,6 +76,15 @@ export function SortHeader({ label, sortKey, natural = 'asc', sort, onToggle, al
   );
 }
 
+// For lists that are real <table>s (paged by the server, many fixed columns):
+// the same open look. No box, a row of column names, hairlines between rows.
+export const TABLE_WRAP = '-mx-2 overflow-x-auto';
+export const TABLE = 'w-full text-sm';
+export const TABLE_HEAD_ROW = 'border-b border-zinc-800 text-left text-xs font-medium text-zinc-500';
+export const TH = 'h-9 px-2 font-medium whitespace-nowrap';
+export const TR = 'border-b border-zinc-800/60 transition-colors hover:bg-zinc-800/40';
+export const TD = 'px-2 py-2.5';
+
 /** The title of a row followed by a quieter snippet on the same line. */
 export function RowText({ title, snippet, muted = false, className = 'min-w-0 flex-1' }: {
   readonly title: ReactNode;
@@ -134,6 +143,15 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
         );
       })}
     </div>
+  );
+}
+
+/** "Clear" at the end of a filter row, shown while any filter is set. */
+export function ClearFilters({ onClear }: { readonly onClear: () => void }) {
+  return (
+    <button type="button" onClick={onClear} className="text-xs text-zinc-500 transition-colors hover:text-zinc-300">
+      Clear
+    </button>
   );
 }
 

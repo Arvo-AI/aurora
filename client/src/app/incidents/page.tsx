@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { ChevronRight, Loader2, CheckCircle2, Link2, Plus } from 'lucide-react';
 import { Incident } from '@/lib/services/incidents';
 import { groupIncidents, IncidentGroup } from '@/lib/incident-grouping';
-import { PageHeader, PageShell } from '@/components/page/PageShell';
-import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
+import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
+import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
 import { SeverityTag } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -285,13 +285,13 @@ export default function IncidentsPage() {
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
       ) : (
-        <div className="space-y-4">
+        <div>
           {incidents.length > 0 && !isConnectedToIncidentPlatform && !isLoadingAccounts && (
-            <DisconnectedBanner />
+            <div className="mb-4"><DisconnectedBanner /></div>
           )}
 
           {incidents.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <FilterBar>
               <FilterPills
                 label="Status"
                 value={status}
@@ -314,12 +314,8 @@ export default function IncidentsPage() {
                 onChange={setAge}
                 options={(Object.keys(AGE_WINDOWS) as AgeFilter[]).map(value => ({ value, label: AGE_LABELS[value] }))}
               />
-              {filtered && (
-                <button type="button" onClick={clearFilters} className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors">
-                  Clear
-                </button>
-              )}
-            </div>
+              {filtered && <ClearFilters onClear={clearFilters} />}
+            </FilterBar>
           )}
 
           {renderList()}
