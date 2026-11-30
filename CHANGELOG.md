@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: the Monitor page is now called Activity, in the sidebar and on the page.
   Its URL (`/monitor`) is unchanged.
 
+### Removed
+- UI: the sidebar no longer has a New Chat entry or the list of your past
+  chats. The chat page is still at `/chat`, and the organization's chat history
+  is still under Activity, for the people the org's audit setting allows.
+
 ## [1.5.29] - 2026-11-29
 
 ### Added

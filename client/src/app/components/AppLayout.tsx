@@ -8,7 +8,7 @@ import { signOut } from "next-auth/react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Gauge, LogOut, Plug, Settings, SquarePen, Workflow, Zap } from "lucide-react";
+import { Gauge, LogOut, Plug, Settings, Workflow, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   Tooltip,
@@ -80,7 +80,6 @@ const SidebarStrip = ({
   if (isNavExpanded) return null;
 
   const navItems = [
-    { href: "/chat", label: "New Chat", icon: SquarePen, active: pathname?.startsWith("/chat") },
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
     // Loops is one page with two tabs, Monitoring and Actions, so both routes light this entry.
     { href: "/actions", label: "Loops", icon: Workflow, active: pathname?.startsWith("/actions") || pathname?.startsWith("/checks") },
