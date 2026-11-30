@@ -107,7 +107,7 @@ def safety_judge_thinking_overrides(model_name: str) -> dict:
             return {"thinking_budget": budget, "include_thoughts": False}
         # include_thoughts only returns the trace; it does not shorten reasoning.
         if "gemini-3" in native or "gemini-4" in native:
-            # Gemini 4 (Carbon and Argon), 3.8 Flash, and Pro reject minimal.
+            # Gemini 4 (Neon, Carbon and Argon), 3.8 Flash, and Pro reject minimal.
             level = "low" if ("gemini-4" in native or "pro" in native or "3.8" in native) else "minimal"
             return {"thinking_level": level, "include_thoughts": False}
     # The OpenAI provider sets effort=high, then applies kwargs, so this

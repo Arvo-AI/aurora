@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Models: Gemini 4 Neon (`gemini-4-neon`) in the Google and Vertex pickers,
+  priced at $3/$15 per 1M tokens ($0.15 cached input). On Vertex it is served
+  from `global` and the `us` and `eu` multi-regions, not from single regions.
+  Neon thinks at `high` by default and rejects `minimal`, so the safety judge
+  uses `low` on it; a Flash-Lite `GUARDRAILS_LLM_MODEL` is still the faster judge.
+
 - UI: two buttons at the top right of the Incidents page. New chat opens the
   chat page. Declare incident opens it with the RCA button already on:
   describe the problem and send, and Aurora opens the incident and

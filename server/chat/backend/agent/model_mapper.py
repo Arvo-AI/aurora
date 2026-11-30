@@ -13,6 +13,8 @@ from typing import Dict, Optional, Tuple
 # Ids that appear three or more times in MODEL_MAPPINGS below — once as the canonical
 # key and again as the OpenRouter alias target of their dotted/dashed/vertex variants.
 # Named here so the literal is defined in a single place.
+_OR_GEMINI_4_NEON = "google/gemini-4-neon"
+_NATIVE_GEMINI_4_NEON = "gemini-4-neon"
 _OR_GEMINI_4_ARGON = "google/gemini-4-argon"
 _NATIVE_GEMINI_4_ARGON = "gemini-4-argon"
 _OR_GEMINI_3_8_FLASH = "google/gemini-3.8-flash"
@@ -73,6 +75,17 @@ MODEL_MAPPINGS = {
         "openrouter": "anthropic/claude-opus-4.5",
         "anthropic": "claude-opus-4-5",
         "provider": "anthropic",
+    },
+    _OR_GEMINI_4_NEON: {
+        "openrouter": _OR_GEMINI_4_NEON,
+        "google": _NATIVE_GEMINI_4_NEON,
+        "vertex": _NATIVE_GEMINI_4_NEON,
+        "provider": "google",
+    },
+    "vertex/gemini-4-neon": {
+        "openrouter": _OR_GEMINI_4_NEON,
+        "vertex": _NATIVE_GEMINI_4_NEON,
+        "provider": "vertex",
     },
     _OR_GEMINI_4_ARGON: {
         "openrouter": _OR_GEMINI_4_ARGON,

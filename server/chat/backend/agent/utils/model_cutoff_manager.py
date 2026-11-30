@@ -163,6 +163,10 @@ class ModelCutoffManager:
         # is why cloud/API queries should stay grounded via search regardless — the
         # cloud-keyword boosts in should_auto_search() cover that.
         google_models = {
+            # Gemini 4 Neon model page: "Knowledge cutoff date: March 2026"
+            "google/gemini-4-neon": ModelInfo(
+                "gemini-4-neon", "google", cutoff_date(2026, 3, 1), True, True
+            ),
             # Gemini 4 Argon card: "The knowledge cutoff for Gemini 4 is March 2026"
             "google/gemini-4-argon": ModelInfo(
                 "gemini-4-argon", "google", cutoff_date(2026, 3, 1), True, True
@@ -193,6 +197,9 @@ class ModelCutoffManager:
             ),
             "google/gemini-2.5-flash": ModelInfo(
                 "gemini-2.5-flash", "google", cutoff_date(2025, 1, 1), True, True
+            ),
+            "vertex/gemini-4-neon": ModelInfo(
+                "gemini-4-neon", "vertex", cutoff_date(2026, 3, 1), True, True
             ),
             "vertex/gemini-4-argon": ModelInfo(
                 "gemini-4-argon", "vertex", cutoff_date(2026, 3, 1), True, True
