@@ -14,24 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some connector setup pages, the incident page's consoles) stay dark in both.
 
 - UI: Activity → Features: every feature that can be turned on or off, in one
-  list, so nobody has to open each connector's page to find its switches.
-  - A connector's features are listed once it is connected: automatic RCA per
-    source (Jira, ServiceNow, incident.io, Dynatrace, Splunk, Elastic,
-    Spinnaker, Jenkins, CloudBees), and what Aurora writes back (Jira comments,
-    ServiceNow work notes, incident.io updates, PagerDuty notes, Slack and
-    Teams cards, Google Chat notices, email).
-  - Also listed: dynamic alerting, pull request review per GitHub repository,
-    the six built-in jobs (Monitoring Coverage Scan, Check Review, Memory
-    Consolidation, Generate Postmortem, Alert Gap Audit, Right-Sizing Audit),
-    automatic discovery, the command allow and deny lists, and what viewers
-    and editors may do.
+  place, so nobody has to open each connector's page to find its switches.
+  - One short group per connector, shown once that connector is connected,
+    with a name and a control on each line: automatic RCA per source (Jira,
+    ServiceNow, incident.io, Dynatrace, Splunk, Elastic, Spinnaker, Jenkins,
+    CloudBees), and what Aurora writes back (Jira comments, ServiceNow work
+    notes, incident.io updates, PagerDuty notes, Slack and Teams cards, Google
+    Chat notices).
+  - Also grouped: Aurora itself (automatic discovery and the six built-in
+    jobs: Monitoring Coverage Scan, Check Review, Memory Consolidation,
+    Generate Postmortem, Alert Gap Audit, Right-Sizing Audit), dynamic
+    alerting under Slack, pull request review per GitHub repository, and the
+    email notices.
   - Each control reads and writes the same setting as the one on the feature's
     own page, so the two always agree. Who may change a feature is unchanged.
-  - Settings made per item (Jira and ServiceNow filters, each command rule,
-    each tool permission, each of Aurora's own checks, Bitbucket repositories)
-    are listed with a link to where they are set.
+  - Each group's heading links to that page, where settings made per item
+    (filters, channels, Bitbucket repositories) still are. Roles, command
+    rules and tool permissions stay in Settings.
   - Google Chat's investigation notices had a setting but no switch anywhere;
-    this list is the first place it can be turned off.
+    this is the first place it can be turned off.
 
 ### Changed
 - UI: the sidebar is Incidents, Monitoring, Activity, Connectors.

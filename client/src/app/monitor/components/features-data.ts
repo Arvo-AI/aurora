@@ -4,38 +4,30 @@
  * so a switch here and the switch there always show the same thing.
  *
  * Features are loaded in groups, one per page they come from. A connector's
- * group is only loaded when that connector is connected.
+ * group is only loaded when that connector is connected. Settings made per item
+ * (filters, each of Aurora's own checks) stay on their own page, which each
+ * group's heading links to. Who may do what (roles, command rules, tool
+ * permissions) is not a feature: it stays in Settings.
  */
 import { ALERTING_KEY, ALERTING_STOPS, alertingFetcher } from '@/components/DynamicAlerting';
-import { refreshChatAudit } from '@/hooks/useCanAuditChats';
 import { isIncidentPreventionEnabled } from '@/lib/feature-flags';
 import { queryClient } from '@/lib/query';
 import { postbackAccessMessage, type IncidentIoRcaSettings } from '@/lib/services/incident-io';
 import { serviceNowService, type ServiceNowRcaSettings } from '@/lib/services/servicenow';
-
-/** What a feature is about: the four questions the list is filtered by. */
-export type Kind = 'investigates' | 'writes' | 'own' | 'access';
-export const KIND_LABELS: Record<Kind, string> = {
-  investigates: 'Investigates',
-  writes: 'Posts back',
-  own: 'On its own',
-  access: 'Permissions',
-};
-export const KINDS = Object.keys(KIND_LABELS) as Kind[];
 
 /** The lowest role that may change a feature. The server enforces it too. */
 export type Need = 'admin' | 'editor' | 'anyone';
 
 interface Base {
   readonly id: string;
-  readonly kind: Kind;
-  /** Where the feature comes from: a connector's name, or Aurora itself. */
+  /** Where the feature comes from: a connector's name, or Aurora itself. Features are grouped by it. */
   readonly source: string;
   readonly name: string;
+  /** One or two sentences, shown when the name is pointed at. */
   readonly description: string;
   readonly need: Need;
-  /** The page that has this setting, and whatever else goes with it. */
-  readonly href?: string;
+  /** A few words beside the control when its value alone would mislead (a filter mode with no filters). */
+  readonly note?: string;
   /** Set when nobody with this session can change it; says why. */
   readonly locked?: string;
 }
@@ -52,7 +44,7 @@ export interface ChoiceFeature extends Base {
   readonly offValue?: string;
   readonly set: (value: string) => Promise<void>;
 }
-/** A feature set per item (per repository, per rule): shown with where to set it. */
+/** A feature whose switch needs steps only its own page walks through: shown with the way there. */
 export interface LinkFeature extends Base {
   readonly control: 'link';
   readonly summary: string;
@@ -71,8 +63,6 @@ export interface FeatureLoader {
   readonly source: string;
   /** The connector that must be connected for this group to exist. */
   readonly connector?: string;
-  /** Settings only an admin can read. */
-  readonly adminOnly?: boolean;
   readonly load: () => Promise<Feature[]>;
 }
 
@@ -124,8 +114,6 @@ function prefOn(value: unknown, fallback: boolean): boolean {
 
 // ─── Email ───────────────────────────────────────────────────────────
 
-const SETTINGS_AURORA = '/settings?tab=aurora';
-
 const EMAIL_SWITCHES: readonly (readonly [key: string, name: string, description: string])[] = [
   ['rca_email_notifications', 'Investigation complete', 'Receive an email when Aurora finishes an RCA investigation.'],
   ['rca_email_start_notifications', 'Investigation started', 'Also receive an email when Aurora begins an investigation.'],
@@ -138,17 +126,10 @@ const email: FeatureLoader = {
   source: 'Email',
   load: async () => {
     const prefs = await readPrefs(EMAIL_SWITCHES.map(([key]) => key));
-    return [
-      ...EMAIL_SWITCHES.map(([key, name, description]): SwitchFeature => ({
-        id: key, kind: 'writes', source: 'Email', name, description, need: 'editor', href: SETTINGS_AURORA,
-        control: 'switch', on: prefOn(prefs[key], false), set: (on) => writePref(key, on),
-      })),
-      {
-        id: 'email-recipients', kind: 'writes', source: 'Email', name: 'Notification recipients',
-        description: 'Who receives these emails. Each address has its own switch.',
-        need: 'editor', control: 'link', summary: 'In Settings', href: SETTINGS_AURORA,
-      },
-    ];
+    return EMAIL_SWITCHES.map(([key, name, description]): SwitchFeature => ({
+      id: key, source: 'Email', name, description, need: 'editor',
+      control: 'switch', on: prefOn(prefs[key], false), set: (on) => writePref(key, on),
+    }));
   },
 };
 
@@ -175,8 +156,8 @@ function cardTiming(
   else if (start) value = 'start';
   else if (end) value = 'end';
   return {
-    id: `${platform}-${event}-cards`, kind: 'writes', source, name, description, need: 'editor',
-    href: `/${platform}/manage`, control: 'choice', value, options: CARD_MODES, offValue: 'never',
+    id: `${platform}-${event}-cards`, source, name, description, need: 'editor',
+    control: 'choice', value, options: CARD_MODES, offValue: 'never',
     set: async (mode) => {
       await Promise.all([
         writePref(startKey, mode === 'start' || mode === 'both'),
@@ -204,9 +185,9 @@ const slack: FeatureLoader = {
       cardTiming('slack', 'Slack', 'action', 'Action cards',
         'Status cards in your incidents channel when an Aurora Action runs.', prefs),
       {
-        id: SLACK_GUESTS, kind: 'access', source: 'Slack', name: 'Allow people without an Aurora account',
+        id: SLACK_GUESTS, source: 'Slack', name: 'People without an account',
         description: "A Slack member whose email isn't an Aurora user can still @mention Aurora. Those questions run as a general viewer.",
-        need: 'admin', href: '/slack/manage', control: 'switch',
+        need: 'admin', control: 'switch',
         on: prefOn(prefs[SLACK_GUESTS], true), set: (on) => writePref(SLACK_GUESTS, on),
       },
     ];
@@ -237,9 +218,9 @@ const googleChat: FeatureLoader = {
   load: async () => {
     const prefs = await readPrefs([GOOGLE_CHAT_NOTICES]);
     return [{
-      id: GOOGLE_CHAT_NOTICES, kind: 'writes', source: 'Google Chat', name: 'Investigation notices',
+      id: GOOGLE_CHAT_NOTICES, source: 'Google Chat', name: 'Investigation notices',
       description: 'Post in Google Chat when Aurora starts and finishes an investigation.',
-      need: 'editor', href: '/google-chat/setup', control: 'switch',
+      need: 'editor', control: 'switch',
       on: prefOn(prefs[GOOGLE_CHAT_NOTICES], true), set: (on) => writePref(GOOGLE_CHAT_NOTICES, on),
     }];
   },
@@ -254,10 +235,10 @@ const alerting: FeatureLoader = {
     // Off for the install, or Slack is not connected: there is nothing to set.
     if (!data.enabled) return [];
     return [{
-      id: 'dynamic-alerting', kind: 'own', source: 'Slack', name: 'Dynamic alerting',
+      id: 'dynamic-alerting', source: 'Slack', name: 'Dynamic alerting',
       description: 'What Aurora does in your Slack channels without being asked.',
       need: 'admin', locked: data.can_set_level ? undefined : 'Only an admin can change this.',
-      href: SETTINGS_AURORA, control: 'choice', value: data.level,
+      control: 'choice', value: data.level,
       options: ALERTING_STOPS.map((stop) => ({ value: stop.key, label: stop.name })), offValue: 'off',
       set: (level) => send('/api/detection/chat-level', 'POST', { level }),
     }];
@@ -271,7 +252,8 @@ const RCA_MODES = [
   { value: 'auto', label: 'Aurora decides' },
 ] as const;
 
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Matching filters with no filters investigates nothing: said beside the choice. */
+const NO_FILTERS = 'No filters: off';
 
 interface JiraSettings {
   jiraMode?: string;
@@ -286,36 +268,29 @@ const jira: FeatureLoader = {
   connector: 'jira',
   load: async () => {
     const url = '/api/jira/settings';
-    const href = '/jira/connect';
     const settings = await request<JiraSettings>(url);
     const mode = settings.rcaMode === 'auto' ? 'auto' : 'filters';
-    const rules = settings.rcaRules?.length ?? 0;
     const commentBack = settings.commentBack === true;
-    const features: Feature[] = [{
-      id: 'jira-rca-mode', kind: 'investigates', source: 'Jira', name: 'Automatic RCA',
-      description: 'Which Jira tickets Aurora investigates on its own: the ones matching your filters, or the ones it judges worth it.',
-      need: 'editor', href, control: 'choice', value: mode, options: RCA_MODES,
-      set: (rcaMode) => send(url, 'PUT', { rcaMode }),
-    }];
-    if (mode === 'filters') {
-      features.push({
-        id: 'jira-rca-filters', kind: 'investigates', source: 'Jira', name: 'Automatic RCA filters',
-        description: 'Matching tickets start an RCA. With no filters, automatic Jira investigations are off.',
-        need: 'editor', control: 'link', href,
-        summary: rules === 0 ? 'No filters: off' : count(rules, 'filter', 'filters'),
-      });
-    }
-    features.push({
-      id: 'jira-comment-back', kind: 'writes', source: 'Jira', name: 'Comment back on Jira tickets',
-      description: 'After an investigation, post the RCA onto the matching ticket. Comments are posted by the account that connected Jira.',
-      need: 'editor', href, control: 'switch', on: commentBack,
-      set: (on) => send(url, 'PUT', { commentBack: on }),
-    });
+    const features: Feature[] = [
+      {
+        id: 'jira-rca-mode', source: 'Jira', name: 'Automatic RCA',
+        description: 'Which Jira tickets Aurora investigates on its own: the ones matching your filters, or the ones it judges worth it. The filters are on the Jira page.',
+        need: 'editor', control: 'choice', value: mode, options: RCA_MODES,
+        note: mode === 'filters' && (settings.rcaRules?.length ?? 0) === 0 ? NO_FILTERS : undefined,
+        set: (rcaMode) => send(url, 'PUT', { rcaMode }),
+      },
+      {
+        id: 'jira-comment-back', source: 'Jira', name: 'Comment back on Jira tickets',
+        description: 'After an investigation, post the RCA onto the matching ticket. Comments are posted by the account that connected Jira.',
+        need: 'editor', control: 'switch', on: commentBack,
+        set: (on) => send(url, 'PUT', { commentBack: on }),
+      },
+    ];
     if (commentBack) {
       features.push({
-        id: 'jira-write-scope', kind: 'writes', source: 'Jira', name: 'Jira write scope',
+        id: 'jira-write-scope', source: 'Jira', name: 'Write scope',
         description: 'Comment only adds comments to existing issues. Create & comment also creates new issues and links related ones.',
-        need: 'editor', href, control: 'choice', value: settings.jiraMode === 'full' ? 'full' : 'comment_only',
+        need: 'editor', control: 'choice', value: settings.jiraMode === 'full' ? 'full' : 'comment_only',
         options: [{ value: 'comment_only', label: 'Comment only' }, { value: 'full', label: 'Create & comment' }],
         set: (jiraMode) => send(url, 'PUT', { jiraMode }),
       });
@@ -329,43 +304,37 @@ const serviceNow: FeatureLoader = {
   source: 'ServiceNow',
   connector: 'servicenow',
   load: async () => {
-    const href = '/servicenow/auth';
     const settings = await serviceNowService.getRcaSettings();
     const update = async (patch: Partial<ServiceNowRcaSettings>) => { await serviceNowService.updateRcaSettings(patch); };
-    const rules = settings.rcaRules?.length ?? 0;
-    const features: Feature[] = [{
-      id: 'servicenow-rca-mode', kind: 'investigates', source: 'ServiceNow', name: 'Automatic RCA',
-      description: 'Which new ServiceNow incidents Aurora investigates on its own.',
-      need: 'editor', href, control: 'choice', value: settings.rcaMode === 'auto' ? 'auto' : 'filters', options: RCA_MODES,
-      set: (rcaMode) => update({ rcaMode: rcaMode === 'auto' ? 'auto' : 'filters' }),
-    }];
-    if (settings.rcaMode !== 'auto') {
-      features.push({
-        id: 'servicenow-rca-filters', kind: 'investigates', source: 'ServiceNow', name: 'Automatic RCA filters',
-        description: 'Matching incidents start an RCA.',
-        need: 'editor', control: 'link', href,
-        summary: rules === 0 ? 'No filters' : count(rules, 'filter', 'filters'),
-      });
-    }
-    features.push({
-      id: 'servicenow-work-notes', kind: 'writes', source: 'ServiceNow', name: 'Post work notes on ServiceNow incidents',
-      description: 'Aurora posts the root cause as a work note when an investigation finishes, and may post work notes during unattended investigations.',
-      need: 'editor', href, control: 'switch', on: settings.workNotesEnabled,
-      set: (on) => update({ workNotesEnabled: on }),
-    });
+    const auto = settings.rcaMode === 'auto';
+    const features: Feature[] = [
+      {
+        id: 'servicenow-rca-mode', source: 'ServiceNow', name: 'Automatic RCA',
+        description: 'Which new ServiceNow incidents Aurora investigates on its own. The filters are on the ServiceNow page.',
+        need: 'editor', control: 'choice', value: auto ? 'auto' : 'filters', options: RCA_MODES,
+        note: !auto && (settings.rcaRules?.length ?? 0) === 0 ? NO_FILTERS : undefined,
+        set: (rcaMode) => update({ rcaMode: rcaMode === 'auto' ? 'auto' : 'filters' }),
+      },
+      {
+        id: 'servicenow-work-notes', source: 'ServiceNow', name: 'Post work notes on ServiceNow incidents',
+        description: 'Aurora posts the root cause as a work note when an investigation finishes, and may post work notes during unattended investigations.',
+        need: 'editor', control: 'switch', on: settings.workNotesEnabled,
+        set: (on) => update({ workNotesEnabled: on }),
+      },
+    ];
     if (settings.workNotesEnabled) {
       features.push({
-        id: 'servicenow-write-scope', kind: 'writes', source: 'ServiceNow', name: 'ServiceNow write scope',
+        id: 'servicenow-write-scope', source: 'ServiceNow', name: 'Write scope',
         description: 'Work notes only adds notes to existing incidents. Create & update also lets Aurora create incidents and change state, priority and assignment.',
-        need: 'editor', href, control: 'choice', value: settings.writeMode === 'full' ? 'full' : 'notes_only',
+        need: 'editor', control: 'choice', value: settings.writeMode === 'full' ? 'full' : 'notes_only',
         options: [{ value: 'notes_only', label: 'Work notes only' }, { value: 'full', label: 'Create & update incidents' }],
         set: (writeMode) => update({ writeMode: writeMode === 'full' ? 'full' : 'notes_only' }),
       });
       if (settings.writeMode === 'full') {
         features.push({
-          id: 'servicenow-resolve-sync', kind: 'writes', source: 'ServiceNow', name: 'Resolve in ServiceNow',
+          id: 'servicenow-resolve-sync', source: 'ServiceNow', name: 'Resolve in ServiceNow',
           description: "Resolve the ServiceNow incident when it's resolved in Aurora, with the root cause as close notes.",
-          need: 'editor', href, control: 'switch', on: settings.resolveSync,
+          need: 'editor', control: 'switch', on: settings.resolveSync,
           set: (on) => update({ resolveSync: on }),
         });
       }
@@ -380,45 +349,37 @@ const incidentIo: FeatureLoader = {
   connector: 'incidentio',
   load: async () => {
     const url = '/api/incident-io/rca-settings';
-    const href = '/incident-io/auth';
     const settings = await request<IncidentIoRcaSettings>(url);
     const put = (patch: Partial<IncidentIoRcaSettings>) => request<IncidentIoRcaSettings>(url, 'PUT', patch);
     const features: Feature[] = [{
-      id: 'incidentio-rca', kind: 'investigates', source: 'incident.io', name: 'Automatic RCA',
+      id: 'incidentio-rca', source: 'incident.io', name: 'Automatic RCA',
       description: 'Automatically investigate new incidents with Aurora.',
-      need: 'editor', href, control: 'switch', on: settings.rcaEnabled === true,
+      need: 'editor', control: 'switch', on: settings.rcaEnabled === true,
       set: async (on) => { await put({ rcaEnabled: on }); },
     }];
     // The rest only apply, and only show on the incident.io page, while automatic RCA is on.
     if (settings.rcaEnabled !== true) return features;
-    features.push({
-      id: 'incidentio-alert-rca', kind: 'investigates', source: 'incident.io', name: 'Investigate alerts',
-      description: 'Run RCA on incident.io alerts, not just declared incidents.',
-      need: 'editor', href, control: 'switch', on: settings.alertRcaEnabled === true,
-      set: async (on) => { await put({ alertRcaEnabled: on }); },
-    });
-    if (settings.alertRcaEnabled === true) {
-      const listed = settings.alertSeverityAllowlist?.length ?? 0;
-      features.push({
-        id: 'incidentio-alert-priority', kind: 'investigates', source: 'incident.io', name: 'Minimum alert priority',
-        description: 'Only investigate alerts at or above this priority.',
-        need: 'editor', control: 'link', href,
-        summary: listed > 0 ? count(listed, 'priority', 'priorities') : settings.alertMinSeverity || 'Not set',
-      });
-    }
-    features.push({
-      id: 'incidentio-postback', kind: 'writes', source: 'incident.io', name: 'Post RCA to incident.io',
-      description: 'When an investigation completes, Aurora posts the root cause as an incident update, or as an alert note if the alert only escalated.',
-      need: 'editor', href, control: 'switch', on: settings.postbackEnabled === true,
-      set: async (on) => {
-        const result = await put({ postbackEnabled: on });
-        // The key can write nowhere, so the server left it off.
-        if (on && (result.postbackRefused || !result.postbackEnabled)) {
-          const why = postbackAccessMessage(result.postbackAccess);
-          throw new Error(why ? `${why.consequence} ${why.permission}` : "The API key can't write back to incidents or alerts.");
-        }
+    features.push(
+      {
+        id: 'incidentio-alert-rca', source: 'incident.io', name: 'Investigate alerts',
+        description: 'Run RCA on incident.io alerts, not just declared incidents. The minimum priority is on the incident.io page.',
+        need: 'editor', control: 'switch', on: settings.alertRcaEnabled === true,
+        set: async (on) => { await put({ alertRcaEnabled: on }); },
       },
-    });
+      {
+        id: 'incidentio-postback', source: 'incident.io', name: 'Post RCA to incident.io',
+        description: 'When an investigation completes, Aurora posts the root cause as an incident update, or as an alert note if the alert only escalated.',
+        need: 'editor', control: 'switch', on: settings.postbackEnabled === true,
+        set: async (on) => {
+          const result = await put({ postbackEnabled: on });
+          // The key can write nowhere, so the server left it off.
+          if (on && (result.postbackRefused || !result.postbackEnabled)) {
+            const why = postbackAccessMessage(result.postbackAccess);
+            throw new Error(why ? `${why.consequence} ${why.permission}` : "The API key can't write back to incidents or alerts.");
+          }
+        },
+      },
+    );
     return features;
   },
 };
@@ -432,9 +393,9 @@ const pagerDuty: FeatureLoader = {
   load: async () => {
     const prefs = await readPrefs([PAGERDUTY_NOTES]);
     return [{
-      id: PAGERDUTY_NOTES, kind: 'writes', source: 'PagerDuty', name: 'Post RCA notes to PagerDuty',
+      id: PAGERDUTY_NOTES, source: 'PagerDuty', name: 'Post RCA notes to PagerDuty',
       description: 'Aurora adds one note per incident when an investigation completes. Notes cannot be edited or deleted once posted, and need a PagerDuty user token with write access.',
-      need: 'editor', href: '/pagerduty/auth', control: 'switch', on: prefOn(prefs[PAGERDUTY_NOTES], false),
+      need: 'editor', control: 'switch', on: prefOn(prefs[PAGERDUTY_NOTES], false),
       // Turning it on goes through the route that checks the token can write; off is the stored switch.
       set: (on) => (on ? send('/api/pagerduty/notes/enable', 'POST', {}) : writePref(PAGERDUTY_NOTES, false)),
     }];
@@ -444,9 +405,9 @@ const pagerDuty: FeatureLoader = {
 // ─── Sources with one switch: investigate what this source sends ─────
 
 function rcaSwitch(
-  connector: string, source: string, name: string, description: string, path: string,
+  connector: string, source: string, name: string, description: string,
 ): FeatureLoader {
-  const url = `/api/${path}/rca-settings`;
+  const url = `/api/${connector}/rca-settings`;
   return {
     id: connector,
     source,
@@ -454,8 +415,8 @@ function rcaSwitch(
     load: async () => {
       const settings = await request<{ rcaEnabled?: boolean }>(url);
       return [{
-        id: `${connector}-rca`, kind: 'investigates', source, name, description, need: 'editor',
-        href: `/${path}/auth`, control: 'switch', on: settings.rcaEnabled === true,
+        id: `${connector}-rca`, source, name, description, need: 'editor',
+        control: 'switch', on: settings.rcaEnabled === true,
         set: (on) => send(url, 'PUT', { rcaEnabled: on }),
       }];
     },
@@ -470,7 +431,7 @@ interface GitHubRepo {
   change_gating_enabled?: boolean;
 }
 
-const PR_REVIEW = 'Aurora reviews pull requests using knowledge of your infrastructure and connected services to flag changes that could cause production incidents.';
+const PR_REVIEW = 'Aurora reviews pull requests using knowledge of your infrastructure and connected services to flag changes that could cause production incidents. Called Incident Prevention on the connector.';
 
 const github: FeatureLoader = {
   id: 'github',
@@ -488,10 +449,10 @@ const github: FeatureLoader = {
       .sort((a, b) => a.repo_full_name.localeCompare(b.repo_full_name, undefined, { sensitivity: 'base' }));
     if (repos.length === 0) return [];
     return [{
-      id: 'github-pr-review', kind: 'own', source: 'GitHub', name: 'Incident Prevention (pull request review)',
-      description: PR_REVIEW, need: 'editor', href: '/connectors', control: 'group', noun: ['repository', 'repositories'],
+      id: 'github-pr-review', source: 'GitHub', name: 'Pull request review',
+      description: PR_REVIEW, need: 'editor', control: 'group', noun: ['repo', 'repos'],
       items: repos.map((repo): SwitchFeature => ({
-        id: `github-pr-review:${repo.repo_full_name}`, kind: 'own', source: 'GitHub', name: repo.repo_full_name,
+        id: `github-pr-review:${repo.repo_full_name}`, source: 'GitHub', name: repo.repo_full_name,
         description: '', need: 'editor', control: 'switch', on: repo.change_gating_enabled === true,
         set: (on) => send(
           `/api/proxy/github/repo-selections/${encodeURIComponent(repo.repo_full_name)}/change-gating`, 'PUT', { enabled: on },
@@ -507,8 +468,8 @@ const bitbucket: FeatureLoader = {
   source: 'Bitbucket',
   connector: 'bitbucket',
   load: async () => (isIncidentPreventionEnabled() ? [{
-    id: 'bitbucket-pr-review', kind: 'own', source: 'Bitbucket', name: 'Incident Prevention (pull request review)',
-    description: PR_REVIEW, need: 'editor', control: 'link', summary: 'Per repository', href: '/connectors',
+    id: 'bitbucket-pr-review', source: 'Bitbucket', name: 'Pull request review',
+    description: PR_REVIEW, need: 'editor', control: 'link', summary: 'Per repo', href: '/connectors',
   }] : []),
 };
 
@@ -532,7 +493,7 @@ const jobs: FeatureLoader = {
       .filter((action) => action.is_system === true)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((action): SwitchFeature => ({
-        id: `job:${action.id}`, kind: 'own', source: 'Aurora', name: action.name, description: action.description,
+        id: `job:${action.id}`, source: 'Aurora', name: action.name, description: action.description,
         need: 'editor', control: 'switch', on: action.enabled,
         set: (on) => send(`/api/actions/${encodeURIComponent(action.id)}`, 'PUT', { enabled: on }),
       }));
@@ -547,143 +508,61 @@ const discovery: FeatureLoader = {
   load: async () => {
     const prefs = await readPrefs([DISCOVERY]);
     return [{
-      id: DISCOVERY, kind: 'own', source: 'Aurora', name: 'Automatic discovery',
+      id: DISCOVERY, source: 'Aurora', name: 'Automatic discovery',
       description: 'Automatically scan connected integrations to map how your services, pipelines, and monitoring are interconnected. Manual runs still work when it is off.',
       // The same as its card in Settings, which has no role check.
-      need: 'anyone', href: SETTINGS_AURORA, control: 'switch',
+      need: 'anyone', control: 'switch',
       on: prefOn(prefs[DISCOVERY], true), set: (on) => writePref(DISCOVERY, on),
     }];
   },
 };
 
-const checks: FeatureLoader = {
-  id: 'checks',
-  source: 'Aurora',
-  load: async () => {
-    const data = await request<{ enabled?: boolean; checks?: { state?: string }[] }>('/api/detection/checks');
-    // Turned off for the whole install: Monitoring says so, and there is nothing to set.
-    if (data.enabled === false) return [];
-    const running = (data.checks ?? []).filter((check) => check.state !== 'retired').length;
-    return [{
-      id: 'own-checks', kind: 'own', source: 'Aurora', name: "Aurora's own checks",
-      description: 'Read-only commands Aurora saves and runs by itself on a schedule. Each one is stopped or resumed on Monitoring.',
-      need: 'editor', control: 'link', summary: `${running} running`, href: '/checks',
-    }];
-  },
-};
-
-// ─── What Aurora and people are allowed to do (admin) ────────────────
-
-interface Policies {
-  allow_rules?: unknown[];
-  deny_rules?: unknown[];
-  allowlist_enabled?: boolean;
-  denylist_enabled?: boolean;
-}
-
-const SETTINGS_SECURITY = '/settings?tab=security';
-
-const policies: FeatureLoader = {
-  id: 'policies',
-  source: 'Security',
-  adminOnly: true,
-  load: async () => {
-    const data = await request<Policies>('/api/org/command-policies');
-    const toggle = (list: 'allowlist' | 'denylist') => (on: boolean) =>
-      send('/api/org/command-policy-toggle', 'PUT', { list, enabled: on });
-    return [
-      {
-        id: 'command-denylist', kind: 'access', source: 'Security', name: 'Command denylist',
-        description: 'Commands matching the deny rules are blocked.',
-        need: 'admin', href: SETTINGS_SECURITY, control: 'switch', on: data.denylist_enabled === true, set: toggle('denylist'),
-      },
-      {
-        id: 'command-allowlist', kind: 'access', source: 'Security', name: 'Command allowlist',
-        description: 'Makes the allow rules the only commands Agent mode may run.',
-        need: 'admin', href: SETTINGS_SECURITY, control: 'switch', on: data.allowlist_enabled === true, set: toggle('allowlist'),
-      },
-      {
-        id: 'command-rules', kind: 'access', source: 'Security', name: 'Command rules and tool permissions',
-        description: 'Each rule, and each tool that may run without confirmation, has its own switch.',
-        need: 'admin', control: 'link', href: SETTINGS_SECURITY,
-        summary: `${count(data.allow_rules?.length ?? 0, 'allow rule', 'allow rules')}, ${data.deny_rules?.length ?? 0} deny`,
-      },
-    ];
-  },
-};
-
-interface ViewerRun { chat: boolean; memory: boolean; editorMemory: boolean }
-
-const SETTINGS_ORG = '/settings?tab=organization';
-
-const access: FeatureLoader = {
-  id: 'access',
-  source: 'Organization',
-  adminOnly: true,
-  load: async () => {
-    const [raw, audit] = await Promise.all([
-      request<{ chat?: boolean; memory?: boolean; editorMemory?: boolean }>('/api/org/viewer-run'),
-      request<{ editors?: boolean }>('/api/org/chat-audit'),
-    ]);
-    // Missing means editors can still edit, which is the stored default.
-    const run: ViewerRun = { chat: Boolean(raw.chat), memory: Boolean(raw.memory), editorMemory: raw.editorMemory !== false };
-    const runSwitch = (field: keyof ViewerRun, name: string, description: string): SwitchFeature => ({
-      id: `viewer-run-${field}`, kind: 'access', source: 'Organization', name, description,
-      need: 'admin', href: SETTINGS_ORG, control: 'switch', on: run[field],
-      // The route takes all three together.
-      set: (on) => send('/api/org/viewer-run', 'PUT', { ...run, [field]: on }),
-    });
-    return [
-      runSwitch('chat', 'Viewers can run chats', 'Whether people with the Viewer role can start and send chats.'),
-      runSwitch('memory', 'Viewers can modify memories', "Whether Viewers can add, edit and delete Aurora's memory."),
-      runSwitch('editorMemory', 'Editors can modify memories', "Whether Editors can add, edit and delete Aurora's memory."),
-      {
-        id: 'chat-audit-editors', kind: 'access', source: 'Organization', name: 'Editors can audit chat history',
-        description: "Who can open Activity → History and ask Aurora about other users' chats and tool calls: admins only, or admins and editors.",
-        need: 'admin', href: SETTINGS_ORG, control: 'switch', on: audit.editors === true,
-        set: async (on) => {
-          await send('/api/org/chat-audit', 'PUT', { editors: on });
-          // The History tab reads this too.
-          void refreshChatAudit();
-        },
-      },
-      {
-        id: 'connector-access', kind: 'access', source: 'Organization', name: 'Connector access by role',
-        description: 'What each role, and each team, may do with each connector.',
-        need: 'admin', control: 'link', summary: 'In Settings', href: SETTINGS_ORG,
-      },
-    ];
-  },
-};
-
-/** In the order the list shows them when nothing else sorts it. */
+/** In the order the list shows them. Features with the same source are shown as one group. */
 export const FEATURE_LOADERS: readonly FeatureLoader[] = [
-  jira,
-  serviceNow,
-  incidentIo,
-  rcaSwitch('dynatrace', 'Dynatrace', 'Alert RCA', 'Automatically investigate Dynatrace problems with Aurora.', 'dynatrace'),
-  rcaSwitch('splunk', 'Splunk', 'Alert RCA', 'Automatically investigate Splunk alerts with Aurora.', 'splunk'),
-  rcaSwitch('elastic', 'Elastic', 'Alert RCA',
-    'Kibana alerts sent to the webhook create incidents and start an automatic investigation. When off, alerts are only stored.', 'elastic'),
-  rcaSwitch('spinnaker', 'Spinnaker', 'Automatic RCA on deployment failures',
-    'Automatically trigger root cause analysis when a Spinnaker pipeline fails.', 'spinnaker'),
-  rcaSwitch('jenkins', 'Jenkins', 'Automatic RCA on deployment failures',
-    'Automatically trigger root cause analysis when a Jenkins build fails or is unstable.', 'jenkins'),
-  rcaSwitch('cloudbees', 'CloudBees CI', 'Automatic RCA on build failures', 'Automatically investigate when a build fails.', 'cloudbees'),
-  pagerDuty,
+  discovery,
+  jobs,
+  alerting,
   slack,
   teams,
   googleChat,
-  email,
-  alerting,
   github,
   bitbucket,
-  jobs,
-  discovery,
-  checks,
-  policies,
-  access,
+  jira,
+  serviceNow,
+  incidentIo,
+  pagerDuty,
+  rcaSwitch('dynatrace', 'Dynatrace', 'Alert RCA', 'Automatically investigate Dynatrace problems with Aurora.'),
+  rcaSwitch('splunk', 'Splunk', 'Alert RCA', 'Automatically investigate Splunk alerts with Aurora.'),
+  rcaSwitch('elastic', 'Elastic', 'Alert RCA',
+    'Kibana alerts sent to the webhook create incidents and start an automatic investigation. When off, alerts are only stored.'),
+  rcaSwitch('spinnaker', 'Spinnaker', 'RCA on deployment failures',
+    'Automatically trigger root cause analysis when a Spinnaker pipeline fails.'),
+  rcaSwitch('jenkins', 'Jenkins', 'RCA on deployment failures',
+    'Automatically trigger root cause analysis when a Jenkins build fails or is unstable.'),
+  rcaSwitch('cloudbees', 'CloudBees CI', 'RCA on build failures', 'Automatically investigate when a build fails.'),
+  email,
 ];
+
+/** A group's heading: the connector's logo, and the page that has the rest of its settings. */
+export const SOURCES: Readonly<Record<string, { readonly icon?: string; readonly invert?: boolean; readonly href?: string }>> = {
+  Aurora: { href: '/settings?tab=aurora' },
+  Slack: { icon: '/slack.png', href: '/slack/manage' },
+  'Microsoft Teams': { icon: '/microsoft-teams.svg', href: '/teams/manage' },
+  'Google Chat': { icon: '/google-chat.svg', href: '/google-chat/setup' },
+  GitHub: { icon: '/github-mark.svg', invert: true, href: '/connectors' },
+  Bitbucket: { icon: '/bitbucket.svg', href: '/connectors' },
+  Jira: { icon: '/jira.svg', href: '/jira/connect' },
+  ServiceNow: { icon: '/servicenow.svg', href: '/servicenow/auth' },
+  'incident.io': { icon: '/incidentio.svg', href: '/incident-io/auth' },
+  PagerDuty: { icon: '/pagerduty.svg', href: '/pagerduty/auth' },
+  Dynatrace: { icon: '/dynatrace.svg', href: '/dynatrace/auth' },
+  Splunk: { icon: '/splunk.svg', href: '/splunk/auth' },
+  Elastic: { icon: '/elastic.svg', href: '/elastic/auth' },
+  Spinnaker: { icon: '/spinnaker.svg', href: '/spinnaker/auth' },
+  Jenkins: { icon: '/jenkins.svg', href: '/jenkins/auth' },
+  'CloudBees CI': { icon: '/cloudbees.svg', href: '/cloudbees/auth' },
+  Email: { href: '/settings?tab=aurora' },
+};
 
 /** Whether a feature is doing something: what the On and Off filters go by. A link has no state of its own. */
 export function isOn(feature: Feature): boolean | null {
