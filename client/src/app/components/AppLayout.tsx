@@ -6,7 +6,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/hooks/useAuthHooks";
 import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
 import { signOut } from "next-auth/react";
-import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Gauge, LogOut, Plug, Settings, Radar, Zap } from "lucide-react";
@@ -21,9 +20,6 @@ import { useChatExpansion } from "./ClientShell";
 import Navigation from "@/components/navigation";
 
 // Dynamic imports for heavy components
-const SettingsModal = dynamic(() => import("@/components/SettingsModal").then(mod => ({ default: mod.SettingsModal })), {
-  ssr: false
-});
 
 // Custom sidebar icon component
 const SidebarIcon = () => (
@@ -47,14 +43,10 @@ const SidebarStrip = ({
   isNavExpanded, 
   onSidebarToggle, 
   onNewChatClick,
-  isSettingsModalOpen,
-  setIsSettingsModalOpen
 }: { 
   isNavExpanded: boolean; 
   onSidebarToggle: () => void; 
   onNewChatClick: () => void; 
-  isSettingsModalOpen: boolean;
-  setIsSettingsModalOpen: (open: boolean) => void;
 }) => {
   const pathname = usePathname();
   const detection = useDetectionEnabled();
@@ -143,17 +135,22 @@ const SidebarStrip = ({
         
         {user && (
           <div className="mt-auto flex flex-col items-center gap-2">
-          {/* Settings in one click, above the account menu. */}
+          {/* The Settings page, above the account menu. */}
           <Tooltip>
             <TooltipTrigger asChild>
-              <button
-                type="button"
+              <Link
+                href="/settings"
                 aria-label="Settings"
-                onClick={() => { setIsSettingsModalOpen(true); setIsUserMenuOpen(false); }}
-                className="h-8 w-8 rounded-md flex items-center justify-center text-muted-foreground transition-colors border border-transparent hover:text-foreground hover:bg-primary/10 hover:border-border/50"
+                onClick={() => setIsUserMenuOpen(false)}
+                className={cn(
+                  "h-8 w-8 rounded-md flex items-center justify-center transition-colors border hover:bg-primary/10 hover:border-border/50",
+                  pathname?.startsWith("/settings")
+                    ? "bg-card border-border shadow-sm text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                )}
               >
                 <Settings size={16} />
-              </button>
+              </Link>
             </TooltipTrigger>
             <TooltipContent side="right" sideOffset={5}>
               <p>Settings</p>
@@ -250,15 +247,9 @@ function RedirectToSignIn() {
 
 interface AppLayoutProps {
   children: React.ReactNode;
-  isSettingsModalOpen: boolean;
-  setIsSettingsModalOpen: (open: boolean) => void;
 }
 
-function AppLayout({
-  children,
-  isSettingsModalOpen,
-  setIsSettingsModalOpen
-}: AppLayoutProps) {
+function AppLayout({ children }: AppLayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, isLoaded } = useUser();
@@ -339,7 +330,6 @@ function AppLayout({
               onChatSessionSelect={onChatSessionSelect}
               onNewChat={onNewChat}
               currentChatSessionId={currentChatSessionId}
-              onSettingsClick={() => setIsSettingsModalOpen(true)}
             />
             {/* overscroll-none: a pane stops at its top and bottom instead of bouncing. */}
             <main className={`flex-1 min-w-0 flex flex-col ${pathname === "/chat" ? "overflow-hidden" : "overflow-auto overscroll-none"}`}>
@@ -350,8 +340,6 @@ function AppLayout({
               isNavExpanded={isNavExpanded}
               onSidebarToggle={handleSidebarToggle}
               onNewChatClick={handleNewChatClick}
-              isSettingsModalOpen={isSettingsModalOpen}
-              setIsSettingsModalOpen={setIsSettingsModalOpen}
             />
           </div>
         )
@@ -359,12 +347,6 @@ function AppLayout({
         // Unauthenticated users - show public pages or redirect to sign-in
         isPublicRoute ? children : <RedirectToSignIn />
       )}
-
-      {/* Settings Modal */}
-      <SettingsModal 
-        isOpen={isSettingsModalOpen} 
-        onClose={() => setIsSettingsModalOpen(false)} 
-      />
     </>
   );
 }

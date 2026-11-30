@@ -28,7 +28,6 @@ interface NavigationProps {
   onChatSessionSelect?: (sessionId: string) => void;
   onNewChat?: () => void;
   currentChatSessionId?: string | null;
-  onSettingsClick?: () => void;
 }
 
 export default function Navigation({ 
@@ -42,7 +41,6 @@ export default function Navigation({
   onChatSessionSelect,
   onNewChat,
   currentChatSessionId,
-  onSettingsClick,
 }: NavigationProps) {
   const pathname = usePathname()
   const detection = useDetectionEnabled()
@@ -223,7 +221,7 @@ export default function Navigation({
             <div className="w-full">
               {user ? (
                 <div className="space-y-2">
-                  {/* The name opens the account menu; the gear beside it opens Settings in one click. */}
+                  {/* The name opens the account menu; the gear beside it goes to the Settings page. */}
                   <div className="relative flex items-center gap-1" ref={userMenuRef}>
                     <button
                       type="button"
@@ -254,15 +252,20 @@ export default function Navigation({
                       )}
                     </div>
                   </button>
-                  <button
-                    type="button"
+                  <Link
+                    href="/settings"
                     aria-label="Settings"
                     title="Settings"
-                    onClick={() => { onSettingsClick?.(); setIsUserMenuOpen(false); }}
-                    className="shrink-0 rounded-md p-2 text-muted-foreground hover:text-foreground hover:bg-primary/10 border border-transparent hover:border-border/50 transition-colors"
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className={cn(
+                      "shrink-0 rounded-md p-2 border transition-colors",
+                      pathname?.startsWith("/settings")
+                        ? "bg-card border-border shadow-sm text-foreground"
+                        : "border-transparent text-muted-foreground hover:text-foreground hover:bg-primary/10 hover:border-border/50"
+                    )}
                   >
                     <Settings className="h-4 w-4" />
-                  </button>
+                  </Link>
                   
                   {isUserMenuOpen && (
                     <div className="absolute bottom-full left-0 right-0 mb-1 bg-card border border-border rounded-md shadow-lg z-50 min-w-[200px]">

@@ -19,7 +19,7 @@ interface OrgOverviewProps {
   };
   isAdmin: boolean;
   planTier?: string;
-  /** False where dynamic alerting is shown elsewhere (the Settings page's Aurora tab). */
+  /** False on the Settings page, which shows dynamic alerting on its Aurora tab. */
   showAlerting?: boolean;
 }
 

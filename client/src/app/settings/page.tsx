@@ -84,7 +84,7 @@ export default function SettingsPage() {
   );
 }
 
-/** Clear the local Terraform state: the same action the General section of the old Settings window has. */
+/** Clear the local Terraform state. */
 function TerraformStateRow() {
   const { user } = useUser();
   const { toast } = useToast();

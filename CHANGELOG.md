@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- UI: a light theme. Choose Light, Dark or System under Settings → General →
+- UI: a light theme. Choose Light, Dark or System under Settings → Account →
   Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
   some connector setup pages, the incident page's consoles) stay dark in both.
@@ -37,13 +37,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     sort by column. A row opens the record with its version history.
 - UI: every page shares one frame: the same width and left edge, the same
   title, the same tab bar and the same tags. Severity tags read "Critical"
-  instead of "critical severity".
+  instead of "critical severity". A page's tabs sit beside its title, so the
+  filter bar is at the same height on every page.
 - UI: the Connectors page has the same filter bar as the other pages: the
   category filter (several can be on at once) with the search at its right
   end. The connector cards are unchanged.
-- UI: Settings opens in one click from a gear beside your name in the sidebar
-  (above the avatar when the sidebar is collapsed). The account menu under your
-  name now holds only your email and Sign out.
+- UI: Settings is a page (`/settings`) in the same frame as the other pages,
+  no longer a window over the app. A gear beside your name in the sidebar
+  (above the avatar when the sidebar is collapsed) opens it; the account menu
+  under your name now holds only your email and Sign out. It has four tabs:
+  - Account: profile, role, password, theme, terms of service.
+  - Organization: overview, members and teams, invitations, MCP, access, SSO.
+  - Aurora: dynamic alerting (it was in the organization overview),
+    notifications, infrastructure discovery, clear Terraform state.
+  - Security: command policies and action tool permissions.
 
 ### Removed
 - UI: Actions is no longer in the navigation. The page is still served at
@@ -58,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: the Resolve Incident button on the incident page. An incident can no
   longer be marked resolved from the UI, so nothing there starts a postmortem;
   incidents that are already resolved keep their Postmortem button.
+- UI: from Settings: the Memory section (the same records are Activity →
+  Memory, which has the upload button; the full memory manager is still
+  served at `/manage-org/knowledge-base`), the Usage & Cost section (now
+  Activity → Usage) and the organization's Activity feed.
 - UI: the Merged section of the incidents list (nothing has been able to merge
   an incident since the manual merge was removed) and the "Show retired" switch
   on Monitoring (retired checks are no longer shown in the UI).

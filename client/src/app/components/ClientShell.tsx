@@ -70,7 +70,6 @@ export default function ClientShell({ children }: ClientShellProps) {
   const [onNewChat, setOnNewChat] = useState<(() => void) | undefined>(undefined);
   const [currentChatSessionId, setCurrentChatSessionId] = useState<string | null>(null);
   const [refreshChatHistory, setRefreshChatHistory] = useState<(() => void)>(() => () => {});
-  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
   // Clear localStorage if version has changed (moved from layout.tsx)
   useEffect(() => {
@@ -120,10 +119,7 @@ export default function ClientShell({ children }: ClientShellProps) {
     <ThemeProvider attribute="class" defaultTheme="dark">
       <ProviderPreferenceProvider>
         <ChatContext.Provider value={chatContextValue}>
-          <AppLayout
-            isSettingsModalOpen={isSettingsModalOpen}
-            setIsSettingsModalOpen={setIsSettingsModalOpen}
-          >
+          <AppLayout>
             {children}
           </AppLayout>
           <Toaster />

@@ -85,7 +85,7 @@ export default function AuroraInSlack() {
       <h3 id="aurora-in-slack" className="text-lg font-semibold">Noticed in Slack</h3>
       <p className="text-sm text-zinc-500 mt-1 mb-4">
         What people said that Aurora looked into, what it found, and what it replied. Kept for 30 days. Messages and their authors are not stored.
-        How much Aurora does is the Dynamic alerting slider in Settings, under Organization.
+        How much Aurora does is the Dynamic alerting slider in Settings, under Aurora.
       </p>
       {data.reports.length === 0 ? (
         <div className={`${CARD} text-sm text-zinc-500 py-8 text-center`}>Nothing noticed yet</div>

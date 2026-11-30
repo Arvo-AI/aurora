@@ -713,7 +713,7 @@ function ActionFormView({ onBack, onSaved, action }: {
   );
 }
 
-// -- Content (used by SettingsModal) --
+// -- Content --
 
 export function ActionsContent() {
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);

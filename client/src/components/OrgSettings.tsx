@@ -11,19 +11,17 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import OrgOverview from "@/app/org/components/OrgOverview";
 import OrgMembers from "@/app/org/components/OrgMembers";
-import OrgActivity from "@/app/org/components/OrgActivity";
 import OrgInvitations from "@/app/org/components/OrgInvitations";
 import McpTokens from "@/app/org/components/McpTokens";
 import ConnectorAccess from "@/app/org/components/ConnectorAccess";
 import { SsoSettings } from "@/components/SsoSettings";
 
-const BASE_ORG_TABS = ["overview", "members", "invitations", "activity", "mcp"];
+const BASE_ORG_TABS = ["overview", "members", "invitations", "mcp"];
 
 const TAB_LABELS: Record<string, string> = {
   overview: "Overview",
   members: "Members and teams",
   invitations: "Invitations",
-  activity: "Activity",
   mcp: "MCP",
   access: "Access",
   sso: "SSO",
@@ -213,9 +211,6 @@ export function OrgSettings({ showAlerting = true }: Readonly<{ showAlerting?: b
         </TabsContent>
         <TabsContent value="invitations">
           <OrgInvitations />
-        </TabsContent>
-        <TabsContent value="activity">
-          <OrgActivity />
         </TabsContent>
         <TabsContent value="mcp">
           <McpTokens />
