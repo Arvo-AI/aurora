@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Actions: a new built-in action now reaches every organization within a
+  minute, from the scheduler. Before, built-ins were added to an org only when
+  someone loaded the action list or resolved an incident, so the Monitoring
+  Coverage Scan added in 1.5.30 had reached no existing org. Seeded actions are
+  owned by an org admin. A built-in that has never run first runs at a point
+  spread across its interval, so orgs don't all start the same run at once.
+
 ## [1.5.30] - 2026-11-30
 
 ### Added
