@@ -146,6 +146,36 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
   );
 }
 
+const PILL = 'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors';
+const PILL_ON = 'bg-zinc-700/80 text-zinc-100';
+const PILL_OFF = 'text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-300';
+
+/** The same pills for a filter where several values can be on at once. "All" means none is chosen. */
+export function FilterToggles({ label, options, selected, onToggle, onClear }: {
+  readonly label?: string;
+  readonly options: readonly string[];
+  readonly selected: readonly string[];
+  readonly onToggle: (value: string) => void;
+  readonly onClear: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
+      {label && <span className="mr-1 text-xs text-zinc-600">{label}</span>}
+      <button type="button" aria-pressed={selected.length === 0} onClick={onClear} className={`${PILL} ${selected.length === 0 ? PILL_ON : PILL_OFF}`}>
+        All
+      </button>
+      {options.map((option) => {
+        const on = selected.includes(option);
+        return (
+          <button key={option} type="button" aria-pressed={on} onClick={() => onToggle(option)} className={`${PILL} ${on ? PILL_ON : PILL_OFF}`}>
+            {option}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** "Clear" at the end of a filter row, shown while any filter is set. */
 export function ClearFilters({ onClear }: { readonly onClear: () => void }) {
   return (

@@ -139,6 +139,7 @@ export default function ConnectorsClient() {
           onSearchChange={setSearchQuery}
           selectedCategories={selectedCategories}
           onCategoryToggle={handleCategoryToggle}
+          onCategoriesClear={() => setSelectedCategories([])}
           availableCategories={availableCategories}
         />
         

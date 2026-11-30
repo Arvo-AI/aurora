@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: every page shares one frame: the same width and left edge, the same
   title, the same tab bar and the same tags. Severity tags read "Critical"
   instead of "critical severity".
+- UI: the Connectors page has the same filter bar as the other pages: the
+  category filter (several can be on at once) with the search at its right
+  end. The connector cards are unchanged.
 - UI: Settings opens in one click from a gear beside your name in the sidebar
   (above the avatar when the sidebar is collapsed). The account menu under your
   name now holds only your email and Sign out.
