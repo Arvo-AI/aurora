@@ -249,5 +249,7 @@ def seed_system_actions(org_id: str, user_id: Optional[str] = None) -> int:
             conn.commit()
     except Exception:
         logger.exception("[SystemActions] Failed to seed actions for org %s", org_id)
+        # Nothing was committed: rows inserted before the failure are rolled back.
+        created = 0
 
     return created

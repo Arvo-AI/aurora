@@ -136,3 +136,20 @@ def test_the_minute_scheduler_no_longer_seeds():
     source = inspect.getsource(scheduler)
     body = source[source.index("def run_scheduled_actions"):]
     assert "_seed_missing_system_actions" not in body
+
+
+def test_a_seed_that_fails_reports_nothing_added(monkeypatch):
+    from contextlib import contextmanager
+
+    cur = MagicMock()
+    cur.fetchone.return_value = None  # no existing rows: every built-in is inserted
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    conn.commit.side_effect = RuntimeError("commit failed")
+
+    @contextmanager
+    def _admin():
+        yield conn
+
+    monkeypatch.setattr(system_actions.db_pool, "get_admin_connection", _admin)
+    assert system_actions.seed_system_actions("org-1", "u1") == 0
