@@ -35,8 +35,8 @@ export interface AlertingResponse {
   can_set_level: boolean;
 }
 
-/** One request, one shape: the slider in Settings and the record on the Checks
- *  page read the same cached answer. */
+/** One request, one shape: the slider in Settings and the Features list in
+ *  Activity read the same cached answer. */
 export const ALERTING_KEY = "/api/detection/reports";
 
 export const alertingFetcher = async (key: string, signal: AbortSignal): Promise<AlertingResponse> => {

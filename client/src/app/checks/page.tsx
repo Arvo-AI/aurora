@@ -10,7 +10,6 @@ import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, Ro
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag, type Tone } from '@/components/ui/tag';
-import AuroraInSlack from './AuroraInSlack';
 
 const CHECKS_KEY = '/api/detection/checks';
 const ACTIONS_KEY = '/api/actions';
@@ -397,7 +396,6 @@ export default function ChecksPage() {
       )}
 
       {renderBody()}
-      {data?.enabled !== false && <AuroraInSlack />}
     </PageShell>
   );
 }

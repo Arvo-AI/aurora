@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Memory, which has the upload button; the full memory manager is still
   served at `/manage-org/knowledge-base`), the Usage & Cost section (now
   Activity → Usage) and the organization's Activity feed.
+- UI: the "Noticed in Slack" section of the Monitoring page. The record of what
+  Aurora noticed in Slack is no longer shown anywhere in the UI; the backend
+  still keeps it.
 - UI: the Merged section of the incidents list (nothing has been able to merge
   an incident since the manual merge was removed) and the "Show retired" switch
   on Monitoring (retired checks are no longer shown in the UI).
