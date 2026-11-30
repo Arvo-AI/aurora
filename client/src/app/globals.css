@@ -67,7 +67,7 @@
   }
   /* The dark theme, and "dark islands": pages and panels that paint their own
      fixed dark background whatever the theme (sign-in, onboarding, connector
-     setup, the incident page's consoles). They keep the dark values so the text
+     setup, the incident page's Next steps console). They keep the dark values so the text
      written for them stays readable in the light theme. */
   .dark,
   .bg-black,

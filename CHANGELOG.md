@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: a light theme. Choose Light, Dark or System under Settings → Account →
   Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
-  some connector setup pages, the incident page's consoles) stay dark in both.
+  some connector setup pages, the incident page's Next steps console) stay dark
+  in both. The incident page's Ruled Out & Not Checked box follows the theme.
 
 - UI: Activity → Features: every feature that can be turned on or off, in one
   place, so nobody has to open each connector's page to find its switches.
