@@ -10,7 +10,7 @@ import { useQuery, jsonFetcher, queryClient } from '@/lib/query';
 import { postmortemMarkdownComponents } from '@/lib/markdown-components';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { FilterBar } from '@/components/page/PageShell';
-import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { Tag, type Tone } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -199,6 +199,7 @@ export default function ArtifactsTab() {
   return (
     <div>
       <FilterBar
+        filtered={filtered} onClear={clearFilters}
         end={
           <>
             {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
@@ -224,7 +225,6 @@ export default function ArtifactsTab() {
             })}
           />
         )}
-        {filtered && <ClearFilters onClear={clearFilters} />}
       </FilterBar>
 
       {all.length === 0 ? (

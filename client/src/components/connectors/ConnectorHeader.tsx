@@ -2,7 +2,7 @@
 
 import React from "react";
 import { FilterBar, PageHeader } from "@/components/page/PageShell";
-import { ClearFilters, FilterToggles, ListSearch } from "@/components/ui/list";
+import { FilterToggles, ListSearch } from "@/components/ui/list";
 
 interface ConnectorHeaderProps {
   searchQuery: string;
@@ -28,6 +28,7 @@ export default function ConnectorHeader({
     <div className="mb-8">
       <PageHeader title="Connectors" />
       <FilterBar
+        filtered={filtered} onClear={() => { onCategoriesClear(); onSearchChange(""); }}
         end={
           <>
             <ListSearch value={searchQuery} onChange={onSearchChange} label="Search connectors" />
@@ -43,7 +44,6 @@ export default function ConnectorHeader({
             onClear={onCategoriesClear}
           />
         )}
-        {filtered && <ClearFilters onClear={() => { onCategoriesClear(); onSearchChange(""); }} />}
       </FilterBar>
     </div>
   );

@@ -6,7 +6,7 @@ import { ChevronRight, Loader2, CheckCircle2, Link2, Plus } from 'lucide-react';
 import { Incident } from '@/lib/services/incidents';
 import { groupIncidents, IncidentGroup } from '@/lib/incident-grouping';
 import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
-import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
 import { SeverityTag } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -289,6 +289,7 @@ export default function IncidentsPage() {
 
           {incidents.length > 0 && (
             <FilterBar
+              filtered={filtered} onClear={clearFilters}
               end={
                 <>
                   <ListSearch value={query} onChange={setQuery} label="Search incidents" />
@@ -317,7 +318,6 @@ export default function IncidentsPage() {
                 onChange={setAge}
                 options={(Object.keys(AGE_WINDOWS) as AgeFilter[]).map(value => ({ value, label: AGE_LABELS[value] }))}
               />
-              {filtered && <ClearFilters onClear={clearFilters} />}
             </FilterBar>
           )}
 

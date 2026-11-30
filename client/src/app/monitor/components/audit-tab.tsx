@@ -4,7 +4,7 @@ import { useState, useCallback } from 'react';
 import { Shield, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
 import { FilterBar } from '@/components/page/PageShell';
-import { ClearFilters, TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
+import { TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
 import { Tag, type Tone } from '@/components/ui/tag';
 import { PeriodFilter } from './audit-controls';
 import { EmptyState, type Period } from './charts';
@@ -88,7 +88,7 @@ export default function AuditTab({ period, onPeriod }: { period: Period; onPerio
 
   return (
     <div>
-        <FilterBar>
+        <FilterBar filtered={!!(actionFilter || resourceFilter)} onClear={() => { setActionFilter(''); setResourceFilter(''); setPage(1); }}>
           <PeriodFilter value={period} onChange={(p) => { onPeriod(p); setPage(1); }} />
           <input
             type="text"
@@ -106,9 +106,6 @@ export default function AuditTab({ period, onPeriod }: { period: Period; onPerio
             onChange={(e) => { setResourceFilter(e.target.value); setPage(1); }}
             className="h-7 w-40 rounded-md border border-zinc-700/50 bg-zinc-800/50 px-2.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
           />
-          {(actionFilter || resourceFilter) && (
-            <ClearFilters onClear={() => { setActionFilter(''); setResourceFilter(''); setPage(1); }} />
-          )}
         </FilterBar>
 
         {!data || data.events.length === 0 ? (

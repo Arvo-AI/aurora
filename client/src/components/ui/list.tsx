@@ -100,6 +100,10 @@ export function RowText({ title, snippet, muted = false, className = 'min-w-0 fl
   );
 }
 
+const PILL = 'flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium transition-colors';
+const PILL_ON = 'bg-zinc-700/80 text-zinc-100';
+const PILL_OFF = 'text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-300';
+
 export interface FilterOption<T extends string> {
   readonly value: T;
   readonly label: string;
@@ -116,7 +120,8 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
   readonly onChange: (value: T) => void;
 }) {
   return (
-    <div className="flex items-center gap-1" role="group" aria-label={label}>
+    // The pills wrap inside the group too: a group wider than the room it has must not run under the search.
+    <div className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
       {label && <span className="mr-1 text-xs text-zinc-600">{label}</span>}
       {options.map((option) => {
         const selected = option.value === value;
@@ -135,10 +140,10 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
             aria-pressed={selected}
             disabled={disabled}
             onClick={() => onChange(option.value)}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${look}`}
+            className={`${PILL} ${look}`}
           >
             {option.label}
-            {option.count !== undefined && <span className={`tabular-nums ${countLook}`}>{option.count}</span>}
+            {option.count !== undefined && <span className={`inline-block min-w-[2ch] tabular-nums ${countLook}`}>{option.count}</span>}
           </button>
         );
       })}
@@ -146,9 +151,6 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
   );
 }
 
-const PILL = 'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors';
-const PILL_ON = 'bg-zinc-700/80 text-zinc-100';
-const PILL_OFF = 'text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-300';
 
 /** The same pills for a filter where several values can be on at once. "All" means none is chosen. */
 export function FilterToggles({ label, options, selected, onToggle, onClear }: {
@@ -176,15 +178,6 @@ export function FilterToggles({ label, options, selected, onToggle, onClear }: {
   );
 }
 
-/** "Clear" at the end of a filter row, shown while any filter is set. */
-export function ClearFilters({ onClear }: { readonly onClear: () => void }) {
-  return (
-    <button type="button" onClick={onClear} className="text-xs text-zinc-500 transition-colors hover:text-zinc-300">
-      Clear
-    </button>
-  );
-}
-
 /** A small search field for filtering a list by text. */
 export function ListSearch({ value, onChange, label, placeholder = 'Search' }: {
   readonly value: string;
@@ -201,7 +194,8 @@ export function ListSearch({ value, onChange, label, placeholder = 'Search' }: {
       maxLength={200}
       placeholder={placeholder}
       aria-label={label}
-      className="h-7 w-56 rounded-md border border-zinc-700/50 bg-zinc-800/50 px-2.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
+      title={label}
+      className="h-7 w-40 rounded-md border border-zinc-700/50 bg-zinc-800/50 px-2.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
     />
   );
 }

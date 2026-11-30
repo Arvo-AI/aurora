@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
-import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag, type Tone } from '@/components/ui/tag';
@@ -380,6 +380,7 @@ export default function ChecksPage() {
       <PageHeader title="Monitoring" />
       {checks.length > 0 && (
         <FilterBar
+          filtered={status !== 'all' || query !== ''} onClear={() => { setStatus('all'); setQuery(''); }}
           end={
             <>
               <ListSearch value={query} onChange={setQuery} label="Search checks" />
@@ -396,7 +397,6 @@ export default function ChecksPage() {
               return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
             })}
           />
-          {(status !== 'all' || query !== '') && <ClearFilters onClear={() => { setStatus('all'); setQuery(''); }} />}
         </FilterBar>
       )}
 

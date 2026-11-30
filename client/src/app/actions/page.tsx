@@ -32,7 +32,7 @@ import { useQuery, fetchR } from '@/lib/query';
 import { useToast } from '@/hooks/use-toast';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
-import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { StatCard } from '@/components/ui/stat-card';
@@ -187,6 +187,7 @@ function ActionsListView({ actions, onSelect, onCreate }: {
   return (
     <div>
       <FilterBar
+        filtered={filtered} onClear={clearFilters}
         end={
           <>
             {actions.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search actions" />}
@@ -217,7 +218,6 @@ function ActionsListView({ actions, onSelect, onCreate }: {
               onChange={setTrigger}
               options={TRIGGER_FILTERS.map(value => ({ value, label: TRIGGER_LABELS[value] }))}
             />
-            {filtered && <ClearFilters onClear={clearFilters} />}
           </>
         )}
       </FilterBar>

@@ -27,16 +27,38 @@ export function PageHeader({ title, subtitle, actions }: {
 }
 
 /**
- * The bar right above a list: the filters on the left, and on the right the
- * search field (and a page's main button if it has one). The right side stays
- * on the first line at any width; when room is short the filters wrap under
- * each other instead of pushing the search down.
+ * The bar right above a list: the filters on the left, and on the right Clear,
+ * the search field and a page's main button if it has one.
+ *
+ * Nothing in the bar moves when a filter is set. The right side stays on the
+ * first line at any width (when room is short the filters wrap under each other
+ * instead), and Clear keeps its place while hidden, so its appearing cannot
+ * push a group of filters onto the next line.
  */
-export function FilterBar({ children, end }: { readonly children: ReactNode; readonly end?: ReactNode }) {
+export function FilterBar({ children, end, filtered = false, onClear }: {
+  readonly children: ReactNode;
+  readonly end?: ReactNode;
+  /** A filter or the search is set: Clear is shown. */
+  readonly filtered?: boolean;
+  readonly onClear?: () => void;
+}) {
   return (
-    <div className="mb-4 flex items-start gap-x-6">
-      <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2">{children}</div>
-      {end && <div className="flex shrink-0 items-center gap-2">{end}</div>}
+    <div className="mb-4 flex items-start gap-x-3">
+      <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">{children}</div>
+      <div className="flex h-7 shrink-0 items-center gap-3">
+        {onClear && (
+          <button
+            type="button"
+            onClick={onClear}
+            disabled={!filtered}
+            aria-hidden={!filtered}
+            className={`text-xs text-zinc-500 transition-colors hover:text-zinc-300 ${filtered ? '' : 'invisible'}`}
+          >
+            Clear
+          </button>
+        )}
+        {end}
+      </div>
     </div>
   );
 }

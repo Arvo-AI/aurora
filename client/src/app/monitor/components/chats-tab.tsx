@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, MessagesSquare } from 'lucide-react';
 import { useQuery } from '@/lib/query';
 import { FilterBar } from '@/components/page/PageShell';
-import { ClearFilters, FilterPills, ListSearch, TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
+import { FilterPills, ListSearch, TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
 import { EmptyState, type Period } from './charts';
 import ChatTranscript from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
@@ -96,9 +96,10 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
   return (
     <div>
       <FilterBar
+        filtered={!!hasFilters} onClear={clear}
         end={
           <>
-            <ListSearch value={search} onChange={setSearch} label="Search questions and replies" placeholder="Search questions and replies" />
+            <ListSearch value={search} onChange={setSearch} label="Search questions and replies" />
           </>
         }
       >
@@ -117,7 +118,6 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
         <PeriodFilter value={period} onChange={onPeriod} />
         <UserFilter value={user} onChange={setUser}
           users={(view?.users ?? []).map(u => ({ value: u.email || u.id, label: `${u.name || u.email || u.id} (${u.count})` }))} />
-        {hasFilters && <ClearFilters onClear={clear} />}
       </FilterBar>
 
       <FilterError message={filterError} />

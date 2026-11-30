@@ -88,7 +88,7 @@ export function UserFilter({ users, value, onChange }: {
         list={listId}
         value={text}
         maxLength={255}
-        placeholder="All users"
+        placeholder="Users"
         aria-label="User: pick one, or type an email"
         title="Pick a user, or type any member's email"
         onChange={(e) => {
@@ -99,7 +99,7 @@ export function UserFilter({ users, value, onChange }: {
         }}
         onBlur={() => commit(text)}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(text); }}
-        className={`${selectCls} w-44`}
+        className={`${selectCls} w-20`}
       />
       <datalist id={listId}>
         {users.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
