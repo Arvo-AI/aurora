@@ -132,7 +132,7 @@ export default function ConnectorsClient() {
   };
 
   return (
-    <div className="flex-1 overflow-auto">
+    <div className="flex-1 overflow-auto overscroll-none">
       <PageShell>
         <ConnectorHeader
           searchQuery={searchQuery}

@@ -143,6 +143,13 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* The app is a fixed shell with its own scrolling panes: the page itself never
+     scrolls. Without this, scrolling past the top of a pane pulls the whole app
+     down and shows an empty band above it (the trackpad's rubber-band effect). */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
   /* Text with no colour of its own inherits the page's; inside a dark island it must be light. */
   .bg-black,
   .bg-slate-900,

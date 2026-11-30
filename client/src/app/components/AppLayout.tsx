@@ -306,7 +306,7 @@ function AppLayout({
 
   const renderMainContent = (
     <>
-      <div className={`flex-1 ${pathname === "/chat" ? "flex overflow-hidden" : "overflow-auto"}`}>
+      <div className={`flex-1 ${pathname === "/chat" ? "flex overflow-hidden" : "overflow-auto overscroll-none"}`}>
         {pathname === "/chat" ? (
           <div className="flex-1 overflow-hidden">
             {children}
@@ -341,7 +341,8 @@ function AppLayout({
               currentChatSessionId={currentChatSessionId}
               onSettingsClick={() => setIsSettingsModalOpen(true)}
             />
-            <main className={`flex-1 min-w-0 flex flex-col ${pathname === "/chat" ? "overflow-hidden" : "overflow-auto"}`}>
+            {/* overscroll-none: a pane stops at its top and bottom instead of bouncing. */}
+            <main className={`flex-1 min-w-0 flex flex-col ${pathname === "/chat" ? "overflow-hidden" : "overflow-auto overscroll-none"}`}>
               {renderMainContent}
             </main>
             
