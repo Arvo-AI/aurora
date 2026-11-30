@@ -33,7 +33,6 @@ import CorrelatedAlertsSection from './CorrelatedAlertsSection';
 import OccurrencesSection from './OccurrencesSection';
 import PostmortemPanel from './PostmortemPanel';
 import InfrastructureVisualization from '@/components/incidents/InfrastructureVisualization';
-import IncidentActionRuns from './IncidentActionRuns';
 import ExecutionWaterfall from './ExecutionWaterfall';
 import NextStepsConsole from './NextStepsConsole';
 import RuledOutConsole from './RuledOutConsole';
@@ -255,34 +254,13 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
   const [showPostmortem, setShowPostmortem] = useState(false);
   const [showTokenUsage, setShowTokenUsage] = useState(false);
   const [showWaterfall, setShowWaterfall] = useState(false);
-  const [showActions, setShowActions] = useState(false);
-  const [resolvingIncident, setResolvingIncident] = useState(false);
   const alert = incident.alert;
-  const { toast } = useToast();
   const { user } = useUser();
   const canWrite = checkCanWrite(user?.role);
   const execCaps = useExecutionCapabilities();
   const showSeverity = (alert.severity && (alert.severity as string) !== 'unknown') || incident.status === 'analyzed';
   const sourceIconSrc = getSourceIconSrc(alert.source);
   const sourceIconBgColor = getSourceIconBgColor(alert.source);
-
-  const [justResolved, setJustResolved] = useState(false);
-
-  const handleResolveIncident = async () => {
-    setResolvingIncident(true);
-    try {
-      await incidentsService.resolveIncident(incident.id);
-      toast({ title: 'Incident resolved', description: 'Postmortem is being generated in the background.' });
-      setJustResolved(true);
-      setShowPostmortem(true);
-      onRefresh?.();
-    } catch (e) {
-      console.error('Failed to resolve incident:', e);
-      toast({ title: 'Failed to resolve incident', variant: 'destructive' });
-    } finally {
-      setResolvingIncident(false);
-    }
-  };
 
   // Function to render text with citation badges
   const renderTextWithCitations = useCallback((text: string): React.ReactNode => {
@@ -646,18 +624,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
             </button>
           )}
 
-          {/* Resolve Incident button */}
-          {canWrite && incident.auroraStatus === 'complete' && incident.status !== 'resolved' && incident.status !== 'merged' && (
-            <button
-              onClick={handleResolveIncident}
-              disabled={resolvingIncident}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors text-green-400 hover:text-green-300 hover:bg-green-500/10 disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-3 h-3" />
-              {resolvingIncident ? 'Resolving...' : 'Resolve Incident'}
-            </button>
-          )}
-
           {/* Postmortem button */}
           {incident.auroraStatus === 'complete' && incident.status === 'resolved' && (
             <button
@@ -705,30 +671,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
             </button>
           )}
 
-          {/* Actions button */}
-          <button
-            onClick={() => setShowActions(!showActions)}
-            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors ${
-              showActions
-                ? 'text-orange-300 bg-orange-500/10'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
-            }`}
-          >
-            <Play className="w-3 h-3" />
-            Actions
-            <ChevronRight className={`w-3 h-3 transition-transform ${showActions ? 'rotate-90' : ''}`} />
-          </button>
-
-      </div>
-
-      {/* Action Runs linked to this incident (collapsible, lazy-loaded) */}
-      <div className="collapsible-panel" data-open={showActions}>
-        <div>
-          <div className="border-t border-zinc-800 mt-4" />
-          <div className="mt-4">
-            {showActions && <IncidentActionRuns incidentId={incident.id} />}
-          </div>
-        </div>
       </div>
 
       {/* Token Usage Panel (collapsible) */}
@@ -818,7 +760,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         incidentTitle={incident.alert.title}
         isVisible={showPostmortem}
         onClose={() => setShowPostmortem(false)}
-        justResolved={justResolved}
       />
 
       {/* Infrastructure Visualization */}

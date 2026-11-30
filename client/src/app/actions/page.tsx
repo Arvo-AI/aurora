@@ -91,7 +91,7 @@ const actionDetailFetcher = async (key: string, signal: AbortSignal) => {
 function getTriggerDescription(type: string): string {
   if (type === 'on_incident') return 'Fires automatically when a new incident comes in.';
   if (type === 'on_schedule') return 'Runs automatically on a recurring interval.';
-  return 'Only runs when triggered from the Actions page or Incident Detail page.';
+  return 'Only runs when triggered from the Actions page.';
 }
 
 function Panel({ title, subtitle, children }: {

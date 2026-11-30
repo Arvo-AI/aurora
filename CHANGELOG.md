@@ -44,9 +44,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: the Merged section of the incidents list. Nothing has been able to merge
   an incident since the manual merge was removed, and the list never returned
   merged incidents.
-- UI: the Fleet tab of the Activity page. Its list of investigations is a
-  subset of History, and its totals are on SRE Metrics, which is now the
-  tab Activity opens on. An old link to `/monitor?tab=fleet` opens SRE Metrics.
+- UI: the Fleet, SRE Metrics and Execution tabs of the Activity page, which
+  keeps History, Artifacts and Audit Log. Fleet's list of investigations is a
+  subset of History. With SRE Metrics go the MTTS, MTTR and MTTD tiles and
+  charts, and with Execution the cross-incident timing view (each incident
+  still has its own Waterfall); the backend endpoints behind them are
+  unchanged. Activity opens on History for people who can audit chats and on
+  Artifacts for everyone else, and so does an old link to a removed tab.
+- UI: the Resolve Incident and Actions buttons on the incident page. An
+  incident can no longer be marked resolved from the UI, so nothing there
+  starts a postmortem; incidents that are already resolved keep their
+  Postmortem button. A manual action is run from the Actions page.
 
 ## [1.5.29] - 2026-11-29
 
