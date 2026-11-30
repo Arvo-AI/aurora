@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, Loader2, CheckCircle2, Link2, Plus } from 'lucide-react';
+import { ChevronRight, Loader2, CheckCircle2, Link2, Plus, SquarePen } from 'lucide-react';
 import { Incident } from '@/lib/services/incidents';
 import { groupIncidents, IncidentGroup } from '@/lib/incident-grouping';
-import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterBar, HeaderLink, PageHeader, PageShell } from '@/components/page/PageShell';
 import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
 import { SeverityTag } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
@@ -275,7 +275,17 @@ export default function IncidentsPage() {
 
   return (
     <PageShell>
-      <PageHeader title="Incidents" />
+      <PageHeader
+        title="Incidents"
+        actions={
+          <>
+            <HeaderLink href="/chat" icon={SquarePen}>New chat</HeaderLink>
+            {/* Opens chat with its RCA button already on: describing the problem and
+                sending it opens the incident and starts the investigation. */}
+            <HeaderLink href="/chat?rca=true" icon={Plus} primary>Declare incident</HeaderLink>
+          </>
+        }
+      />
 
       {isLoading ? (
         <div className="flex justify-center py-12">

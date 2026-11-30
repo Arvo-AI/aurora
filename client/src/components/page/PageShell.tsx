@@ -34,6 +34,30 @@ export function PageHeader({ title, subtitle, tabs, actions }: {
 }
 
 /**
+ * A button for PageHeader's `actions` that opens another page. `primary` is the
+ * one main thing to do from this page; the others stay quiet beside it.
+ */
+export function HeaderLink({ href, icon: Icon, primary = false, children }: {
+  readonly href: string;
+  readonly icon?: ComponentType<{ className?: string }>;
+  readonly primary?: boolean;
+  readonly children: ReactNode;
+}) {
+  const look = primary
+    ? 'border-transparent bg-zinc-100 text-zinc-900 hover:bg-zinc-200'
+    : 'border-zinc-700/50 bg-zinc-800 text-zinc-300 hover:bg-zinc-700/80 hover:text-zinc-100';
+  return (
+    <Link
+      href={href}
+      className={`flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors ${look}`}
+    >
+      {Icon && <Icon className="h-3.5 w-3.5" />}
+      {children}
+    </Link>
+  );
+}
+
+/**
  * The bar right above a list: the filters on the left, and on the right Clear,
  * the search field and a page's main button if it has one.
  *

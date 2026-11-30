@@ -41,9 +41,11 @@ interface ChatClientProps {
   initialMessage?: string;
   incidentContext?: string;
   initialMode?: string;
+  /** The chat opens with the RCA button on (from Declare incident). */
+  initialRca?: boolean;
 }
 
-export default function ChatClient({ initialSessionId, shouldStartNewChat, initialMessage: initialMessageProp, incidentContext, initialMode }: ChatClientProps) {
+export default function ChatClient({ initialSessionId, shouldStartNewChat, initialMessage: initialMessageProp, incidentContext, initialMode, initialRca = false }: ChatClientProps) {
   const { user, isLoaded } = useUser();
   const { role } = useAuth();
   const router = useRouter();
@@ -260,7 +262,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     }
   });
 
-  const [rcaActive, setRcaActive] = useState(false);
+  const [rcaActive, setRcaActive] = useState(initialRca);
 
   const handleSendWithInput = useCallback(async () => {
     let finalMessage = input.trim();

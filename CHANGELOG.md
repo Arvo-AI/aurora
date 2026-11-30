@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- UI: two buttons at the top right of the Incidents page. New chat opens the
+  chat page. Declare incident opens it with the RCA button already on:
+  describe the problem and send, and Aurora opens the incident and
+  investigates it.
+
 - UI: a light theme. Choose Light, Dark or System under Settings → Account →
   Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
@@ -80,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/actions`, and actions that exist keep running. A manual action is run from
   that page; the incident page's Actions button is gone.
 - UI: the sidebar's New Chat entry and its list of your past chats. The chat
-  page is still at `/chat`.
+  page is still at `/chat`, opened with New chat on the Incidents page.
 - UI: the Fleet, SRE Metrics and Execution tabs of the Activity page, and the
   Tool calls view of its History tab. With them go the MTTS, MTTR and MTTD
   tiles and charts and the list of every tool call; the backend endpoints
