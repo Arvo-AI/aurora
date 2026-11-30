@@ -7,6 +7,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Trash2, FileText } from "lucide-react";
 import { clearTerraformState } from "@/lib/services/userSettings";
 import { RCASettings } from "@/components/RCASettings";
+import { ThemeSwitch } from "@/components/ui/theme-toggle";
 import { useUser } from "@/hooks/useAuthHooks";
 import { canWrite } from "@/lib/roles";
 import Link from "next/link";
@@ -49,6 +50,29 @@ export function GeneralSettings() {
 
   return (
     <div className="space-y-6 min-h-0">
+      {/* Appearance */}
+      <div>
+        <Card>
+          <CardHeader>
+            <CardTitle>Appearance</CardTitle>
+            <CardDescription>
+              How Aurora looks on this device
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+              <div className="space-y-1">
+                <h4 className="font-medium">Theme</h4>
+                <p className="text-sm text-muted-foreground">
+                  Light, dark, or the same as your computer.
+                </p>
+              </div>
+              <ThemeSwitch />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
       {/* System Settings Section */}
       <div>
         <Card>

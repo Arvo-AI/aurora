@@ -5,7 +5,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/hooks/useAuthHooks";
 import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
-import { ThemeSwitch } from "@/components/ui/theme-toggle";
 import { signOut } from "next-auth/react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
@@ -206,11 +205,6 @@ const SidebarStrip = ({
                     </Tooltip>
                   </div>
                   
-                  {/* Theme */}
-                  <div className="px-1 pb-2">
-                    <ThemeSwitch />
-                  </div>
-
                   {/* Sign Out Button */}
                   <button
                     onClick={() => {

@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- UI: a light theme. Choose Light, Dark or System from the menu under your
-  name in the sidebar; the choice is remembered on that device. Dark stays the
+- UI: a light theme. Choose Light, Dark or System under Settings → General →
+  Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
   some connector setup pages, the incident page's consoles) stay dark in both.
 
@@ -19,14 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Checks page) and Actions, each with its count. Links to `/actions` and
   `/checks` both still work.
 - UI: the Monitor page is now called Activity, in the sidebar and on the page.
-  Its URL (`/monitor`) is unchanged.
+  Its URL (`/monitor`) is unchanged. Its Chat history tab is now called History.
 - UI: the Incidents page is now an open table instead of a box per incident:
   one line per incident with columns for service, severity, status, alerts and
   when it last fired. Click a column name to sort by it. Filter by status,
   severity and how recently it fired, or search by title or service. The
   filters, the search and the sort are kept in the URL, so a view can be linked.
-- UI: Monitoring, Actions and the Activity run list are the same kind of table,
-  each sortable by its columns.
+- UI: Monitoring and Actions are the same kind of table, each sortable by its
+  columns.
 - UI: every page shares one frame: the same width and left edge, the same
   title, the same tab bar, the same tags and the same stat tiles. Severity tags
   read "Critical" instead of "critical severity".
@@ -39,15 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - UI: the sidebar no longer has a New Chat entry or the list of your past
-  chats. The chat page is still at `/chat`, and the organization's chat history
-  is still under Activity, for the people the org's audit setting allows.
+  chats. The chat page is still at `/chat`, and the organization's chats are
+  under Activity → History, for the people the org's audit setting allows.
 - UI: the Merged section of the incidents list. Nothing has been able to merge
   an incident since the manual merge was removed, and the list never returned
   merged incidents.
-
-### Fixed
-- UI: run summaries on the Activity page no longer show raw markdown (`**`,
-  `###`).
+- UI: the Fleet tab of the Activity page. Its list of investigations is a
+  subset of History, and its totals are on SRE Metrics, which is now the
+  tab Activity opens on. An old link to `/monitor?tab=fleet` opens SRE Metrics.
 
 ## [1.5.29] - 2026-11-29
 

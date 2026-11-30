@@ -18,7 +18,7 @@ export function ThemeSwitch() {
   useEffect(() => setMounted(true), [])
 
   return (
-    <div role="group" aria-label="Theme" className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
+    <div role="group" aria-label="Theme" className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border p-0.5">
       {OPTIONS.map(({ value, label, icon: Icon }) => {
         const selected = mounted && theme === value
         return (
@@ -28,7 +28,7 @@ export function ThemeSwitch() {
             aria-pressed={selected}
             aria-label={`${label} theme`}
             onClick={() => setTheme(value)}
-            className={`flex flex-1 items-center justify-center gap-1 rounded px-1.5 py-1 text-xs transition-colors ${
+            className={`flex items-center justify-center gap-1.5 rounded px-2.5 py-1.5 text-sm transition-colors ${
               selected ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
           >
