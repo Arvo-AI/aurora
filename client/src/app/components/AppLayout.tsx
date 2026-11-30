@@ -9,7 +9,7 @@ import { signOut } from "next-auth/react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Gauge, LogOut, Plug, Settings, Workflow, Zap } from "lucide-react";
+import { Gauge, LogOut, Plug, Settings, Radar, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   Tooltip,
@@ -83,9 +83,8 @@ const SidebarStrip = ({
 
   const navItems = [
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
-    // Loops is one page with two tabs, Monitoring and Actions, so both routes light this entry.
-    // It opens the first tab, Monitoring, or Actions on an install that has detection turned off.
-    { href: detection === false ? "/actions" : "/checks", label: "Loops", icon: Workflow, active: pathname?.startsWith("/actions") || pathname?.startsWith("/checks") },
+    // Monitoring: the checks Aurora runs by itself. Hidden on an install with detection turned off.
+    ...(detection === false ? [] : [{ href: "/checks", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/checks") }]),
     { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];

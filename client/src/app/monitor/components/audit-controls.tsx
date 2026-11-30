@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { FilterPills } from '@/components/ui/list';
+import type { Period } from './charts';
 
 /**
  * Fetcher for the audit endpoints that keeps the API's error message and status,
@@ -24,6 +26,15 @@ export async function auditFetcher<T>(key: string, signal: AbortSignal): Promise
 /** The constant message of a rejected filter (400), or null for any other outcome. */
 export function filterErrorOf(error: Error | null): string | null {
   return error && (error as Error & { status?: number }).status === 400 ? error.message : null;
+}
+
+const PERIODS: { value: Period; label: string }[] = [
+  { value: '7d', label: '7d' }, { value: '30d', label: '30d' }, { value: '90d', label: '90d' },
+];
+
+/** How far back a list goes: one of the filters above it, like the others. */
+export function PeriodFilter({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
+  return <FilterPills label="Period" value={value} onChange={onChange} options={PERIODS} />;
 }
 
 export function FilterError({ message }: { message: string | null }) {

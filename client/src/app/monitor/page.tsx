@@ -6,14 +6,14 @@ import { ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
 import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
 import { jsonFetcher, useQuery } from '@/lib/query';
 import { PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
-import { PeriodSelector, type Period } from './components/charts';
+import type { Period } from './components/charts';
 import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
 
 const TABS = [
   { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
-  { id: 'artifacts', label: 'Artifacts', icon: BookOpen },
+  { id: 'memory', label: 'Memory', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
 ] as const;
 
@@ -34,20 +34,22 @@ export default function MonitorPage() {
   // History is the first tab for those who have it. Until the URL has been read
   // and we know whether this person has it, no tab is selected, so the page does
   // not open on one tab and jump to another.
-  const chosen = tabs.find(t => t.id === tabParam)?.id;
+  // The Memory tab used to be called Artifacts: old links to it still open it.
+  const wanted = tabParam === 'artifacts' ? 'memory' : tabParam;
+  const chosen = tabs.find(t => t.id === wanted)?.id;
   const known = urlRead && (chosen !== undefined || audit !== undefined || !auditLoading);
   const tab: TabId | undefined = known ? (chosen ?? tabs[0].id) : undefined;
 
   return (
     <PageShell>
-      <PageHeader title="Activity" actions={<PeriodSelector value={period} onChange={setPeriod} />} />
+      <PageHeader title="Activity" />
       <TabBar label="Activity" tabs={tabs} active={tab} onSelect={setTab} />
 
       {/* Tab content */}
       <div>
-        {tab === 'chats' && canAudit && <ChatsTab period={period} />}
-        {tab === 'artifacts' && <ArtifactsTab />}
-        {tab === 'audit' && <AuditTab period={period} />}
+        {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
+        {tab === 'memory' && <ArtifactsTab />}
+        {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
       </div>
     </PageShell>
   );

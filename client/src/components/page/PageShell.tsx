@@ -1,14 +1,9 @@
-'use client';
-
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import type { ComponentType, ReactNode } from 'react';
 import Link from 'next/link';
 
-// The frame every page shares, top to bottom: the title with the search on its
-// right, the tab bar where a page has tabs, the filters right above the list,
+// The frame every page shares, top to bottom: the title, the tab bar where a
+// page has tabs, one bar with the filters and the search right above the list,
 // then the list.
-
-const HEADER_SLOT_ID = 'page-header-slot';
 
 export function PageShell({ className = '', children }: { readonly className?: string; readonly children: ReactNode }) {
   return <div className={`mx-auto w-full max-w-7xl px-6 py-8 ${className}`}>{children}</div>;
@@ -26,29 +21,19 @@ export function PageHeader({ title, subtitle, actions }: {
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-zinc-500">{subtitle}</p>}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
-        {/* Filled by whatever is below the title: see HeaderSlot. */}
-        <div id={HEADER_SLOT_ID} className="flex items-center gap-2" />
-        {actions}
-      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </div>
   );
 }
 
-/**
- * Puts its children on the title row, at the right. For the search field and
- * main button of a tab: they belong to the tab, but sit in the same place on
- * every page.
- */
-export function HeaderSlot({ children }: { readonly children: ReactNode }) {
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useEffect(() => { setSlot(document.getElementById(HEADER_SLOT_ID)); }, []);
-  return slot ? createPortal(children, slot) : null;
-}
-
-/** The row of filters right above a list. */
+/** The bar right above a list: the filters, then the search and any button at its right end. */
 export function FilterBar({ children }: { readonly children: ReactNode }) {
   return <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2">{children}</div>;
+}
+
+/** The right end of a FilterBar: the search field, and a page's main button if it has one. */
+export function FilterBarEnd({ children }: { readonly children: ReactNode }) {
+  return <div className="ml-auto flex items-center gap-2">{children}</div>;
 }
 
 export interface TabItem<T extends string = string> {

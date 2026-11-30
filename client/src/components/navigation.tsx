@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { ChevronLeft, Settings, LogOut, User, Zap, Plug, Gauge, Workflow } from "lucide-react"
+import { ChevronLeft, Settings, LogOut, User, Zap, Plug, Gauge, Radar } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useState, useEffect, useRef } from "react"
@@ -160,24 +160,25 @@ export default function Navigation({
               </Link>
             </li>
 
-          {/* Loops Navigation Item: one page with two tabs, Monitoring and Actions, so both routes light it.
-              It opens the first tab, Monitoring, or Actions on an install that has detection turned off. */}
+          {/* Monitoring Navigation Item: the checks Aurora runs by itself. Hidden on an install with detection turned off. */}
+          {detection !== false && (
           <li>
             <Link
-              href={detection === false ? "/actions" : "/checks"}
+              href="/checks"
               className={cn(
                 "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
-                pathname?.startsWith("/actions") || pathname?.startsWith("/checks")
+                pathname?.startsWith("/checks")
                   ? "bg-card rounded-lg border border-border shadow-sm"
                   : "text-muted-foreground"
               )}
             >
               <div className="flex items-center">
-                <Workflow size={16} />
-                <span className="ml-2">Loops</span>
+                <Radar size={16} />
+                <span className="ml-2">Monitoring</span>
               </div>
             </Link>
           </li>
+          )}
 
           {/* Activity Navigation Item (the /monitor route) */}
           <li>

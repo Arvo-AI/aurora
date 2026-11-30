@@ -12,55 +12,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
   some connector setup pages, the incident page's consoles) stay dark in both.
-  Headings and fields on the incident page that were fixed white now follow
-  the theme.
 
 ### Changed
-- UI: Actions and Checks are now one page, Loops. The sidebar has one entry,
-  Loops, instead of two, and the page has two tabs: Monitoring (the former
-  Checks page) and Actions, each with its count. Links to `/actions` and
-  `/checks` both still work.
-- UI: the Monitor page is now called Activity, in the sidebar and on the page.
-  Its URL (`/monitor`) is unchanged. Its Chat history tab is now called History.
-- UI: the Incidents page is now an open table instead of a box per incident:
-  one line per incident with columns for service, severity, status, alerts and
-  when it last fired. Click a column name to sort by it. Filter by status,
-  severity and how recently it fired, or search by title or service. The
-  filters, the search and the sort are kept in the URL, so a view can be linked.
-- UI: Monitoring and Actions are the same kind of table, each sortable by its
-  columns.
+- UI: the sidebar is Incidents, Monitoring, Activity, Connectors.
+  - Monitoring is the former Checks page (`/checks`).
+  - Activity is the former Monitor page (`/monitor`), with three tabs: History
+    (the former Chat history), Memory (the former Artifacts) and Audit Log.
+- UI: Incidents, Monitoring and Activity share one structure: the title, the
+  tabs where a page has them, one bar with one-click filters and the search,
+  then an open table (no box around the list or around each row). Filters,
+  search and sort are kept in the URL, so a view can be linked.
+  - Incidents: one line per incident with columns for service, severity,
+    status, alerts and when it last fired. Click a column name to sort. Filter
+    by status, severity and how recently it fired; search by title or service.
+  - Monitoring: filter by status (the counts that were stat tiles are on the
+    filters), search, and sort by column.
+  - Activity → History and Audit Log: the 7d / 30d / 90d range is a Period
+    filter in the bar, no longer in the top right corner.
+  - Activity → Memory: artifacts and memory entries are the same records, so
+    they are one list. A tag gives each record's type (Artifact, Context,
+    Infrastructure, Learned, Postmortem, Runbook); filter by it, search, and
+    sort by column. A row opens the record with its version history.
 - UI: every page shares one frame: the same width and left edge, the same
-  title, the same tab bar, the same tags and the same stat tiles. Severity tags
-  read "Critical" instead of "critical severity".
-- UI: Loops has a page title, with Monitoring and Actions in a tab bar under
-  it. The sidebar's Loops entry opens Monitoring (Actions on an install with
-  detection checks turned off).
+  title, the same tab bar and the same tags. Severity tags read "Critical"
+  instead of "critical severity".
 - UI: Settings opens in one click from a gear beside your name in the sidebar
   (above the avatar when the sidebar is collapsed). The account menu under your
   name now holds only your email and Sign out.
 
 ### Removed
-- UI: the sidebar no longer has a New Chat entry or the list of your past
-  chats. The chat page is still at `/chat`, and the organization's chats are
-  under Activity → History, for the people the org's audit setting allows.
-- UI: the Merged section of the incidents list. Nothing has been able to merge
-  an incident since the manual merge was removed, and the list never returned
-  merged incidents.
-- UI: the Fleet, SRE Metrics and Execution tabs of the Activity page, which
-  keeps History, Artifacts and Audit Log. Fleet's list of investigations is a
-  subset of History. With SRE Metrics go the MTTS, MTTR and MTTD tiles and
-  charts, and with Execution the cross-incident timing view (each incident
-  still has its own Waterfall); the backend endpoints behind them are
-  unchanged. Activity opens on History for people who can audit chats and on
-  Artifacts for everyone else, and so does an old link to a removed tab.
-- UI: the "Show retired" switch on the Monitoring tab. Retired checks (stopped
-  by a person, or by Aurora as duplicates or as only ever wrong) are no longer
-  shown anywhere in the UI.
-- UI: the Activity page's subtitle.
-- UI: the Resolve Incident and Actions buttons on the incident page. An
-  incident can no longer be marked resolved from the UI, so nothing there
-  starts a postmortem; incidents that are already resolved keep their
-  Postmortem button. A manual action is run from the Actions page.
+- UI: Actions is no longer in the navigation. The page is still served at
+  `/actions`, and actions that exist keep running. A manual action is run from
+  that page; the incident page's Actions button is gone.
+- UI: the sidebar's New Chat entry and its list of your past chats. The chat
+  page is still at `/chat`.
+- UI: the Fleet, SRE Metrics and Execution tabs of the Activity page, and the
+  Tool calls view of its History tab. With them go the MTTS, MTTR and MTTD
+  tiles and charts and the list of every tool call; the backend endpoints
+  behind them are unchanged, and each incident still has its own Waterfall.
+- UI: the Resolve Incident button on the incident page. An incident can no
+  longer be marked resolved from the UI, so nothing there starts a postmortem;
+  incidents that are already resolved keep their Postmortem button.
+- UI: the Merged section of the incidents list (nothing has been able to merge
+  an incident since the manual merge was removed) and the "Show retired" switch
+  on Monitoring (retired checks are no longer shown in the UI).
 
 ## [1.5.29] - 2026-11-29
 

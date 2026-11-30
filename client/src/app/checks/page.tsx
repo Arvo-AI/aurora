@@ -5,13 +5,36 @@ import { ChevronDown, ChevronRight, Radar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import LoopsHeader, { CHECKS_KEY, checksFetcher, ChecksResponse } from '@/components/LoopsHeader';
-import { FilterBar, HeaderSlot, PageShell } from '@/components/page/PageShell';
+import { FilterBar, FilterBarEnd, PageHeader, PageShell } from '@/components/page/PageShell';
 import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag, type Tone } from '@/components/ui/tag';
 import AuroraInSlack from './AuroraInSlack';
+
+const CHECKS_KEY = '/api/detection/checks';
+const ACTIONS_KEY = '/api/actions';
+
+interface ChecksResponse {
+  enabled: boolean;
+  checks: Check[];
+  can_edit: boolean;
+}
+
+async function checksFetcher(key: string, signal: AbortSignal): Promise<ChecksResponse> {
+  const res = await fetch(key, { credentials: 'include', signal });
+  if (!res.ok) throw new Error(`Failed to load checks: ${res.status}`);
+  const data = await res.json();
+  return { enabled: data.enabled !== false, checks: data.checks || [], can_edit: Boolean(data.can_edit) };
+}
+
+// Stores the same shape the Actions page stores under this key (the cache is keyed by URL).
+async function actionsFetcher(key: string, signal: AbortSignal): Promise<unknown[]> {
+  const res = await fetch(key, { credentials: 'include', signal });
+  if (!res.ok) throw new Error(`Failed to load actions: ${res.status}`);
+  const data = await res.json();
+  return data.actions || [];
+}
 
 type CheckState = 'silent' | 'proven' | 'retired';
 
@@ -269,7 +292,7 @@ function CheckRow({ check, canEdit, onChanged }: {
 }
 
 export default function ChecksPage() {
-  const { data, isLoading, error, mutate } = useQuery<ChecksResponse<Check>>(
+  const { data, isLoading, error, mutate } = useQuery<ChecksResponse>(
     // Retired checks (stopped by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
     CHECKS_KEY,
     checksFetcher,
@@ -279,6 +302,11 @@ export default function ChecksPage() {
   );
   const checks = data?.checks ?? [];
   const canEdit = data?.can_edit ?? false;
+
+  // Nothing here shows actions, but listing them is what gives an org its built-in
+  // ones, among them the Monitoring Coverage Scan that writes these checks. So the
+  // list is still read from this page, in the background.
+  useQuery<unknown[]>(data?.enabled ? ACTIONS_KEY : null, actionsFetcher, { staleTime: 60_000, retryCount: 2 });
 
   // The filters, kept in the URL like the incidents list's.
   const [statusParam, setStatus] = useUrlParam('status', 'all');
@@ -349,26 +377,24 @@ export default function ChecksPage() {
 
   return (
     <PageShell>
-      <LoopsHeader active="checks" />
+      <PageHeader title="Monitoring" />
       {checks.length > 0 && (
-        <>
-          <HeaderSlot>
+        <FilterBar>
+          <FilterPills
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_FILTERS.map((value) => {
+              const count = value === 'all' ? matching.length : countOf(value);
+              // A status with nothing in it is not a choice: it would only show an empty list.
+              return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
+            })}
+          />
+          {(status !== 'all' || query !== '') && <ClearFilters onClear={() => { setStatus('all'); setQuery(''); }} />}
+          <FilterBarEnd>
             <ListSearch value={query} onChange={setQuery} label="Search checks" />
-          </HeaderSlot>
-          <FilterBar>
-            <FilterPills
-              label="Status"
-              value={status}
-              onChange={setStatus}
-              options={STATUS_FILTERS.map((value) => {
-                const count = value === 'all' ? matching.length : countOf(value);
-                // A status with nothing in it is not a choice: it would only show an empty list.
-                return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
-              })}
-            />
-            {(status !== 'all' || query !== '') && <ClearFilters onClear={() => { setStatus('all'); setQuery(''); }} />}
-          </FilterBar>
-        </>
+          </FilterBarEnd>
+        </FilterBar>
       )}
 
       {renderBody()}

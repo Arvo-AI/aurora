@@ -9,6 +9,12 @@ import {
 import { useQuery, jsonFetcher, queryClient } from '@/lib/query';
 import { postmortemMarkdownComponents } from '@/lib/markdown-components';
 import { formatTimeAgo } from '@/lib/utils/time-format';
+import { FilterBar, FilterBarEnd } from '@/components/page/PageShell';
+import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
+import { Tag, type Tone } from '@/components/ui/tag';
+import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { useUrlParam } from '@/hooks/useUrlParam';
+import { CATEGORY_META, MEMORY_CATEGORIES, type MemoryCategory, type MemoryEntry } from '@/lib/memory-constants';
 import { ChartPanel, EmptyState } from './charts';
 import {
   artifactsService,
@@ -70,41 +76,66 @@ function VersionContent({ loading, version }: Readonly<{
 // List view
 // ---------------------------------------------------------------------------
 
+// Memory and artifacts are one store: every memory entry is an artifact with a
+// category, and the artifacts the system maintains by itself are the entries in
+// the "artifact" category. So this is one list, and the tag says which kind a
+// row is.
+
+const CATEGORY_TONES: Record<MemoryCategory, Tone> = {
+  artifact: 'zinc', context: 'purple', runbook: 'blue', infrastructure: 'green', learned: 'yellow', postmortem: 'red',
+};
+
+const CATEGORY_FILTERS = ['all', ...MEMORY_CATEGORIES] as const;
+type CategoryFilter = typeof CATEGORY_FILTERS[number];
+
+/** Column widths: the header row and the rows use the same ones. */
+const COL = {
+  name: 'min-w-0 flex-1',
+  category: 'w-28 shrink-0',
+  version: 'hidden w-16 shrink-0 text-right md:block',
+  editor: 'hidden w-24 shrink-0 lg:block',
+  updated: 'w-24 shrink-0 text-right',
+  end: 'flex w-7 shrink-0 justify-center',
+} as const;
+
+interface MemoryRow {
+  id: string;
+  title: string;
+  description: string | null;
+  category: MemoryCategory | null;
+  version: number | null;
+  editor: string;
+  updatedAt: string | null;
+}
+
 export default function ArtifactsTab() {
   const { data, isLoading, mutate, error } = useQuery<{ artifacts: ArtifactSummary[] }>(
     '/api/artifacts', jsonFetcher, { staleTime: 15_000 },
   );
+  // The same records, read for what the artifacts list does not carry: category and description.
+  const { data: memory, mutate: mutateMemory } = useQuery<{ entries: MemoryEntry[] }>(
+    '/api/proxy/memory/entries', jsonFetcher, { staleTime: 15_000 },
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const [categoryParam, setCategory] = useUrlParam('category', 'all');
+  const [query, setQuery] = useUrlParam('q', '');
+  const { sort, toggle } = useTableSort();
 
   const artifacts = data?.artifacts ?? [];
   // Only trust an empty list once the query has actually succeeded — otherwise a
   // failed fetch would read as "no artifacts" and let the create flow's
   // title-collision guard pass with an empty existingTitles set.
   const loadFailed = !!error && !data;
-
-  const handleDelete = useCallback(async (id: string) => {
-    setDeletingId(id);
-    setDeleteError(null);
-    const result = await artifactsService.deleteArtifact(id);
-    setDeletingId(null);
-    if (!result.success) {
-      setDeleteError(result.error || 'Failed to delete artifact');
-      return;
-    }
-    setConfirmingId(null);
-    mutate();
-  }, [mutate]);
+  const refresh = () => { mutate(); mutateMemory(); };
 
   if (creating) {
     return (
       <ArtifactCreate
         existingTitles={artifacts.map((a) => a.title)}
         onBack={() => setCreating(false)}
-        onCreated={(id) => { setCreating(false); mutate(); setSelectedId(id); }}
+        onCreated={(id) => { setCreating(false); refresh(); setSelectedId(id); }}
       />
     );
   }
@@ -113,8 +144,8 @@ export default function ArtifactsTab() {
     return (
       <ArtifactDetail
         id={selectedId}
-        onBack={() => { setSelectedId(null); mutate(); }}
-        onDeleted={() => { setSelectedId(null); mutate(); }}
+        onBack={() => { setSelectedId(null); refresh(); }}
+        onDeleted={() => { setSelectedId(null); refresh(); }}
       />
     );
   }
@@ -122,91 +153,130 @@ export default function ArtifactsTab() {
   // No data + an error: show an explicit failure (and withhold the create flow,
   // whose overwrite guard would be unsafe without the real title list).
   if (loadFailed) {
-    return (
-      <ChartPanel title="Artifacts" subtitle="Living documents Aurora maintains across runs">
-        <EmptyState
-          icon={BookOpen}
-          message="Couldn't load artifacts"
-          hint="Something went wrong fetching your artifacts. Refresh to try again."
-        />
-      </ChartPanel>
-    );
+    return <EmptyState icon={BookOpen} message="Couldn't load memory" hint="Something went wrong fetching it. Refresh to try again." />;
   }
 
+  // One row per record, joined by id. A record only one of the two lists returns is still shown.
+  const entries = new Map((memory?.entries ?? []).map((e) => [e.id, e]));
+  const all: MemoryRow[] = artifacts.map((a) => {
+    const entry = entries.get(a.id);
+    entries.delete(a.id);
+    return {
+      id: a.id,
+      title: a.title,
+      description: entry?.description ?? null,
+      category: entry?.category ?? null,
+      version: a.version,
+      editor: a.lastEditedBy === 'user' ? (entry?.last_edited_by_name || 'You') : 'Agent',
+      updatedAt: a.updatedAt,
+    };
+  });
+  for (const e of entries.values()) {
+    all.push({
+      id: e.id, title: e.title, description: e.description, category: e.category, version: null,
+      editor: e.last_edited_by === 'agent' ? 'Agent' : (e.last_edited_by_name || e.last_edited_by || '—'),
+      updatedAt: e.updated_at,
+    });
+  }
+
+  const category = (CATEGORY_FILTERS as readonly string[]).includes(categoryParam) ? (categoryParam as CategoryFilter) : 'all';
+  const words = query.trim().toLowerCase();
+  // Search narrows the list; the category counts are counts of what is left.
+  const matching = all.filter((r) => !words || `${r.title} ${r.description ?? ''} ${r.category ?? ''}`.toLowerCase().includes(words));
+  const countOf = (c: MemoryCategory) => matching.filter((r) => r.category === c).length;
+  const shown = matching.filter((r) => category === 'all' || r.category === category);
+  // No sort chosen: the order the server sends, most recently updated first.
+  const rows = sortRows(shown, sort, {
+    name: (r) => r.title,
+    category: (r) => (r.category ? CATEGORY_META[r.category].label : ''),
+    version: (r) => r.version ?? 0,
+    editor: (r) => r.editor,
+    updated: (r) => (r.updatedAt ? new Date(r.updatedAt).getTime() : 0),
+  });
+  const filtered = category !== 'all' || query !== '';
+  const clearFilters = () => { setCategory('all'); setQuery(''); };
+
   return (
-    <ChartPanel title="Artifacts" subtitle="Living documents Aurora maintains across runs" loading={isLoading}>
-      <div className="flex justify-end mb-4">
-        <button
-          onClick={() => setCreating(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-colors"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New artifact
-        </button>
-      </div>
+    <div>
+      <FilterBar>
+        {all.length > 0 && (
+          <FilterPills
+            label="Type"
+            value={category}
+            onChange={setCategory}
+            options={CATEGORY_FILTERS.map((value) => {
+              const count = value === 'all' ? matching.length : countOf(value);
+              // A type with nothing in it is not a choice: it would only show an empty list.
+              return { value, label: value === 'all' ? 'All' : CATEGORY_META[value].label, count, disabled: value !== 'all' && count === 0 };
+            })}
+          />
+        )}
+        {filtered && <ClearFilters onClear={clearFilters} />}
+        <FilterBarEnd>
+          {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
+          <button
+            onClick={() => setCreating(true)}
+            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New artifact
+          </button>
+        </FilterBarEnd>
+      </FilterBar>
 
-      {deleteError && <p className="text-xs text-red-400 mb-3">{deleteError}</p>}
-
-      {artifacts.length === 0 ? (
-        <EmptyState
-          icon={BookOpen}
-          message="No artifacts yet"
-          hint="Aurora keeps living documents here — findings lists, cost reports, runbooks — that update across runs. Create one or ask Aurora in an action to maintain it."
-        />
+      {all.length === 0 ? (
+        isLoading
+          ? <div className="py-12 text-center text-sm text-zinc-500">Loading...</div>
+          : (
+            <EmptyState
+              icon={BookOpen}
+              message="Nothing in memory yet"
+              hint="Aurora keeps what it learns here: context, runbooks, infrastructure notes, postmortems and the documents it maintains across runs."
+            />
+          )
       ) : (
-        <div className="space-y-2">
-          {artifacts.map((a) => (
-            <div
-              key={a.id}
-              className="group flex items-center justify-between border border-zinc-800 rounded-lg px-4 py-3 hover:border-zinc-700 hover:bg-zinc-800/20 transition-colors"
-            >
+        <>
+          <List
+            header={
+              <ListHeader>
+                <span className={COL.name}><SortHeader label="Name" sortKey="name" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.category}><SortHeader label="Type" sortKey="category" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.version}><SortHeader label="Version" sortKey="version" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+                <span className={`${COL.editor} pl-4`}><SortHeader label="Edited by" sortKey="editor" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.updated}><SortHeader label="Updated" sortKey="updated" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.end} />
+              </ListHeader>
+            }
+          >
+            {rows.map((r) => (
               <button
-                onClick={() => setSelectedId(a.id)}
-                className="flex-1 min-w-0 text-left"
+                key={r.id}
+                type="button"
+                onClick={() => setSelectedId(r.id)}
+                className={`${LIST_ROW} ${LIST_ROW_HOVER} w-full text-left`}
               >
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-zinc-200 truncate">{a.title}</span>
-                  <EditorBadge who={a.lastEditedBy} />
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-zinc-700/60 text-[10px] font-mono text-zinc-300">
-                    v{a.version}
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-500 mt-1">Updated {a.updatedAt ? formatTimeAgo(a.updatedAt) : '—'}</p>
+                <RowText className={COL.name} title={r.title} snippet={r.description || undefined} />
+                <span className={COL.category}>
+                  {r.category && <Tag tone={CATEGORY_TONES[r.category]}>{CATEGORY_META[r.category].label}</Tag>}
+                </span>
+                <span className={`${COL.version} text-xs tabular-nums text-zinc-500`}>{r.version === null ? '' : `v${r.version}`}</span>
+                <span className={`${COL.editor} truncate pl-4 text-xs text-zinc-500`}>{r.editor}</span>
+                <span className={`${COL.updated} text-xs tabular-nums text-zinc-500`}>{r.updatedAt ? formatTimeAgo(r.updatedAt) : '—'}</span>
+                <span className={COL.end}><ChevronRight className="h-4 w-4 text-zinc-600" /></span>
               </button>
-
-              <div className="flex items-center gap-1.5 shrink-0 ml-3">
-                {confirmingId === a.id ? (
-                  <>
-                    <button
-                      onClick={() => handleDelete(a.id)}
-                      disabled={deletingId === a.id}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 transition-colors disabled:opacity-50"
-                    >
-                      {deletingId === a.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-                      Confirm
-                    </button>
-                    <button
-                      onClick={() => setConfirmingId(null)}
-                      className="inline-flex items-center px-2 py-1 rounded text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    onClick={() => setConfirmingId(a.id)}
-                    aria-label={`Delete ${a.title}`}
-                    className="p-1.5 rounded text-zinc-600 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-all"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+            ))}
+          </List>
+          {rows.length === 0 && (
+            <div className="py-12 text-center">
+              <p className="text-sm text-zinc-400">Nothing matches these filters</p>
+              <button type="button" onClick={clearFilters} className="mt-3 rounded-md border border-zinc-700/50 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-zinc-800">
+                Clear filters
+              </button>
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
-    </ChartPanel>
+    </div>
   );
 }
 
