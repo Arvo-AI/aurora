@@ -58,7 +58,8 @@ function TabContent({ tab, showCount }: { readonly tab: TabItem; readonly showCo
 
 export function TabBar<T extends string>({ tabs, active, onSelect, label, counts = false }: {
   readonly tabs: readonly TabItem<T>[];
-  readonly active: T;
+  /** Undefined while the page does not yet know which tab to open: none is marked. */
+  readonly active: T | undefined;
   readonly onSelect?: (id: T) => void;
   /** What the tabs are, for screen readers. */
   readonly label: string;

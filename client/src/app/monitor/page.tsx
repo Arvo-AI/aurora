@@ -2,19 +2,16 @@
 
 import { useState } from 'react';
 import { useUrlParam } from '@/hooks/useUrlParam';
-import { HeartPulse, Timer, ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
-import { useCanAuditChats } from '@/hooks/useCanAuditChats';
+import { ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
+import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
+import { jsonFetcher, useQuery } from '@/lib/query';
 import { PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
 import { PeriodSelector, type Period } from './components/charts';
-import SreTab from './components/sre-tab';
-import WaterfallTab from './components/waterfall-tab';
 import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
 
 const TABS = [
-  { id: 'sre', label: 'SRE Metrics', icon: HeartPulse },
-  { id: 'waterfall', label: 'Execution', icon: Timer },
   { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
   { id: 'artifacts', label: 'Artifacts', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
@@ -24,14 +21,22 @@ type TabId = typeof TABS[number]['id'];
 
 export default function MonitorPage() {
   // In the URL (?tab=chats) so a link can open a tab, e.g. ?tab=chats&view=tool-calls.
-  // An old link to a tab that no longer exists (?tab=fleet) opens the first one.
-  const [tabParam, setTab] = useUrlParam('tab', 'sre');
+  // No tab in the URL, or one that no longer exists (?tab=fleet), opens the first tab.
+  const [tabParam, setTab, urlRead] = useUrlParam('tab', '');
   const [period, setPeriod] = useState<Period>('30d');
   // History lists every user's chats: shown only to people the org's
   // conversation-audit setting allows. The backend enforces the same rule.
-  const canAudit = useCanAuditChats();
+  const { data: audit, isLoading: auditLoading } = useQuery<ChatAuditSetting>(
+    CHAT_AUDIT_KEY, jsonFetcher, { staleTime: 60_000 },
+  );
+  const canAudit = audit?.allowed === true;
   const tabs = TABS.filter(t => !('auditOnly' in t && t.auditOnly) || canAudit);
-  const tab: TabId = tabs.some(t => t.id === tabParam) ? (tabParam as TabId) : 'sre';
+  // History is the first tab for those who have it. Until the URL has been read
+  // and we know whether this person has it, no tab is selected, so the page does
+  // not open on one tab and jump to another.
+  const chosen = tabs.find(t => t.id === tabParam)?.id;
+  const known = urlRead && (chosen !== undefined || audit !== undefined || !auditLoading);
+  const tab: TabId | undefined = known ? (chosen ?? tabs[0].id) : undefined;
 
   return (
     <PageShell>
@@ -44,8 +49,6 @@ export default function MonitorPage() {
 
       {/* Tab content */}
       <div>
-        {tab === 'sre' && <SreTab period={period} />}
-        {tab === 'waterfall' && <WaterfallTab period={period} />}
         {tab === 'chats' && canAudit && <ChatsTab period={period} />}
         {tab === 'artifacts' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} />}
