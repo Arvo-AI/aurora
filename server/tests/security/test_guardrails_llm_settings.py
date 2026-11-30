@@ -57,6 +57,15 @@ def test_pro_and_argon_use_low_because_they_reject_minimal(monkeypatch):
 
 
 @pytest.mark.parametrize("provider", ["vertex", "google"])
+def test_neon_judge_uses_supported_low_level(provider):
+    # Neon accepts low, medium, high and xhigh; minimal returns 400.
+    assert safety_judge_thinking_overrides(f"{provider}/gemini-4-neon") == {
+        "thinking_level": "low",
+        "include_thoughts": False,
+    }
+
+
+@pytest.mark.parametrize("provider", ["vertex", "google"])
 def test_carbon_judge_uses_supported_low_level(provider):
     assert safety_judge_thinking_overrides(f"{provider}/gemini-4-carbon") == {
         "thinking_level": "low",

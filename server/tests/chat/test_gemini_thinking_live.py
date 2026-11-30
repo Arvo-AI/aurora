@@ -18,6 +18,8 @@ def _require_live_opt_in(request):
 
 
 @pytest.mark.parametrize("model,streaming", [
+    ("vertex/gemini-4-neon", False),
+    ("vertex/gemini-4-neon", True),
     ("vertex/gemini-4-carbon", False),
     ("vertex/gemini-4-carbon", True),
     ("vertex/gemini-4-argon", True),
