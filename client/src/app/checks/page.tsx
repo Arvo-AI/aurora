@@ -3,8 +3,6 @@
 import { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Radar, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import LoopsHeader, { CHECKS_KEY, checksFetcher, ChecksResponse } from '@/components/LoopsHeader';
@@ -267,9 +265,9 @@ function CheckRow({ check, canEdit, onChanged }: {
 }
 
 export default function ChecksPage() {
-  const [showRetired, setShowRetired] = useState(false);
   const { data, isLoading, error, mutate } = useQuery<ChecksResponse<Check>>(
-    `${CHECKS_KEY}${showRetired ? '?include_retired=true' : ''}`,
+    // Retired checks (stopped by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
+    CHECKS_KEY,
     checksFetcher,
     // No retries: the next poll is the retry. A retry sequence would be cancelled by
     // the poll and restarted, leaving a failing page on "Loading..." for good.
@@ -333,13 +331,7 @@ export default function ChecksPage() {
   return (
     <PageShell>
       <LoopsHeader active="checks" />
-      <div className="mb-4 flex items-center justify-between gap-4">
-        <p className="text-sm text-zinc-500">What Aurora watches by itself, and why</p>
-        <div className="flex items-center gap-2">
-          <Switch id="show-retired" checked={showRetired} onCheckedChange={setShowRetired} />
-          <Label htmlFor="show-retired" className="text-xs text-zinc-500">Show retired</Label>
-        </div>
-      </div>
+      <p className="mb-4 text-sm text-zinc-500">What Aurora watches by itself, and why</p>
 
       <div className="grid grid-cols-3 gap-4 mb-6">
         <StatCard label="Running" value={String(active.length)} icon={Radar} />

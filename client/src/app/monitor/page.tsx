@@ -40,11 +40,7 @@ export default function MonitorPage() {
 
   return (
     <PageShell>
-      <PageHeader
-        title="Activity"
-        subtitle="Observability, cost tracking, and compliance"
-        actions={<PeriodSelector value={period} onChange={setPeriod} />}
-      />
+      <PageHeader title="Activity" actions={<PeriodSelector value={period} onChange={setPeriod} />} />
       <TabBar label="Activity" tabs={tabs} active={tab} onSelect={setTab} />
 
       {/* Tab content */}
