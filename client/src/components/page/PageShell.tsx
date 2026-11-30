@@ -9,16 +9,23 @@ export function PageShell({ className = '', children }: { readonly className?: s
   return <div className={`mx-auto w-full max-w-7xl px-6 py-8 ${className}`}>{children}</div>;
 }
 
-export function PageHeader({ title, subtitle, actions }: {
+export function PageHeader({ title, subtitle, tabs, actions }: {
   readonly title: string;
   readonly subtitle?: string;
+  /** A page's tabs, beside the title. Keeping them on the title row puts the filter bar at the same height on every page. */
+  readonly tabs?: ReactNode;
   /** Controls that belong to the whole page, shown on the right. */
   readonly actions?: ReactNode;
 }) {
   return (
     <div className="mb-6 flex items-start justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">{title}</h1>
+        {/* A fixed height, so the row is as tall with tabs as without. The title and the
+            tabs share a baseline: the words sit on one line, whatever their size. */}
+        <div className="flex h-8 items-baseline gap-5">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">{title}</h1>
+          {tabs}
+        </div>
         {subtitle && <p className="mt-1 text-sm text-zinc-500">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -74,7 +81,11 @@ export interface TabItem<T extends string = string> {
   readonly placeholder?: boolean;
 }
 
-const TAB = 'flex items-center gap-1.5 border-b-2 -mb-px px-3 py-2 text-sm font-medium transition-colors';
+const TAB = 'flex items-center gap-1.5 border-b-2 text-sm font-medium transition-colors';
+// Under a title the tabs sit on a full-width rule; beside a title they stand alone and are shorter.
+// Either way the current tab is underlined.
+const TAB_BLOCK = '-mb-px px-3 py-2';
+const TAB_INLINE = 'px-2 py-1';
 const TAB_ON = 'border-zinc-100 text-zinc-100';
 const TAB_OFF = 'border-transparent text-zinc-500 hover:border-zinc-700 hover:text-zinc-300';
 
@@ -83,7 +94,8 @@ function TabContent({ tab, showCount }: { readonly tab: TabItem; readonly showCo
   return (
     <>
       {Icon && <Icon className="h-3.5 w-3.5" />}
-      {tab.label}
+      {/* The label, not the icon before it, is what the tab lines up on: beside a title the words share its baseline. */}
+      <span className="self-baseline">{tab.label}</span>
       {/* Takes its space before the number is known, so a count arriving does not push the next tab sideways. */}
       {showCount && (
         <span className="inline-block min-w-[2ch] text-xs font-normal text-zinc-500" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -94,7 +106,7 @@ function TabContent({ tab, showCount }: { readonly tab: TabItem; readonly showCo
   );
 }
 
-export function TabBar<T extends string>({ tabs, active, onSelect, label, counts = false }: {
+export function TabBar<T extends string>({ tabs, active, onSelect, label, counts = false, inline = false }: {
   readonly tabs: readonly TabItem<T>[];
   /** Undefined while the page does not yet know which tab to open: none is marked. */
   readonly active: T | undefined;
@@ -103,12 +115,14 @@ export function TabBar<T extends string>({ tabs, active, onSelect, label, counts
   readonly label: string;
   /** Every tab shows a count, and holds room for it while it loads. */
   readonly counts?: boolean;
+  /** For PageHeader's `tabs`: beside the title, with no rule under the row. */
+  readonly inline?: boolean;
 }) {
   return (
-    <nav aria-label={label} className="mb-6 flex items-center gap-1 border-b border-zinc-800/80">
+    <nav aria-label={label} className={inline ? 'flex items-baseline gap-1' : 'mb-6 flex items-center gap-1 border-b border-zinc-800/80'}>
       {tabs.map((tab) => {
         const on = tab.id === active;
-        const className = `${TAB} ${on ? TAB_ON : TAB_OFF} ${tab.placeholder ? 'invisible' : ''}`;
+        const className = `${TAB} ${inline ? TAB_INLINE : TAB_BLOCK} ${on ? TAB_ON : TAB_OFF} ${tab.placeholder ? 'invisible' : ''}`;
         const hidden = tab.placeholder ? { 'aria-hidden': true, tabIndex: -1 } : {};
         if (tab.href) {
           return (

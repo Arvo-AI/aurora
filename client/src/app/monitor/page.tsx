@@ -42,8 +42,7 @@ export default function MonitorPage() {
 
   return (
     <PageShell>
-      <PageHeader title="Activity" />
-      <TabBar label="Activity" tabs={tabs} active={tab} onSelect={setTab} />
+      <PageHeader title="Activity" tabs={<TabBar inline label="Activity" tabs={tabs} active={tab} onSelect={setTab} />} />
 
       {/* Tab content */}
       <div>
