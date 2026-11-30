@@ -47,17 +47,20 @@ export default function LoopsHeader({ active }: { readonly active: Tab }) {
   // keeps its place, hidden, so "Actions" does not jump sideways when it appears.
   const holdPlace = active === 'actions' && detection === undefined;
 
+  // On the Monitoring tab the page polls this same list, and the next poll is the
+  // retry. On the Actions tab nothing polls it, so a dropped request is retried
+  // here: otherwise the tab would stay without its count.
   const { data: checksData } = useQuery<ChecksResponse>(
     detectionEnabled ? CHECKS_KEY : null,
     checksFetcher,
-    { staleTime: 30_000, retryCount: 0 },
+    { staleTime: 30_000, retryCount: active === 'checks' ? 0 : 2 },
   );
   // Read on both tabs: listing actions is also what gives an org its built-in
   // ones, so someone who only ever opens Monitoring still gets them.
   const { data: actionsData } = useQuery<unknown[] | { actions?: unknown[] }>(
     showTabs ? ACTIONS_KEY : null,
     actionsFetcher,
-    { staleTime: 30_000, retryCount: 0, revalidateOnEvents: ['actionsStateChanged'] },
+    { staleTime: 30_000, retryCount: 2, revalidateOnEvents: ['actionsStateChanged'] },
   );
 
   const actionsList = Array.isArray(actionsData) ? actionsData : actionsData?.actions;
