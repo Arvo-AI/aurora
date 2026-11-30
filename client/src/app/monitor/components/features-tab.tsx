@@ -63,7 +63,14 @@ export default function FeaturesTab() {
   const [query, setQuery] = useUrlParam('q', '');
   const state: StateFilter = stateParam === 'on' || stateParam === 'off' ? stateParam : 'all';
 
-  const connected = providerIds.join(',');
+  // Which connectors are connected, as last known. While that list is being re-read (or a read
+  // has just failed) it comes back empty for a moment; a connector's features must not vanish
+  // and reload each time that happens.
+  const reported = providerIds.join(',');
+  const [connected, setConnected] = useState(reported);
+  useEffect(() => {
+    if (reported !== '' || (!accountsLoading && !accountsFailed)) setConnected(reported);
+  }, [reported, accountsLoading, accountsFailed]);
   const active = useMemo(
     () => FEATURE_LOADERS.filter((loader) => !loader.connector || connected.split(',').includes(loader.connector)),
     [connected],
@@ -92,8 +99,15 @@ export default function FeaturesTab() {
     setLoaded((prev) => ({ ...prev, [loader.id]: result }));
   }, []);
 
+  // Each set is read once when it first becomes active: a connector being added to the list must
+  // not start every other set's requests over again. Changes and Retry call load() themselves.
+  const started = useRef<Set<string>>(new Set());
   useEffect(() => {
-    active.forEach((loader) => { void load(loader); });
+    for (const loader of active) {
+      if (started.current.has(loader.id)) continue;
+      started.current.add(loader.id);
+      void load(loader);
+    }
   }, [active, load]);
 
   const change = async (loader: FeatureLoader, feature: Feature, value: boolean | string, save: () => Promise<void>) => {
@@ -135,7 +149,7 @@ export default function FeaturesTab() {
     return result && 'features' in result ? result.features.map((feature) => ({ feature, loader })) : [];
   });
   const failed = active.filter((loader) => { const result = loaded[loader.id]; return result !== undefined && 'failed' in result; });
-  const settled = role !== null && !accountsLoading && active.every((loader) => loaded[loader.id] !== undefined);
+  const settled = role !== null && (connected !== '' || !accountsLoading) && active.every((loader) => loaded[loader.id] !== undefined);
 
   const needle = query.trim().toLowerCase();
   const matching = needle ? all.filter((row) => searchText(row).includes(needle)) : all;

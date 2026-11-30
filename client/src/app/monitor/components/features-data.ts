@@ -231,7 +231,10 @@ const alerting: FeatureLoader = {
   id: 'alerting',
   source: 'Slack',
   load: async () => {
-    const data = await queryClient.invalidate(ALERTING_KEY, alertingFetcher);
+    // Read it directly and then share the answer: asking the shared cache to re-read would cancel
+    // any request for it already under way, this one's own earlier attempt included.
+    const data = await alertingFetcher(ALERTING_KEY, new AbortController().signal);
+    queryClient.set(ALERTING_KEY, data);
     // Off for the install, or Slack is not connected: there is nothing to set.
     if (!data.enabled) return [];
     return [{
