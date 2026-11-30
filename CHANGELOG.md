@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.29] - 2026-11-29
+
 ### Added
 - Detection: the Monitoring Coverage Scan, a new built-in action (Actions page,
   on by default, weekly, and right after prediscovery maps a new integration).
