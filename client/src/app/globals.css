@@ -42,7 +42,7 @@
     --zinc-300: 63 63 70;
     --zinc-400: 82 82 91;
     --zinc-500: 113 113 122;
-    --zinc-600: 161 161 170;
+    --zinc-600: 126 126 135; /* dim text: a step darker than the mirrored value, which was 2.4:1 on white */
     --zinc-700: 212 212 216;
     --zinc-800: 228 228 231;
     --zinc-900: 244 244 245;
