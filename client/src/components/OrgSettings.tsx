@@ -47,7 +47,7 @@ export interface OrgMember {
   createdAt: string | null;
 }
 
-export function OrgSettings() {
+export function OrgSettings({ showAlerting = true }: Readonly<{ showAlerting?: boolean }>) {
   const { user } = useUser();
   const { update: updateSession } = useSession();
   const [org, setOrg] = useState<OrgData | null>(null);
@@ -206,7 +206,7 @@ export function OrgSettings() {
         </div>
 
         <TabsContent value="overview">
-          <OrgOverview org={org} isAdmin={isAdmin} planTier={org.planTier} />
+          <OrgOverview org={org} isAdmin={isAdmin} planTier={org.planTier} showAlerting={showAlerting} />
         </TabsContent>
         <TabsContent value="members">
           <OrgMembers org={org} currentUserId={user?.id || ""} isAdmin={isAdmin} planTier={org.planTier} onMembersChanged={fetchOrg} />

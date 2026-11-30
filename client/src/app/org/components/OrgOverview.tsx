@@ -19,9 +19,11 @@ interface OrgOverviewProps {
   };
   isAdmin: boolean;
   planTier?: string;
+  /** False where dynamic alerting is shown elsewhere (the Settings page's Aurora tab). */
+  showAlerting?: boolean;
 }
 
-export default function OrgOverview({ org, planTier }: Readonly<OrgOverviewProps>) {
+export default function OrgOverview({ org, planTier, showAlerting = true }: Readonly<OrgOverviewProps>) {
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const { data: stats } = useQuery<{
     members: number;
@@ -98,7 +100,7 @@ export default function OrgOverview({ org, planTier }: Readonly<OrgOverviewProps
         </div>
       </section>
 
-      <DynamicAlerting />
+      {showAlerting && <DynamicAlerting />}
 
       {/* Plan — only shown when a paywall is active for this deployment */}
       {showPaywall && (
