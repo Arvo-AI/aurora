@@ -432,8 +432,7 @@ def dispatch(monkeypatch):
     monkeypatch.setattr(dispatcher, "_has_google_chat_connected", lambda u: False)
     monkeypatch.setattr(dispatcher, "_send_emails", lambda *a, **k: sent.append("email"))
     import utils.notifications.slack_notification_service as slack
-    monkeypatch.setattr(slack, "send_slack_investigation_completed_notification",
-                        lambda *a, **k: sent.append("slack"))
+    monkeypatch.setattr(slack, "get_slack_client_for_user", lambda *a, **k: sent.append("slack"))
     monkeypatch.setattr(pd, "send_pagerduty_incident_note", lambda *a, **k: sent.append("pagerduty"))
     monkeypatch.setattr(routing, "trigger_team_routing_agent", lambda *a, **k: sent.append("routing"))
 

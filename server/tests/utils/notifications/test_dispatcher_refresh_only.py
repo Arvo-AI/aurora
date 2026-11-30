@@ -14,7 +14,7 @@ from utils.notifications import dispatcher, slack_notification_service as svc
 @pytest.fixture
 def wired(monkeypatch):
     calls = {
-        "slack": MagicMock(return_value=True), "gchat": MagicMock(return_value=True),
+        "slack": MagicMock(), "gchat": MagicMock(return_value=True),
         "email": MagicMock(), "pd": MagicMock(return_value=True), "incidentio": MagicMock(return_value=True),
     }
     monkeypatch.setattr(dispatcher, "get_org_id_for_user", lambda user_id: "org-1")
@@ -24,10 +24,8 @@ def wired(monkeypatch):
     monkeypatch.setattr(dispatcher, "_has_google_chat_connected", lambda user_id: True)
     monkeypatch.setattr(dispatcher, "_send_emails", calls["email"])
     monkeypatch.setattr(dispatcher, "_enrich_incident_summary", lambda *a, **k: None)
-    monkeypatch.setattr(svc, "send_slack_investigation_completed_notification", calls["slack"])
-    for event in ("started", "failed"):
-        calls[event] = MagicMock()
-        monkeypatch.setattr(svc, f"send_slack_investigation_{event}_notification", calls[event])
+    # The notifier posts through this client only: never asked for means nothing went to Slack.
+    monkeypatch.setattr(svc, "get_slack_client_for_user", calls["slack"])
     calls["reply"] = MagicMock()
     from tasks import slack_source_reply
     monkeypatch.setattr(slack_source_reply, "queue_source_reply", calls["reply"])
@@ -122,8 +120,7 @@ def test_investigations_have_no_slack_status_cards(source, routing, wired, monke
     monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: incident)
     dispatcher.notify_investigation_started("u1", "i1")
     dispatcher.notify_investigation_failed("u1", "i1")
-    wired["started"].assert_not_called()
-    wired["failed"].assert_not_called()
+    wired["slack"].assert_not_called()
     wired["reply"].assert_not_called()
     routing.assert_not_called()
 
