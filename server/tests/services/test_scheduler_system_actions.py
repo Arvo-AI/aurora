@@ -64,7 +64,9 @@ def test_first_run_falls_inside_the_interval():
 
 
 def test_first_run_is_stable_for_an_action():
-    assert scheduler._first_run_at("act-1", CREATED, WEEK) == scheduler._first_run_at("act-1", CREATED, WEEK)
+    first = scheduler._first_run_at("act-1", CREATED, WEEK)
+    again = scheduler._first_run_at("act-1", CREATED, WEEK)
+    assert first == again
 
 
 def test_first_runs_of_many_orgs_do_not_land_together():

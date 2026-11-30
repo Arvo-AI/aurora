@@ -11,6 +11,8 @@ from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
 
+_LOG = "[ActionScheduler]"
+
 _ACTIONS_QUERY = """
     SELECT a.id, a.org_id, a.created_by, a.system_key,
            (a.trigger_config->>'interval_seconds')::int AS interval_seconds,
@@ -102,7 +104,7 @@ def run_scheduled_actions():
                 )
                 org_reps = cur.fetchall()
                 for user_id, org_id in org_reps:
-                    if not set_rls_context(cur, conn, user_id, log_prefix="[ActionScheduler]"):
+                    if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
                         continue
                     # Creator may already be gone (deleted outside this process).
                     # A failed UPDATE aborts the transaction; don't drop every org's dispatch.
@@ -117,7 +119,7 @@ def run_scheduled_actions():
                         )
                         conn.rollback()
                         # Rollback drops session SETs that were not yet committed.
-                        if not set_rls_context(cur, conn, user_id, log_prefix="[ActionScheduler]"):
+                        if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
                             continue
                     try:
                         if _seed_missing_system_actions(cur, org_id, user_id):
@@ -127,7 +129,7 @@ def run_scheduled_actions():
                         logger.exception("[ActionScheduler] Seeding built-in actions failed for org %s",
                                          sanitize(org_id))
                         conn.rollback()
-                        if not set_rls_context(cur, conn, user_id, log_prefix="[ActionScheduler]"):
+                        if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
                             continue
                     # Filter by org explicitly: if the DB role bypasses RLS, every
                     # iteration would otherwise return every org's actions.
