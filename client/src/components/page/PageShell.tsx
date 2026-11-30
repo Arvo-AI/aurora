@@ -26,14 +26,19 @@ export function PageHeader({ title, subtitle, actions }: {
   );
 }
 
-/** The bar right above a list: the filters, then the search and any button at its right end. */
-export function FilterBar({ children }: { readonly children: ReactNode }) {
-  return <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2">{children}</div>;
-}
-
-/** The right end of a FilterBar: the search field, and a page's main button if it has one. */
-export function FilterBarEnd({ children }: { readonly children: ReactNode }) {
-  return <div className="ml-auto flex items-center gap-2">{children}</div>;
+/**
+ * The bar right above a list: the filters on the left, and on the right the
+ * search field (and a page's main button if it has one). The right side stays
+ * on the first line at any width; when room is short the filters wrap under
+ * each other instead of pushing the search down.
+ */
+export function FilterBar({ children, end }: { readonly children: ReactNode; readonly end?: ReactNode }) {
+  return (
+    <div className="mb-4 flex items-start gap-x-6">
+      <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2">{children}</div>
+      {end && <div className="flex shrink-0 items-center gap-2">{end}</div>}
+    </div>
+  );
 }
 
 export interface TabItem<T extends string = string> {

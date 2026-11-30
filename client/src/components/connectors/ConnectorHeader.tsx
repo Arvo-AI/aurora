@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { FilterBar, FilterBarEnd, PageHeader } from "@/components/page/PageShell";
+import { FilterBar, PageHeader } from "@/components/page/PageShell";
 import { ClearFilters, FilterToggles, ListSearch } from "@/components/ui/list";
 
 interface ConnectorHeaderProps {
@@ -27,7 +27,13 @@ export default function ConnectorHeader({
     // A little more room under the bar than a table needs: a section heading follows it here.
     <div className="mb-8">
       <PageHeader title="Connectors" />
-      <FilterBar>
+      <FilterBar
+        end={
+          <>
+            <ListSearch value={searchQuery} onChange={onSearchChange} label="Search connectors" />
+          </>
+        }
+      >
         {availableCategories.length > 0 && (
           <FilterToggles
             label="Category"
@@ -38,9 +44,6 @@ export default function ConnectorHeader({
           />
         )}
         {filtered && <ClearFilters onClear={() => { onCategoriesClear(); onSearchChange(""); }} />}
-        <FilterBarEnd>
-          <ListSearch value={searchQuery} onChange={onSearchChange} label="Search connectors" />
-        </FilterBarEnd>
       </FilterBar>
     </div>
   );

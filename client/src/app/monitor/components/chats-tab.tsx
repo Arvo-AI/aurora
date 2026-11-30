@@ -3,14 +3,14 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, MessagesSquare } from 'lucide-react';
 import { useQuery } from '@/lib/query';
-import { FilterBar, FilterBarEnd } from '@/components/page/PageShell';
+import { FilterBar } from '@/components/page/PageShell';
 import { ClearFilters, FilterPills, ListSearch, TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
 import { EmptyState, type Period } from './charts';
 import ChatTranscript from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
 import { Tag } from '@/components/ui/tag';
 import {
-  ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, formatTimestamp, type AuditLabels,
+  ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, UNFILTERED_SOURCES, formatTimestamp, sourceLabel, type AuditLabels,
 } from './chat-audit-shared';
 
 interface ChatRow {
@@ -90,17 +90,23 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
     : filterError ? '' /* already announced by its role=alert */ : (error ? 'Could not load history.'
       : view ? `${view.total} ${view.total === 1 ? 'chat' : 'chats'} found.` : '');
 
-  const sources = (view?.sources ?? []).filter(x => x.count > 0 || x.source === source);
+  const sources = (view?.sources ?? []).filter(x => !UNFILTERED_SOURCES.has(x.source) && (x.count > 0 || x.source === source));
   const clear = () => { setSource(''); setStatus(''); setUser(''); setSearch(''); };
 
   return (
     <div>
-      <FilterBar>
+      <FilterBar
+        end={
+          <>
+            <ListSearch value={search} onChange={setSearch} label="Search questions and replies" placeholder="Search questions and replies" />
+          </>
+        }
+      >
         <FilterPills
           label="Source"
           value={source}
           onChange={setSource}
-          options={[{ value: '', label: 'All' }, ...sources.map(x => ({ value: x.source, label: x.label, count: x.count }))]}
+          options={[{ value: '', label: 'All' }, ...sources.map(x => ({ value: x.source, label: sourceLabel(labels, x.source), count: x.count }))]}
         />
         <FilterPills
           label="Status"
@@ -112,9 +118,6 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
         <UserFilter value={user} onChange={setUser}
           users={(view?.users ?? []).map(u => ({ value: u.email || u.id, label: `${u.name || u.email || u.id} (${u.count})` }))} />
         {hasFilters && <ClearFilters onClear={clear} />}
-        <FilterBarEnd>
-          <ListSearch value={search} onChange={setSearch} label="Search questions and replies" placeholder="Search questions and replies" />
-        </FilterBarEnd>
       </FilterBar>
 
       <FilterError message={filterError} />
@@ -183,7 +186,7 @@ function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: Audit
         {c.user.name || c.user.email || '—'}
       </td>
       <td className={TD}>
-        <Tag tone={SOURCE_TONES[c.source] ?? 'zinc'}>{labels.sources[c.source] ?? c.source}</Tag>
+        <Tag tone={SOURCE_TONES[c.source] ?? 'zinc'}>{sourceLabel(labels, c.source)}</Tag>
       </td>
       <td className={`${TD} text-xs whitespace-nowrap ${STATUS_STYLES[c.status]}`}>{labels.statuses[c.status] ?? c.status}</td>
       <td className={TD}>

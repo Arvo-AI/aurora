@@ -31,7 +31,7 @@ import {
 import { useQuery, fetchR } from '@/lib/query';
 import { useToast } from '@/hooks/use-toast';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import { FilterBar, FilterBarEnd, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
 import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -186,7 +186,19 @@ function ActionsListView({ actions, onSelect, onCreate }: {
 
   return (
     <div>
-      <FilterBar>
+      <FilterBar
+        end={
+          <>
+            {actions.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search actions" />}
+            <button
+              onClick={onCreate}
+              className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Create Action
+            </button>
+          </>
+        }
+      >
         {actions.length > 0 && (
           <>
             <FilterPills
@@ -208,15 +220,6 @@ function ActionsListView({ actions, onSelect, onCreate }: {
             {filtered && <ClearFilters onClear={clearFilters} />}
           </>
         )}
-        <FilterBarEnd>
-          {actions.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search actions" />}
-          <button
-            onClick={onCreate}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
-          >
-            <Plus className="h-3.5 w-3.5" /> Create Action
-          </button>
-        </FilterBarEnd>
       </FilterBar>
 
       {actions.length === 0 ? (

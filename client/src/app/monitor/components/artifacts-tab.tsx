@@ -9,7 +9,7 @@ import {
 import { useQuery, jsonFetcher, queryClient } from '@/lib/query';
 import { postmortemMarkdownComponents } from '@/lib/markdown-components';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import { FilterBar, FilterBarEnd } from '@/components/page/PageShell';
+import { FilterBar } from '@/components/page/PageShell';
 import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { Tag, type Tone } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
@@ -198,7 +198,20 @@ export default function ArtifactsTab() {
 
   return (
     <div>
-      <FilterBar>
+      <FilterBar
+        end={
+          <>
+            {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
+            <button
+              onClick={() => setCreating(true)}
+              className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New artifact
+            </button>
+          </>
+        }
+      >
         {all.length > 0 && (
           <FilterPills
             label="Type"
@@ -212,16 +225,6 @@ export default function ArtifactsTab() {
           />
         )}
         {filtered && <ClearFilters onClear={clearFilters} />}
-        <FilterBarEnd>
-          {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
-          <button
-            onClick={() => setCreating(true)}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New artifact
-          </button>
-        </FilterBarEnd>
       </FilterBar>
 
       {all.length === 0 ? (

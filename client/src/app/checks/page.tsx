@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight, Radar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import { FilterBar, FilterBarEnd, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
 import { ClearFilters, FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -379,7 +379,13 @@ export default function ChecksPage() {
     <PageShell>
       <PageHeader title="Monitoring" />
       {checks.length > 0 && (
-        <FilterBar>
+        <FilterBar
+          end={
+            <>
+              <ListSearch value={query} onChange={setQuery} label="Search checks" />
+            </>
+          }
+        >
           <FilterPills
             label="Status"
             value={status}
@@ -391,9 +397,6 @@ export default function ChecksPage() {
             })}
           />
           {(status !== 'all' || query !== '') && <ClearFilters onClear={() => { setStatus('all'); setQuery(''); }} />}
-          <FilterBarEnd>
-            <ListSearch value={query} onChange={setQuery} label="Search checks" />
-          </FilterBarEnd>
         </FilterBar>
       )}
 
