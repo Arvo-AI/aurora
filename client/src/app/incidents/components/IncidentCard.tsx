@@ -1,7 +1,7 @@
 'use client';
 
 import { Incident, AuroraStatus, Citation, Suggestion, incidentsService, getSourceIconSrc, getSourceIconBgColor } from '@/lib/services/incidents';
-import { Badge } from '@/components/ui/badge';
+import { SeverityTag } from '@/components/ui/tag';
 import {
   ExternalLink,
   Clock,
@@ -359,9 +359,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
           <div className="flex items-center gap-4">
             {/* Severity - hide if unknown during investigation */}
             {showSeverity && (
-              <Badge className={`${incidentsService.getSeverityColor(alert.severity)} text-sm font-bold uppercase tracking-wider px-3 py-1`}>
-                {alert.severity} severity
-              </Badge>
+              <SeverityTag severity={alert.severity} size="md" />
             )}
             <div className="flex items-center gap-2">
               {sourceIconSrc && (

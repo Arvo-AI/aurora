@@ -2,13 +2,14 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
 import { AlertTriangle, CheckCircle2, ChevronRight, Clock, Loader2, Repeat } from 'lucide-react';
-import { Incident, incidentsService } from '@/lib/services/incidents';
+import { Incident } from '@/lib/services/incidents';
+import { LIST_ROW, LIST_ROW_HOVER } from '@/components/ui/list';
+import { SeverityTag } from '@/components/ui/tag';
+import { formatAge } from '@/lib/utils/time-format';
+import { COL, groupStatus, StatusTag } from './list-columns';
 import {
   IncidentGroup,
-  isGroupStalled,
   isInvestigating,
   isNotInvestigatedYet,
   isStalled,
@@ -46,17 +47,12 @@ function OccurrenceStatusIcon({ incident, now }: Readonly<{ incident: Incident; 
 }
 
 /**
- * One card per recurrence group on /incidents. The title row links to the
- * anchor; the chevron expands the chronological occurrence list without
- * navigating.
+ * One row per recurrence group on /incidents. The row links to the anchor;
+ * the chevron expands the chronological occurrence list without navigating.
  */
 export default function IncidentGroupRow({ group, expanded, onToggle }: Readonly<IncidentGroupRowProps>) {
   const { anchor } = group;
   const now = Date.now();
-  const isActive = group.section === 'investigating';
-  const stalled = isGroupStalled(group, now);
-  // Nothing in the group is being investigated: it waits for the org's budget.
-  const waiting = isNotInvestigatedYet(anchor) && !group.investigating;
   // Severity is typed as a closed union but the API can still send 'unknown'.
   const severity: string = anchor.alert.severity;
   const showSeverity = (severity && severity !== 'unknown') || anchor.status === 'analyzed';
@@ -68,7 +64,7 @@ export default function IncidentGroupRow({ group, expanded, onToggle }: Readonly
     <Link
       key="not-shown"
       href={`/incidents/${anchor.id}`}
-      className="flex items-center gap-3 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:bg-muted/60 transition-colors"
+      className="flex items-center gap-3 px-2 py-1.5 rounded-md text-sm text-zinc-500 hover:bg-zinc-800/60 transition-colors"
     >
       <span className="flex-1 min-w-0 truncate">
         {group.notLoaded} {group.notLoaded === 1 ? 'occurrence' : 'occurrences'} not shown here · open the incident for the full list
@@ -84,7 +80,7 @@ export default function IncidentGroupRow({ group, expanded, onToggle }: Readonly
       <Link
         key={occurrence.id}
         href={`/incidents/${occurrence.id}`}
-        className="flex items-center gap-3 px-2 py-1.5 rounded-md text-sm hover:bg-muted/60 transition-colors"
+        className="flex items-center gap-3 px-2 py-1.5 rounded-md text-sm text-zinc-300 hover:bg-zinc-800/60 transition-colors"
       >
         <span className="w-32 shrink-0 tabular-nums text-muted-foreground whitespace-nowrap">{formatFireTime(occurrence)}</span>
         <span className="flex-1 min-w-0 truncate">
@@ -99,71 +95,52 @@ export default function IncidentGroupRow({ group, expanded, onToggle }: Readonly
   if (gapIndex === group.occurrences.length) rows.push(notShownRow);
 
   return (
-    <Card className={`hover:border-primary/50 transition-colors ${isActive ? 'border-l-4 border-l-muted-foreground' : ''}`}>
-      <CardContent className="p-0">
-        {/* The link carries the row padding so the whole header (bar the chevron) navigates, like IncidentRow. */}
-        <div className="flex items-center">
-          <Link
-            href={`/incidents/${anchor.id}`}
-            aria-label={`View incident: ${anchor.alert.title}`}
-            className="flex-1 min-w-0 flex items-center gap-4 py-3 pl-4 pr-2"
-          >
-            {showSeverity && (
-              <Badge className={incidentsService.getSeverityColor(anchor.alert.severity)}>
-                {anchor.alert.severity} severity
-              </Badge>
-            )}
+    <div>
+      {/* The link fills the row so the whole of it (bar the chevron) navigates, like a single incident's row. */}
+      <div className={`flex items-center ${LIST_ROW_HOVER}`}>
+        <Link
+          href={`/incidents/${anchor.id}`}
+          aria-label={`View incident: ${anchor.alert.title}`}
+          className={`${LIST_ROW} min-w-0 flex-1 pr-0`}
+        >
+          <span className={`${COL.title} truncate font-medium text-zinc-100`}>{anchor.alert.title}</span>
+          <span className={`${COL.service} truncate text-zinc-500`}>
+            {anchor.alert.service !== 'unknown' && anchor.alert.service}
+          </span>
+          <span className={COL.severity}>{showSeverity && <SeverityTag severity={anchor.alert.severity} />}</span>
+          <span className={COL.status}><StatusTag status={groupStatus(group, now)} /></span>
+          {/* No "N related" here: correlatedAlertCount is the old correlator's counter and
+              folds bump it, so it would double as a second occurrence count (design doc:
+              do not show it on the group header). */}
+          <span className={`${COL.alerts} text-xs text-zinc-500`}>
+            <span className="flex items-center gap-1">
+              <Repeat className="h-3 w-3" />
+              fired {group.occurrenceCount} times
+            </span>
+          </span>
+          {/* Time since the newest fire. */}
+          <span className={`${COL.fired} text-xs tabular-nums text-zinc-500`} title={new Date(group.lastFiredAt).toLocaleString()}>
+            {formatAge(group.lastFiredAt)}
+          </span>
+        </Link>
 
-            <div className="flex-1 min-w-0">
-              <p className="font-medium truncate">{anchor.alert.title}</p>
-              <div className="flex items-center gap-3 text-sm text-muted-foreground mt-0.5">
-                {anchor.alert.service !== 'unknown' && <span>{anchor.alert.service}</span>}
-                <span className="flex items-center gap-1">
-                  <Repeat className="h-3 w-3" />
-                  fired {group.occurrenceCount} times
-                </span>
-                {/* Time since the newest fire. No "N related" here: correlatedAlertCount is the
-                    old correlator's counter and folds bump it, so it would double as a second
-                    occurrence count (design doc: do not show it on the group header). */}
-                <span className="flex items-center gap-1">
-                  <Clock className="h-3 w-3" />
-                  {incidentsService.formatDuration(new Date(group.lastFiredAt).toISOString())}
-                </span>
-                {stalled && (
-                  <span className="flex items-center gap-1">
-                    <AlertTriangle className="h-3 w-3 text-red-400" /> Investigation stalled
-                  </span>
-                )}
-                {waiting && (
-                  <span className="flex items-center gap-1">
-                    <Clock className="h-3 w-3" />
-                    Not investigated yet
-                  </span>
-                )}
-                {!stalled && !waiting && (isActive || group.investigating) && (
-                  <span className="flex items-center gap-1">
-                    <Loader2 className="h-3 w-3 animate-spin" /> Aurora investigating
-                  </span>
-                )}
-              </div>
-            </div>
-          </Link>
-
+        {/* Same place and width as a single row's chevron, so the columns line up. */}
+        <span className={`${COL.end} ml-3 mr-2`}>
           <button
             type="button"
             aria-expanded={expanded}
             aria-label={expanded ? 'Hide occurrences' : 'Show occurrences'}
             onClick={onToggle}
-            className={`mr-3 p-1 rounded transition-colors ${expanded ? 'bg-muted' : 'hover:bg-muted'}`}
+            className={`rounded p-1.5 transition-colors ${expanded ? 'bg-zinc-700/60' : 'hover:bg-zinc-700/60'}`}
           >
-            <ExpandChevron open={expanded} className="text-muted-foreground" />
+            <ExpandChevron open={expanded} className="text-zinc-500" />
           </button>
-        </div>
+        </span>
+      </div>
 
-        <ExpandablePanel open={expanded} className="mx-4" contentClassName="py-3 border-t border-border space-y-1">
-          {rows}
-        </ExpandablePanel>
-      </CardContent>
-    </Card>
+      <ExpandablePanel open={expanded} contentClassName="space-y-0.5 border-t border-zinc-800/60 py-2 pl-6 pr-2">
+        {rows}
+      </ExpandablePanel>
+    </div>
   );
 }
