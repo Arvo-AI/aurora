@@ -24,8 +24,8 @@ const TABS = [
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
   // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
   { id: 'usage', label: 'Usage', icon: DollarSign, adminOnly: true },
-  // Every feature that can be turned on or off, in one list. Everyone sees it; the server decides who may change what.
-  { id: 'features', label: 'Features', icon: ToggleRight },
+  // Every feature that can be turned on or off, in one list. Admins only, like Usage.
+  { id: 'features', label: 'Features', icon: ToggleRight, adminOnly: true },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -42,6 +42,7 @@ export default function MonitorPage() {
   );
   const canAudit = audit?.allowed === true;
   // Usage shows what the organization spends: admins only, as it was in Settings.
+  // Features is the organization's switches in one place: admins only too.
   const { role } = useAuth();
   const admin = isAdmin(role);
   const tabs = TABS.filter(t => (!('auditOnly' in t && t.auditOnly) || canAudit) && (!('adminOnly' in t && t.adminOnly) || admin));
@@ -63,7 +64,7 @@ export default function MonitorPage() {
         {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
-        {tab === 'features' && <FeaturesTab />}
+        {tab === 'features' && admin && <FeaturesTab />}
         {tab === 'usage' && admin && (
           <>
             <FilterBar>

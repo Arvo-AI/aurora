@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in both. The incident page's Ruled Out & Not Checked box follows the theme.
 
 - UI: Activity → Features: every feature that can be turned on or off, in one
-  place, so nobody has to open each connector's page to find its switches.
+  place, so nobody has to open each connector's page to find its switches. The
+  tab is shown to admins only.
   - One short group per connector, shown once that connector is connected,
     with a name and a control on each line: automatic RCA per source (Jira,
     ServiceNow, incident.io, Dynatrace, Splunk, Elastic, Spinnaker, Jenkins,
