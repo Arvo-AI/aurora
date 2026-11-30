@@ -92,7 +92,7 @@ const modelCatalog: Array<[string, string, ModelTier, ModelOverrides?]> = [
   ['openai/gpt-5.5', 'GPT-5.5', 'premium'],
   ['anthropic/claude-sonnet-4.6', 'Claude Sonnet 4.6', 'pro'],
   ['anthropic/claude-opus-4.7', 'Claude Opus 4.7', 'premium', { isSlow: true }],
-  ['google/gemini-4-neon', 'Gemini 4 Neon', 'pro'],
+  ['google/gemini-4-neon', 'Gemini 4 Neon', 'pro', { isSlow: true }],
   ['google/gemini-4-argon', 'Gemini 4 Argon', 'pro'],
   ['google/gemini-3.8-flash', 'Gemini 3.8 Flash', 'free'],
   ['google/gemini-3.5-flash', 'Gemini 3.5 Flash', 'free'],
