@@ -31,6 +31,7 @@ import {
 import { useQuery, fetchR } from '@/lib/query';
 import { useToast } from '@/hooks/use-toast';
 import { formatTimeAgo } from '@/lib/utils/time-format';
+import LoopsTabs from '@/components/LoopsTabs';
 
 interface Action {
   id: string;
@@ -685,7 +686,7 @@ export function ActionsContent() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="text-2xl font-bold">Actions</h2>
+          <LoopsTabs active="actions" />
           <p className="text-sm text-zinc-500 mt-1">Background agent tasks that follow your instructions</p>
         </div>
         {!createOpen && !selectedActionId && !editingActionId && (

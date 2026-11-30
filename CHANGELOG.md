@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- UI: Actions and Checks are now one page, Loops. The sidebar has one entry,
+  Loops, instead of two, and the page has two tabs: Monitoring (the former
+  Checks page) and Actions, each with its count. Links to `/actions` and
+  `/checks` both still work.
+
 ## [1.5.29] - 2026-11-29
 
 ### Added

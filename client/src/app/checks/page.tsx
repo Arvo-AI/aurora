@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
+import LoopsTabs, { CHECKS_KEY, checksFetcher, ChecksResponse } from '@/components/LoopsTabs';
 import AuroraInSlack from './AuroraInSlack';
 
 type CheckState = 'silent' | 'proven' | 'retired';
@@ -88,19 +89,6 @@ function onFiring(check: Check): string {
   if (check.state === 'silent') return 'Records only for now: it has not caught enough real incidents to notify anyone';
   return 'Stopped';
 }
-
-interface ChecksResponse {
-  enabled: boolean;
-  checks: Check[];
-  can_edit: boolean;
-}
-
-const checksFetcher = async (key: string, signal: AbortSignal): Promise<ChecksResponse> => {
-  const res = await fetch(key, { credentials: 'include', signal });
-  if (!res.ok) throw new Error(`Failed to load checks: ${res.status}`);
-  const data = await res.json();
-  return { enabled: data.enabled !== false, checks: data.checks || [], can_edit: Boolean(data.can_edit) };
-};
 
 function every(seconds: number): string {
   if (seconds % 3600 === 0) return `every ${seconds / 3600}h`;
@@ -288,8 +276,8 @@ function CheckRow({ check, canEdit, onChanged }: {
 
 export default function ChecksPage() {
   const [showRetired, setShowRetired] = useState(false);
-  const { data, isLoading, error, mutate } = useQuery<ChecksResponse>(
-    `/api/detection/checks${showRetired ? '?include_retired=true' : ''}`,
+  const { data, isLoading, error, mutate } = useQuery<ChecksResponse<Check>>(
+    `${CHECKS_KEY}${showRetired ? '?include_retired=true' : ''}`,
     checksFetcher,
     // No retries: the next poll is the retry. A retry sequence would be cancelled by
     // the poll and restarted, leaving a failing page on "Loading..." for good.
@@ -336,7 +324,7 @@ export default function ChecksPage() {
     <div className="max-w-4xl mx-auto py-8 px-4">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h2 className="text-2xl font-bold">Checks</h2>
+          <LoopsTabs active="checks" />
           <p className="text-sm text-zinc-500 mt-1">What Aurora watches by itself, and why</p>
         </div>
         <div className="flex items-center gap-2">

@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from "react";
 
-// One request per page load, shared by both sidebars.
+// One request per page load, shared by every component that asks.
 let pending: Promise<boolean> | null = null;
+// The answer once it has arrived, so a component mounted later starts with it
+// and does not render the "not known yet" layout for a frame first.
+let known: boolean | undefined;
 
 function load(): Promise<boolean> {
   pending ??= fetch("/api/detection/status", { credentials: "include" })
@@ -12,7 +15,10 @@ function load(): Promise<boolean> {
       if (!res.ok) throw new Error(`status ${res.status}`);
       return res.json();
     })
-    .then((data) => Boolean(data?.enabled))
+    .then((data) => {
+      known = Boolean(data?.enabled);
+      return known;
+    })
     .catch(() => {
       // Not cached: a failed read is retried on the next mount.
       pending = null;
@@ -21,9 +27,9 @@ function load(): Promise<boolean> {
   return pending;
 }
 
-/** Whether detection checks are turned on for this install. False until known. */
-export function useDetectionEnabled(): boolean {
-  const [enabled, setEnabled] = useState(false);
+/** Whether detection checks are turned on for this install. Undefined until known. */
+export function useDetectionEnabled(): boolean | undefined {
+  const [enabled, setEnabled] = useState(() => known);
   useEffect(() => {
     let cancelled = false;
     load()
