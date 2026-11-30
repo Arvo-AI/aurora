@@ -59,6 +59,8 @@ const STOPS: readonly { key: Level; name: string; means: string }[] = [
   { key: "sure", name: "Speaks when sure", means: "Replies in the thread once it has proof." },
   { key: "free", name: "Speaks freely", means: "Also answers questions nobody answered." },
 ];
+/** The same four stops, for the Features list in Activity. */
+export const ALERTING_STOPS = STOPS;
 const LAST = STOPS.length - 1;
 // How close to a stop, as a share of the bar, the fill starts being pulled to it.
 const PULL = 0.07;

@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useState } from 'react';
 import { useUrlParam } from '@/hooks/useUrlParam';
-import { ShieldCheck, BookOpen, MessagesSquare, DollarSign } from 'lucide-react';
+import { ShieldCheck, BookOpen, MessagesSquare, DollarSign, ToggleRight } from 'lucide-react';
 import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
 import { useAuth } from '@/hooks/useAuthHooks';
 import { isAdmin } from '@/lib/roles';
@@ -12,6 +12,7 @@ import type { Period } from './components/charts';
 import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
+import FeaturesTab from './components/features-tab';
 import { PeriodFilter } from './components/audit-controls';
 
 // The charts are heavy and only admins open them: loaded when the tab is.
@@ -23,6 +24,8 @@ const TABS = [
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
   // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
   { id: 'usage', label: 'Usage', icon: DollarSign, adminOnly: true },
+  // Every feature that can be turned on or off, in one list. Everyone sees it; the server decides who may change what.
+  { id: 'features', label: 'Features', icon: ToggleRight },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -60,6 +63,7 @@ export default function MonitorPage() {
         {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
+        {tab === 'features' && <FeaturesTab />}
         {tab === 'usage' && admin && (
           <>
             <FilterBar>

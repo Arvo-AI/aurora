@@ -13,13 +13,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default. Pages that paint their own dark background (sign-in, onboarding,
   some connector setup pages, the incident page's consoles) stay dark in both.
 
+- UI: Activity → Features: every feature that can be turned on or off, in one
+  list, so nobody has to open each connector's page to find its switches.
+  - A connector's features are listed once it is connected: automatic RCA per
+    source (Jira, ServiceNow, incident.io, Dynatrace, Splunk, Elastic,
+    Spinnaker, Jenkins, CloudBees), and what Aurora writes back (Jira comments,
+    ServiceNow work notes, incident.io updates, PagerDuty notes, Slack and
+    Teams cards, Google Chat notices, email).
+  - Also listed: dynamic alerting, pull request review per GitHub repository,
+    the six built-in jobs (Monitoring Coverage Scan, Check Review, Memory
+    Consolidation, Generate Postmortem, Alert Gap Audit, Right-Sizing Audit),
+    automatic discovery, the command allow and deny lists, and what viewers
+    and editors may do.
+  - Each control reads and writes the same setting as the one on the feature's
+    own page, so the two always agree. Who may change a feature is unchanged.
+  - Settings made per item (Jira and ServiceNow filters, each command rule,
+    each tool permission, each of Aurora's own checks, Bitbucket repositories)
+    are listed with a link to where they are set.
+  - Google Chat's investigation notices had a setting but no switch anywhere;
+    this list is the first place it can be turned off.
+
 ### Changed
 - UI: the sidebar is Incidents, Monitoring, Activity, Connectors.
   - Monitoring is the former Checks page (`/checks`).
-  - Activity is the former Monitor page (`/monitor`), with four tabs: History
-    (the former Chat history), Memory (the former Artifacts), Audit Log and
-    Usage. Usage is the Usage & Cost section that was in Settings, still for
-    admins only; its date range is the same Period filter the other tabs use.
+  - Activity is the former Monitor page (`/monitor`), with five tabs: History
+    (the former Chat history), Memory (the former Artifacts), Audit Log, Usage
+    and Features. Usage is the Usage & Cost section that was in Settings, still
+    for admins only; its date range is the same Period filter the other tabs
+    use.
 - UI: Incidents, Monitoring and Activity share one structure: the title, the
   tabs where a page has them, one bar with one-click filters and the search,
   then an open table (no box around the list or around each row). Filters,
