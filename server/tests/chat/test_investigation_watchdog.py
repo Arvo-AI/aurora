@@ -117,23 +117,35 @@ def test_a_hung_call_is_cancelled_and_reported_as_a_stall(beats):
     assert time.monotonic() - started < 2
 
 
+# The three runs below must NOT be stopped, so their idle window has to outlast a
+# pause of the test process itself: a full garbage collection in this suite, or a
+# busy CI machine, freezes every thread for 0.15 s and more. With a 0.1 s window
+# that pause alone was read as a stall. Each run still lasts two idle windows, so
+# it only finishes if its progress really reaches the watchdog.
+LEFT_ALONE_IDLE_SECONDS = 0.5
+
+
 def test_a_run_that_keeps_reporting_progress_is_left_alone(beats):
     async def _streams():
-        for _ in range(30):
+        for _ in range(20):
             note_progress()  # a model chunk
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
         return "answer"
 
-    assert liveness.run_watched(_streams(), SESSION, USER, interval=0.01, idle_seconds=0.1) == "answer"
+    assert liveness.run_watched(
+        _streams(), SESSION, USER, interval=0.01, idle_seconds=LEFT_ALONE_IDLE_SECONDS,
+    ) == "answer"
 
 
 def test_a_long_command_inside_its_limit_is_left_alone(beats):
     async def _long_command():
-        with bounded_call(1.0, "command 'bq'"):
-            await asyncio.sleep(0.4)  # four idle windows, inside its own limit
+        with bounded_call(5.0, "command 'bq'"):
+            await asyncio.sleep(1.0)  # two idle windows, inside its own limit
         return "rows"
 
-    assert liveness.run_watched(_long_command(), SESSION, USER, interval=0.01, idle_seconds=0.1) == "rows"
+    assert liveness.run_watched(
+        _long_command(), SESSION, USER, interval=0.01, idle_seconds=LEFT_ALONE_IDLE_SECONDS,
+    ) == "rows"
 
 
 def test_a_command_past_its_own_limit_is_a_stall(beats, monkeypatch):
@@ -150,15 +162,17 @@ def test_a_command_past_its_own_limit_is_a_stall(beats, monkeypatch):
 def test_progress_from_a_tool_thread_reaches_the_watchdog(beats):
     """Sync tools run on executor threads that copy the context, as LangChain does."""
     def _tool():
-        for _ in range(30):
+        for _ in range(20):
             note_progress()
-            time.sleep(0.01)
+            time.sleep(0.05)
         return "done"
 
     async def _runs_tool():
         return await asyncio.to_thread(_tool)
 
-    assert liveness.run_watched(_runs_tool(), SESSION, USER, interval=0.01, idle_seconds=0.1) == "done"
+    assert liveness.run_watched(
+        _runs_tool(), SESSION, USER, interval=0.01, idle_seconds=LEFT_ALONE_IDLE_SECONDS,
+    ) == "done"
 
 
 def test_a_blocked_loop_stops_the_beats_and_asks_for_an_interrupt(beats, monkeypatch):

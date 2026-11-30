@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   Card,
   CardContent,
@@ -28,6 +28,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useMemoryUpload } from "@/hooks/useMemoryUpload";
 import { useUserId } from "@/hooks/use-user-id";
 import {
   Loader2,
@@ -80,9 +81,6 @@ export function MemorySettings() {
     description?: string;
   } | null>(null);
 
-  // Upload state
-  const [isUploading, setIsUploading] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Edit dialog state — the entry currently being edited (dialog logic lives in MemoryEditDialog).
   const [editingEntry, setEditingEntry] = useState<MemoryEntry | null>(null);
@@ -111,6 +109,8 @@ export function MemorySettings() {
       setIsLoadingEntries(false);
     }
   }, [userId, filterCategory]);
+
+  const upload = useMemoryUpload(fetchEntries);
 
   useEffect(() => {
     if (userId && !userLoading) {
@@ -269,91 +269,6 @@ export function MemorySettings() {
     }
   };
 
-  const handleUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = event.target.files;
-    if (!files || files.length === 0 || !userId) return;
-
-    const allowedTypes = [".md", ".txt", ".pdf"];
-
-    // Validate all files first
-    for (const file of Array.from(files)) {
-      const dotIndex = file.name.lastIndexOf(".");
-      if (dotIndex === -1 || dotIndex === file.name.length - 1) {
-        toast({
-          title: "Invalid file type",
-          description: `"${file.name}" is not supported. Use: .md, .txt, .pdf`,
-          variant: "destructive",
-        });
-        return;
-      }
-      const ext = file.name.toLowerCase().slice(dotIndex);
-      if (!allowedTypes.includes(ext)) {
-        toast({
-          title: "Invalid file type",
-          description: `"${file.name}" is not supported. Use: .md, .txt, .pdf`,
-          variant: "destructive",
-        });
-        return;
-      }
-      if (file.size > 50 * 1024 * 1024) {
-        toast({
-          title: "File too large",
-          description: `"${file.name}" exceeds 50MB limit`,
-          variant: "destructive",
-        });
-        return;
-      }
-    }
-
-    setIsUploading(true);
-    let successCount = 0;
-    let lastError: string | null = null;
-
-    for (const file of Array.from(files)) {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("category", "context");
-
-      try {
-        const res = await fetch("/api/proxy/memory/upload", {
-          method: "POST",
-          body: formData,
-        });
-
-        if (res.ok) {
-          successCount++;
-        } else {
-          const text = await res.text();
-          try { lastError = JSON.parse(text).error || `Failed to upload "${file.name}"`; } catch { lastError = `Failed to upload "${file.name}"`; }
-        }
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : `Failed to upload "${file.name}"`;
-      }
-    }
-
-    if (successCount > 0) {
-      toast({
-        title: successCount === 1 ? "File uploaded" : `${successCount} files uploaded`,
-        description: successCount === 1
-          ? `"${files[0].name}" has been added to memory.`
-          : `${successCount} file(s) have been added to memory.`,
-      });
-      await fetchEntries();
-    }
-    if (lastError && successCount < files.length) {
-      toast({
-        title: "Some uploads failed",
-        description: lastError,
-        variant: "destructive",
-      });
-    }
-
-    setIsUploading(false);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return "";
     const d = new Date(dateStr);
@@ -441,27 +356,19 @@ export function MemorySettings() {
               </Select>
               {canWrite && (
                 <>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".md,.txt,.pdf"
-                    multiple
-                    onChange={handleUpload}
-                    className="hidden"
-                    id="memory-upload"
-                  />
+                  <input {...upload.inputProps} id="memory-upload" />
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={isUploading}
+                    onClick={upload.open}
+                    disabled={upload.isUploading}
                   >
-                    {isUploading ? (
+                    {upload.isUploading ? (
                       <Loader2 className="h-4 w-4 mr-1 animate-spin" />
                     ) : (
                       <Upload className="h-4 w-4 mr-1" />
                     )}
-                    {isUploading ? "Uploading..." : "Upload"}
+                    {upload.isUploading ? "Uploading..." : "Upload"}
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => setShowCreateForm(!showCreateForm)}>
                     <Plus className="h-4 w-4 mr-1" />

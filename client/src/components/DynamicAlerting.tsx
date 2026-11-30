@@ -35,8 +35,8 @@ export interface AlertingResponse {
   can_set_level: boolean;
 }
 
-/** One request, one shape: the slider in Settings and the record on the Checks
- *  page read the same cached answer. */
+/** One request, one shape: the slider in Settings and the Features list in
+ *  Activity read the same cached answer. */
 export const ALERTING_KEY = "/api/detection/reports";
 
 export const alertingFetcher = async (key: string, signal: AbortSignal): Promise<AlertingResponse> => {
@@ -59,6 +59,8 @@ const STOPS: readonly { key: Level; name: string; means: string }[] = [
   { key: "sure", name: "Speaks when sure", means: "Replies in the thread once it has proof." },
   { key: "free", name: "Speaks freely", means: "Also answers questions nobody answered." },
 ];
+/** The same four stops, for the Features list in Activity. */
+export const ALERTING_STOPS = STOPS;
 const LAST = STOPS.length - 1;
 // How close to a stop, as a share of the bar, the fill starts being pulled to it.
 const PULL = 0.07;

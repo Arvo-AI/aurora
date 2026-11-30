@@ -1,80 +1,102 @@
 'use client';
 
-import { useState } from 'react';
-import { useUrlParam } from './components/audit-controls';
-import { Radar, HeartPulse, Timer, ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
-import { useCanAuditChats } from '@/hooks/useCanAuditChats';
-import { PeriodSelector, type Period } from './components/charts';
-import FleetTab from './components/fleet-tab';
-import SreTab from './components/sre-tab';
-import WaterfallTab from './components/waterfall-tab';
+import { lazy, Suspense, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
+import { ShieldCheck, BookOpen, MessagesSquare, DollarSign, ToggleRight } from 'lucide-react';
+import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
+import { useAuth } from '@/hooks/useAuthHooks';
+import { isAdmin } from '@/lib/roles';
+import { jsonFetcher, useQuery } from '@/lib/query';
+import { FilterBar, PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
+import type { Period } from './components/charts';
 import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
+import FeaturesTab from './components/features-tab';
+import { PeriodFilter } from './components/audit-controls';
+
+// The charts are heavy and only admins open them: loaded when the tab is.
+const UsageTab = lazy(() => import('./components/usage-tab'));
 
 const TABS = [
-  { id: 'fleet', label: 'Fleet', icon: Radar },
-  { id: 'sre', label: 'SRE Metrics', icon: HeartPulse },
-  { id: 'waterfall', label: 'Execution', icon: Timer },
-  { id: 'chats', label: 'Chat history', icon: MessagesSquare, auditOnly: true },
-  { id: 'artifacts', label: 'Artifacts', icon: BookOpen },
+  { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
+  { id: 'memory', label: 'Memory', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
+  // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
+  { id: 'usage', label: 'Usage', icon: DollarSign, adminOnly: true },
+  // Every feature that can be turned on or off, in one list. Admins only, like Usage.
+  { id: 'features', label: 'Features', icon: ToggleRight, adminOnly: true },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
 
 export default function MonitorPage() {
-  // In the URL (?tab=chats) so a link can open a tab, e.g. ?tab=chats&view=tool-calls.
-  const [tabParam, setTab] = useUrlParam('tab', 'fleet');
+  // In the URL (?tab=chats) so a link can open a tab, e.g. ?tab=memory&q=runbook.
+  // No tab in the URL, or one that no longer exists (?tab=fleet), opens the first tab.
+  const [tabParam, setTab, urlRead] = useUrlParam('tab', '');
   const [period, setPeriod] = useState<Period>('30d');
-  // Chat history lists every user's chats: shown only to people the org's
+  // History lists every user's chats: shown only to people the org's
   // conversation-audit setting allows. The backend enforces the same rule.
-  const canAudit = useCanAuditChats();
-  const tabs = TABS.filter(t => !('auditOnly' in t && t.auditOnly) || canAudit);
-  const tab: TabId = tabs.some(t => t.id === tabParam) ? (tabParam as TabId) : 'fleet';
+  const { data: audit, isLoading: auditLoading } = useQuery<ChatAuditSetting>(
+    CHAT_AUDIT_KEY, jsonFetcher, { staleTime: 60_000 },
+  );
+  const canAudit = audit?.allowed === true;
+  // Usage shows what the organization spends: admins only, as it was in Settings.
+  // Features is the organization's switches in one place: admins only too.
+  const { role, isLoaded } = useAuth();
+  // Signed in, but the account has no role: nothing on this page is theirs to see.
+  const noRole = isLoaded && role === null;
+  const admin = isAdmin(role);
+  const tabs = TABS.filter(t => (!('auditOnly' in t && t.auditOnly) || canAudit) && (!('adminOnly' in t && t.adminOnly) || admin));
+  // History is the first tab for those who have it. Until the URL has been read
+  // and we know whether this person has it, no tab is selected, so the page does
+  // not open on one tab and jump to another.
+  // The Memory tab used to be called Artifacts: old links to it still open it.
+  const wanted = tabParam === 'artifacts' ? 'memory' : tabParam;
+  const chosen = tabs.find(t => t.id === wanted)?.id;
+  // Nothing is chosen before the session is read either: a link to a tab would
+  // otherwise mount it, and load its data, for an account that turns out to have no role.
+  const known = urlRead && isLoaded && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
+  // With no role no tab is chosen at all, so none of them loads anything.
+  const tab: TabId | undefined = known && !noRole ? (chosen ?? tabs[0].id) : undefined;
+
+  // A tab keeps its filters, search and sort in the URL, and they belong to that
+  // tab. Left there on a switch, the next tab read them as its own: a search typed
+  // on Memory filtered Features too. So a switch keeps nothing but the tab.
+  const selectTab = (id: TabId) => {
+    if (id === tab) return;
+    const url = new URL(window.location.href);
+    url.search = '';
+    window.history.replaceState(window.history.state, '', url);
+    setTab(id);
+  };
 
   return (
-    <div className="max-w-[1400px] mx-auto py-8 px-4 sm:px-6">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Monitor</h1>
-          <p className="text-sm text-zinc-500 mt-1">Observability, cost tracking, and compliance</p>
-        </div>
-        <PeriodSelector value={period} onChange={setPeriod} />
-      </div>
+    <PageShell>
+      <PageHeader
+        title="Activity"
+        tabs={noRole ? undefined : <TabBar inline label="Activity" tabs={tabs} active={tab} onSelect={selectTab} />}
+      />
 
-      {/* Tab bar */}
-      <div className="flex items-center gap-1 border-b border-zinc-800/80 mb-6">
-        {tabs.map(t => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-sm font-medium transition-all duration-200 border-b-2 -mb-px ${
-                active
-                  ? 'border-zinc-100 text-zinc-100'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      {noRole && <p className="py-12 text-center text-sm text-zinc-400">You don&apos;t have access to this page.</p>}
 
       {/* Tab content */}
       <div>
-        {tab === 'fleet' && <FleetTab period={period} />}
-        {tab === 'sre' && <SreTab period={period} />}
-        {tab === 'waterfall' && <WaterfallTab period={period} />}
-        {tab === 'chats' && canAudit && <ChatsTab period={period} />}
-        {tab === 'artifacts' && <ArtifactsTab />}
-        {tab === 'audit' && <AuditTab period={period} />}
+        {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
+        {tab === 'memory' && <ArtifactsTab />}
+        {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
+        {tab === 'features' && admin && <FeaturesTab />}
+        {tab === 'usage' && admin && (
+          <>
+            <FilterBar>
+              <PeriodFilter value={period} onChange={setPeriod} />
+            </FilterBar>
+            <Suspense fallback={<div className="py-12 text-center text-sm text-zinc-500">Loading...</div>}>
+              <UsageTab period={period} />
+            </Suspense>
+          </>
+        )}
       </div>
-    </div>
+    </PageShell>
   );
 }

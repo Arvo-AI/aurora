@@ -16,7 +16,9 @@ export default async function ChatPage({
   const newChat = typeof params.newChat === 'string' ? params.newChat === 'true' : false;
   const initialMessage = typeof params.message === 'string' ? decodeURIComponent(params.message) : undefined;
   const initialMode = typeof params.mode === 'string' ? params.mode : undefined;
-  
+  // Declare incident on the Incidents page opens chat with the RCA button already on.
+  const initialRca = params.rca === 'true';
+
   let incidentContext: string | undefined;
   try {
     if (typeof params.incident === 'string') {
@@ -44,6 +46,7 @@ export default async function ChatPage({
           initialMessage={initialMessage}
           incidentContext={incidentContext}
           initialMode={initialMode}
+          initialRca={initialRca}
         />
       </Suspense>
     </div>

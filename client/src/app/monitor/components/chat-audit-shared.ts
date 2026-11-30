@@ -1,3 +1,5 @@
+import type { Tone } from '@/components/ui/tag';
+
 export interface AuditLabels {
   sources: Record<string, string>;
   issues: Record<string, string>;
@@ -22,6 +24,22 @@ export const SOURCE_STYLES: Record<string, string> = {
   action: 'bg-cyan-500/10 text-cyan-300',
   scheduled: 'bg-teal-500/10 text-teal-300',
   background: 'bg-zinc-600/20 text-zinc-400',
+};
+
+// What the UI calls a source where it says it shorter than the API's label.
+const SOURCE_LABELS: Record<string, string> = { rca: 'Incident' };
+
+export function sourceLabel(labels: AuditLabels | undefined, source: string): string {
+  return SOURCE_LABELS[source] ?? labels?.sources[source] ?? source;
+}
+
+// Sources the Source filter does not offer. Their chats are still listed under All.
+export const UNFILTERED_SOURCES: ReadonlySet<string> = new Set(['action', 'web']);
+
+/** The same sources as tones of the shared Tag. */
+export const SOURCE_TONES: Record<string, Tone> = {
+  web: 'zinc', slack: 'purple', google_chat: 'green', teams: 'indigo',
+  rca: 'red', action: 'sky', scheduled: 'blue', background: 'zinc',
 };
 
 export const STATUS_STYLES: Record<string, string> = {

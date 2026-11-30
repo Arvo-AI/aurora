@@ -1,13 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
-import { ChevronLeft, Settings, LogOut, User, Zap, Plug, Gauge, Radar, SquarePen, Workflow } from "lucide-react"
+import { usePathname } from "next/navigation"
+import { ChevronLeft, Settings, LogOut, User, Zap, Plug, Gauge, Radar } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import ChatHistory from "@/components/ChatHistory"
 import { useState, useEffect, useRef } from "react"
 import { useUser } from "@/hooks/useAuthHooks"
+import { useDetectionEnabled } from "@/hooks/useDetectionEnabled"
 import { signOut } from "next-auth/react"
 import {
   Tooltip,
@@ -16,7 +16,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { useDetectionEnabled } from "@/hooks/useDetectionEnabled"
 
 interface NavigationProps {
   isChatExpanded?: boolean;
@@ -29,7 +28,6 @@ interface NavigationProps {
   onChatSessionSelect?: (sessionId: string) => void;
   onNewChat?: () => void;
   currentChatSessionId?: string | null;
-  onSettingsClick?: () => void;
 }
 
 export default function Navigation({ 
@@ -43,11 +41,9 @@ export default function Navigation({
   onChatSessionSelect,
   onNewChat,
   currentChatSessionId,
-  onSettingsClick,
 }: NavigationProps) {
   const pathname = usePathname()
-  const detectionEnabled = useDetectionEnabled()
-  const router = useRouter()
+  const detection = useDetectionEnabled()
   const { user } = useUser()
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
@@ -95,16 +91,6 @@ export default function Navigation({
     </svg>
   )
 
-  // Default handler: if parent did not provide a session selector, navigate to /chat and pass sessionId as query param
-  const handleSessionSelectFallback = (sessionId: string) => {
-    // If we're already on /chat, just navigate without query params so Deploy page can handle internally
-    if (pathname === "/chat") {
-      router.push("/chat");
-    } else {
-      router.push(`/chat?sessionId=${sessionId}`);
-    }
-  };
-
   return (
     <div className={cn(
       "h-full shrink-0 relative overflow-hidden transition-[width] duration-300 ease-in-out",
@@ -149,24 +135,6 @@ export default function Navigation({
 
         {/* Menu content */}
         <ul className="flex flex-col p-2.5 space-y-1 flex-1 min-h-0 overflow-hidden">
-          {/* New Chat */}
-          <li>
-            <Link
-              href="/chat"
-              className={cn(
-                "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
-                pathname?.startsWith("/chat")
-                  ? "bg-card rounded-lg border border-border shadow-sm"
-                  : "text-muted-foreground"
-              )}
-            >
-              <div className="flex items-center">
-                <SquarePen size={16} />
-                <span className="ml-2">New Chat</span>
-              </div>
-            </Link>
-          </li>
-
           {/* Incidents - with running indicator */}
           <li>
             <Link
@@ -190,26 +158,9 @@ export default function Navigation({
               </Link>
             </li>
 
-          {/* Actions Navigation Item */}
+          {/* Monitoring Navigation Item: the checks Aurora runs by itself. Hidden on an install with detection turned off. */}
+          {detection !== false && (
           <li>
-            <Link
-              href="/actions"
-              className={cn(
-                "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
-                pathname?.startsWith("/actions")
-                  ? "bg-card rounded-lg border border-border shadow-sm"
-                  : "text-muted-foreground"
-              )}
-            >
-              <div className="flex items-center">
-                <Workflow size={16} />
-                <span className="ml-2">Actions</span>
-              </div>
-            </Link>
-          </li>
-
-          {/* Checks Navigation Item */}
-          {detectionEnabled && <li>
             <Link
               href="/checks"
               className={cn(
@@ -221,12 +172,13 @@ export default function Navigation({
             >
               <div className="flex items-center">
                 <Radar size={16} />
-                <span className="ml-2">Checks</span>
+                <span className="ml-2">Monitoring</span>
               </div>
             </Link>
-          </li>}
+          </li>
+          )}
 
-          {/* Monitor Navigation Item */}
+          {/* Activity Navigation Item (the /monitor route) */}
           <li>
             <Link
               href="/monitor"
@@ -239,7 +191,7 @@ export default function Navigation({
             >
               <div className="flex items-center">
                 <Gauge size={16} />
-                <span className="ml-2">Monitor</span>
+                <span className="ml-2">Activity</span>
               </div>
             </Link>
           </li>
@@ -261,20 +213,6 @@ export default function Navigation({
               </div>
             </Link>
           </li>
-
-          {/* Chat History Section */}
-          {(
-            <li className="flex-1 min-h-0 overflow-hidden">
-              <div className="border-t border-border/30 mt-2 pt-2 flex flex-col h-full min-h-0 overflow-hidden">
-                <ChatHistory
-                  onSessionSelect={onChatSessionSelect || handleSessionSelectFallback}
-                  onNewChat={onNewChat || (() => {})}
-                  currentSessionId={currentChatSessionId}
-                  className="flex-1 min-h-0"
-                />
-              </div>
-            </li>
-          )}
         </ul>
         
         {/* User Section at Bottom */}
@@ -283,12 +221,13 @@ export default function Navigation({
             <div className="w-full">
               {user ? (
                 <div className="space-y-2">
-                  <div className="relative" ref={userMenuRef}>
+                  {/* The name opens the account menu; the gear beside it goes to the Settings page. */}
+                  <div className="relative flex items-center gap-1" ref={userMenuRef}>
                     <button
                       type="button"
                       aria-haspopup="true"
                       aria-expanded={isUserMenuOpen}
-                      className="flex items-center gap-3 w-full px-3 py-2 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50 cursor-pointer bg-transparent text-left"
+                      className="flex items-center gap-3 flex-1 min-w-0 px-2 py-2 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50 cursor-pointer bg-transparent text-left"
                       onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
                     >
                     <Avatar className="w-8 h-8">
@@ -313,6 +252,20 @@ export default function Navigation({
                       )}
                     </div>
                   </button>
+                  <Link
+                    href="/settings"
+                    aria-label="Settings"
+                    title="Settings"
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className={cn(
+                      "shrink-0 rounded-md p-2 border transition-colors",
+                      pathname?.startsWith("/settings")
+                        ? "bg-card border-border shadow-sm text-foreground"
+                        : "border-transparent text-muted-foreground hover:text-foreground hover:bg-primary/10 hover:border-border/50"
+                    )}
+                  >
+                    <Settings className="h-4 w-4" />
+                  </Link>
                   
                   {isUserMenuOpen && (
                     <div className="absolute bottom-full left-0 right-0 mb-1 bg-card border border-border rounded-md shadow-lg z-50 min-w-[200px]">
@@ -332,18 +285,6 @@ export default function Navigation({
                             </Tooltip>
                           </TooltipProvider>
                         </div>
-                        
-                        {/* Settings Button */}
-                        <button
-                          onClick={() => {
-                            onSettingsClick?.();
-                            setIsUserMenuOpen(false);
-                          }}
-                          className="flex items-center gap-2 w-full px-2 py-2 text-sm text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                        >
-                          <Settings className="h-4 w-4" />
-                          Settings
-                        </button>
                         
                         {/* Sign Out Button */}
                         <button

@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { FilterPills } from '@/components/ui/list';
+import type { Period } from './charts';
 
 /**
  * Fetcher for the audit endpoints that keeps the API's error message and status,
@@ -24,6 +26,15 @@ export async function auditFetcher<T>(key: string, signal: AbortSignal): Promise
 /** The constant message of a rejected filter (400), or null for any other outcome. */
 export function filterErrorOf(error: Error | null): string | null {
   return error && (error as Error & { status?: number }).status === 400 ? error.message : null;
+}
+
+const PERIODS: { value: Period; label: string }[] = [
+  { value: '7d', label: '7d' }, { value: '30d', label: '30d' }, { value: '90d', label: '90d' },
+];
+
+/** How far back a list goes: one of the filters above it, like the others. */
+export function PeriodFilter({ value, onChange }: Readonly<{ value: Period; onChange: (p: Period) => void }>) {
+  return <FilterPills label="Period" value={value} onChange={onChange} options={PERIODS} />;
 }
 
 export function FilterError({ message }: { message: string | null }) {
@@ -77,7 +88,7 @@ export function UserFilter({ users, value, onChange }: {
         list={listId}
         value={text}
         maxLength={255}
-        placeholder="All users"
+        placeholder="Users"
         aria-label="User: pick one, or type an email"
         title="Pick a user, or type any member's email"
         onChange={(e) => {
@@ -88,7 +99,7 @@ export function UserFilter({ users, value, onChange }: {
         }}
         onBlur={() => commit(text)}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(text); }}
-        className={`${selectCls} w-44`}
+        className={`${selectCls} w-20`}
       />
       <datalist id={listId}>
         {users.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
@@ -97,24 +108,8 @@ export function UserFilter({ users, value, onChange }: {
   );
 }
 
-/** Read a query-string value after mount (the page is prerendered, so not during render). */
-export function useUrlParam(key: string, fallback: string): [string, (v: string) => void, boolean] {
-  const [value, setValue] = useState(fallback);
-  const [ready, setReady] = useState(false);  // false until the URL has been read
-  useEffect(() => {
-    const v = new URLSearchParams(window.location.search).get(key);
-    if (v) setValue(v);
-    setReady(true);
-  }, [key]);
-  const update = (v: string) => {
-    setValue(v);
-    const url = new URL(window.location.href);
-    if (v === fallback) url.searchParams.delete(key);
-    else url.searchParams.set(key, v);
-    window.history.replaceState(window.history.state, '', url);
-  };
-  return [value, update, ready];
-}
+// Lives in hooks/ now that the incidents list uses it too; kept exported here for this page's tabs.
+export { useUrlParam } from '@/hooks/useUrlParam';
 
 export function SearchBox({ value, onChange, placeholder, label }: {
   value: string; onChange: (v: string) => void; placeholder: string; label: string;

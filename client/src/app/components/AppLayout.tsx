@@ -4,11 +4,11 @@ import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/hooks/useAuthHooks";
+import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
 import { signOut } from "next-auth/react";
-import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Gauge, LogOut, Plug, Radar, Settings, SquarePen, Workflow, Zap } from "lucide-react";
+import { Gauge, LogOut, Plug, Settings, Radar, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   Tooltip,
@@ -18,12 +18,8 @@ import {
 } from "@/components/ui/tooltip";
 import { useChatExpansion } from "./ClientShell";
 import Navigation from "@/components/navigation";
-import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
 
 // Dynamic imports for heavy components
-const SettingsModal = dynamic(() => import("@/components/SettingsModal").then(mod => ({ default: mod.SettingsModal })), {
-  ssr: false
-});
 
 // Custom sidebar icon component
 const SidebarIcon = () => (
@@ -47,20 +43,16 @@ const SidebarStrip = ({
   isNavExpanded, 
   onSidebarToggle, 
   onNewChatClick,
-  isSettingsModalOpen,
-  setIsSettingsModalOpen
 }: { 
   isNavExpanded: boolean; 
   onSidebarToggle: () => void; 
   onNewChatClick: () => void; 
-  isSettingsModalOpen: boolean;
-  setIsSettingsModalOpen: (open: boolean) => void;
 }) => {
   const pathname = usePathname();
+  const detection = useDetectionEnabled();
   const { user } = useUser();
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
-  const detectionEnabled = useDetectionEnabled();
 
   // Handle clicks outside the user menu to close it
   useEffect(() => {
@@ -82,13 +74,10 @@ const SidebarStrip = ({
   if (isNavExpanded) return null;
 
   const navItems = [
-    { href: "/chat", label: "New Chat", icon: SquarePen, active: pathname?.startsWith("/chat") },
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
-    { href: "/actions", label: "Actions", icon: Workflow, active: pathname?.startsWith("/actions") },
-    ...(detectionEnabled
-      ? [{ href: "/checks", label: "Checks", icon: Radar, active: pathname?.startsWith("/checks") }]
-      : []),
-    { href: "/monitor", label: "Monitor", icon: Gauge, active: pathname?.startsWith("/monitor") },
+    // Monitoring: the checks Aurora runs by itself. Hidden on an install with detection turned off.
+    ...(detection === false ? [] : [{ href: "/checks", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/checks") }]),
+    { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];
 
@@ -145,7 +134,29 @@ const SidebarStrip = ({
         </div>
         
         {user && (
-          <div className="relative mt-auto" ref={userMenuRef}>
+          <div className="mt-auto flex flex-col items-center gap-2">
+          {/* The Settings page, above the account menu. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Link
+                href="/settings"
+                aria-label="Settings"
+                onClick={() => setIsUserMenuOpen(false)}
+                className={cn(
+                  "h-8 w-8 rounded-md flex items-center justify-center transition-colors border hover:bg-primary/10 hover:border-border/50",
+                  pathname?.startsWith("/settings")
+                    ? "bg-card border-border shadow-sm text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Settings size={16} />
+              </Link>
+            </TooltipTrigger>
+            <TooltipContent side="right" sideOffset={5}>
+              <p>Settings</p>
+            </TooltipContent>
+          </Tooltip>
+          <div className="relative" ref={userMenuRef}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -190,18 +201,6 @@ const SidebarStrip = ({
                     </Tooltip>
                   </div>
                   
-                  {/* Settings Button */}
-                  <button
-                    onClick={() => {
-                      setIsSettingsModalOpen(true);
-                      setIsUserMenuOpen(false);
-                    }}
-                    className="flex items-center gap-2 w-full px-2 py-2 text-sm text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                  >
-                    <Settings className="h-4 w-4" />
-                    Settings
-                  </button>
-                  
                   {/* Sign Out Button */}
                   <button
                     onClick={() => {
@@ -216,6 +215,7 @@ const SidebarStrip = ({
                 </div>
               </div>
             )}
+          </div>
           </div>
         )}
       </div>
@@ -247,15 +247,9 @@ function RedirectToSignIn() {
 
 interface AppLayoutProps {
   children: React.ReactNode;
-  isSettingsModalOpen: boolean;
-  setIsSettingsModalOpen: (open: boolean) => void;
 }
 
-function AppLayout({
-  children,
-  isSettingsModalOpen,
-  setIsSettingsModalOpen
-}: AppLayoutProps) {
+function AppLayout({ children }: AppLayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, isLoaded } = useUser();
@@ -303,7 +297,7 @@ function AppLayout({
 
   const renderMainContent = (
     <>
-      <div className={`flex-1 ${pathname === "/chat" ? "flex overflow-hidden" : "overflow-auto"}`}>
+      <div className={`flex-1 ${pathname === "/chat" ? "flex overflow-hidden" : "overflow-auto overscroll-none"}`}>
         {pathname === "/chat" ? (
           <div className="flex-1 overflow-hidden">
             {children}
@@ -336,9 +330,9 @@ function AppLayout({
               onChatSessionSelect={onChatSessionSelect}
               onNewChat={onNewChat}
               currentChatSessionId={currentChatSessionId}
-              onSettingsClick={() => setIsSettingsModalOpen(true)}
             />
-            <main className={`flex-1 min-w-0 flex flex-col ${pathname === "/chat" ? "overflow-hidden" : "overflow-auto"}`}>
+            {/* overscroll-none: a pane stops at its top and bottom instead of bouncing. */}
+            <main className={`flex-1 min-w-0 flex flex-col ${pathname === "/chat" ? "overflow-hidden" : "overflow-auto overscroll-none"}`}>
               {renderMainContent}
             </main>
             
@@ -346,8 +340,6 @@ function AppLayout({
               isNavExpanded={isNavExpanded}
               onSidebarToggle={handleSidebarToggle}
               onNewChatClick={handleNewChatClick}
-              isSettingsModalOpen={isSettingsModalOpen}
-              setIsSettingsModalOpen={setIsSettingsModalOpen}
             />
           </div>
         )
@@ -355,12 +347,6 @@ function AppLayout({
         // Unauthenticated users - show public pages or redirect to sign-in
         isPublicRoute ? children : <RedirectToSignIn />
       )}
-
-      {/* Settings Modal */}
-      <SettingsModal 
-        isOpen={isSettingsModalOpen} 
-        onClose={() => setIsSettingsModalOpen(false)} 
-      />
     </>
   );
 }

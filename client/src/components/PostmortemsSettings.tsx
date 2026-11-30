@@ -232,7 +232,7 @@ export function PostmortemsSettings() {
                 ) : (
                   <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
                 )}
-                <span className="text-sm text-white truncate">{title}</span>
+                <span className="text-sm text-zinc-50 truncate">{title}</span>
               </div>
               <span className="text-xs text-zinc-500 shrink-0 ml-4">
                 {formatDate(item.generatedAt)}
@@ -250,7 +250,7 @@ export function PostmortemsSettings() {
                     className="w-full h-96 px-4 py-3 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-300 font-mono focus:outline-none focus:border-zinc-500 resize-y mb-4"
                   />
                 ) : (
-                  <div className="prose prose-invert prose-sm max-w-none mb-4">
+                  <div className="prose dark:prose-invert prose-sm max-w-none mb-4">
                     <ReactMarkdown
                       components={postmortemMarkdownComponents}
                     >
@@ -355,7 +355,7 @@ export function PostmortemsSettings() {
                           value={cfl.spaceKey}
                           onChange={e => updateConfluence(item.id, { spaceKey: e.target.value })}
                           placeholder="e.g. ENG"
-                          className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
+                          className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-zinc-50 placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
                         />
                       </div>
                       <div>
@@ -366,7 +366,7 @@ export function PostmortemsSettings() {
                           value={cfl.parentPageId}
                           onChange={e => updateConfluence(item.id, { parentPageId: e.target.value })}
                           placeholder="e.g. 123456"
-                          className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
+                          className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-zinc-50 placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
                         />
                       </div>
                       <div className="flex gap-2 pt-1">

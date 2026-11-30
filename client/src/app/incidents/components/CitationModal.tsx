@@ -61,7 +61,7 @@ export default function CitationModal({ citation, isOpen, onClose }: CitationMod
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-3xl max-h-[80vh] overflow-hidden flex flex-col bg-zinc-900 border-zinc-700">
         <DialogHeader className="flex-shrink-0">
-          <DialogTitle className="flex items-center gap-2 text-white">
+          <DialogTitle className="flex items-center gap-2 text-zinc-50">
             <span className="inline-flex items-center justify-center w-6 h-6 text-sm font-medium rounded bg-blue-500/20 text-blue-400 border border-blue-500/30">
               [{citation.key}]
             </span>
@@ -106,7 +106,7 @@ export default function CitationModal({ citation, isOpen, onClose }: CitationMod
               </span>
               <button
                 onClick={handleCopy}
-                className="flex items-center gap-1.5 px-2 py-1 text-xs rounded bg-zinc-800 text-zinc-400 hover:text-white hover:bg-zinc-700 transition-colors"
+                className="flex items-center gap-1.5 px-2 py-1 text-xs rounded bg-zinc-800 text-zinc-400 hover:text-zinc-50 hover:bg-zinc-700 transition-colors"
                 title="Copy output"
               >
                 {copied ? (

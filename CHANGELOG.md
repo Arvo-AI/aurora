@@ -14,6 +14,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Neon thinks at `high` by default and rejects `minimal`, so the safety judge
   uses `low` on it; a Flash-Lite `GUARDRAILS_LLM_MODEL` is still the faster judge.
 
+- UI: two buttons at the top right of the Incidents page. New chat opens the
+  chat page. Declare incident opens it with the RCA button already on:
+  describe the problem and send, and Aurora opens the incident and
+  investigates it.
+
+- UI: a light theme. Choose Light, Dark or System under Settings → Account →
+  Appearance; the choice is remembered on that device. Dark stays the
+  default. Pages that paint their own dark background (sign-in, onboarding,
+  some connector setup pages, the incident page's Next steps console) stay dark
+  in both. The incident page's Ruled Out & Not Checked box follows the theme.
+
+- UI: Activity → Features: every feature that can be turned on or off, in one
+  place, so nobody has to open each connector's page to find its switches. The
+  tab is shown to admins only.
+  - One short group per connector, shown once that connector is connected,
+    with a name and a control on each line: automatic RCA per source (Jira,
+    ServiceNow, incident.io, Dynatrace, Splunk, Elastic, Spinnaker, Jenkins,
+    CloudBees), and what Aurora writes back (Jira comments, ServiceNow work
+    notes, incident.io updates, PagerDuty notes, Slack and Teams cards, Google
+    Chat notices).
+  - Also grouped: Aurora itself (automatic discovery and the six built-in
+    jobs: Monitoring Coverage Scan, Check Review, Memory Consolidation,
+    Generate Postmortem, Alert Gap Audit, Right-Sizing Audit), dynamic
+    alerting under Slack, pull request review per GitHub repository, and the
+    email notices.
+  - Each control reads and writes the same setting as the one on the feature's
+    own page, so the two always agree. Who may change a feature is unchanged.
+  - Each group's heading links to that page, where settings made per item
+    (filters, channels, Bitbucket repositories) still are. Roles, command
+    rules and tool permissions stay in Settings.
+  - Google Chat's investigation notices had a setting but no switch anywhere;
+    this is the first place it can be turned off.
+
+### Changed
+- UI: the sidebar is Incidents, Monitoring, Activity, Connectors.
+  - Monitoring is the former Checks page (`/checks`).
+  - Activity is the former Monitor page (`/monitor`), with five tabs: History
+    (the former Chat history), Memory (the former Artifacts), Audit Log, Usage
+    and Features. Usage is the Usage & Cost section that was in Settings, still
+    for admins only; its date range is the same Period filter the other tabs
+    use.
+- UI: Incidents, Monitoring and Activity share one structure: the title, the
+  tabs where a page has them, one bar with one-click filters and the search,
+  then an open table (no box around the list or around each row). Filters,
+  search and sort are kept in the URL, so a view can be linked.
+  - Incidents: one line per incident with columns for service, severity,
+    status, alerts and when it last fired. Click a column name to sort. Filter
+    by status, severity and how recently it fired; search by title or service.
+  - Monitoring: filter by status (the counts that were stat tiles are on the
+    filters), search, and sort by column.
+  - Activity → History and Audit Log: the 7d / 30d / 90d range is a Period
+    filter in the bar, no longer in the top right corner.
+  - Activity → Memory: artifacts and memory entries are the same records, so
+    they are one list. A tag gives each record's type (Artifact, Context,
+    Infrastructure, Learned, Postmortem, Runbook); filter by it, search, and
+    sort by column. A row opens the record with its version history.
+- UI: every page shares one frame: the same width and left edge, the same
+  title, the same tab bar and the same tags. Severity tags read "Critical"
+  instead of "critical severity". A page's tabs sit beside its title, so the
+  filter bar is at the same height on every page.
+- UI: the Connectors page has the same filter bar as the other pages: the
+  category filter (several can be on at once) with the search at its right
+  end. The connector cards are unchanged.
+- UI: Settings is a page (`/settings`) in the same frame as the other pages,
+  no longer a window over the app. A gear beside your name in the sidebar
+  (above the avatar when the sidebar is collapsed) opens it; the account menu
+  under your name now holds only your email and Sign out. It has four tabs:
+  - Account: profile, role, password, theme, terms of service.
+  - Organization: overview, members and teams, invitations, MCP, access, SSO.
+  - Aurora: dynamic alerting (it was in the organization overview),
+    notifications, infrastructure discovery, clear Terraform state.
+  - Security: command policies and action tool permissions.
+
+### Removed
+- UI: Actions is no longer in the navigation. The page is still served at
+  `/actions`, and actions that exist keep running. A manual action is run from
+  that page; the incident page's Actions button is gone.
+- UI: the sidebar's New Chat entry and its list of your past chats. The chat
+  page is still at `/chat`, opened with New chat on the Incidents page.
+- UI: the Fleet, SRE Metrics and Execution tabs of the Activity page, and the
+  Tool calls view of its History tab. With them go the MTTS, MTTR and MTTD
+  tiles and charts and the list of every tool call; the backend endpoints
+  behind them are unchanged, and each incident still has its own Waterfall.
+- UI: the Resolve Incident button on the incident page. An incident can no
+  longer be marked resolved from the UI, so nothing there starts a postmortem;
+  incidents that are already resolved keep their Postmortem button.
+- UI: from Settings: the Memory section (the same records are Activity →
+  Memory, which has the upload button; the full memory manager is still
+  served at `/manage-org/knowledge-base`), the Usage & Cost section (now
+  Activity → Usage) and the organization's Activity feed.
+- UI: the "Noticed in Slack" section of the Monitoring page. The record of what
+  Aurora noticed in Slack is no longer shown anywhere in the UI; the backend
+  still keeps it.
+- UI: the Merged section of the incidents list (nothing has been able to merge
+  an incident since the manual merge was removed) and the "Show retired" switch
+  on Monitoring (retired checks are no longer shown in the UI).
+
 ## [1.5.29] - 2026-11-29
 
 ### Added

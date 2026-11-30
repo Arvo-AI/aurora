@@ -25,7 +25,7 @@ export default function TermsOfService() {
           </div>
 
           <div className="bg-card p-8 rounded-lg shadow-md">
-            <div className="prose prose-invert max-w-none">
+            <div className="prose dark:prose-invert max-w-none">
               <p className="text-muted-foreground mb-4">Last Updated: {new Date().toLocaleDateString()}</p>
               
               <h2 className="text-xl font-semibold mb-4 text-foreground">1. Agreement to Terms</h2>

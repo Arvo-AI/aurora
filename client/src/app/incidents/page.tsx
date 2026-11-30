@@ -2,12 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
-import { Zap, Clock, ChevronRight, Loader2, CheckCircle2, Link2, GitMerge, Plus, AlertTriangle } from 'lucide-react';
-import { Incident, incidentsService } from '@/lib/services/incidents';
-import { groupIncidents, IncidentGroup, isStalled } from '@/lib/incident-grouping';
+import { ChevronRight, Loader2, CheckCircle2, Link2, Plus, SquarePen } from 'lucide-react';
+import { Incident } from '@/lib/services/incidents';
+import { groupIncidents, IncidentGroup } from '@/lib/incident-grouping';
+import { FilterBar, HeaderLink, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, SortHeader, SURFACE } from '@/components/ui/list';
+import { SeverityTag } from '@/components/ui/tag';
+import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { useUrlParam } from '@/hooks/useUrlParam';
+import { formatAge } from '@/lib/utils/time-format';
 import IncidentGroupRow from './components/IncidentGroupRow';
+import { COL, groupStatus, severityRank, statusRank, StatusTag } from './components/list-columns';
 import { useConnectedAccounts } from '@/hooks/useConnectedAccounts';
 import { connectorRegistry } from '@/components/connectors/ConnectorRegistry';
 import { useQuery } from '@/lib/query';
@@ -35,6 +40,34 @@ const ALERT_PROVIDERS = new Set([
 // SSE refetch coalescing: wait for a burst to settle, but never longer than MAX_WAIT.
 const REFETCH_DEBOUNCE_MS = 300;
 const REFETCH_MAX_WAIT_MS = 2000;
+
+// The list's three filters. Each is one click, and each is kept in the URL so a
+// filtered list can be linked to.
+// No "Merged": the manual merge that produced those incidents was removed, and
+// the list this page reads leaves them out.
+const SECTIONS = ['investigating', 'analyzed'] as const;
+type Section = typeof SECTIONS[number];
+const STATUS_OPTIONS = ['all', ...SECTIONS] as const;
+type StatusFilter = typeof STATUS_OPTIONS[number];
+const STATUS_LABELS: Record<StatusFilter, string> = {
+  all: 'All', investigating: 'Investigating', analyzed: 'Analyzed',
+};
+
+const SEVERITY_OPTIONS = ['any', 'critical', 'high', 'medium', 'low'] as const;
+type SeverityFilter = typeof SEVERITY_OPTIONS[number];
+const SEVERITY_LABELS: Record<SeverityFilter, string> = {
+  any: 'Any', critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low',
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// How recently the incident last fired.
+const AGE_WINDOWS = { any: 0, '24h': DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS } as const;
+type AgeFilter = keyof typeof AGE_WINDOWS;
+const AGE_LABELS: Record<AgeFilter, string> = { any: 'Any time', '24h': '24h', '7d': '7d', '30d': '30d' };
+
+function oneOf<T extends string>(options: readonly T[], value: string, fallback: T): T {
+  return (options as readonly string[]).includes(value) ? (value as T) : fallback;
+}
 
 interface IncidentsResponse { incidents: any[] }
 
@@ -139,12 +172,46 @@ export default function IncidentsPage() {
     };
   }, []);
 
-  const groups = useMemo(() => groupIncidents(incidents), [incidents]);
-  const activeGroups = useMemo(() => groups.filter(g => g.section === 'investigating'), [groups]);
-  const analyzedGroups = useMemo(() => groups.filter(g => g.section === 'analyzed'), [groups]);
-  const mergedGroups = useMemo(() => groups.filter(g => g.section === 'merged'), [groups]);
+  const [statusParam, setStatus] = useUrlParam('status', 'all');
+  const [severityParam, setSeverity] = useUrlParam('severity', 'any');
+  const [ageParam, setAge] = useUrlParam('age', 'any');
+  const [query, setQuery] = useUrlParam('q', '');
+  const { sort, toggle } = useTableSort();
+  const status = oneOf(STATUS_OPTIONS, statusParam, 'all');
+  const severity = oneOf(SEVERITY_OPTIONS, severityParam, 'any');
+  const age = oneOf(Object.keys(AGE_WINDOWS) as AgeFilter[], ageParam, 'any');
+  const filtered = status !== 'all' || severity !== 'any' || age !== 'any' || query !== '';
+  const clearFilters = () => { setStatus('all'); setSeverity('any'); setAge('any'); setQuery(''); };
 
-  // Keyed by group (anchor) id so an SSE refetch never collapses an open card.
+  const groups = useMemo(() => groupIncidents(incidents), [incidents]);
+  // Search, severity and age narrow the list; the status counts are counts of what is left.
+  const matching = useMemo(() => {
+    const cutoff = AGE_WINDOWS[age] ? Date.now() - AGE_WINDOWS[age] : 0;
+    const words = query.trim().toLowerCase();
+    return groups.filter(g =>
+      g.section !== 'merged'
+      && (severity === 'any' || g.anchor.alert.severity === severity)
+      && g.lastFiredAt >= cutoff
+      && (!words || `${g.anchor.alert.title} ${g.anchor.alert.service}`.toLowerCase().includes(words)));
+  }, [groups, severity, age, query]);
+  const countOf = (section: Section) => matching.filter(g => g.section === section).length;
+
+  const rows = useMemo(() => {
+    const shown = matching.filter(g => status === 'all' || g.section === status);
+    // The default order: what Aurora is investigating first, then the rest, newest first in each.
+    if (!sort) return SECTIONS.flatMap(section => shown.filter(g => g.section === section));
+    const now = Date.now();
+    return sortRows(shown, sort, {
+      incident: g => g.anchor.alert.title,
+      service: g => (g.anchor.alert.service === 'unknown' ? '' : g.anchor.alert.service),
+      severity: g => severityRank(g.anchor.alert.severity),
+      status: g => statusRank(groupStatus(g, now)),
+      alerts: alertCount,
+      fired: g => g.lastFiredAt,
+    });
+  }, [matching, status, sort]);
+
+  // Keyed by group (anchor) id so an SSE refetch never collapses an open row.
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const toggleExpanded = (groupId: string) =>
     setExpanded(prev => {
@@ -156,7 +223,7 @@ export default function IncidentsPage() {
 
   const renderGroup = (group: IncidentGroup) =>
     group.occurrenceCount === 1 ? (
-      <IncidentRow key={group.id} incident={group.anchor} />
+      <IncidentRow key={group.id} group={group} />
     ) : (
       <IncidentGroupRow
         key={group.id}
@@ -166,143 +233,145 @@ export default function IncidentsPage() {
       />
     );
 
+  const renderList = () => {
+    if (incidents.length === 0) {
+      return (
+        <div className={`${SURFACE} py-12 text-center`}>
+          {!isConnectedToIncidentPlatform && !isLoadingAccounts ? (
+            <ConnectPlatformCTA />
+          ) : (
+            <>
+              <CheckCircle2 className="h-10 w-10 mx-auto text-green-500 mb-3" />
+              <p className="font-medium">All clear</p>
+              <p className="text-sm text-muted-foreground">No incidents yet</p>
+            </>
+          )}
+        </div>
+      );
+    }
+    const header = (
+      <ListHeader>
+        <span className={COL.title}><SortHeader label="Incident" sortKey="incident" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.service}><SortHeader label="Service" sortKey="service" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.severity}><SortHeader label="Severity" sortKey="severity" natural="desc" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.status}><SortHeader label="Status" sortKey="status" natural="desc" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.alerts}><SortHeader label="Alerts" sortKey="alerts" natural="desc" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.fired}><SortHeader label="Last fired" sortKey="fired" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+        <span className={COL.end} />
+      </ListHeader>
+    );
+    return (
+      <>
+        <List header={header}>{rows.map(renderGroup)}</List>
+        {rows.length === 0 && (
+          <div className="py-12 text-center">
+            <p className="text-sm text-zinc-400">No incidents match these filters</p>
+            <Button variant="outline" size="sm" className="mt-3" onClick={clearFilters}>Clear filters</Button>
+          </div>
+        )}
+      </>
+    );
+  };
+
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold flex items-center gap-2">
-          <Zap className="h-6 w-6 text-foreground" />
-          Incidents
-        </h1>
-      </div>
+    <PageShell>
+      <PageHeader
+        title="Incidents"
+        actions={
+          <>
+            <HeaderLink href="/chat" icon={SquarePen}>New chat</HeaderLink>
+            {/* Opens chat with its RCA button already on: describing the problem and
+                sending it opens the incident and starts the investigation. */}
+            <HeaderLink href="/chat?rca=true" icon={Plus} primary>Declare incident</HeaderLink>
+          </>
+        }
+      />
 
       {isLoading ? (
         <div className="flex justify-center py-12">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
       ) : (
-        <div className="space-y-8">
+        <div>
           {incidents.length > 0 && !isConnectedToIncidentPlatform && !isLoadingAccounts && (
-            <DisconnectedBanner />
+            <div className="mb-4"><DisconnectedBanner /></div>
           )}
 
-          {activeGroups.length > 0 && (
-            <div>
-              <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-2">
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-muted-foreground opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-muted-foreground"></span>
-                </span>
-                Investigating ({activeGroups.length})
-              </h2>
-              <div className="space-y-2">
-                {activeGroups.map(renderGroup)}
-              </div>
-            </div>
+          {incidents.length > 0 && (
+            <FilterBar
+              filtered={filtered} onClear={clearFilters}
+              end={<ListSearch value={query} onChange={setQuery} label="Search incidents" />}
+            >
+              <FilterPills
+                label="Status"
+                value={status}
+                onChange={setStatus}
+                options={STATUS_OPTIONS.map(value => {
+                  const count = value === 'all' ? matching.length : countOf(value);
+                  // A status with nothing in it is not a choice: it would only show an empty list.
+                  return { value, label: STATUS_LABELS[value], count, disabled: value !== 'all' && count === 0 };
+                })}
+              />
+              <FilterPills
+                label="Severity"
+                value={severity}
+                onChange={setSeverity}
+                options={SEVERITY_OPTIONS.map(value => ({ value, label: SEVERITY_LABELS[value] }))}
+              />
+              <FilterPills
+                label="Last fired"
+                value={age}
+                onChange={setAge}
+                options={(Object.keys(AGE_WINDOWS) as AgeFilter[]).map(value => ({ value, label: AGE_LABELS[value] }))}
+              />
+            </FilterBar>
           )}
 
-          {analyzedGroups.length > 0 && (
-            <div>
-              <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-muted-foreground" />
-                Analyzed
-              </h2>
-              <div className="space-y-2">
-                {analyzedGroups.map(renderGroup)}
-              </div>
-            </div>
-          )}
-
-          {mergedGroups.length > 0 && (
-            <div>
-              <h2 className="text-sm font-medium text-zinc-600 uppercase tracking-wide mb-3 flex items-center gap-2">
-                <GitMerge className="h-4 w-4 text-zinc-600" />
-                Merged
-              </h2>
-              <div className="space-y-2">
-                {mergedGroups.map(renderGroup)}
-              </div>
-            </div>
-          )}
-
-          {incidents.length === 0 && (
-            <Card>
-              <CardContent className="py-12 text-center">
-                {!isConnectedToIncidentPlatform && !isLoadingAccounts ? (
-                  <ConnectPlatformCTA />
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-10 w-10 mx-auto text-green-500 mb-3" />
-                    <p className="font-medium">All clear</p>
-                    <p className="text-sm text-muted-foreground">No incidents yet</p>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          )}
+          {renderList()}
         </div>
       )}
-    </div>
+    </PageShell>
   );
 }
 
-function IncidentRow({ incident }: { incident: Incident }) {
-  const isActive = incident.status === 'investigating';
-  const isMerged = incident.status === 'merged';
-  const showSeverity = (incident.alert.severity && incident.alert.severity !== 'unknown') || incident.status === 'analyzed';
-  const correlatedCount = incident.correlatedAlertCount || 0;
+/** The number in the Alerts column: how often a repeating incident fired, or how many alerts relate to a single one. */
+function alertCount(group: IncidentGroup): number {
+  return group.occurrenceCount > 1 ? group.occurrenceCount : group.anchor.correlatedAlertCount || 0;
+}
+
+/** A standalone incident: a group of one. */
+function IncidentRow({ group }: { readonly group: IncidentGroup }) {
+  const incident = group.anchor;
+  // Severity is typed as a closed union but the API can still send 'unknown'.
+  const severity: string = incident.alert.severity;
+  const showSeverity = (severity && severity !== 'unknown') || incident.status === 'analyzed';
+  const related = alertCount(group);
 
   return (
-    <Link href={`/incidents/${incident.id}`} aria-label={`View incident: ${incident.alert.title}`}>
-      <Card className={`hover:border-primary/50 transition-colors cursor-pointer ${isActive ? 'border-l-4 border-l-muted-foreground' : ''} ${isMerged ? 'opacity-60' : ''}`}>
-        <CardContent className="py-3 px-4">
-          <div className="flex items-center gap-4">
-            {/* Severity - hide if unknown during investigation */}
-            {showSeverity && (
-              <Badge className={incidentsService.getSeverityColor(incident.alert.severity)}>
-                {incident.alert.severity} severity
-              </Badge>
-            )}
-
-            {/* Title & Service */}
-            <div className="flex-1 min-w-0">
-              <p className={`font-medium truncate ${isMerged ? 'text-zinc-500' : ''}`}>{incident.alert.title}</p>
-              <div className="flex items-center gap-3 text-sm text-muted-foreground mt-0.5">
-                {incident.alert.service !== 'unknown' && <span>{incident.alert.service}</span>}
-                <span className="flex items-center gap-1">
-                  <Clock className="h-3 w-3" />
-                  {incidentsService.formatDuration(incident.startedAt)}
-                </span>
-                {correlatedCount > 0 && (
-                  <span className="flex items-center gap-1 text-muted-foreground">
-                    <Link2 className="h-3 w-3" />
-                    {correlatedCount} related
-                  </span>
-                )}
-                {isActive && (
-                  <span className="flex items-center gap-1 text-muted-foreground">
-                    {isStalled(incident, Date.now()) ? (
-                      <><AlertTriangle className="h-3 w-3 text-red-400" /> Investigation stalled</>
-                    ) : (
-                      <><Loader2 className="h-3 w-3 animate-spin" /> Aurora investigating</>
-                    )}
-                  </span>
-                )}
-                {isMerged && (
-                  <span className="flex items-center gap-1 text-zinc-500">
-                    <GitMerge className="h-3 w-3" />
-                    {incident.mergedIntoTitle 
-                      ? `Merged into "${incident.mergedIntoTitle}"`
-                      : 'Merged into another incident'
-                    }
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <ChevronRight className="h-4 w-4 text-muted-foreground" />
-          </div>
-        </CardContent>
-      </Card>
+    <Link
+      href={`/incidents/${incident.id}`}
+      aria-label={`View incident: ${incident.alert.title}`}
+      className={`${LIST_ROW} ${LIST_ROW_HOVER}`}
+    >
+      <span className={`${COL.title} truncate font-medium text-zinc-100`}>{incident.alert.title}</span>
+      <span className={`${COL.service} truncate text-zinc-500`}>
+        {incident.alert.service !== 'unknown' && incident.alert.service}
+      </span>
+      {/* Empty while the severity is unknown during an investigation. */}
+      <span className={COL.severity}>{showSeverity && <SeverityTag severity={incident.alert.severity} />}</span>
+      <span className={COL.status}><StatusTag status={groupStatus(group, Date.now())} /></span>
+      <span className={`${COL.alerts} text-xs text-zinc-500`}>
+        {related > 0 && (
+          <span className="flex items-center gap-1">
+            <Link2 className="h-3 w-3" />
+            {related} related
+          </span>
+        )}
+      </span>
+      <span className={`${COL.fired} text-xs tabular-nums text-zinc-500`} title={new Date(group.lastFiredAt).toLocaleString()}>
+        {formatAge(group.lastFiredAt)}
+      </span>
+      <span className={COL.end}><ChevronRight className="h-4 w-4 text-zinc-600" /></span>
     </Link>
   );
 }

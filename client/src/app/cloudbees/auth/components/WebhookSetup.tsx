@@ -52,7 +52,7 @@ export function WebhookSetup({ webhookInfo, onDone }: Readonly<WebhookSetupProps
               <div className="relative">
                 <button
                   onClick={() => { navigator.clipboard.writeText(webhookInfo.jenkinsfileBasic); toast({ title: "Copied", description: "Jenkinsfile snippet copied to clipboard" }); }}
-                  className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#666] hover:text-white transition-all"
+                  className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#666] hover:text-zinc-50 transition-all"
                   title="Copy snippet"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -83,7 +83,7 @@ export function WebhookSetup({ webhookInfo, onDone }: Readonly<WebhookSetupProps
         <button
           type="button"
           onClick={onDone}
-          className="text-[13px] text-[#777] hover:text-white transition-colors"
+          className="text-[13px] text-[#777] hover:text-zinc-50 transition-colors"
         >
           Skip for now
         </button>

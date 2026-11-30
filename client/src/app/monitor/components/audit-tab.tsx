@@ -1,9 +1,13 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { Shield, ChevronLeft, ChevronRight, Filter, User, Clock } from 'lucide-react';
+import { Shield, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
-import { ChartPanel, EmptyState, type Period } from './charts';
+import { FilterBar } from '@/components/page/PageShell';
+import { TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
+import { Tag, type Tone } from '@/components/ui/tag';
+import { PeriodFilter } from './audit-controls';
+import { EmptyState, type Period } from './charts';
 
 interface AuditEvent {
   id: number;
@@ -25,24 +29,11 @@ interface AuditResponse {
   total_pages: number;
 }
 
-const ACTION_COLORS: Record<string, string> = {
-  login:             'bg-blue-500/10 text-blue-400',
-  logout:            'bg-zinc-500/10 text-zinc-400',
-  member_joined:     'bg-emerald-500/10 text-emerald-400',
-  incident_created:  'bg-red-500/10 text-red-400',
-  connector_added:   'bg-cyan-500/10 text-cyan-400',
-  create_user:       'bg-emerald-500/10 text-emerald-400',
-  register:          'bg-emerald-500/10 text-emerald-400',
-  setup_org:         'bg-violet-500/10 text-violet-400',
-  update_org:        'bg-amber-500/10 text-amber-400',
-  add_member:        'bg-teal-500/10 text-teal-400',
-  remove_member:     'bg-orange-500/10 text-orange-400',
-  change_password:   'bg-yellow-500/10 text-yellow-400',
-  update_postmortem: 'bg-indigo-500/10 text-indigo-400',
-  apply_fix:         'bg-lime-500/10 text-lime-400',
-  merge_alert:       'bg-purple-500/10 text-purple-400',
-  export:            'bg-sky-500/10 text-sky-400',
-  delete_account:    'bg-red-500/10 text-red-400',
+const ACTION_TONES: Record<string, Tone> = {
+  login: 'blue', logout: 'zinc', member_joined: 'green', incident_created: 'red', connector_added: 'sky',
+  create_user: 'green', register: 'green', setup_org: 'purple', update_org: 'amber', add_member: 'green',
+  remove_member: 'orange', change_password: 'yellow', update_postmortem: 'indigo', apply_fix: 'green',
+  merge_alert: 'purple', export: 'sky', delete_account: 'red',
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -66,13 +57,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 function actionBadge(action: string) {
-  const cls = ACTION_COLORS[action] || 'bg-zinc-500/10 text-zinc-400';
-  const label = ACTION_LABELS[action] || action.replace(/_/g, ' ');
-  return (
-    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>
-      {label}
-    </span>
-  );
+  return <Tag tone={ACTION_TONES[action] ?? 'zinc'}>{ACTION_LABELS[action] || action.replace(/_/g, ' ')}</Tag>;
 }
 
 function formatTimestamp(iso: string): string {
@@ -82,7 +67,7 @@ function formatTimestamp(iso: string): string {
   });
 }
 
-export default function AuditTab({ period }: { period: Period }) {
+export default function AuditTab({ period, onPeriod }: Readonly<{ period: Period; onPeriod: (p: Period) => void }>) {
   const [page, setPage] = useState(1);
   const [actionFilter, setActionFilter] = useState('');
   const [resourceFilter, setResourceFilter] = useState('');
@@ -91,7 +76,7 @@ export default function AuditTab({ period }: { period: Period }) {
   if (actionFilter) params.set('action', actionFilter);
   if (resourceFilter) params.set('resource_type', resourceFilter);
 
-  const { data, isLoading } = useQuery<AuditResponse>(
+  const { data } = useQuery<AuditResponse>(
     `/api/audit-log?${params.toString()}`,
     jsonFetcher,
     { staleTime: 15_000 },
@@ -102,38 +87,26 @@ export default function AuditTab({ period }: { period: Period }) {
   }, []);
 
   return (
-    <div className="space-y-6">
-      <ChartPanel title="Audit Log" subtitle="User actions, permission changes, and system events" loading={isLoading}>
-        {/* Filters */}
-        <div className="flex items-center gap-3 mb-4">
-          <div className="flex items-center gap-1.5">
-            <Filter className="h-3.5 w-3.5 text-zinc-500" />
-            <input
-              type="text"
-              placeholder="Filter by action..."
-              aria-label="Filter by action"
-              value={actionFilter}
-              onChange={(e) => { setActionFilter(e.target.value); setPage(1); }}
-              className="bg-zinc-800/50 border border-zinc-700/50 rounded-md px-2.5 py-1 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600 w-36 transition-all"
-            />
-          </div>
+    <div>
+        <FilterBar filtered={!!(actionFilter || resourceFilter)} onClear={() => { setActionFilter(''); setResourceFilter(''); setPage(1); }}>
+          <PeriodFilter value={period} onChange={(p) => { onPeriod(p); setPage(1); }} />
+          <input
+            type="text"
+            placeholder="Filter by action..."
+            aria-label="Filter by action"
+            value={actionFilter}
+            onChange={(e) => { setActionFilter(e.target.value); setPage(1); }}
+            className="h-7 w-40 rounded-md border border-zinc-700/50 bg-zinc-800/50 px-2.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
+          />
           <input
             type="text"
             placeholder="Filter by resource..."
             aria-label="Filter by resource"
             value={resourceFilter}
             onChange={(e) => { setResourceFilter(e.target.value); setPage(1); }}
-            className="bg-zinc-800/50 border border-zinc-700/50 rounded-md px-2.5 py-1 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600 w-36 transition-all"
+            className="h-7 w-40 rounded-md border border-zinc-700/50 bg-zinc-800/50 px-2.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
           />
-          {(actionFilter || resourceFilter) && (
-            <button
-              onClick={() => { setActionFilter(''); setResourceFilter(''); setPage(1); }}
-              className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
-            >
-              Clear
-            </button>
-          )}
-        </div>
+        </FilterBar>
 
         {!data || data.events.length === 0 ? (
           <EmptyState
@@ -143,37 +116,22 @@ export default function AuditTab({ period }: { period: Period }) {
           />
         ) : (
           <>
-            <div className="overflow-hidden rounded-lg border border-zinc-800/60">
-              <table className="w-full text-sm">
+            <div className={TABLE_WRAP}>
+              <table className={TABLE}>
                 <thead>
-                  <tr className="border-b border-zinc-800/60 text-zinc-500 text-xs uppercase tracking-wider">
-                    <th className="text-left px-4 py-2.5 font-medium">Time</th>
-                    <th className="text-left px-4 py-2.5 font-medium">User</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Action</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Resource</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Resource ID</th>
-                    <th className="text-left px-4 py-2.5 font-medium">IP</th>
+                  <tr className={TABLE_HEAD_ROW}>
+                    {['Time', 'User', 'Action', 'Resource', 'Resource ID', 'IP'].map(h => <th key={h} className={TH}>{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {data.events.map((evt, i) => (
-                    <tr key={evt.id ?? `${evt.action}-${evt.created_at}-${i}`} className="border-b border-zinc-800/40 hover:bg-zinc-800/20 transition-colors duration-150">
-                      <td className="px-4 py-2.5 text-zinc-500 text-xs whitespace-nowrap" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <div className="flex items-center gap-1.5">
-                          <Clock className="h-3 w-3" />
-                          {formatTimestamp(evt.created_at)}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <User className="h-3 w-3 text-zinc-600" />
-                          <span className="text-zinc-300 text-xs font-medium truncate max-w-[120px]">{evt.user_id}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5">{actionBadge(evt.action)}</td>
-                      <td className="px-4 py-2.5 text-zinc-400 text-xs">{evt.resource_type}</td>
-                      <td className="px-4 py-2.5 text-zinc-500 text-xs font-mono truncate max-w-[140px]">{evt.resource_id || '—'}</td>
-                      <td className="px-4 py-2.5 text-zinc-600 text-xs" style={{ fontVariantNumeric: 'tabular-nums' }}>{evt.ip_address || '—'}</td>
+                    <tr key={evt.id ?? `${evt.action}-${evt.created_at}-${i}`} className={TR}>
+                      <td className={`${TD} whitespace-nowrap text-xs tabular-nums text-zinc-500`}>{formatTimestamp(evt.created_at)}</td>
+                      <td className={`${TD} max-w-[160px] truncate text-xs font-medium text-zinc-300`}>{evt.user_id}</td>
+                      <td className={TD}>{actionBadge(evt.action)}</td>
+                      <td className={`${TD} text-xs text-zinc-400`}>{evt.resource_type}</td>
+                      <td className={`${TD} max-w-[140px] truncate font-mono text-xs text-zinc-500`}>{evt.resource_id || '—'}</td>
+                      <td className={`${TD} text-xs tabular-nums text-zinc-500`}>{evt.ip_address || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -208,7 +166,6 @@ export default function AuditTab({ period }: { period: Period }) {
             )}
           </>
         )}
-      </ChartPanel>
     </div>
   );
 }

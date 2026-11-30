@@ -411,7 +411,7 @@ function ViewerRunTable({
           <div className="min-w-0">
             <span className="font-medium">Chat history audit</span>
             <p className="text-xs text-muted-foreground">
-              Who can open Monitor → Chat history and ask Aurora about other users&apos; chats and tool calls.
+              Who can open Activity → History and ask Aurora about other users&apos; chats and tool calls.
               {auditEditors ? " Admins and editors." : " Admins only."}
             </p>
           </div>
@@ -575,7 +575,7 @@ export default function ConnectorAccess() {
         body: JSON.stringify({ editors }),
       });
       if (!res.ok) throw new Error("save failed");
-      // The Chat history tab and the sidebar link read this too.
+      // The History tab reads this too.
       void refreshChatAudit();
     } catch {
       toast({ title: "Could not update chat history access", variant: "destructive" });

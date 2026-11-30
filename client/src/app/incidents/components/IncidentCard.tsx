@@ -1,7 +1,7 @@
 'use client';
 
 import { Incident, AuroraStatus, Citation, Suggestion, incidentsService, getSourceIconSrc, getSourceIconBgColor } from '@/lib/services/incidents';
-import { Badge } from '@/components/ui/badge';
+import { SeverityTag } from '@/components/ui/tag';
 import {
   ExternalLink,
   Clock,
@@ -33,7 +33,6 @@ import CorrelatedAlertsSection from './CorrelatedAlertsSection';
 import OccurrencesSection from './OccurrencesSection';
 import PostmortemPanel from './PostmortemPanel';
 import InfrastructureVisualization from '@/components/incidents/InfrastructureVisualization';
-import IncidentActionRuns from './IncidentActionRuns';
 import ExecutionWaterfall from './ExecutionWaterfall';
 import NextStepsConsole from './NextStepsConsole';
 import RuledOutConsole from './RuledOutConsole';
@@ -227,8 +226,8 @@ type ChildrenProps = { children?: React.ReactNode };
 
 function buildMdComponents(processChildren: (children: React.ReactNode) => React.ReactNode) {
   return {
-    h1: (props: ChildrenProps) => <h1 className="text-base font-semibold text-white mb-1">{processChildren(props.children)}</h1>,
-    h2: (props: ChildrenProps) => <h2 className="text-sm font-semibold text-white mt-3 mb-1">{processChildren(props.children)}</h2>,
+    h1: (props: ChildrenProps) => <h1 className="text-base font-semibold text-zinc-50 mb-1">{processChildren(props.children)}</h1>,
+    h2: (props: ChildrenProps) => <h2 className="text-sm font-semibold text-zinc-50 mt-3 mb-1">{processChildren(props.children)}</h2>,
     strong: (props: ChildrenProps) => <strong className="text-orange-300 font-semibold">{processChildren(props.children)}</strong>,
     p: (props: ChildrenProps) => <p className="mb-2 text-zinc-300 text-sm leading-normal">{processChildren(props.children)}</p>,
     ol: (props: ChildrenProps) => <ol className="list-decimal list-outside ml-4 mb-2 space-y-2">{props.children}</ol>,
@@ -255,34 +254,13 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
   const [showPostmortem, setShowPostmortem] = useState(false);
   const [showTokenUsage, setShowTokenUsage] = useState(false);
   const [showWaterfall, setShowWaterfall] = useState(false);
-  const [showActions, setShowActions] = useState(false);
-  const [resolvingIncident, setResolvingIncident] = useState(false);
   const alert = incident.alert;
-  const { toast } = useToast();
   const { user } = useUser();
   const canWrite = checkCanWrite(user?.role);
   const execCaps = useExecutionCapabilities();
   const showSeverity = (alert.severity && (alert.severity as string) !== 'unknown') || incident.status === 'analyzed';
   const sourceIconSrc = getSourceIconSrc(alert.source);
   const sourceIconBgColor = getSourceIconBgColor(alert.source);
-
-  const [justResolved, setJustResolved] = useState(false);
-
-  const handleResolveIncident = async () => {
-    setResolvingIncident(true);
-    try {
-      await incidentsService.resolveIncident(incident.id);
-      toast({ title: 'Incident resolved', description: 'Postmortem is being generated in the background.' });
-      setJustResolved(true);
-      setShowPostmortem(true);
-      onRefresh?.();
-    } catch (e) {
-      console.error('Failed to resolve incident:', e);
-      toast({ title: 'Failed to resolve incident', variant: 'destructive' });
-    } finally {
-      setResolvingIncident(false);
-    }
-  };
 
   // Function to render text with citation badges
   const renderTextWithCitations = useCallback((text: string): React.ReactNode => {
@@ -359,9 +337,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
           <div className="flex items-center gap-4">
             {/* Severity - hide if unknown during investigation */}
             {showSeverity && (
-              <Badge className={`${incidentsService.getSeverityColor(alert.severity)} text-sm font-bold uppercase tracking-wider px-3 py-1`}>
-                {alert.severity} severity
-              </Badge>
+              <SeverityTag severity={alert.severity} size="md" />
             )}
             <div className="flex items-center gap-2">
               {sourceIconSrc && (
@@ -378,7 +354,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
                   href={alert.sourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-zinc-50 transition-colors"
                 >
                   {sourceDisplayName(alert.source)} Alert
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -396,7 +372,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         </div>
 
         {/* Alert title */}
-        <h1 className="text-lg font-semibold text-white mb-3">
+        <h1 className="text-lg font-semibold text-zinc-50 mb-3">
           {alert.title}
         </h1>
 
@@ -544,7 +520,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         <div>
           <div className="flex items-center gap-3 mb-4">
             {(incident.auroraStatus === 'running' || incident.auroraStatus === 'summarizing') && (
-              <h2 className="text-lg font-medium text-white">Current Summary</h2>
+              <h2 className="text-lg font-medium text-zinc-50">Current Summary</h2>
             )}
             
             {/* Thinking/View Thoughts toggle - ChatGPT style */}
@@ -567,7 +543,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
           </div>
 
           {/* The most valuable content */}
-          <div className="prose prose-invert prose-sm max-w-none">
+          <div className="prose dark:prose-invert prose-sm max-w-none">
             {renderedSummary}
           </div>
 
@@ -648,18 +624,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
             </button>
           )}
 
-          {/* Resolve Incident button */}
-          {canWrite && incident.auroraStatus === 'complete' && incident.status !== 'resolved' && incident.status !== 'merged' && (
-            <button
-              onClick={handleResolveIncident}
-              disabled={resolvingIncident}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors text-green-400 hover:text-green-300 hover:bg-green-500/10 disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-3 h-3" />
-              {resolvingIncident ? 'Resolving...' : 'Resolve Incident'}
-            </button>
-          )}
-
           {/* Postmortem button */}
           {incident.auroraStatus === 'complete' && incident.status === 'resolved' && (
             <button
@@ -707,30 +671,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
             </button>
           )}
 
-          {/* Actions button */}
-          <button
-            onClick={() => setShowActions(!showActions)}
-            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors ${
-              showActions
-                ? 'text-orange-300 bg-orange-500/10'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
-            }`}
-          >
-            <Play className="w-3 h-3" />
-            Actions
-            <ChevronRight className={`w-3 h-3 transition-transform ${showActions ? 'rotate-90' : ''}`} />
-          </button>
-
-      </div>
-
-      {/* Action Runs linked to this incident (collapsible, lazy-loaded) */}
-      <div className="collapsible-panel" data-open={showActions}>
-        <div>
-          <div className="border-t border-zinc-800 mt-4" />
-          <div className="mt-4">
-            {showActions && <IncidentActionRuns incidentId={incident.id} />}
-          </div>
-        </div>
       </div>
 
       {/* Token Usage Panel (collapsible) */}
@@ -820,7 +760,6 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         incidentTitle={incident.alert.title}
         isVisible={showPostmortem}
         onClose={() => setShowPostmortem(false)}
-        justResolved={justResolved}
       />
 
       {/* Infrastructure Visualization */}
@@ -828,7 +767,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         <>
           <div className="border-t border-zinc-800" />
           <div>
-            <h2 className="text-lg font-medium text-white mb-4">Infrastructure Analysis</h2>
+            <h2 className="text-lg font-medium text-zinc-50 mb-4">Infrastructure Analysis</h2>
             <ReactFlowProvider>
               <InfrastructureVisualization incidentId={incident.id} className="h-[500px]" />
             </ReactFlowProvider>

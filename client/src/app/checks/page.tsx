@@ -3,11 +3,37 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Radar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
 import { useQuery } from '@/lib/query';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import AuroraInSlack from './AuroraInSlack';
+import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
+import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { useUrlParam } from '@/hooks/useUrlParam';
+import { Tag, type Tone } from '@/components/ui/tag';
+
+const CHECKS_KEY = '/api/detection/checks';
+const ACTIONS_KEY = '/api/actions';
+
+interface ChecksResponse {
+  enabled: boolean;
+  checks: Check[];
+  can_edit: boolean;
+}
+
+async function checksFetcher(key: string, signal: AbortSignal): Promise<ChecksResponse> {
+  const res = await fetch(key, { credentials: 'include', signal });
+  if (!res.ok) throw new Error(`Failed to load checks: ${res.status}`);
+  const data = await res.json();
+  return { enabled: data.enabled !== false, checks: data.checks || [], can_edit: Boolean(data.can_edit) };
+}
+
+// Stores the same shape the Actions page stores under this key (the cache is keyed by URL).
+async function actionsFetcher(key: string, signal: AbortSignal): Promise<unknown[]> {
+  const res = await fetch(key, { credentials: 'include', signal });
+  if (!res.ok) throw new Error(`Failed to load actions: ${res.status}`);
+  const data = await res.json();
+  return data.actions || [];
+}
 
 type CheckState = 'silent' | 'proven' | 'retired';
 
@@ -56,14 +82,25 @@ const HEALTH_LABEL: Record<Health, string> = {
   ok: 'OK', firing: 'Firing', error: 'Error', pending: 'Pending', paused: 'Paused', retired: 'Retired',
 };
 
-const HEALTH_STYLES: Record<Health, string> = {
-  ok: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-  firing: 'bg-red-500/10 text-red-400 border-red-500/20',
-  error: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-  pending: 'bg-zinc-800 text-zinc-400 border-zinc-700/60',
-  paused: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
-  retired: 'bg-zinc-900 text-zinc-600 border-zinc-800',
+const HEALTH_TONES: Record<Health, Tone> = {
+  ok: 'green', firing: 'red', error: 'amber', pending: 'zinc', paused: 'sky', retired: 'zinc',
 };
+
+// The status filter: every state a listed check can be in.
+const STATUS_FILTERS = ['all', 'firing', 'error', 'ok', 'paused', 'pending'] as const;
+type StatusFilter = typeof STATUS_FILTERS[number];
+
+// Sorted high to low, the checks that need a look come first.
+const HEALTH_RANK: Record<Health, number> = { firing: 5, error: 4, paused: 3, pending: 2, ok: 1, retired: 0 };
+
+/** Column widths: the header row and the rows use the same ones. */
+const COL = {
+  check: 'min-w-0 flex-1',
+  asset: 'hidden w-56 shrink-0 lg:block',
+  status: 'w-20 shrink-0',
+  checked: 'w-28 shrink-0 text-right',
+  end: 'flex w-7 shrink-0 justify-center',
+} as const;
 
 const HEALTH_HINTS: Record<Health, string> = {
   ok: 'The last run was healthy',
@@ -89,19 +126,6 @@ function onFiring(check: Check): string {
   return 'Stopped';
 }
 
-interface ChecksResponse {
-  enabled: boolean;
-  checks: Check[];
-  can_edit: boolean;
-}
-
-const checksFetcher = async (key: string, signal: AbortSignal): Promise<ChecksResponse> => {
-  const res = await fetch(key, { credentials: 'include', signal });
-  if (!res.ok) throw new Error(`Failed to load checks: ${res.status}`);
-  const data = await res.json();
-  return { enabled: data.enabled !== false, checks: data.checks || [], can_edit: Boolean(data.can_edit) };
-};
-
 function every(seconds: number): string {
   if (seconds % 3600 === 0) return `every ${seconds / 3600}h`;
   return `every ${Math.round(seconds / 60)}m`;
@@ -116,16 +140,6 @@ function healthyWhen(a: Check['assertion']): string {
   const subject = a.expect === 'lines' ? 'number of output lines' : 'output';
   const words = OP_WORDS[a.op] ?? a.op;
   return a.value === null || a.value === undefined ? `${subject} ${words}` : `${subject} ${words} ${a.value}`;
-}
-
-function Stat({ label, value, sub }: { readonly label: string; readonly value: string; readonly sub?: string }) {
-  return (
-    <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-4">
-      <p className="text-xs text-zinc-500">{label}</p>
-      <p className="text-2xl font-semibold text-zinc-100 mt-1">{value}</p>
-      {sub && <p className="text-xs text-zinc-600 mt-1">{sub}</p>}
-    </div>
-  );
 }
 
 function Field({ label, children }: { readonly label: string; readonly children: React.ReactNode }) {
@@ -186,39 +200,28 @@ function CheckRow({ check, canEdit, onChanged }: {
   const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
-    <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl">
+    <div>
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="w-full text-left p-5 hover:bg-zinc-800/40 rounded-xl transition-colors"
+        className={`${LIST_ROW} ${LIST_ROW_HOVER} w-full text-left`}
       >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2.5 mb-1 flex-wrap">
-              <h3 className="text-sm font-medium text-zinc-100">{check.name}</h3>
-              <span
-                title={HEALTH_HINTS[health]}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${HEALTH_STYLES[health]}`}
-              >
-                {HEALTH_LABEL[health]}
-              </span>
-            </div>
-            <p className="text-xs text-zinc-500 leading-relaxed">{check.prediction}</p>
-            <div className="flex items-center gap-3 mt-3 flex-wrap text-xs text-zinc-500">
-              <span className="text-zinc-400">{check.asset}</span>
-              <span>{check.last_run_at ? `checked ${formatTimeAgo(check.last_run_at)}` : 'not run yet'}</span>
-              <span className="text-zinc-600">{check.run_count} {check.run_count === 1 ? 'run' : 'runs'}</span>
-              <span className="text-zinc-600">{check.hit_count} real · {check.false_fire_count} false</span>
-            </div>
-          </div>
-          <Chevron className="h-4 w-4 text-zinc-600 mt-0.5 flex-shrink-0" />
-        </div>
+        <RowText className={COL.check} title={check.name} snippet={check.prediction} muted={health === 'retired'} />
+        <span className={`${COL.asset} truncate text-zinc-500`}>{check.asset}</span>
+        <span className={`${COL.status} ${health === 'retired' ? 'opacity-60' : ''}`}>
+          <Tag tone={HEALTH_TONES[health]} title={HEALTH_HINTS[health]}>{HEALTH_LABEL[health]}</Tag>
+        </span>
+        <span className={`${COL.checked} text-xs tabular-nums text-zinc-500`}>
+          {check.last_run_at ? formatTimeAgo(check.last_run_at) : 'not run yet'}
+        </span>
+        <span className={COL.end}><Chevron className="h-4 w-4 text-zinc-600" /></span>
       </button>
 
       {open && (
-        <div className="px-5 pb-5 pt-1 space-y-4 border-t border-zinc-800/80">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
+        <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
+          <Field label="What it watches">{check.prediction}</Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="When it fires">{onFiring(check)}</Field>
             <Field label="Why it exists">
               {origin}{check.origin?.ref ? ` (${check.origin.ref})` : ''}
@@ -229,8 +232,9 @@ function CheckRow({ check, canEdit, onChanged }: {
               <Field label="Last value seen">{check.last_observed || '—'}</Field>
             )}
             <Field label="Record">
-              {check.fail_count} failing {check.fail_count === 1 ? 'run' : 'runs'} · {check.error_count} errors · revision {check.revision}
+              {check.run_count} {check.run_count === 1 ? 'run' : 'runs'} · {check.fail_count} failing · {check.error_count} errors · revision {check.revision}
             </Field>
+            <Field label="When it fired">{check.hit_count} real · {check.false_fire_count} false</Field>
             {check.retired_reason && <Field label="Retired because">{check.retired_reason}</Field>}
           </div>
           <Field label="Command">
@@ -287,9 +291,9 @@ function CheckRow({ check, canEdit, onChanged }: {
 }
 
 export default function ChecksPage() {
-  const [showRetired, setShowRetired] = useState(false);
   const { data, isLoading, error, mutate } = useQuery<ChecksResponse>(
-    `/api/detection/checks${showRetired ? '?include_retired=true' : ''}`,
+    // Retired checks (stopped by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
+    CHECKS_KEY,
     checksFetcher,
     // No retries: the next poll is the retry. A retry sequence would be cancelled by
     // the poll and restarted, leaving a failing page on "Loading..." for good.
@@ -297,10 +301,30 @@ export default function ChecksPage() {
   );
   const checks = data?.checks ?? [];
   const canEdit = data?.can_edit ?? false;
-  // A paused check is not running: it waits for an editor to resume it.
-  const active = checks.filter((c) => c.state !== 'retired' && !c.paused_reason);
-  const firing = active.filter((c) => c.last_status === 'fail').length;
-  const erroring = active.filter((c) => c.last_status === 'error').length;
+
+  // Nothing here shows actions, but listing them is what gives an org its built-in
+  // ones, among them the Monitoring Coverage Scan that writes these checks. So the
+  // list is still read from this page, in the background.
+  useQuery<unknown[]>(data?.enabled ? ACTIONS_KEY : null, actionsFetcher, { staleTime: 60_000, retryCount: 2 });
+
+  // The filters, kept in the URL like the incidents list's.
+  const [statusParam, setStatus] = useUrlParam('status', 'all');
+  const [query, setQuery] = useUrlParam('q', '');
+  const status = (STATUS_FILTERS as readonly string[]).includes(statusParam) ? (statusParam as StatusFilter) : 'all';
+  const words = query.trim().toLowerCase();
+  // Search narrows the list; the status counts are counts of what is left.
+  const matching = checks.filter((c) => !words || `${c.name} ${c.prediction} ${c.asset}`.toLowerCase().includes(words));
+  const countOf = (health: Health) => matching.filter((c) => healthOf(c) === health).length;
+  const shown = matching.filter((c) => status === 'all' || healthOf(c) === status);
+
+  const { sort, toggle } = useTableSort();
+  // No sort chosen: the order the server sends.
+  const rows = sortRows(shown, sort, {
+    check: (c) => c.name,
+    asset: (c) => c.asset,
+    status: (c) => HEALTH_RANK[healthOf(c)],
+    checked: (c) => (c.last_run_at ? new Date(c.last_run_at).getTime() : 0),
+  });
 
   const renderBody = () => {
     if (isLoading) return <div className="text-sm text-zinc-500 py-12 text-center">Loading...</div>;
@@ -314,7 +338,7 @@ export default function ChecksPage() {
     }
     if (checks.length === 0) {
       return (
-        <div className="flex flex-col items-center justify-center py-16 text-center border border-zinc-800/80 rounded-xl bg-zinc-900/60">
+        <div className={`${SURFACE} flex flex-col items-center justify-center py-16 text-center`}>
           <Radar className="h-8 w-8 text-zinc-700 mb-3" />
           <p className="text-sm text-zinc-500">Aurora is not running any checks yet</p>
           <p className="text-xs text-zinc-600 mt-1 max-w-sm">
@@ -323,36 +347,55 @@ export default function ChecksPage() {
         </div>
       );
     }
+    if (rows.length === 0) {
+      return (
+        <div className="py-12 text-center">
+          <p className="text-sm text-zinc-400">No checks match these filters</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => { setStatus('all'); setQuery(''); }}>Clear filters</Button>
+        </div>
+      );
+    }
     return (
-      <div className="space-y-3">
-        {checks.map((check) => (
+      <List
+        header={
+          <ListHeader>
+            <span className={COL.check}><SortHeader label="Check" sortKey="check" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.asset}><SortHeader label="Asset" sortKey="asset" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.status}><SortHeader label="Status" sortKey="status" natural="desc" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.checked}><SortHeader label="Last checked" sortKey="checked" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.end} />
+          </ListHeader>
+        }
+      >
+        {rows.map((check) => (
           <CheckRow key={check.id} check={check} canEdit={canEdit} onChanged={() => mutate()} />
         ))}
-      </div>
+      </List>
     );
   };
 
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h2 className="text-2xl font-bold">Checks</h2>
-          <p className="text-sm text-zinc-500 mt-1">What Aurora watches by itself, and why</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Switch id="show-retired" checked={showRetired} onCheckedChange={setShowRetired} />
-          <Label htmlFor="show-retired" className="text-xs text-zinc-500">Show retired</Label>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-3 gap-4 mb-6">
-        <Stat label="Running" value={String(active.length)} />
-        <Stat label="Firing" value={String(firing)} sub="Found the problem they look for" />
-        <Stat label="Errors" value={String(erroring)} sub="Could not run or read their output" />
-      </div>
+    <PageShell>
+      <PageHeader title="Monitoring" />
+      {checks.length > 0 && (
+        <FilterBar
+          filtered={status !== 'all' || query !== ''} onClear={() => { setStatus('all'); setQuery(''); }}
+          end={<ListSearch value={query} onChange={setQuery} label="Search checks" />}
+        >
+          <FilterPills
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_FILTERS.map((value) => {
+              const count = value === 'all' ? matching.length : countOf(value);
+              // A status with nothing in it is not a choice: it would only show an empty list.
+              return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
+            })}
+          />
+        </FilterBar>
+      )}
 
       {renderBody()}
-      {data?.enabled !== false && <AuroraInSlack />}
-    </div>
+    </PageShell>
   );
 }

@@ -415,7 +415,7 @@ export default function CloudBeesAuthPage() {
       {/* Header with logo */}
       <div className="flex items-center gap-3 mb-8">
         <img src="/cloudbees.svg" alt="CloudBees" className="h-8 w-8" />
-        <span className="text-[18px] font-semibold text-white">CloudBees</span>
+        <span className="text-[18px] font-semibold text-zinc-50">CloudBees</span>
       </div>
 
       {/* Progress bar */}

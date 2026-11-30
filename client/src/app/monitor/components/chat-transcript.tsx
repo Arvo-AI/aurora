@@ -7,7 +7,7 @@ import { useQuery, jsonFetcher } from '@/lib/query';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
 import { ChartPanel, EmptyState } from './charts';
-import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, formatTimestamp, type AuditLabels } from './chat-audit-shared';
+import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
 
 interface TranscriptIssue {
   category: string;
@@ -116,7 +116,7 @@ export default function ChatTranscript({
               <dt className="text-zinc-500">Source</dt>
               <dd>
                 <span className={`px-2 py-0.5 rounded-full font-medium ${SOURCE_STYLES[chat.source] ?? SOURCE_STYLES.background}`}>
-                  {labels.sources[chat.source] ?? chat.source}
+                  {sourceLabel(labels, chat.source)}
                 </span>
                 {chat.trigger_source && <span className="text-zinc-500 ml-1.5">({chat.trigger_source})</span>}
               </dd>

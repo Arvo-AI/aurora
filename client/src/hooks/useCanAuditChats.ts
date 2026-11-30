@@ -12,7 +12,7 @@ export interface ChatAuditSetting {
 }
 
 /**
- * Whether the signed-in user may open Monitor → Chat history (and see the
+ * Whether the signed-in user may open Activity → History (and see the
  * shortcuts to it). The backend decides and enforces; this only hides UI.
  * False until known, and on any error.
  */

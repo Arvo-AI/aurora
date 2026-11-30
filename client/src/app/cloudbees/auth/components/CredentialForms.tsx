@@ -185,7 +185,7 @@ export function CredentialForms({
                 <button
                   type="button"
                   onClick={() => setShowOcToken(!showOcToken)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-white transition-colors"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-zinc-50 transition-colors"
                   aria-label={showOcToken ? "Hide token" : "Show token"}
                 >
                   {showOcToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -222,7 +222,7 @@ export function CredentialForms({
                   <button
                     type="button"
                     onClick={() => setShowRolloutToken(!showRolloutToken)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-white transition-colors"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-zinc-50 transition-colors"
                     aria-label={showRolloutToken ? "Hide token" : "Show token"}
                   >
                     {showRolloutToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -233,7 +233,7 @@ export function CredentialForms({
             </details>
 
             <div className="flex items-center gap-3 pt-4">
-              <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-white transition-colors px-4 py-3">Back</button>
+              <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-zinc-50 transition-colors px-4 py-3">Back</button>
               <button
                 type="submit"
                 disabled={loading || !ocUrl || !ocUsername || !ocApiToken}
@@ -296,7 +296,7 @@ export function CredentialForms({
               type="button"
               onClick={addFleetController}
               disabled={loading}
-              className="flex items-center gap-2 text-[14px] text-[#999] hover:text-white transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 text-[14px] text-[#999] hover:text-zinc-50 transition-colors disabled:opacity-50"
             >
               <Plus className="h-4 w-4" /> Add controller
             </button>
@@ -344,7 +344,7 @@ export function CredentialForms({
                 type="button"
                 onClick={applyBulkJson}
                 disabled={loading || !bulkJson.trim()}
-                className="mt-2 text-[13px] text-[#999] hover:text-white transition-colors disabled:opacity-40"
+                className="mt-2 text-[13px] text-[#999] hover:text-zinc-50 transition-colors disabled:opacity-40"
               >
                 Add from JSON
               </button>
@@ -352,7 +352,7 @@ export function CredentialForms({
           </details>
 
           <div className="flex items-center gap-3 pt-8">
-            <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-white transition-colors px-4 py-3">Back</button>
+            <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-zinc-50 transition-colors px-4 py-3">Back</button>
             <button
               type="button"
               onClick={() => onFleetConnect(fleetControllers)}
@@ -382,7 +382,7 @@ export function CredentialForms({
               <label htmlFor="pat-token" className="block text-[13px] text-[#999] mb-2">Personal Access Token</label>
               <div className="relative">
                 <input id="pat-token" type={showPat ? "text" : "password"} value={pat} onChange={(e) => setPat(e.target.value)} placeholder="cbp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx" required disabled={loading} className="w-full px-4 py-3.5 pr-11 rounded-xl border border-white/[0.08] bg-white/[0.02] text-[15px] placeholder:text-[#333] focus:outline-none focus:border-white/[0.16] transition-colors disabled:opacity-50" />
-                <button type="button" onClick={() => setShowPat(!showPat)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-white transition-colors" aria-label={showPat ? "Hide token" : "Show token"}>
+                <button type="button" onClick={() => setShowPat(!showPat)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-zinc-50 transition-colors" aria-label={showPat ? "Hide token" : "Show token"}>
                   {showPat ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
@@ -390,7 +390,7 @@ export function CredentialForms({
             </div>
 
             <div className="flex items-center gap-3 pt-4">
-              <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-white transition-colors px-4 py-3">Back</button>
+              <button type="button" onClick={onBack} className="text-[15px] text-[#777] hover:text-zinc-50 transition-colors px-4 py-3">Back</button>
               <button type="submit" disabled={loading || !platformUrl || !pat} className="flex-1 py-3.5 rounded-xl bg-white text-black font-medium text-[15px] hover:bg-white/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
                 {loading && <Loader2 className="h-4 w-4 animate-spin" />}
                 {loading ? "Connecting..." : "Connect"}
