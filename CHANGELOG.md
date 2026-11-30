@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - UI: the sidebar is Incidents, Monitoring, Activity, Connectors.
   - Monitoring is the former Checks page (`/checks`).
-  - Activity is the former Monitor page (`/monitor`), with three tabs: History
-    (the former Chat history), Memory (the former Artifacts) and Audit Log.
+  - Activity is the former Monitor page (`/monitor`), with four tabs: History
+    (the former Chat history), Memory (the former Artifacts), Audit Log and
+    Usage. Usage is the Usage & Cost section that was in Settings, still for
+    admins only; its date range is the same Period filter the other tabs use.
 - UI: Incidents, Monitoring and Activity share one structure: the title, the
   tabs where a page has them, one bar with one-click filters and the search,
   then an open table (no box around the list or around each row). Filters,

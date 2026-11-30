@@ -1,20 +1,28 @@
 'use client';
 
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useUrlParam } from '@/hooks/useUrlParam';
-import { ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
+import { ShieldCheck, BookOpen, MessagesSquare, DollarSign } from 'lucide-react';
 import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
+import { useAuth } from '@/hooks/useAuthHooks';
+import { isAdmin } from '@/lib/roles';
 import { jsonFetcher, useQuery } from '@/lib/query';
-import { PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
+import { FilterBar, PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
 import type { Period } from './components/charts';
 import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
+import { PeriodFilter } from './components/audit-controls';
+
+// The charts are heavy and only admins open them: loaded when the tab is.
+const UsageTab = lazy(() => import('./components/usage-tab'));
 
 const TABS = [
   { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
   { id: 'memory', label: 'Memory', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
+  // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
+  { id: 'usage', label: 'Usage', icon: DollarSign, adminOnly: true },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -30,14 +38,17 @@ export default function MonitorPage() {
     CHAT_AUDIT_KEY, jsonFetcher, { staleTime: 60_000 },
   );
   const canAudit = audit?.allowed === true;
-  const tabs = TABS.filter(t => !('auditOnly' in t && t.auditOnly) || canAudit);
+  // Usage shows what the organization spends: admins only, as it was in Settings.
+  const { role } = useAuth();
+  const admin = isAdmin(role);
+  const tabs = TABS.filter(t => (!('auditOnly' in t && t.auditOnly) || canAudit) && (!('adminOnly' in t && t.adminOnly) || admin));
   // History is the first tab for those who have it. Until the URL has been read
   // and we know whether this person has it, no tab is selected, so the page does
   // not open on one tab and jump to another.
   // The Memory tab used to be called Artifacts: old links to it still open it.
   const wanted = tabParam === 'artifacts' ? 'memory' : tabParam;
   const chosen = tabs.find(t => t.id === wanted)?.id;
-  const known = urlRead && (chosen !== undefined || audit !== undefined || !auditLoading);
+  const known = urlRead && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
   const tab: TabId | undefined = known ? (chosen ?? tabs[0].id) : undefined;
 
   return (
@@ -49,6 +60,16 @@ export default function MonitorPage() {
         {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
+        {tab === 'usage' && admin && (
+          <>
+            <FilterBar>
+              <PeriodFilter value={period} onChange={setPeriod} />
+            </FilterBar>
+            <Suspense fallback={<div className="py-12 text-center text-sm text-zinc-500">Loading...</div>}>
+              <UsageTab period={period} />
+            </Suspense>
+          </>
+        )}
       </div>
     </PageShell>
   );

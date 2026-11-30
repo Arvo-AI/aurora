@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { Settings, User, BookOpen, Building2, Shield, DollarSign } from "lucide-react";
+import { Settings, User, BookOpen, Building2, Shield } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { GeneralSettings } from "@/components/GeneralSettings";
 import { ProfileSettings } from "@/components/ProfileSettings";
@@ -12,7 +12,6 @@ import { OrgSettings } from "@/components/OrgSettings";
 import { SecuritySettings } from "@/components/SecuritySettings";
 import { useUser, useAuth } from "@/hooks/useAuthHooks";
 import { isAdmin } from "@/lib/roles";
-import { PeriodSelector, type Period } from "@/app/monitor/components/charts";
 
 
 interface SettingsModalProps {
@@ -20,13 +19,11 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'organization' | 'general' | 'profile' | 'memory' | 'security' | 'usage';
+type SettingsTab = 'organization' | 'general' | 'profile' | 'memory' | 'security';
 
-const UsageTab = React.lazy(() => import('@/app/monitor/components/usage-tab'));
 
 export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('organization');
-  const [usagePeriod, setUsagePeriod] = useState<Period>('30d');
   useUser();
   const { role } = useAuth();
 
@@ -60,13 +57,6 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       label: 'Security',
       icon: Shield,
       description: 'Agent command policies'
-    },
-    {
-      id: 'usage' as SettingsTab,
-      label: 'Usage & Cost',
-      icon: DollarSign,
-      description: 'LLM usage and cost tracking',
-      adminOnly: true,
     },
   ];
 
@@ -126,22 +116,6 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         return (
           <div className="p-6 h-full overflow-y-auto">
             <SecuritySettings />
-          </div>
-        );
-
-      case 'usage':
-        if (!isAdmin(role)) return null;
-        return (
-          <div className="p-6 h-full overflow-y-auto flex flex-col min-h-0">
-            <div className="flex items-center justify-between mb-6 flex-shrink-0">
-              <h2 className="text-2xl font-bold">Usage & Cost</h2>
-              <PeriodSelector value={usagePeriod} onChange={setUsagePeriod} />
-            </div>
-            <div className="flex-1 overflow-y-auto min-h-0 pr-4">
-              <React.Suspense fallback={<div className="text-sm text-muted-foreground">Loading...</div>}>
-                <UsageTab period={usagePeriod} />
-              </React.Suspense>
-            </div>
           </div>
         );
 
