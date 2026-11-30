@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: Loops has a page title, with Monitoring and Actions in a tab bar under
   it. The sidebar's Loops entry opens Monitoring (Actions on an install with
   detection checks turned off).
+- UI: Settings opens in one click from a gear beside your name in the sidebar
+  (above the avatar when the sidebar is collapsed). The account menu under your
+  name now holds only your email and Sign out.
 
 ### Removed
 - UI: the sidebar no longer has a New Chat entry or the list of your past

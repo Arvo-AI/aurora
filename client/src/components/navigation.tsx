@@ -222,12 +222,13 @@ export default function Navigation({
             <div className="w-full">
               {user ? (
                 <div className="space-y-2">
-                  <div className="relative" ref={userMenuRef}>
+                  {/* The name opens the account menu; the gear beside it opens Settings in one click. */}
+                  <div className="relative flex items-center gap-1" ref={userMenuRef}>
                     <button
                       type="button"
                       aria-haspopup="true"
                       aria-expanded={isUserMenuOpen}
-                      className="flex items-center gap-3 w-full px-3 py-2 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50 cursor-pointer bg-transparent text-left"
+                      className="flex items-center gap-3 flex-1 min-w-0 px-2 py-2 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50 cursor-pointer bg-transparent text-left"
                       onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
                     >
                     <Avatar className="w-8 h-8">
@@ -252,6 +253,15 @@ export default function Navigation({
                       )}
                     </div>
                   </button>
+                  <button
+                    type="button"
+                    aria-label="Settings"
+                    title="Settings"
+                    onClick={() => { onSettingsClick?.(); setIsUserMenuOpen(false); }}
+                    className="shrink-0 rounded-md p-2 text-muted-foreground hover:text-foreground hover:bg-primary/10 border border-transparent hover:border-border/50 transition-colors"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
                   
                   {isUserMenuOpen && (
                     <div className="absolute bottom-full left-0 right-0 mb-1 bg-card border border-border rounded-md shadow-lg z-50 min-w-[200px]">
@@ -271,18 +281,6 @@ export default function Navigation({
                             </Tooltip>
                           </TooltipProvider>
                         </div>
-                        
-                        {/* Settings Button */}
-                        <button
-                          onClick={() => {
-                            onSettingsClick?.();
-                            setIsUserMenuOpen(false);
-                          }}
-                          className="flex items-center gap-2 w-full px-2 py-2 text-sm text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                        >
-                          <Settings className="h-4 w-4" />
-                          Settings
-                        </button>
                         
                         {/* Sign Out Button */}
                         <button

@@ -143,7 +143,24 @@ const SidebarStrip = ({
         </div>
         
         {user && (
-          <div className="relative mt-auto" ref={userMenuRef}>
+          <div className="mt-auto flex flex-col items-center gap-2">
+          {/* Settings in one click, above the account menu. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Settings"
+                onClick={() => { setIsSettingsModalOpen(true); setIsUserMenuOpen(false); }}
+                className="h-8 w-8 rounded-md flex items-center justify-center text-muted-foreground transition-colors border border-transparent hover:text-foreground hover:bg-primary/10 hover:border-border/50"
+              >
+                <Settings size={16} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" sideOffset={5}>
+              <p>Settings</p>
+            </TooltipContent>
+          </Tooltip>
+          <div className="relative" ref={userMenuRef}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -188,18 +205,6 @@ const SidebarStrip = ({
                     </Tooltip>
                   </div>
                   
-                  {/* Settings Button */}
-                  <button
-                    onClick={() => {
-                      setIsSettingsModalOpen(true);
-                      setIsUserMenuOpen(false);
-                    }}
-                    className="flex items-center gap-2 w-full px-2 py-2 text-sm text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                  >
-                    <Settings className="h-4 w-4" />
-                    Settings
-                  </button>
-                  
                   {/* Sign Out Button */}
                   <button
                     onClick={() => {
@@ -214,6 +219,7 @@ const SidebarStrip = ({
                 </div>
               </div>
             )}
+          </div>
           </div>
         )}
       </div>
