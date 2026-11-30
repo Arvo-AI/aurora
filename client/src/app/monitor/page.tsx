@@ -31,7 +31,7 @@ const TABS = [
 type TabId = typeof TABS[number]['id'];
 
 export default function MonitorPage() {
-  // In the URL (?tab=chats) so a link can open a tab, e.g. ?tab=chats&view=tool-calls.
+  // In the URL (?tab=chats) so a link can open a tab, e.g. ?tab=memory&q=runbook.
   // No tab in the URL, or one that no longer exists (?tab=fleet), opens the first tab.
   const [tabParam, setTab, urlRead] = useUrlParam('tab', '');
   const [period, setPeriod] = useState<Period>('30d');
@@ -43,7 +43,9 @@ export default function MonitorPage() {
   const canAudit = audit?.allowed === true;
   // Usage shows what the organization spends: admins only, as it was in Settings.
   // Features is the organization's switches in one place: admins only too.
-  const { role } = useAuth();
+  const { role, isLoaded } = useAuth();
+  // Signed in, but the account has no role: nothing on this page is theirs to see.
+  const noRole = isLoaded && role === null;
   const admin = isAdmin(role);
   const tabs = TABS.filter(t => (!('auditOnly' in t && t.auditOnly) || canAudit) && (!('adminOnly' in t && t.adminOnly) || admin));
   // History is the first tab for those who have it. Until the URL has been read
@@ -53,11 +55,28 @@ export default function MonitorPage() {
   const wanted = tabParam === 'artifacts' ? 'memory' : tabParam;
   const chosen = tabs.find(t => t.id === wanted)?.id;
   const known = urlRead && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
-  const tab: TabId | undefined = known ? (chosen ?? tabs[0].id) : undefined;
+  // With no role no tab is chosen at all, so none of them loads anything.
+  const tab: TabId | undefined = known && !noRole ? (chosen ?? tabs[0].id) : undefined;
+
+  // A tab keeps its filters, search and sort in the URL, and they belong to that
+  // tab. Left there on a switch, the next tab read them as its own: a search typed
+  // on Memory filtered Features too. So a switch keeps nothing but the tab.
+  const selectTab = (id: TabId) => {
+    if (id === tab) return;
+    const url = new URL(window.location.href);
+    url.search = '';
+    window.history.replaceState(window.history.state, '', url);
+    setTab(id);
+  };
 
   return (
     <PageShell>
-      <PageHeader title="Activity" tabs={<TabBar inline label="Activity" tabs={tabs} active={tab} onSelect={setTab} />} />
+      <PageHeader
+        title="Activity"
+        tabs={noRole ? undefined : <TabBar inline label="Activity" tabs={tabs} active={tab} onSelect={selectTab} />}
+      />
+
+      {noRole && <p className="py-12 text-center text-sm text-zinc-400">You don&apos;t have access to this page.</p>}
 
       {/* Tab content */}
       <div>
