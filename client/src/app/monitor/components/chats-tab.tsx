@@ -40,7 +40,7 @@ type View = 'conversations' | 'tool-calls';
 const PER_PAGE = 25;
 
 /**
- * Admin audit of every chat in the org, in two views: the chat history
+ * Admin audit of every chat in the org (the History tab), in two views: the chats
  * itself, and every tool call Aurora made in them. The view is kept in the
  * URL (?view=tool-calls) so a link opens the right one.
  */
@@ -62,7 +62,7 @@ export default function ChatsTab({ period }: { period: Period }) {
       {open && <ChatTranscript sessionId={open.id} focusMessage={open.messageIndex} onBack={() => setOpen(null)} />}
       {/* Kept mounted (hidden) while a transcript is open, so filters and page survive "back". */}
       <div className={`space-y-4 ${open ? 'hidden' : ''}`}>
-        {/* Wait for the URL so a ?view=tool-calls link doesn't show or load Chat history first. */}
+        {/* Wait for the URL so a ?view=tool-calls link doesn't show or load History first. */}
         {viewReady
           ? <ViewToggle value={current} onChange={setView} callCount={callCount} />
           : <div className="h-[34px]" aria-hidden />}
@@ -78,7 +78,7 @@ function ViewToggle({ value, onChange, callCount }: {
   value: View; onChange: (v: View) => void; callCount: number | undefined;
 }) {
   const options: { value: View; label: string }[] = [
-    { value: 'conversations', label: 'Chat history' },
+    { value: 'conversations', label: 'History' },
     { value: 'tool-calls', label: `Tool calls${callCount === undefined ? '' : ` (${callCount})`}` },
   ];
   return (
@@ -125,13 +125,13 @@ function ChatHistoryView({ period, onOpen }: {
   const labels = view?.labels;
   const hasFilters = source || status || user || search;
   const capNote = view?.search_capped ? 'Search covers the 1,000 most recent matching chats; narrow the filters to reach older ones.' : '';
-  const liveText = isLoading ? 'Loading chat history…'
-    : filterError ? '' /* already announced by its role=alert */ : (error ? 'Could not load chat history.'
+  const liveText = isLoading ? 'Loading history…'
+    : filterError ? '' /* already announced by its role=alert */ : (error ? 'Could not load history.'
       : view ? `${view.total} ${view.total === 1 ? 'chat' : 'chats'} found.` : '');
 
   return (
     <ChartPanel
-      title="Chat history"
+      title="History"
       subtitle="Every chat in your organization, from every user and channel. Read-only; secrets are redacted."
       loading={isLoading}
     >
@@ -163,7 +163,7 @@ function ChatHistoryView({ period, onOpen }: {
 
       {/* A rejected filter shows only its message, not the last results as if they matched. */}
       {filterError ? null : error && !view ? (
-        <EmptyState icon={AlertTriangle} message="Could not load chat history" hint="Only organization admins can view all chats." />
+        <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />
       ) : !view || view.chats.length === 0 ? (
         isLoading
           ? <div className="h-40 animate-pulse bg-zinc-800/30 rounded-lg" />
