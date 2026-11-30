@@ -96,7 +96,7 @@ export default function ThoughtsPanel({ thoughts, incident, isVisible, onWidthCh
       />
       {/* Header */}
       <div className="flex items-center border-b border-zinc-800/50 bg-zinc-900/50 px-4 h-10 shrink-0">
-        <span className="text-sm text-white font-medium">
+        <span className="text-sm text-zinc-50 font-medium">
           Thoughts
           {(incident.auroraStatus === 'running' || incident.auroraStatus === 'summarizing') && <span className="ml-1.5 w-2 h-2 bg-orange-400 rounded-full animate-pulse inline-block" />}
         </span>

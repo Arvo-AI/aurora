@@ -222,7 +222,7 @@ export default function IncidentDetailPage() {
       {/* Sticky header with back button - full width, always on top */}
       <div className="border-b border-zinc-800/50 bg-background/95 backdrop-blur-sm sticky top-0 z-30">
         <div className="px-6 py-3">
-          <Link href="/incidents" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-white transition-colors">
+          <Link href="/incidents" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-50 transition-colors">
             <ArrowLeft className="w-4 h-4" />
             Back to incidents
           </Link>

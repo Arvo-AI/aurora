@@ -226,8 +226,8 @@ type ChildrenProps = { children?: React.ReactNode };
 
 function buildMdComponents(processChildren: (children: React.ReactNode) => React.ReactNode) {
   return {
-    h1: (props: ChildrenProps) => <h1 className="text-base font-semibold text-white mb-1">{processChildren(props.children)}</h1>,
-    h2: (props: ChildrenProps) => <h2 className="text-sm font-semibold text-white mt-3 mb-1">{processChildren(props.children)}</h2>,
+    h1: (props: ChildrenProps) => <h1 className="text-base font-semibold text-zinc-50 mb-1">{processChildren(props.children)}</h1>,
+    h2: (props: ChildrenProps) => <h2 className="text-sm font-semibold text-zinc-50 mt-3 mb-1">{processChildren(props.children)}</h2>,
     strong: (props: ChildrenProps) => <strong className="text-orange-300 font-semibold">{processChildren(props.children)}</strong>,
     p: (props: ChildrenProps) => <p className="mb-2 text-zinc-300 text-sm leading-normal">{processChildren(props.children)}</p>,
     ol: (props: ChildrenProps) => <ol className="list-decimal list-outside ml-4 mb-2 space-y-2">{props.children}</ol>,
@@ -354,7 +354,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
                   href={alert.sourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-zinc-50 transition-colors"
                 >
                   {sourceDisplayName(alert.source)} Alert
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -372,7 +372,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         </div>
 
         {/* Alert title */}
-        <h1 className="text-lg font-semibold text-white mb-3">
+        <h1 className="text-lg font-semibold text-zinc-50 mb-3">
           {alert.title}
         </h1>
 
@@ -520,7 +520,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         <div>
           <div className="flex items-center gap-3 mb-4">
             {(incident.auroraStatus === 'running' || incident.auroraStatus === 'summarizing') && (
-              <h2 className="text-lg font-medium text-white">Current Summary</h2>
+              <h2 className="text-lg font-medium text-zinc-50">Current Summary</h2>
             )}
             
             {/* Thinking/View Thoughts toggle - ChatGPT style */}
@@ -543,7 +543,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
           </div>
 
           {/* The most valuable content */}
-          <div className="prose prose-invert prose-sm max-w-none">
+          <div className="prose dark:prose-invert prose-sm max-w-none">
             {renderedSummary}
           </div>
 
@@ -767,7 +767,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
         <>
           <div className="border-t border-zinc-800" />
           <div>
-            <h2 className="text-lg font-medium text-white mb-4">Infrastructure Analysis</h2>
+            <h2 className="text-lg font-medium text-zinc-50 mb-4">Infrastructure Analysis</h2>
             <ReactFlowProvider>
               <InfrastructureVisualization incidentId={incident.id} className="h-[500px]" />
             </ReactFlowProvider>

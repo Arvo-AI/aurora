@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Appearance; the choice is remembered on that device. Dark stays the
   default. Pages that paint their own dark background (sign-in, onboarding,
   some connector setup pages, the incident page's consoles) stay dark in both.
+  Headings and fields on the incident page that were fixed white now follow
+  the theme.
 
 ### Changed
 - UI: Actions and Checks are now one page, Loops. The sidebar has one entry,
@@ -51,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still has its own Waterfall); the backend endpoints behind them are
   unchanged. Activity opens on History for people who can audit chats and on
   Artifacts for everyone else, and so does an old link to a removed tab.
+- UI: the "Show retired" switch on the Monitoring tab. Retired checks (stopped
+  by a person, or by Aurora as duplicates or as only ever wrong) are no longer
+  shown anywhere in the UI.
+- UI: the Activity page's subtitle.
 - UI: the Resolve Incident and Actions buttons on the incident page. An
   incident can no longer be marked resolved from the UI, so nothing there
   starts a postmortem; incidents that are already resolved keep their

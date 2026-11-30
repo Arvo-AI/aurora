@@ -171,7 +171,7 @@ function ContentEditor({
               variant={viewMode === 'diff' ? 'secondary' : 'ghost'}
               size="sm"
               onClick={() => onViewModeChange('diff')}
-              className={viewMode === 'diff' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-white'}
+              className={viewMode === 'diff' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-zinc-50'}
             >
               <GitCompare className="w-4 h-4 mr-1" />
               Diff
@@ -180,7 +180,7 @@ function ContentEditor({
               variant={viewMode === 'suggested' ? 'secondary' : 'ghost'}
               size="sm"
               onClick={() => onViewModeChange('suggested')}
-              className={viewMode === 'suggested' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-white'}
+              className={viewMode === 'suggested' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-zinc-50'}
             >
               <Code className="w-4 h-4 mr-1" />
               Code
@@ -189,7 +189,7 @@ function ContentEditor({
               variant={viewMode === 'edit' ? 'secondary' : 'ghost'}
               size="sm"
               onClick={() => onViewModeChange('edit')}
-              className={viewMode === 'edit' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-white'}
+              className={viewMode === 'edit' ? 'bg-zinc-700' : 'text-zinc-400 hover:text-zinc-50'}
             >
               <Edit3 className="w-4 h-4 mr-1" />
               Edit
@@ -340,14 +340,14 @@ export default function FixSuggestionModal({
     <Dialog open={isOpen} onOpenChange={handleDialogChange}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col bg-zinc-900 border-zinc-700">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-white">
+          <DialogTitle className="flex items-center gap-2 text-zinc-50">
             <FileCode className="w-5 h-5 text-green-400" />
             {suggestion.title}
           </DialogTitle>
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto space-y-4 pr-2">
-          <div className="text-sm text-zinc-300 prose prose-invert prose-sm max-w-none">
+          <div className="text-sm text-zinc-300 prose dark:prose-invert prose-sm max-w-none">
             <ReactMarkdown>{suggestion.description}</ReactMarkdown>
           </div>
 

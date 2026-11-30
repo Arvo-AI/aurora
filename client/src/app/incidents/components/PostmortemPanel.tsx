@@ -75,7 +75,7 @@ function PostmortemContent({ postmortem, regenerating, postmortemNotFound, regen
     );
   }
   return (
-    <div className="prose prose-invert prose-sm max-w-none">
+    <div className="prose dark:prose-invert prose-sm max-w-none">
       <ReactMarkdown components={postmortemMarkdownComponents}>
         {postmortem.content}
       </ReactMarkdown>
@@ -291,7 +291,7 @@ export default function PostmortemPanel({ incidentId, incidentTitle, isVisible, 
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-zinc-400" />
-          <h2 className="text-base font-medium text-white">Postmortem</h2>
+          <h2 className="text-base font-medium text-zinc-50">Postmortem</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -394,7 +394,7 @@ export default function PostmortemPanel({ incidentId, incidentTitle, isVisible, 
                 value={confluenceSpaceKey}
                 onChange={e => setConfluenceSpaceKey(e.target.value)}
                 placeholder="e.g. ENG"
-                className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
+                className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-zinc-50 placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
               />
             </div>
             <div>
@@ -405,7 +405,7 @@ export default function PostmortemPanel({ incidentId, incidentTitle, isVisible, 
                 value={confluenceParentPageId}
                 onChange={e => setConfluenceParentPageId(e.target.value)}
                 placeholder="e.g. 123456"
-                className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
+                className="w-full px-3 py-1.5 rounded bg-zinc-800 border border-zinc-700 text-sm text-zinc-50 placeholder-zinc-600 focus:outline-none focus:border-zinc-500"
               />
             </div>
             <div className="flex gap-2 pt-1">

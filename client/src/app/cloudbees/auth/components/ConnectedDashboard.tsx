@@ -73,7 +73,7 @@ export function ConnectedDashboard({
         <button
           onClick={onDisconnect}
           disabled={loading}
-          className="text-[13px] text-[#666] hover:text-white transition-colors ml-auto"
+          className="text-[13px] text-[#666] hover:text-zinc-50 transition-colors ml-auto"
         >
           {loading ? "Disconnecting..." : "Disconnect"}
         </button>
@@ -148,7 +148,7 @@ export function ConnectedDashboard({
       {/* RCA toggle */}
       <div className="flex items-center justify-between py-4 border-t border-white/[0.04]">
         <div>
-          <p className="text-[14px] text-white">Auto-trigger RCA on failures</p>
+          <p className="text-[14px] text-zinc-50">Auto-trigger RCA on failures</p>
           <p className="text-[12px] text-[#666]">Automatically investigate when a build fails</p>
         </div>
         <Switch checked={rcaEnabled} onCheckedChange={onRcaToggle} disabled={rcaLoading} />
@@ -174,7 +174,7 @@ export function ConnectedDashboard({
               <div className="relative mt-3">
                 <button
                   onClick={() => { navigator.clipboard.writeText(webhookInfo.jenkinsfileBasic); toast({ title: "Copied", description: "Jenkinsfile snippet copied to clipboard" }); }}
-                  className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#666] hover:text-white transition-all"
+                  className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#666] hover:text-zinc-50 transition-all"
                   title="Copy snippet"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -219,7 +219,7 @@ export function ConnectedDashboard({
               <button
                 type="button"
                 onClick={() => setShowAddForm(true)}
-                className="flex items-center gap-1.5 text-[12px] text-[#777] hover:text-white transition-colors"
+                className="flex items-center gap-1.5 text-[12px] text-[#777] hover:text-zinc-50 transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" /> Add controller
               </button>
@@ -288,7 +288,7 @@ export function ConnectedDashboard({
                 <button
                   type="button"
                   onClick={() => { setShowAddForm(false); setAddName(""); setAddUrl(""); setAddUsername(""); setAddToken(""); }}
-                  className="px-4 py-2 text-[13px] text-[#777] hover:text-white transition-colors"
+                  className="px-4 py-2 text-[13px] text-[#777] hover:text-zinc-50 transition-colors"
                 >
                   Cancel
                 </button>

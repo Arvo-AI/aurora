@@ -38,7 +38,7 @@ function EditorBadge({ who }: Readonly<{ who: ArtifactEditor }>) {
 
 function ArtifactMarkdown({ content }: Readonly<{ content: string }>) {
   return (
-    <div className="prose prose-invert prose-sm max-w-none">
+    <div className="prose dark:prose-invert prose-sm max-w-none">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={postmortemMarkdownComponents}>
         {content}
       </ReactMarkdown>

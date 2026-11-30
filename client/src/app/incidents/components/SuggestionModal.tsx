@@ -158,7 +158,7 @@ export default function SuggestionModal({
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl bg-zinc-900 border-zinc-700">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-white">
+          <DialogTitle className="flex items-center gap-2 text-zinc-50">
             <TypeIcon className="w-5 h-5 text-orange-400" />
             {suggestion.title}
           </DialogTitle>
@@ -209,7 +209,7 @@ export default function SuggestionModal({
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
                   placeholder="CONFIRM"
-                  className="w-full px-3 py-2 text-sm bg-zinc-950 border border-zinc-700 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-orange-500"
+                  className="w-full px-3 py-2 text-sm bg-zinc-950 border border-zinc-700 rounded-md text-zinc-50 placeholder:text-zinc-600 focus:outline-none focus:border-orange-500"
                 />
               </div>
             </div>
