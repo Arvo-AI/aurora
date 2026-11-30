@@ -37,3 +37,15 @@ export function formatDurationFromStart(startTime: string): string {
   if (!Number.isFinite(ts)) return "unknown";
   return formatDuration(Math.max(0, Date.now() - ts));
 }
+
+/** How long ago, short enough for a list column: "now", "47m", "2h 47m", "18d". */
+export function formatAge(timestamp: number | string | Date): string {
+  const ts = typeof timestamp === "number" ? timestamp : new Date(timestamp).getTime();
+  if (!Number.isFinite(ts)) return "unknown";
+  const mins = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+  if (mins < 1) return "now";
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return mins % 60 ? `${hours}h ${mins % 60}m` : `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
