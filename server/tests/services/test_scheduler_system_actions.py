@@ -130,6 +130,9 @@ def test_one_failing_org_does_not_stop_the_others(monkeypatch):
 
 
 def test_the_minute_scheduler_no_longer_seeds():
+    # Read from the module source: in CI Celery is stubbed and the task is a mock.
     import inspect
 
-    assert "_seed_missing_system_actions" not in inspect.getsource(scheduler.run_scheduled_actions)
+    source = inspect.getsource(scheduler)
+    body = source[source.index("def run_scheduled_actions"):]
+    assert "_seed_missing_system_actions" not in body

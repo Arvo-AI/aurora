@@ -76,32 +76,31 @@ def backfill_missing_system_actions() -> int:
     import time
 
     changed = 0
-    with db_pool.get_admin_connection() as conn:
-        with conn.cursor() as cur:
-            # Several pods start together; one backfill is enough.
-            cur.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (_BACKFILL_LOCK,))
-            if not cur.fetchone()[0]:
-                return 0
-            try:
-                cur.execute(
-                    "SELECT DISTINCT ON (org_id) id, org_id FROM users "
-                    "WHERE org_id IS NOT NULL ORDER BY org_id, id"
-                )
-                for user_id, org_id in cur.fetchall():
-                    try:
-                        if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
-                            continue
-                        if _seed_missing_system_actions(cur, org_id, user_id):
-                            changed += 1
-                        conn.commit()
-                    except Exception:
-                        logger.exception("%s Backfill failed for org %s", _LOG, sanitize(org_id))
-                        conn.rollback()
-                    # Gentle on the database: a few hundred small transactions, paced.
-                    time.sleep(0.05)
-            finally:
-                cur.execute("SELECT pg_advisory_unlock(hashtext(%s))", (_BACKFILL_LOCK,))
-                conn.commit()
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        # Several pods start together; one backfill is enough.
+        cur.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (_BACKFILL_LOCK,))
+        if not cur.fetchone()[0]:
+            return 0
+        try:
+            cur.execute(
+                "SELECT DISTINCT ON (org_id) id, org_id FROM users "
+                "WHERE org_id IS NOT NULL ORDER BY org_id, id"
+            )
+            for user_id, org_id in cur.fetchall():
+                try:
+                    if not set_rls_context(cur, conn, user_id, log_prefix=_LOG):
+                        continue
+                    if _seed_missing_system_actions(cur, org_id, user_id):
+                        changed += 1
+                    conn.commit()
+                except Exception:
+                    logger.exception("%s Backfill failed for org %s", _LOG, sanitize(org_id))
+                    conn.rollback()
+                # Gentle on the database: a few hundred small transactions, paced.
+                time.sleep(0.05)
+        finally:
+            cur.execute("SELECT pg_advisory_unlock(hashtext(%s))", (_BACKFILL_LOCK,))
+            conn.commit()
     if changed:
         logger.info("%s Seeded missing built-in actions for %d org(s)", _LOG, changed)
     return changed
