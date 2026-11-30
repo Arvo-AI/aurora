@@ -194,7 +194,7 @@ export default function Navigation({
             </Link>
           </li>
 
-          {/* Monitor Navigation Item */}
+          {/* Activity Navigation Item (the /monitor route) */}
           <li>
             <Link
               href="/monitor"
@@ -207,7 +207,7 @@ export default function Navigation({
             >
               <div className="flex items-center">
                 <Gauge size={16} />
-                <span className="ml-2">Monitor</span>
+                <span className="ml-2">Activity</span>
               </div>
             </Link>
           </li>

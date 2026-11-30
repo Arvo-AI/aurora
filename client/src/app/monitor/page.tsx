@@ -38,7 +38,7 @@ export default function MonitorPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Monitor</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Activity</h1>
           <p className="text-sm text-zinc-500 mt-1">Observability, cost tracking, and compliance</p>
         </div>
         <PeriodSelector value={period} onChange={setPeriod} />

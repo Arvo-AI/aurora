@@ -411,7 +411,7 @@ function ViewerRunTable({
           <div className="min-w-0">
             <span className="font-medium">Chat history audit</span>
             <p className="text-xs text-muted-foreground">
-              Who can open Monitor → Chat history and ask Aurora about other users&apos; chats and tool calls.
+              Who can open Activity → Chat history and ask Aurora about other users&apos; chats and tool calls.
               {auditEditors ? " Admins and editors." : " Admins only."}
             </p>
           </div>

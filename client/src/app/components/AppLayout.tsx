@@ -84,7 +84,7 @@ const SidebarStrip = ({
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
     // Loops is one page with two tabs, Monitoring and Actions, so both routes light this entry.
     { href: "/actions", label: "Loops", icon: Workflow, active: pathname?.startsWith("/actions") || pathname?.startsWith("/checks") },
-    { href: "/monitor", label: "Monitor", icon: Gauge, active: pathname?.startsWith("/monitor") },
+    { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];
 

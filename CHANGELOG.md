@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Loops, instead of two, and the page has two tabs: Monitoring (the former
   Checks page) and Actions, each with its count. Links to `/actions` and
   `/checks` both still work.
+- UI: the Monitor page is now called Activity, in the sidebar and on the page.
+  Its URL (`/monitor`) is unchanged.
 
 ## [1.5.29] - 2026-11-29
 
