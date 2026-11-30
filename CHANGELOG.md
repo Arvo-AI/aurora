@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.30] - 2026-11-30
+
 ### Added
+- Alerts: CloudWatch over SNS now also accepts Amazon Q custom notifications
+  and plain-text SNS messages as alerts. Recovery and test notifications no
+  longer open an incident or start an RCA. The first notification that
+  connects CloudWatch is recorded without an RCA, as before, and the topic it
+  came from is now saved, so later deliveries from another topic are refused.
+- Slack: a finished RCA can be posted as a reply under the original alert's
+  message in Slack, for CloudWatch (Amazon Q), Sentry, PagerDuty and
+  incident.io alerts. Each source has its own switch. A retried reply is not
+  posted twice in the same thread.
+
 - Models: Gemini 4 Neon (`gemini-4-neon`) in the Google and Vertex pickers,
   priced at $3/$15 per 1M tokens ($0.15 cached input). On Vertex it is served
   from `global` and the `us` and `eu` multi-regions, not from single regions.
@@ -48,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     this is the first place it can be turned off.
 
 ### Changed
+- Slack: the investigation started, complete and failed cards are no longer
+  posted to the incidents channel; the finished RCA goes to the original
+  alert's thread where one is found.
+- RCA: a report that reaches the model's output limit is saved with a note that
+  it was cut off, instead of failing the investigation. Only an empty report
+  fails. On Bedrock the report may now use up to 16K output tokens.
+
 - UI: the sidebar is Incidents, Monitoring, Activity, Connectors.
   - Monitoring is the former Checks page (`/checks`).
   - Activity is the former Monitor page (`/monitor`), with five tabs: History
