@@ -9,7 +9,7 @@ def test_flash_lite_skips_thinking():
     assert config == {}
 
 
-@pytest.mark.parametrize("model", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-carbon-preview"])
+@pytest.mark.parametrize("model", ["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-carbon-preview"])
 @pytest.mark.parametrize("disable", ["", "true"])
 def test_gemini_4_suppresses_summaries_without_disabling_reasoning(monkeypatch, model, disable):
     monkeypatch.setenv("GEMINI_DISABLE_THINKING", disable)
