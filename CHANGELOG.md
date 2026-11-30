@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   incident, so the Monitoring Coverage Scan added in 1.5.30 had reached no
   existing org. A new org now gets them when it is created, and existing orgs
   get any missing ones once per server start (a background backfill, one pod
-  at a time). Seeded actions are owned by an org admin, or by the org's first
-  member when it has no admin. A built-in that has
+  at a time). The backfill makes an org admin the owner, or another org member
+  when the org has no admin. A built-in that has
   never run first runs at a point spread across its interval, so seeding every
   org at once doesn't start the same run in every org in the same minute.
 
