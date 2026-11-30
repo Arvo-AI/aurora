@@ -31,8 +31,11 @@ export function sortRows<T>(
   sort: SortState | null,
   values: Record<string, (row: T) => string | number>,
 ): T[] {
-  const value = sort ? values[sort.key] : undefined;
-  if (!sort || !value) return [...rows];
+  // The column name comes from the URL, so it is looked up in a Map of the columns
+  // this list declares. Indexing the object with it would let ?sort=__proto__
+  // or ?sort=constructor reach something every object inherits and call it.
+  const value = sort ? new Map(Object.entries(values)).get(sort.key) : undefined;
+  if (!sort || typeof value !== 'function') return [...rows];
   const sign = sort.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
     const x = value(a);
