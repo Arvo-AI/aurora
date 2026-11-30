@@ -204,13 +204,23 @@ class AlertPipeline(unittest.TestCase):
                 {"sender": "assistant", "text": findings}]), state.session_id))
             return True
 
-        post_attempts = []
+        post_attempts, kept, thread_reads = [], [], []
         fail_post = [True]
+        lose_response = ["QA lost response"]
         def slack_http(client, method, endpoint, data=None, **kwargs):
             if endpoint == "users.conversations":
                 return {"ok": True, "channels": [{"id": channel} for channel in messages]}
             if endpoint == "conversations.history":
                 return {"ok": True, "messages": list(messages[data["channel"]])}
+            if endpoint == "conversations.replies":
+                # Slack returns a reply's delivery id only when all metadata is asked for.
+                self.assertEqual(data["include_all_metadata"], "true")
+                # Slack leaves the replies out when `oldest` has more than six decimals.
+                self.assertRegex(data["oldest"], r"^\d+\.\d{6}$")
+                thread_reads.append(data["ts"])
+                return {"ok": True, "messages": [{"ts": data["ts"]}] + [
+                    reply for reply in kept
+                    if reply["thread_ts"] == data["ts"] and float(reply["ts"]) > float(data["oldest"])]}
             if endpoint == "chat.postMessage":
                 post_attempts.append(dict(data))
                 if fail_post and fail_post.pop():
@@ -220,10 +230,17 @@ class AlertPipeline(unittest.TestCase):
                     self.assertIn("this report was cut off", blocks)
                 else:
                     self.assertIn(findings, blocks)
-                self.assertTrue(data["client_msg_id"])
                 self.assertTrue(data["thread_ts"])
+                self.assertEqual(data["metadata"], {"event_type": "aurora_rca_reply",
+                                                    "event_payload": {"delivery_id": data["client_msg_id"]}})
                 replies.append((data["channel"], data.get("thread_ts")))
-                return {"ok": True, "ts": str(time.time()), "message": {"thread_ts": data.get("thread_ts")}}
+                reply = {"ts": f"{time.time():.6f}", "thread_ts": data["thread_ts"], "metadata": data["metadata"]}
+                kept.append(reply)
+                if lose_response and lose_response[0] in blocks:
+                    # Slack kept the post; the worker never hears so.
+                    lose_response.pop()
+                    raise ValueError("simulated lost Slack response")
+                return {"ok": True, "ts": reply["ts"], "message": {"thread_ts": data.get("thread_ts")}}
             raise AssertionError(endpoint)
 
         def wait_for(predicate, description):
@@ -453,6 +470,28 @@ class AlertPipeline(unittest.TestCase):
             # internal ID, its Slack announcement uses a number, and alerts have their own URLs.
             fresh_alert_budget()
             summarize.side_effect = None
+
+            # Slack keeps a post whose response is lost. The retry finds that reply by its
+            # delivery id and records it, instead of posting the report a second time.
+            title = "QA lost response"
+            parent = add_post("C-alert", "A6L22LZNH", title, "Signal unavailable")
+            expected.append(("C-alert", parent))
+            aws_post("Signal unavailable", subject=title)
+            def delivery():
+                return sql("SELECT slack_source_reply_ts, slack_source_reply_errors FROM incidents "
+                           "WHERE org_id=%s AND alert_title=%s", (org, title))
+            wait_for(lambda: delivery() == [(None, 1)], "a post that Slack kept and the worker saw fail")
+            [kept_reply] = [reply for reply in kept if reply["thread_ts"] == parent]
+            self.assertNotIn(parent, thread_reads)  # The first attempt has nothing to look for.
+            sql("UPDATE incidents SET slack_source_reply_due=NOW() WHERE org_id=%s AND alert_title=%s", (org, title))
+            retry_due_source_replies.delay()
+            wait_for(lambda: delivery() == [(kept_reply["ts"], 1)], "the retry recording the reply Slack already had")
+            self.assertEqual(len([p for p in post_attempts if p.get("thread_ts") == parent]), 1)
+            self.assertEqual(thread_reads.count(parent), 1)
+            retry_due_source_replies.delay().get(timeout=20, disable_sync_subtasks=False)
+            self.assertEqual(len([p for p in post_attempts if p.get("thread_ts") == parent]), 1)
+            self.assertCountEqual(replies, expected)
+
             secret = "incidentio-test-secret"
             replace("routes.incidentio.incidentio_routes.get_token_data", return_value={"webhook_secret": secret})
             native_postback = replace("utils.notifications.incidentio_notification_service.send_incidentio_incident_update")

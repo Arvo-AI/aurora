@@ -157,12 +157,17 @@ class SlackClient:
         
         raise ValueError(f"Failed to communicate with Slack after {max_retries} retries: rate limited on {endpoint}")
     
-    def send_message(self, channel: str, text: str, thread_ts: Optional[str] = None, 
-                     blocks: Optional[List[Dict]] = None, client_msg_id: Optional[str] = None) -> Dict[str, Any]:
-        """Send a message to a Slack channel."""
+    def send_message(self, channel: str, text: str, thread_ts: Optional[str] = None,
+                     blocks: Optional[List[Dict]] = None, client_msg_id: Optional[str] = None,
+                     metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Send a message to a Slack channel. `metadata` is Slack message metadata
+        ({"event_type": ..., "event_payload": {...}}): hidden from readers, returned by
+        get_thread_replies_since."""
         data = {"channel": channel, "text": text}
         if client_msg_id:
             data["client_msg_id"] = client_msg_id
+        if metadata:
+            data["metadata"] = metadata
         if thread_ts:
             data["thread_ts"] = thread_ts
         if blocks:
@@ -205,7 +210,25 @@ class SlackClient:
         if message is None or message.get('subtype') == 'tombstone':
             return None
         return message
-    
+
+    def get_thread_replies_since(self, channel: str, ts: str, oldest: float) -> List[Dict[str, Any]]:
+        """The thread under `ts`: its parent, then every reply posted after the Unix
+        time `oldest`, each with its full message metadata. Raises unless that was the
+        whole answer, so a reply that is not in the result is not in the thread.
+
+        Slack's handling of `oldest` here was checked against the live API:
+        - with more than six decimals (str() of a float often has seven) it answers
+          with the parent alone and leaves the replies out, so six are sent, as Slack
+          writes a ts;
+        - its cursor skips a reply at every page boundary, so a second page is not
+          followed: more replies than one request returns is an error."""
+        params = {"channel": channel, "ts": ts, "limit": 200, "include_all_metadata": "true",
+                  "oldest": f"{oldest:.6f}"}
+        page = self._make_request("GET", "conversations.replies", params, timeout=10, max_retries=1)
+        if page.get("has_more"):
+            raise ValueError("Incomplete Slack thread page")
+        return page.get("messages") or []
+
     def set_channel_topic(self, channel: str, topic: str) -> Dict[str, Any]:
         """Set channel topic/description."""
         return self._make_request("POST", "conversations.setTopic", {"channel": channel, "topic": topic})

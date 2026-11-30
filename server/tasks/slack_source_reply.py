@@ -17,6 +17,8 @@ from utils.notifications.slack_threading import placed_thread_ts
 logger = logging.getLogger(__name__)
 MAX_THREAD_LOOKUPS = 10
 MAX_DELIVERY_ERRORS = 5
+# Slack stamps a message with its own clock: look this many seconds before our first post.
+_CLOCK_MARGIN = 60
 _PERMANENT_SLACK_ERRORS = {
     "account_inactive", "channel_not_found", "invalid_auth", "is_archived",
     "missing_scope", "not_allowed_token_type", "not_authed", "not_in_channel",
@@ -132,7 +134,7 @@ def deliver_source_reply(user_id, incident_id):
 def _deliver_source_reply(user_id, incident_id):
     """The task body, outside the decorator so it runs without Celery (stubbed in CI)."""
     from utils.notifications.dispatcher import _get_incident_data
-    from utils.notifications.slack_notification_service import send_source_rca_reply
+    from utils.notifications.slack_notification_service import find_source_rca_reply, send_source_rca_reply
 
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         org = set_rls_context(cur, conn, user_id)
@@ -181,14 +183,24 @@ def _deliver_source_reply(user_id, incident_id):
                     target = _find_target(cur, client, org, team, data, target)
                     if target:
                         delivery_id = str(uuid5(UUID(incident_id), "slack-source-reply"))
-                        result = send_source_rca_reply(client, target["channel"], target["ts"], data, delivery_id)
-                        if placed_thread_ts(result) == target["ts"]:
-                            reply_ts = result["ts"]
+                        # Slack can accept a post whose response never arrives. An attempt
+                        # that follows one which reached the post looks for that reply first.
+                        posted = "post_attempted_at" in target and find_source_rca_reply(
+                            client, target["channel"], target["ts"], delivery_id,
+                            target["post_attempted_at"] - _CLOCK_MARGIN)
+                        if posted:
+                            logger.info("Slack RCA reply for %s was already in its thread", incident_id)
+                            reply_ts = posted["ts"]
                         else:
-                            # Slack can accept a reply as a channel post if the parent
-                            # disappears. Retain the ts until cleanup succeeds.
-                            target["unthreaded_ts"] = result["ts"]
-                            _remove_unthreaded_message(client, target)
+                            target.setdefault("post_attempted_at", scan_started)
+                            result = send_source_rca_reply(client, target["channel"], target["ts"], data, delivery_id)
+                            if placed_thread_ts(result) == target["ts"]:
+                                reply_ts = result["ts"]
+                            else:
+                                # Slack can accept a reply as a channel post if the parent
+                                # disappears. Retain the ts until cleanup succeeds.
+                                target["unthreaded_ts"] = result["ts"]
+                                _remove_unthreaded_message(client, target)
                     else:
                         lookups = attempts - errors + 1
                         retry_delay = _next_lookup_delay(data, lookups, scan_started)

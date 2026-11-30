@@ -361,12 +361,37 @@ def build_source_rca_reply(data: Dict[str, Any]):
     return f"Root cause analysis: {title}", blocks
 
 
+_RCA_REPLY_EVENT = "aurora_rca_reply"
+
+
 def send_source_rca_reply(client, channel: str, parent_ts: str, data: Dict[str, Any], delivery_id: str):
     """Post the findings under the provider's message without editing that message."""
     text, blocks = build_source_rca_reply(data)
     # The delivery worker verifies placement and persists any stray message for cleanup.
+    # The delivery id rides along as message metadata, which find_source_rca_reply reads back.
     return client.send_message(channel=channel, thread_ts=parent_ts, text=text, blocks=blocks,
-                               client_msg_id=delivery_id)
+                               client_msg_id=delivery_id,
+                               metadata={"event_type": _RCA_REPLY_EVENT, "event_payload": {"delivery_id": delivery_id}})
+
+
+def find_source_rca_reply(client, channel: str, parent_ts: str, delivery_id: str, since: float):
+    """The reply this delivery already left in the thread after `since`, or None.
+
+    Slack can accept a post whose response never arrives. Only a message carrying
+    this delivery id counts: anything else Aurora said in the thread is another post.
+    """
+    try:
+        messages = client.get_thread_replies_since(channel, parent_ts, since)
+    except SlackAPIError as error:
+        if error.error != "thread_not_found":
+            raise
+        return None  # The parent is gone: the post that follows is removed as a stray.
+    for message in messages:
+        metadata = message.get("metadata") or {}
+        if (metadata.get("event_type") == _RCA_REPLY_EVENT
+                and (metadata.get("event_payload") or {}).get("delivery_id") == delivery_id):
+            return message
+    return None
 
 
 def send_slack_investigation_completed_notification(
