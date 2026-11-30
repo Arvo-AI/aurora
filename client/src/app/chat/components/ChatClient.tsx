@@ -263,6 +263,10 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   });
 
   const [rcaActive, setRcaActive] = useState(initialRca);
+  // The page stays mounted when only the URL changes (Declare incident's
+  // /chat?rca=true, then a plain new chat), so follow the URL: without this RCA
+  // stayed on and the next ordinary message started an investigation.
+  useEffect(() => { setRcaActive(initialRca); }, [initialRca]);
 
   const handleSendWithInput = useCallback(async () => {
     let finalMessage = input.trim();

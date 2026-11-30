@@ -54,7 +54,9 @@ export default function MonitorPage() {
   // The Memory tab used to be called Artifacts: old links to it still open it.
   const wanted = tabParam === 'artifacts' ? 'memory' : tabParam;
   const chosen = tabs.find(t => t.id === wanted)?.id;
-  const known = urlRead && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
+  // Nothing is chosen before the session is read either: a link to a tab would
+  // otherwise mount it, and load its data, for an account that turns out to have no role.
+  const known = urlRead && isLoaded && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
   // With no role no tab is chosen at all, so none of them loads anything.
   const tab: TabId | undefined = known && !noRole ? (chosen ?? tabs[0].id) : undefined;
 

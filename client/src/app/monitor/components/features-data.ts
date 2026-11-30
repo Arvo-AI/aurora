@@ -42,6 +42,8 @@ export interface ChoiceFeature extends Base {
   readonly options: readonly { readonly value: string; readonly label: string }[];
   /** The option that means "does nothing", when the choice has one. */
   readonly offValue?: string;
+  /** The selected option does nothing as things stand (a filter mode with no filters): it counts as off. */
+  readonly idle?: boolean;
   readonly set: (value: string) => Promise<void>;
 }
 /** A feature whose switch needs steps only its own page walks through: shown with the way there. */
@@ -273,13 +275,14 @@ const jira: FeatureLoader = {
     const url = '/api/jira/settings';
     const settings = await request<JiraSettings>(url);
     const mode = settings.rcaMode === 'auto' ? 'auto' : 'filters';
+    const noFilters = mode === 'filters' && (settings.rcaRules?.length ?? 0) === 0;
     const commentBack = settings.commentBack === true;
     const features: Feature[] = [
       {
         id: 'jira-rca-mode', source: 'Jira', name: 'Automatic RCA',
         description: 'Which Jira tickets Aurora investigates on its own: the ones matching your filters, or the ones it judges worth it. The filters are on the Jira page.',
         need: 'editor', control: 'choice', value: mode, options: RCA_MODES,
-        note: mode === 'filters' && (settings.rcaRules?.length ?? 0) === 0 ? NO_FILTERS : undefined,
+        note: noFilters ? NO_FILTERS : undefined, idle: noFilters,
         set: (rcaMode) => send(url, 'PUT', { rcaMode }),
       },
       {
@@ -310,12 +313,13 @@ const serviceNow: FeatureLoader = {
     const settings = await serviceNowService.getRcaSettings();
     const update = async (patch: Partial<ServiceNowRcaSettings>) => { await serviceNowService.updateRcaSettings(patch); };
     const auto = settings.rcaMode === 'auto';
+    const noFilters = !auto && (settings.rcaRules?.length ?? 0) === 0;
     const features: Feature[] = [
       {
         id: 'servicenow-rca-mode', source: 'ServiceNow', name: 'Automatic RCA',
         description: 'Which new ServiceNow incidents Aurora investigates on its own. The filters are on the ServiceNow page.',
         need: 'editor', control: 'choice', value: auto ? 'auto' : 'filters', options: RCA_MODES,
-        note: !auto && (settings.rcaRules?.length ?? 0) === 0 ? NO_FILTERS : undefined,
+        note: noFilters ? NO_FILTERS : undefined, idle: noFilters,
         set: (rcaMode) => update({ rcaMode: rcaMode === 'auto' ? 'auto' : 'filters' }),
       },
       {
@@ -570,7 +574,10 @@ export const SOURCES: Readonly<Record<string, { readonly icon?: string; readonly
 /** Whether a feature is doing something: what the On and Off filters go by. A link has no state of its own. */
 export function isOn(feature: Feature): boolean | null {
   if (feature.control === 'switch') return feature.on;
-  if (feature.control === 'choice') return feature.offValue === undefined ? true : feature.value !== feature.offValue;
+  if (feature.control === 'choice') {
+    if (feature.idle) return false;
+    return feature.offValue === undefined ? true : feature.value !== feature.offValue;
+  }
   if (feature.control === 'group') return feature.items.some((item) => item.on);
   return null;
 }
