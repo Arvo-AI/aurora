@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.31] - 2026-11-30
+
 ### Fixed
 - Actions: built-in actions now reach every organization. Before, they were
   added to an org only when someone loaded the action list or resolved an
