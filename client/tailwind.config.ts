@@ -1,5 +1,20 @@
 import type { Config } from "tailwindcss";
 
+// Colours that change with the theme. Their values are CSS variables set in
+// globals.css: the grey scale is reversed in the light theme, and the light
+// accent shades (300, 400) become dark ones, so classes written for dark
+// surfaces read correctly on light ones.
+const themed = (name: string, shade: number) => `rgb(var(--${name}-${shade}) / <alpha-value>)`;
+const ZINC_SHADES = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+const ACCENTS = [
+  "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan",
+  "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose",
+];
+const themedColors = {
+  zinc: Object.fromEntries(ZINC_SHADES.map((shade) => [shade, themed("zinc", shade)])),
+  ...Object.fromEntries(ACCENTS.map((name) => [name, { 300: themed(name, 300), 400: themed(name, 400) }])),
+};
+
 export default {
     darkMode: ["class"],
     content: [
@@ -17,6 +32,7 @@ export default {
   theme: {
   	extend: {
   		colors: {
+  			...themedColors,
   			background: 'hsl(var(--background))',
   			foreground: 'hsl(var(--foreground))',
   			card: {

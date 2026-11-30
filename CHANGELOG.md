@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- UI: a light theme. Choose Light, Dark or System from the menu under your
+  name in the sidebar; the choice is remembered on that device. Dark stays the
+  default. Pages that paint their own dark background (sign-in, onboarding,
+  some connector setup pages, the incident page's consoles) stay dark in both.
+
 ### Changed
 - UI: Actions and Checks are now one page, Loops. The sidebar has one entry,
   Loops, instead of two, and the page has two tabs: Monitoring (the former

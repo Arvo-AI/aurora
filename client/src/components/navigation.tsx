@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils"
 import { useState, useEffect, useRef } from "react"
 import { useUser } from "@/hooks/useAuthHooks"
 import { useDetectionEnabled } from "@/hooks/useDetectionEnabled"
+import { ThemeSwitch } from "@/components/ui/theme-toggle"
 import { signOut } from "next-auth/react"
 import {
   Tooltip,
@@ -282,6 +283,11 @@ export default function Navigation({
                           </TooltipProvider>
                         </div>
                         
+                        {/* Theme */}
+                        <div className="px-1 pb-2">
+                          <ThemeSwitch />
+                        </div>
+
                         {/* Sign Out Button */}
                         <button
                           onClick={() => {

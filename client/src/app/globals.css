@@ -28,8 +28,58 @@
     --chart-4: 43 74% 66%;
     --chart-5: 27 87% 67%;
     --radius: 0.5rem;
+
+    /* Most pages were written for dark surfaces with fixed classes (bg-zinc-900,
+       text-zinc-100, text-emerald-400). Rather than rewrite each one, the greys
+       and the light accent shades are variables: in the light theme the grey
+       scale runs the other way (zinc-900 is a pale surface, zinc-100 is dark
+       text) and the 300 and 400 accents become their 700 and 600, which read on
+       white. The dark theme below holds Tailwind's own values, so nothing
+       changes there. */
+    --zinc-50: 9 9 11;
+    --zinc-100: 24 24 27;
+    --zinc-200: 39 39 42;
+    --zinc-300: 63 63 70;
+    --zinc-400: 82 82 91;
+    --zinc-500: 113 113 122;
+    --zinc-600: 161 161 170;
+    --zinc-700: 212 212 216;
+    --zinc-800: 228 228 231;
+    --zinc-900: 244 244 245;
+    --zinc-950: 250 250 250;
+    --red-300: 185 28 28; --red-400: 220 38 38;
+    --orange-300: 194 65 12; --orange-400: 234 88 12;
+    --amber-300: 180 83 9; --amber-400: 217 119 6;
+    --yellow-300: 161 98 7; --yellow-400: 202 138 4;
+    --lime-300: 77 124 15; --lime-400: 101 163 13;
+    --green-300: 21 128 61; --green-400: 22 163 74;
+    --emerald-300: 4 120 87; --emerald-400: 5 150 105;
+    --teal-300: 15 118 110; --teal-400: 13 148 136;
+    --cyan-300: 14 116 144; --cyan-400: 8 145 178;
+    --sky-300: 3 105 161; --sky-400: 2 132 199;
+    --blue-300: 29 78 216; --blue-400: 37 99 235;
+    --indigo-300: 67 56 202; --indigo-400: 79 70 229;
+    --violet-300: 109 40 217; --violet-400: 124 58 237;
+    --purple-300: 126 34 206; --purple-400: 147 51 234;
+    --fuchsia-300: 162 28 175; --fuchsia-400: 192 38 211;
+    --pink-300: 190 24 93; --pink-400: 219 39 119;
+    --rose-300: 190 18 60; --rose-400: 225 29 72;
   }
-  .dark {
+  /* The dark theme, and "dark islands": pages and panels that paint their own
+     fixed dark background whatever the theme (sign-in, onboarding, connector
+     setup, the incident page's consoles). They keep the dark values so the text
+     written for them stays readable in the light theme. */
+  .dark,
+  .bg-black,
+  .bg-slate-900,
+  .bg-slate-800,
+  .bg-gray-900\/95,
+  .bg-gray-900\/90,
+  .bg-\[\#0a0a0a\],
+  .bg-\[\#09090b\],
+  .bg-\[\#1a1a1a\],
+  .bg-\[\#0A0C0F\],
+  .bg-\[\#0D0F13\] {
     --background: 0 0% 3.9%;
     --foreground: 0 0% 98%;
     --card: 0 0% 3.9%;
@@ -54,6 +104,36 @@
     --chart-3: 30 80% 55%;
     --chart-4: 280 65% 60%;
     --chart-5: 340 75% 55%;
+
+    /* Tailwind's own values: see the note in :root. */
+    --zinc-50: 250 250 250;
+    --zinc-100: 244 244 245;
+    --zinc-200: 228 228 231;
+    --zinc-300: 212 212 216;
+    --zinc-400: 161 161 170;
+    --zinc-500: 113 113 122;
+    --zinc-600: 82 82 91;
+    --zinc-700: 63 63 70;
+    --zinc-800: 39 39 42;
+    --zinc-900: 24 24 27;
+    --zinc-950: 9 9 11;
+    --red-300: 252 165 165; --red-400: 248 113 113;
+    --orange-300: 253 186 116; --orange-400: 251 146 60;
+    --amber-300: 252 211 77; --amber-400: 251 191 36;
+    --yellow-300: 253 224 71; --yellow-400: 250 204 21;
+    --lime-300: 190 242 100; --lime-400: 163 230 53;
+    --green-300: 134 239 172; --green-400: 74 222 128;
+    --emerald-300: 110 231 183; --emerald-400: 52 211 153;
+    --teal-300: 94 234 212; --teal-400: 45 212 191;
+    --cyan-300: 103 232 249; --cyan-400: 34 211 238;
+    --sky-300: 125 211 252; --sky-400: 56 189 248;
+    --blue-300: 147 197 253; --blue-400: 96 165 250;
+    --indigo-300: 165 180 252; --indigo-400: 129 140 248;
+    --violet-300: 196 181 253; --violet-400: 167 139 250;
+    --purple-300: 216 180 254; --purple-400: 192 132 252;
+    --fuchsia-300: 240 171 252; --fuchsia-400: 232 121 249;
+    --pink-300: 249 168 212; --pink-400: 244 114 182;
+    --rose-300: 253 164 175; --rose-400: 251 113 133;
   }
 }
 @layer base {
@@ -62,6 +142,19 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+  /* Text with no colour of its own inherits the page's; inside a dark island it must be light. */
+  .bg-black,
+  .bg-slate-900,
+  .bg-slate-800,
+  .bg-gray-900\/95,
+  .bg-gray-900\/90,
+  .bg-\[\#0a0a0a\],
+  .bg-\[\#09090b\],
+  .bg-\[\#1a1a1a\],
+  .bg-\[\#0A0C0F\],
+  .bg-\[\#0D0F13\] {
+    color: hsl(var(--foreground));
   }
 }
 

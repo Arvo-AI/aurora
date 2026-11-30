@@ -20,9 +20,10 @@ function load(): Promise<boolean> {
       return known;
     })
     .catch(() => {
-      // Not cached: a failed read is retried on the next mount.
+      // Not cached: a failed read is retried on the next mount. Until then, assume on,
+      // which is the server's default: one dropped request must not hide Monitoring.
       pending = null;
-      return false;
+      return true;
     });
   return pending;
 }
@@ -37,7 +38,7 @@ export function useDetectionEnabled(): boolean | undefined {
         if (!cancelled) setEnabled(value);
       })
       .catch(() => {
-        // load() resolves false on failure; nothing to do if it ever rejects.
+        // load() resolves on failure too; nothing to do if it ever rejects.
       });
     return () => {
       cancelled = true;
