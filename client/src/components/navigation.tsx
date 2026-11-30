@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useState, useEffect, useRef } from "react"
 import { useUser } from "@/hooks/useAuthHooks"
+import { useDetectionEnabled } from "@/hooks/useDetectionEnabled"
 import { signOut } from "next-auth/react"
 import {
   Tooltip,
@@ -44,6 +45,7 @@ export default function Navigation({
   onSettingsClick,
 }: NavigationProps) {
   const pathname = usePathname()
+  const detection = useDetectionEnabled()
   const { user } = useUser()
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
@@ -158,10 +160,11 @@ export default function Navigation({
               </Link>
             </li>
 
-          {/* Loops Navigation Item: one page with two tabs, Monitoring and Actions, so both routes light it. */}
+          {/* Loops Navigation Item: one page with two tabs, Monitoring and Actions, so both routes light it.
+              It opens the first tab, Monitoring, or Actions on an install that has detection turned off. */}
           <li>
             <Link
-              href="/actions"
+              href={detection === false ? "/actions" : "/checks"}
               className={cn(
                 "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
                 pathname?.startsWith("/actions") || pathname?.startsWith("/checks")

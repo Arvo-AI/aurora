@@ -1,9 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { useUrlParam } from './components/audit-controls';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { Radar, HeartPulse, Timer, ShieldCheck, BookOpen, MessagesSquare } from 'lucide-react';
 import { useCanAuditChats } from '@/hooks/useCanAuditChats';
+import { PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
 import { PeriodSelector, type Period } from './components/charts';
 import FleetTab from './components/fleet-tab';
 import SreTab from './components/sre-tab';
@@ -34,37 +35,13 @@ export default function MonitorPage() {
   const tab: TabId = tabs.some(t => t.id === tabParam) ? (tabParam as TabId) : 'fleet';
 
   return (
-    <div className="max-w-[1400px] mx-auto py-8 px-4 sm:px-6">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Activity</h1>
-          <p className="text-sm text-zinc-500 mt-1">Observability, cost tracking, and compliance</p>
-        </div>
-        <PeriodSelector value={period} onChange={setPeriod} />
-      </div>
-
-      {/* Tab bar */}
-      <div className="flex items-center gap-1 border-b border-zinc-800/80 mb-6">
-        {tabs.map(t => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-sm font-medium transition-all duration-200 border-b-2 -mb-px ${
-                active
-                  ? 'border-zinc-100 text-zinc-100'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+    <PageShell>
+      <PageHeader
+        title="Activity"
+        subtitle="Observability, cost tracking, and compliance"
+        actions={<PeriodSelector value={period} onChange={setPeriod} />}
+      />
+      <TabBar label="Activity" tabs={tabs} active={tab} onSelect={setTab} />
 
       {/* Tab content */}
       <div>
@@ -75,6 +52,6 @@ export default function MonitorPage() {
         {tab === 'artifacts' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} />}
       </div>
-    </div>
+    </PageShell>
   );
 }

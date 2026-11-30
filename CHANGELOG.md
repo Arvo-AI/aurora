@@ -14,11 +14,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/checks` both still work.
 - UI: the Monitor page is now called Activity, in the sidebar and on the page.
   Its URL (`/monitor`) is unchanged.
+- UI: the Incidents page is now an open table instead of a box per incident:
+  one line per incident with columns for service, severity, status, alerts and
+  when it last fired. Click a column name to sort by it. Filter by status,
+  severity and how recently it fired, or search by title or service. The
+  filters, the search and the sort are kept in the URL, so a view can be linked.
+- UI: Monitoring, Actions and the Activity run list are the same kind of table,
+  each sortable by its columns.
+- UI: every page shares one frame: the same width and left edge, the same
+  title, the same tab bar, the same tags and the same stat tiles. Severity tags
+  read "Critical" instead of "critical severity".
+- UI: Loops has a page title, with Monitoring and Actions in a tab bar under
+  it. The sidebar's Loops entry opens Monitoring (Actions on an install with
+  detection checks turned off).
 
 ### Removed
 - UI: the sidebar no longer has a New Chat entry or the list of your past
   chats. The chat page is still at `/chat`, and the organization's chat history
   is still under Activity, for the people the org's audit setting allows.
+- UI: the Merged section of the incidents list. Nothing has been able to merge
+  an incident since the manual merge was removed, and the list never returned
+  merged incidents.
+
+### Fixed
+- UI: run summaries on the Activity page no longer show raw markdown (`**`,
+  `###`).
 
 ## [1.5.29] - 2026-11-29
 

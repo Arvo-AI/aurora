@@ -31,7 +31,12 @@ import {
 import { useQuery, fetchR } from '@/lib/query';
 import { useToast } from '@/hooks/use-toast';
 import { formatTimeAgo } from '@/lib/utils/time-format';
-import LoopsTabs from '@/components/LoopsTabs';
+import LoopsHeader from '@/components/LoopsHeader';
+import { PageShell } from '@/components/page/PageShell';
+import { List, ListHeader, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
+import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { StatCard } from '@/components/ui/stat-card';
+import { Tag, type Tone } from '@/components/ui/tag';
 
 interface Action {
   id: string;
@@ -89,26 +94,6 @@ function getTriggerDescription(type: string): string {
   return 'Only runs when triggered from the Actions page or Incident Detail page.';
 }
 
-function StatCard({ label, value, sub, icon: Icon }: {
-  readonly label: string;
-  readonly value: string;
-  readonly sub?: string;
-  readonly icon?: React.ComponentType<{ className?: string }>;
-}) {
-  return (
-    <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-4 hover:ring-1 hover:ring-white/5 transition-all duration-200">
-      <div className="flex items-center gap-2 mb-2">
-        {Icon && <Icon className="h-3.5 w-3.5 text-zinc-500" />}
-        <span className="text-xs text-zinc-500 font-medium uppercase tracking-wider">{label}</span>
-      </div>
-      <p className="text-3xl font-semibold tracking-tight text-zinc-100" style={{ fontVariantNumeric: 'tabular-nums' }}>
-        {value}
-      </p>
-      {sub && <p className="text-xs text-zinc-500 mt-1">{sub}</p>}
-    </div>
-  );
-}
-
 function Panel({ title, subtitle, children }: {
   readonly title: string;
   readonly subtitle?: string;
@@ -126,27 +111,17 @@ function Panel({ title, subtitle, children }: {
 }
 
 function TriggerBadge({ type }: { readonly type: Action['trigger_type'] }) {
-  const styles: Record<string, string> = {
-    on_incident: 'bg-blue-500/10 text-blue-400',
-    manual: 'bg-zinc-500/10 text-zinc-400',
-    on_schedule: 'bg-purple-500/10 text-purple-400',
-  };
+  const tones: Record<string, Tone> = { on_incident: 'blue', manual: 'zinc', on_schedule: 'purple' };
   const labels: Record<string, string> = {
     on_incident: 'On Incident',
     manual: 'Manual',
     on_schedule: 'Scheduled',
   };
-  return (
-    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${styles[type] || styles.manual}`}>
-      {labels[type] || type}
-    </span>
-  );
+  return <Tag tone={tones[type] || 'zinc'}>{labels[type] || type}</Tag>;
 }
 
 function ModeBadge({ mode }: { readonly mode: Action['mode'] }) {
-  return mode === 'agent'
-    ? <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/10 text-amber-400">Read-Write</span>
-    : <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-500/10 text-zinc-400">Read-Only</span>;
+  return mode === 'agent' ? <Tag tone="amber">Read-Write</Tag> : <Tag>Read-Only</Tag>;
 }
 
 function StatusDot({ status }: { readonly status: ActionRun['status'] }) {
@@ -160,6 +135,16 @@ function StatusDot({ status }: { readonly status: ActionRun['status'] }) {
 
 // -- List view --
 
+/** Column widths: the header row and the rows use the same ones. */
+const COL = {
+  action: 'min-w-0 flex-1',
+  trigger: 'hidden w-24 shrink-0 sm:block',
+  mode: 'hidden w-24 shrink-0 sm:block',
+  runs: 'hidden w-16 shrink-0 text-right lg:block',
+  lastRun: 'w-28 shrink-0',
+  end: 'flex w-7 shrink-0 justify-center',
+} as const;
+
 function ActionsListView({ actions, onSelect, onCreate }: {
   readonly actions: Action[];
   readonly onSelect: (a: Action) => void;
@@ -167,6 +152,15 @@ function ActionsListView({ actions, onSelect, onCreate }: {
 }) {
   const active = actions.filter(a => a.enabled).length;
   const totalRuns = actions.reduce((s, a) => s + (a.run_count || 0), 0);
+  const { sort, toggle } = useTableSort();
+  // No sort chosen: the order the server sends.
+  const rows = sortRows(actions, sort, {
+    action: a => a.name,
+    trigger: a => a.trigger_type,
+    mode: a => a.mode,
+    runs: a => a.run_count || 0,
+    lastRun: a => (a.last_run_at ? new Date(a.last_run_at).getTime() : 0),
+  });
 
   return (
     <div className="space-y-6">
@@ -186,47 +180,54 @@ function ActionsListView({ actions, onSelect, onCreate }: {
           </Button>
         </div>
       ) : (
-        <div className="space-y-3">
-          {actions.map((action) => (
+        <List
+          header={
+            <ListHeader>
+              <span className={COL.action}><SortHeader label="Action" sortKey="action" sort={sort} onToggle={toggle} /></span>
+              <span className={COL.trigger}><SortHeader label="Trigger" sortKey="trigger" sort={sort} onToggle={toggle} /></span>
+              <span className={COL.mode}><SortHeader label="Mode" sortKey="mode" sort={sort} onToggle={toggle} /></span>
+              <span className={COL.runs}><SortHeader label="Runs" sortKey="runs" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+              <span className={`${COL.lastRun} pl-4`}><SortHeader label="Last run" sortKey="lastRun" natural="desc" sort={sort} onToggle={toggle} /></span>
+              <span className={COL.end} />
+            </ListHeader>
+          }
+        >
+          {rows.map((action) => (
             <button
               key={action.id}
               type="button"
               onClick={() => onSelect(action)}
-              className="group w-full text-left bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-5 cursor-pointer hover:border-zinc-700/80 hover:bg-zinc-800/40 transition-all duration-200"
+              className={`group ${LIST_ROW} ${LIST_ROW_HOVER} w-full text-left`}
             >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2.5 mb-1">
-                    <h3 className="text-sm font-medium text-zinc-100">{action.name}</h3>
-                    {action.is_system && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">System</span>
-                    )}
-                    {!action.enabled && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800 text-zinc-500">Disabled</span>
-                    )}
-                  </div>
-                  {action.description && (
-                    <p className="text-xs text-zinc-500 leading-relaxed">{action.description}</p>
-                  )}
-                  <div className="flex items-center gap-3 mt-3">
-                    <TriggerBadge type={action.trigger_type} />
-                    <ModeBadge mode={action.mode} />
-                    {action.last_run_at && (
-                      <div className="flex items-center gap-1.5">
-                        <StatusDot status={action.last_run_status || 'pending'} />
-                        <span className="text-xs text-zinc-500">{formatTimeAgo(action.last_run_at)}</span>
-                      </div>
-                    )}
-                    {action.run_count > 0 && (
-                      <span className="text-xs text-zinc-600">{action.run_count} {action.run_count === 1 ? 'run' : 'runs'}</span>
-                    )}
-                  </div>
-                </div>
-                <ChevronRight className="h-4 w-4 text-zinc-700 group-hover:text-zinc-400 transition-colors mt-0.5 flex-shrink-0" />
-              </div>
+              <RowText
+                className={COL.action}
+                muted={!action.enabled}
+                title={
+                  <>
+                    {action.name}
+                    {action.is_system && <Tag tone="indigo" className="ml-2 align-[1px]">System</Tag>}
+                    {!action.enabled && <Tag className="ml-2 align-[1px]">Disabled</Tag>}
+                  </>
+                }
+                snippet={action.description || undefined}
+              />
+              <span className={COL.trigger}><TriggerBadge type={action.trigger_type} /></span>
+              <span className={COL.mode}><ModeBadge mode={action.mode} /></span>
+              <span className={`${COL.runs} text-xs tabular-nums text-zinc-500`}>{action.run_count > 0 ? action.run_count : ''}</span>
+              <span className={`${COL.lastRun} flex items-center gap-1.5 pl-4 text-xs text-zinc-500`}>
+                {action.last_run_at && (
+                  <>
+                    <StatusDot status={action.last_run_status || 'pending'} />
+                    {formatTimeAgo(action.last_run_at)}
+                  </>
+                )}
+              </span>
+              <span className={COL.end}>
+                <ChevronRight className="h-4 w-4 text-zinc-600 transition-colors group-hover:text-zinc-400" />
+              </span>
             </button>
           ))}
-        </div>
+        </List>
       )}
     </div>
   );
@@ -684,11 +685,9 @@ export function ActionsContent() {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <LoopsTabs active="actions" />
-          <p className="text-sm text-zinc-500 mt-1">Background agent tasks that follow your instructions</p>
-        </div>
+      <LoopsHeader active="actions" />
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <p className="text-sm text-zinc-500">Background agent tasks that follow your instructions</p>
         {!createOpen && !selectedActionId && !editingActionId && (
           <button
             onClick={() => setCreateOpen(true)}
@@ -707,9 +706,9 @@ export function ActionsContent() {
 
 export default function ActionsPage() {
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4">
+    <PageShell>
       <ActionsContent />
-    </div>
+    </PageShell>
   );
 }
 

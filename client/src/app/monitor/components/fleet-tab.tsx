@@ -7,10 +7,27 @@ import {
   ExternalLink, Search, Shield,
 } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
+import { FilterPills, List, ListHeader, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
+import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { MarkdownRenderer } from '@/components/ui/markdown-renderer';
+import { SeverityTag, Tag, type Tone } from '@/components/ui/tag';
 import {
-  StatCard, StatCardSkeleton, ChartPanel, EmptyState,
+  StatCard, StatCardSkeleton, EmptyState,
   formatDuration, type Period,
 } from './charts';
+
+/** Column widths: the header row and the rows use the same ones. */
+const COL = {
+  run: 'min-w-0 flex-1',
+  source: 'hidden w-28 shrink-0 xl:block',
+  severity: 'w-20 shrink-0',
+  status: 'w-28 shrink-0',
+  duration: 'hidden w-20 shrink-0 text-right md:block',
+  started: 'w-20 shrink-0 text-right',
+  end: 'flex w-7 shrink-0 justify-center',
+} as const;
+
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
 
 interface FleetSummary {
   total_agent_runs: number;
@@ -61,40 +78,20 @@ const STATUS_FILTERS = [
 ];
 
 function statusBadge(status: string) {
-  const map: Record<string, { bg: string; text: string; dot: string; label: string }> = {
-    running:     { bg: 'bg-blue-500/10',    text: 'text-blue-400',    dot: 'bg-blue-400',    label: 'Running' },
-    analyzing:   { bg: 'bg-blue-500/10',    text: 'text-blue-400',    dot: 'bg-blue-400 animate-pulse', label: 'Analyzing' },
-    summarizing: { bg: 'bg-blue-500/10',    text: 'text-blue-400',    dot: 'bg-blue-400 animate-pulse', label: 'Summarizing' },
-    pending:     { bg: 'bg-zinc-500/10',    text: 'text-zinc-400',    dot: 'bg-zinc-400',    label: 'Pending' },
-    complete:    { bg: 'bg-emerald-500/10',  text: 'text-emerald-400', dot: 'bg-emerald-400', label: 'Complete' },
-    completed:   { bg: 'bg-emerald-500/10',  text: 'text-emerald-400', dot: 'bg-emerald-400', label: 'Complete' },
-    analyzed:    { bg: 'bg-emerald-500/10',  text: 'text-emerald-400', dot: 'bg-emerald-400', label: 'Analyzed' },
-    resolved:    { bg: 'bg-emerald-500/10',  text: 'text-emerald-400', dot: 'bg-emerald-400', label: 'Resolved' },
-    error:       { bg: 'bg-red-500/10',      text: 'text-red-400',     dot: 'bg-red-400',     label: 'Error' },
-    idle:        { bg: 'bg-zinc-500/10',     text: 'text-zinc-400',    dot: 'bg-zinc-400',    label: 'Idle' },
+  const map: Record<string, { tone: Tone; label: string; pulse?: boolean }> = {
+    running:     { tone: 'blue',  label: 'Running' },
+    analyzing:   { tone: 'blue',  label: 'Analyzing', pulse: true },
+    summarizing: { tone: 'blue',  label: 'Summarizing', pulse: true },
+    pending:     { tone: 'zinc',  label: 'Pending' },
+    complete:    { tone: 'green', label: 'Complete' },
+    completed:   { tone: 'green', label: 'Complete' },
+    analyzed:    { tone: 'green', label: 'Analyzed' },
+    resolved:    { tone: 'green', label: 'Resolved' },
+    error:       { tone: 'red',   label: 'Error' },
+    idle:        { tone: 'zinc',  label: 'Idle' },
   };
   const s = map[status] || map.idle;
-  return (
-    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ${s.bg} ${s.text}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
-      {s.label}
-    </span>
-  );
-}
-
-function severityBadge(severity: string | null) {
-  if (!severity) return null;
-  const colors: Record<string, string> = {
-    critical: 'bg-red-500/15 text-red-400 ring-red-500/20',
-    high: 'bg-orange-500/15 text-orange-400 ring-orange-500/20',
-    medium: 'bg-yellow-500/15 text-yellow-400 ring-yellow-500/20',
-    low: 'bg-blue-500/15 text-blue-400 ring-blue-500/20',
-  };
-  return (
-    <span className={`px-1.5 py-0.5 rounded text-[11px] font-medium ring-1 ${colors[severity] || 'bg-zinc-500/15 text-zinc-400 ring-zinc-500/20'}`}>
-      {severity}
-    </span>
-  );
+  return <Tag tone={s.tone} dot pulse={s.pulse}>{s.label}</Tag>;
 }
 
 function timeAgo(iso: string): string {
@@ -131,6 +128,17 @@ export default function FleetTab({ period }: { period: Period }) {
     setExpandedId(prev => prev === id ? null : id);
   }, []);
 
+  const { sort, toggle } = useTableSort();
+  // No sort chosen: the order the server sends, newest first.
+  const rows = sortRows(runs ?? [], sort, {
+    run: r => r.alert_title || r.alert_service || '',
+    source: r => r.source_type || '',
+    severity: r => SEVERITY_RANK[r.severity ?? ''] ?? 0,
+    status: r => r.aurora_status || '',
+    duration: r => r.duration_seconds ?? -1,
+    started: r => new Date(r.started_at).getTime(),
+  });
+
   return (
     <div className="space-y-6">
       {/* Summary cards */}
@@ -148,39 +156,43 @@ export default function FleetTab({ period }: { period: Period }) {
         ) : null}
       </div>
 
-      {/* Agent Runs */}
-      <ChartPanel title="Agent Runs" loading={runsLoading}>
-        <div className="flex items-center gap-1 mb-4">
-          {STATUS_FILTERS.map(f => (
-            <button
-              key={f.value}
-              onClick={() => setStatusFilter(f.value)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all duration-200 ${
-                statusFilter === f.value
-                  ? 'bg-zinc-700/80 text-zinc-100'
-                  : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/60'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
+      {/* Agent Runs: an open list, not a panel */}
+      <div>
+        <div className="mb-3 flex items-center justify-between gap-4">
+          <h3 className="flex items-center gap-2 text-sm font-medium text-zinc-300">
+            Agent Runs
+            {runsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-600" />}
+          </h3>
+          <FilterPills options={STATUS_FILTERS} value={statusFilter} onChange={setStatusFilter} />
         </div>
 
         {!runs || runs.length === 0 ? (
           <EmptyState icon={Zap} message="No agent runs found for this period" hint="Runs appear when Aurora investigates incidents" />
         ) : (
-          <div className="space-y-2">
-            {runs.map(run => (
-              <RunCard
+          <List
+            header={
+              <ListHeader>
+                <span className={COL.run}><SortHeader label="Run" sortKey="run" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.source}><SortHeader label="Source" sortKey="source" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.severity}><SortHeader label="Severity" sortKey="severity" natural="desc" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.status}><SortHeader label="Status" sortKey="status" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.duration}><SortHeader label="Duration" sortKey="duration" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.started}><SortHeader label="Started" sortKey="started" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+                <span className={COL.end} />
+              </ListHeader>
+            }
+          >
+            {rows.map(run => (
+              <RunRow
                 key={run.incident_id}
                 run={run}
                 expanded={expandedId === run.incident_id}
                 onToggle={() => toggleExpand(run.incident_id)}
               />
             ))}
-          </div>
+          </List>
         )}
-      </ChartPanel>
+      </div>
     </div>
   );
 }
@@ -188,8 +200,8 @@ export default function FleetTab({ period }: { period: Period }) {
 function trimSummary(summary: string): string {
   let text = summary;
 
-  // Strip "## Incident Report: ..." title line
-  text = text.replace(/^##\s*Incident Report[^\n]*\n*/i, '');
+  // Strip the "## Incident Report: ..." title line, also when written as bold text
+  text = text.replace(/^(?:#{1,6}\s*|\*\*)\s*Incident Report[^\n]*\n*/i, '');
 
   // Strip metadata lines like "**Triggered:** ... | **Severity:** ..." (all occurrences)
   text = text.replace(/^\*\*(?:Triggered|Incident Date|Severity|Source)[^\n]*\n*/gim, '');
@@ -204,84 +216,66 @@ function trimSummary(summary: string): string {
   return text.trim();
 }
 
-function RunCard({ run, expanded, onToggle }: { run: FleetRun; expanded: boolean; onToggle: () => void }) {
+/** The summary as one plain line for a list row: no headings, no markdown marks. */
+function summarySnippet(summary: string): string {
+  return trimSummary(summary)
+    .split('\n')
+    // Headings are structure, not content: "## What Happened", or a line that is only bold text.
+    .filter(line => !/^\s*#{1,6}\s/.test(line) && !/^\s*\*\*[^*]+\*\*:?\s*$/.test(line))
+    .map(line => line.replace(/^\s*(?:[-*>]|\d+\.)\s+/, ''))  // list and quote markers
+    .join(' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')            // [text](url) -> text
+    .replace(/(\*\*|__|`)/g, '')                          // bold and code marks
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function RunRow({ run, expanded, onToggle }: { run: FleetRun; expanded: boolean; onToggle: () => void }) {
   const fixes = run.fix_titles?.split(' | ').filter(Boolean) ?? [];
   const diagnostics = run.diagnostic_titles?.split(' | ').filter(Boolean) ?? [];
   const mitigations = run.mitigation_titles?.split(' | ').filter(Boolean) ?? [];
+  const snippet = run.aurora_summary ? summarySnippet(run.aurora_summary) : '';
+  const Chevron = expanded ? ChevronDown : ChevronRight;
 
   return (
-    <div className={`rounded-lg border transition-all duration-200 ${
-      expanded ? 'border-zinc-700/60 bg-zinc-800/20' : 'border-zinc-800/50 hover:border-zinc-700/40 bg-zinc-900/30'
-    }`}>
+    <div>
       {/* Main row */}
       <button
+        type="button"
         onClick={onToggle}
-        className="w-full text-left px-4 py-3 flex items-start gap-3"
+        aria-expanded={expanded}
+        className={`${LIST_ROW} ${LIST_ROW_HOVER} w-full text-left`}
       >
-        <div className="mt-0.5 text-zinc-600 shrink-0">
-          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          {/* Title row */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm font-medium text-zinc-200 truncate max-w-[400px]">
-              {run.alert_title || run.alert_service || 'Untitled incident'}
-            </span>
-            {statusBadge(run.aurora_status)}
-            {severityBadge(run.severity)}
-            {(run.correlated_alert_count ?? 0) > 1 && (
-              <span className="text-[10px] text-zinc-500 font-medium px-1.5 py-0.5 bg-zinc-800/60 rounded">
-                {run.correlated_alert_count} alerts
-              </span>
-            )}
-          </div>
-
-          {/* Meta line */}
-          <div className="flex items-center gap-3 mt-1 text-xs text-zinc-500">
-            <span>{run.source_type}</span>
-            {run.alert_service && (
-              <>
-                <span className="text-zinc-700">·</span>
-                <span className="text-zinc-400">{run.alert_service}</span>
-              </>
-            )}
-            <span className="text-zinc-700">·</span>
-            <span>{timeAgo(run.started_at)}</span>
-            {run.duration_seconds != null && (
-              <>
-                <span className="text-zinc-700">·</span>
-                <span className="flex items-center gap-1">
-                  <Clock className="h-3 w-3" />
-                  {formatDuration(run.duration_seconds)}
-                </span>
-              </>
-            )}
-            {run.suggestion_count > 0 && (
-              <>
-                <span className="text-zinc-700">·</span>
-                <span className="flex items-center gap-1 text-amber-400/80">
-                  <Lightbulb className="h-3 w-3" />
-                  {fixes.length > 0 && `${fixes.length} fix${fixes.length !== 1 ? 'es' : ''}`}
-                  {fixes.length > 0 && (diagnostics.length + mitigations.length) > 0 && ', '}
-                  {(diagnostics.length + mitigations.length) > 0 && `${diagnostics.length + mitigations.length} next step${diagnostics.length + mitigations.length !== 1 ? 's' : ''}`}
-                </span>
-              </>
-            )}
-          </div>
-
-          {/* Summary preview (collapsed) */}
-          {!expanded && run.aurora_summary && trimSummary(run.aurora_summary) && (
-            <p className="text-xs text-zinc-500 mt-1.5 line-clamp-1 leading-relaxed">
-              {trimSummary(run.aurora_summary)}
-            </p>
-          )}
-        </div>
+        <RowText
+          className={COL.run}
+          title={run.alert_title || run.alert_service || 'Untitled incident'}
+          snippet={snippet || undefined}
+        />
+        <span className={`${COL.source} truncate text-zinc-500`}>{run.source_type}</span>
+        <span className={COL.severity}>{run.severity && <SeverityTag severity={run.severity} />}</span>
+        <span className={COL.status}>{statusBadge(run.aurora_status)}</span>
+        <span className={`${COL.duration} text-xs tabular-nums text-zinc-500`}>
+          {run.duration_seconds != null && formatDuration(run.duration_seconds)}
+        </span>
+        <span className={`${COL.started} text-xs tabular-nums text-zinc-500`}>{timeAgo(run.started_at)}</span>
+        <span className={COL.end}><Chevron className="h-4 w-4 text-zinc-600" /></span>
       </button>
 
       {/* Expanded section */}
       {expanded && (
-        <div className="px-4 pb-4 pt-0 ml-7 space-y-3">
+        <div className="space-y-3 border-t border-zinc-800/60 px-2 pb-5 pt-4">
+          {/* What the row leaves out: where it came from and what Aurora suggests. */}
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
+            {run.alert_service && <span className="text-zinc-400">{run.alert_service}</span>}
+            {(run.correlated_alert_count ?? 0) > 1 && <span>{run.correlated_alert_count} alerts</span>}
+            {run.suggestion_count > 0 && (
+              <span className="flex items-center gap-1 text-amber-400/80">
+                <Lightbulb className="h-3 w-3" />
+                {run.suggestion_count} {run.suggestion_count === 1 ? 'suggestion' : 'suggestions'}
+              </span>
+            )}
+          </p>
           {/* Resolution / Summary */}
           {run.aurora_summary && trimSummary(run.aurora_summary) && (
             <div className="rounded-lg bg-zinc-900/60 border border-zinc-800/50 p-3">
@@ -289,9 +283,7 @@ function RunCard({ run, expanded, onToggle }: { run: FleetRun; expanded: boolean
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500/70" />
                 <span className="text-xs font-medium text-zinc-400 uppercase tracking-wider">Resolution Summary</span>
               </div>
-              <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-line">
-                {trimSummary(run.aurora_summary)}
-              </p>
+              <MarkdownRenderer content={trimSummary(run.aurora_summary)} className="text-sm leading-relaxed text-zinc-300" />
             </div>
           )}
 

@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/hooks/useAuthHooks";
+import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
 import { signOut } from "next-auth/react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ const SidebarStrip = ({
   setIsSettingsModalOpen: (open: boolean) => void;
 }) => {
   const pathname = usePathname();
+  const detection = useDetectionEnabled();
   const { user } = useUser();
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -82,7 +84,8 @@ const SidebarStrip = ({
   const navItems = [
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
     // Loops is one page with two tabs, Monitoring and Actions, so both routes light this entry.
-    { href: "/actions", label: "Loops", icon: Workflow, active: pathname?.startsWith("/actions") || pathname?.startsWith("/checks") },
+    // It opens the first tab, Monitoring, or Actions on an install that has detection turned off.
+    { href: detection === false ? "/actions" : "/checks", label: "Loops", icon: Workflow, active: pathname?.startsWith("/actions") || pathname?.startsWith("/checks") },
     { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];

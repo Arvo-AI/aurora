@@ -4,6 +4,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import ConnectorGrid from "@/components/connectors/ConnectorGrid";
 import ConnectorHeader from "@/components/connectors/ConnectorHeader";
+import { PageShell } from "@/components/page/PageShell";
 import { connectorRegistry } from "@/components/connectors/ConnectorRegistry";
 import { useQuery, type Fetcher } from "@/lib/query";
 import { useToast } from "@/hooks/use-toast";
@@ -132,7 +133,7 @@ export default function ConnectorsClient() {
 
   return (
     <div className="flex-1 overflow-auto">
-      <div className="container mx-auto py-8 px-4 max-w-7xl">
+      <PageShell>
         <ConnectorHeader
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
@@ -174,7 +175,7 @@ export default function ConnectorsClient() {
             )}
           </>
         )}
-      </div>
+      </PageShell>
     </div>
   );
 }

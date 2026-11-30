@@ -4,6 +4,7 @@ import React from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/page/PageShell";
 
 interface ConnectorHeaderProps {
   searchQuery: string;
@@ -22,9 +23,7 @@ export default function ConnectorHeader({
 }: ConnectorHeaderProps) {
   return (
     <div className="mb-8 space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold mb-3">Connectors</h1>
-      </div>
+      <PageHeader title="Connectors" />
 
       {/* Search Bar */}
       <div className="relative max-w-md">
