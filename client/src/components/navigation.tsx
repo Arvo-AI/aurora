@@ -1,11 +1,10 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { ChevronLeft, Settings, LogOut, User, Zap, Plug, Gauge, SquarePen, Workflow } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import ChatHistory from "@/components/ChatHistory"
 import { useState, useEffect, useRef } from "react"
 import { useUser } from "@/hooks/useAuthHooks"
 import { signOut } from "next-auth/react"
@@ -45,7 +44,6 @@ export default function Navigation({
   onSettingsClick,
 }: NavigationProps) {
   const pathname = usePathname()
-  const router = useRouter()
   const { user } = useUser()
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
@@ -92,16 +90,6 @@ export default function Navigation({
       <line x1="9" y1="3" x2="9" y2="21" />
     </svg>
   )
-
-  // Default handler: if parent did not provide a session selector, navigate to /chat and pass sessionId as query param
-  const handleSessionSelectFallback = (sessionId: string) => {
-    // If we're already on /chat, just navigate without query params so Deploy page can handle internally
-    if (pathname === "/chat") {
-      router.push("/chat");
-    } else {
-      router.push(`/chat?sessionId=${sessionId}`);
-    }
-  };
 
   return (
     <div className={cn(
@@ -188,7 +176,7 @@ export default function Navigation({
               </Link>
             </li>
 
-          {/* Loops Navigation Item: one page with two tabs, Actions and Monitoring, so both routes light it. */}
+          {/* Loops Navigation Item: one page with two tabs, Monitoring and Actions, so both routes light it. */}
           <li>
             <Link
               href="/actions"
@@ -241,20 +229,6 @@ export default function Navigation({
               </div>
             </Link>
           </li>
-
-          {/* Chat History Section */}
-          {(
-            <li className="flex-1 min-h-0 overflow-hidden">
-              <div className="border-t border-border/30 mt-2 pt-2 flex flex-col h-full min-h-0 overflow-hidden">
-                <ChatHistory
-                  onSessionSelect={onChatSessionSelect || handleSessionSelectFallback}
-                  onNewChat={onNewChat || (() => {})}
-                  currentSessionId={currentChatSessionId}
-                  className="flex-1 min-h-0"
-                />
-              </div>
-            </li>
-          )}
         </ul>
         
         {/* User Section at Bottom */}
