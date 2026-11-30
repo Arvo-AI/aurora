@@ -121,7 +121,7 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
 }) {
   return (
     // The pills wrap inside the group too: a group wider than the room it has must not run under the search.
-    <div className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
+    <fieldset className="flex min-w-0 flex-wrap items-center gap-1" aria-label={label}>
       {label && <span className="mr-1 text-xs text-zinc-600">{label}</span>}
       {options.map((option) => {
         const selected = option.value === value;
@@ -147,7 +147,7 @@ export function FilterPills<T extends string>({ label, options, value, onChange 
           </button>
         );
       })}
-    </div>
+    </fieldset>
   );
 }
 
@@ -161,7 +161,7 @@ export function FilterToggles({ label, options, selected, onToggle, onClear }: {
   readonly onClear: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
+    <fieldset className="flex min-w-0 flex-wrap items-center gap-1" aria-label={label}>
       {label && <span className="mr-1 text-xs text-zinc-600">{label}</span>}
       <button type="button" aria-pressed={selected.length === 0} onClick={onClear} className={`${PILL} ${selected.length === 0 ? PILL_ON : PILL_OFF}`}>
         All
@@ -174,7 +174,7 @@ export function FilterToggles({ label, options, selected, onToggle, onClear }: {
           </button>
         );
       })}
-    </div>
+    </fieldset>
   );
 }
 

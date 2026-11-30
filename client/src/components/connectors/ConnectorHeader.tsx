@@ -29,11 +29,7 @@ export default function ConnectorHeader({
       <PageHeader title="Connectors" />
       <FilterBar
         filtered={filtered} onClear={() => { onCategoriesClear(); onSearchChange(""); }}
-        end={
-          <>
-            <ListSearch value={searchQuery} onChange={onSearchChange} label="Search connectors" />
-          </>
-        }
+        end={<ListSearch value={searchQuery} onChange={onSearchChange} label="Search connectors" />}
       >
         {availableCategories.length > 0 && (
           <FilterToggles

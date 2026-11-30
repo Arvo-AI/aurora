@@ -290,11 +290,7 @@ export default function IncidentsPage() {
           {incidents.length > 0 && (
             <FilterBar
               filtered={filtered} onClear={clearFilters}
-              end={
-                <>
-                  <ListSearch value={query} onChange={setQuery} label="Search incidents" />
-                </>
-              }
+              end={<ListSearch value={query} onChange={setQuery} label="Search incidents" />}
             >
               <FilterPills
                 label="Status"

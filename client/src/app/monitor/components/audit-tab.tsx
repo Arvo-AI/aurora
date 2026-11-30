@@ -67,7 +67,7 @@ function formatTimestamp(iso: string): string {
   });
 }
 
-export default function AuditTab({ period, onPeriod }: { period: Period; onPeriod: (p: Period) => void }) {
+export default function AuditTab({ period, onPeriod }: Readonly<{ period: Period; onPeriod: (p: Period) => void }>) {
   const [page, setPage] = useState(1);
   const [actionFilter, setActionFilter] = useState('');
   const [resourceFilter, setResourceFilter] = useState('');
@@ -76,7 +76,7 @@ export default function AuditTab({ period, onPeriod }: { period: Period; onPerio
   if (actionFilter) params.set('action', actionFilter);
   if (resourceFilter) params.set('resource_type', resourceFilter);
 
-  const { data, isLoading } = useQuery<AuditResponse>(
+  const { data } = useQuery<AuditResponse>(
     `/api/audit-log?${params.toString()}`,
     jsonFetcher,
     { staleTime: 15_000 },

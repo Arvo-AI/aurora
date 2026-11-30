@@ -4,12 +4,12 @@ import type { ComponentType } from 'react';
 
 export function StatCard({
   label, value, sub, icon: Icon,
-}: {
+}: Readonly<{
   label: string;
   value: string;
   sub?: string;
   icon?: ComponentType<{ className?: string }>;
-}) {
+}>) {
   return (
     <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-4 hover:ring-1 hover:ring-white/5 transition-all duration-200">
       <div className="flex items-center gap-2 mb-2">

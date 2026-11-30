@@ -33,7 +33,7 @@ const PERIODS: { value: Period; label: string }[] = [
 ];
 
 /** How far back a list goes: one of the filters above it, like the others. */
-export function PeriodFilter({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
+export function PeriodFilter({ value, onChange }: Readonly<{ value: Period; onChange: (p: Period) => void }>) {
   return <FilterPills label="Period" value={value} onChange={onChange} options={PERIODS} />;
 }
 

@@ -381,11 +381,7 @@ export default function ChecksPage() {
       {checks.length > 0 && (
         <FilterBar
           filtered={status !== 'all' || query !== ''} onClear={() => { setStatus('all'); setQuery(''); }}
-          end={
-            <>
-              <ListSearch value={query} onChange={setQuery} label="Search checks" />
-            </>
-          }
+          end={<ListSearch value={query} onChange={setQuery} label="Search checks" />}
         >
           <FilterPills
             label="Status"

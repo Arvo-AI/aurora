@@ -18,7 +18,7 @@ export function ThemeSwitch() {
   useEffect(() => setMounted(true), [])
 
   return (
-    <div role="group" aria-label="Theme" className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border p-0.5">
+    <fieldset aria-label="Theme" className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-border p-0.5">
       {OPTIONS.map(({ value, label, icon: Icon }) => {
         const selected = mounted && theme === value
         return (
@@ -37,6 +37,6 @@ export function ThemeSwitch() {
           </button>
         )
       })}
-    </div>
+    </fieldset>
   )
 }

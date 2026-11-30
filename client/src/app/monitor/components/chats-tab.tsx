@@ -59,10 +59,19 @@ export default function ChatsTab({ period, onPeriod }: { period: Period; onPerio
   );
 }
 
-function ChatHistoryView({ period, onPeriod, onOpen }: {
+/** What a screen reader is told after the list changes. */
+function statusText(isLoading: boolean, filterError: string | null, failed: boolean, view: ChatsResponse | undefined): string {
+  if (isLoading) return 'Loading history…';
+  if (filterError) return ''; // already announced by its role=alert
+  if (failed) return 'Could not load history.';
+  if (!view) return '';
+  return `${view.total} ${view.total === 1 ? 'chat' : 'chats'} found.`;
+}
+
+function ChatHistoryView({ period, onPeriod, onOpen }: Readonly<{
   period: Period; onPeriod: (p: Period) => void;
   onOpen: (chatId: string, messageIndex: number | null) => void;
-}) {
+}>) {
   const [source, setSource] = useState('');
   const [status, setStatus] = useState('');
   const [user, setUser] = useState('');
@@ -73,10 +82,9 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
   useEffect(() => { setPage(1); }, [period, source, status, user, q]);
 
   const params = new URLSearchParams({ period, page: String(page), per_page: String(PER_PAGE) });
-  if (source) params.set('source', source);
-  if (status) params.set('status', status);
-  if (user) params.set('user', user);
-  if (q) params.set('q', q);
+  for (const [key, value] of Object.entries({ source, status, user, q })) {
+    if (value) params.set(key, value);
+  }
 
   const { data, error, isLoading } = useQuery<ChatsResponse>(
     `/api/monitor/chats?${params.toString()}`, auditFetcher, { staleTime: 15_000 },
@@ -84,24 +92,15 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
   const { view, refreshing } = useKeptData(data, isLoading);
   const filterError = filterErrorOf(error);
   const labels = view?.labels;
-  const hasFilters = source || status || user || search;
-  const capNote = view?.search_capped ? 'Search covers the 1,000 most recent matching chats; narrow the filters to reach older ones.' : '';
-  const liveText = isLoading ? 'Loading history…'
-    : filterError ? '' /* already announced by its role=alert */ : (error ? 'Could not load history.'
-      : view ? `${view.total} ${view.total === 1 ? 'chat' : 'chats'} found.` : '');
-
   const sources = (view?.sources ?? []).filter(x => !UNFILTERED_SOURCES.has(x.source) && (x.count > 0 || x.source === source));
+  const users = (view?.users ?? []).map(u => ({ value: u.email || u.id, label: `${u.name || u.email || u.id} (${u.count})` }));
   const clear = () => { setSource(''); setStatus(''); setUser(''); setSearch(''); };
 
   return (
     <div>
       <FilterBar
-        filtered={!!hasFilters} onClear={clear}
-        end={
-          <>
-            <ListSearch value={search} onChange={setSearch} label="Search questions and replies" />
-          </>
-        }
+        filtered={[source, status, user, search].some(Boolean)} onClear={clear}
+        end={<ListSearch value={search} onChange={setSearch} label="Search questions and replies" />}
       >
         <FilterPills
           label="Source"
@@ -116,46 +115,63 @@ function ChatHistoryView({ period, onPeriod, onOpen }: {
           options={[{ value: '', label: 'Any' }, ...Object.entries(labels?.statuses ?? {}).map(([value, label]) => ({ value, label }))]}
         />
         <PeriodFilter value={period} onChange={onPeriod} />
-        <UserFilter value={user} onChange={setUser}
-          users={(view?.users ?? []).map(u => ({ value: u.email || u.id, label: `${u.name || u.email || u.id} (${u.count})` }))} />
+        <UserFilter value={user} onChange={setUser} users={users} />
       </FilterBar>
 
       <FilterError message={filterError} />
-      <LiveStatus text={liveText} />
+      <LiveStatus text={statusText(isLoading, filterError, !!error, view)} />
 
       {/* A rejected filter shows only its message, not the last results as if they matched. */}
-      {filterError ? null : error && !view ? (
-        <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />
-      ) : !view || view.chats.length === 0 ? (
-        isLoading
-          ? <div className="h-40 animate-pulse bg-zinc-800/30 rounded-lg" />
-          : <EmptyState icon={MessagesSquare} message="No chats match these filters" hint={capNote || undefined} />
-      ) : (
-        <>
-          <div className={`${TABLE_WRAP} transition-opacity ${refreshing ? 'opacity-60' : ''}`} aria-busy={refreshing}>
-            <table className={`${TABLE} min-w-[900px]`}>
-              <thead>
-                <tr className={TABLE_HEAD_ROW}>
-                  {['Chat', 'User', 'Source', 'Status', 'Issues', 'Started', 'Updated'].map(h => (
-                    <th key={h} className={TH}>{h}</th>
-                  ))}
-                  <th className={`${TH} text-right`}>Msgs</th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.chats.map(c => (
-                  <ChatRowView key={c.id} chat={c} labels={view.labels}
-                    onOpen={() => onOpen(c.id, c.match?.message_index ?? null)} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {capNote && <p className="text-[11px] text-zinc-500 mt-2">{capNote}</p>}
-          <Pager total={view.total} page={page} totalPages={view.total_pages}
-            noun={['chat', 'chats']} onPage={setPage} />
-        </>
+      {!filterError && (
+        <ChatResults view={view} failed={!!error} isLoading={isLoading} refreshing={refreshing}
+          page={page} onPage={setPage} onOpen={onOpen} />
       )}
     </div>
+  );
+}
+
+/** The table, or what stands in for it: a failure, a loading placeholder, or "nothing matches". */
+function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen }: Readonly<{
+  view: ChatsResponse | undefined;
+  failed: boolean;
+  isLoading: boolean;
+  refreshing: boolean;
+  page: number;
+  onPage: (page: number) => void;
+  onOpen: (chatId: string, messageIndex: number | null) => void;
+}>) {
+  if (failed && !view) {
+    return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />;
+  }
+  const capNote = view?.search_capped ? 'Search covers the 1,000 most recent matching chats; narrow the filters to reach older ones.' : '';
+  if (!view || view.chats.length === 0) {
+    if (isLoading) return <div className="h-40 animate-pulse bg-zinc-800/30 rounded-lg" />;
+    return <EmptyState icon={MessagesSquare} message="No chats match these filters" hint={capNote || undefined} />;
+  }
+  return (
+    <>
+      <div className={`${TABLE_WRAP} transition-opacity ${refreshing ? 'opacity-60' : ''}`} aria-busy={refreshing}>
+        <table className={`${TABLE} min-w-[900px]`}>
+          <thead>
+            <tr className={TABLE_HEAD_ROW}>
+              {['Chat', 'User', 'Source', 'Status', 'Issues', 'Started', 'Updated'].map(h => (
+                <th key={h} className={TH}>{h}</th>
+              ))}
+              <th className={`${TH} text-right`}>Msgs</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.chats.map(c => (
+              <ChatRowView key={c.id} chat={c} labels={view.labels}
+                onOpen={() => onOpen(c.id, c.match?.message_index ?? null)} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {capNote && <p className="text-[11px] text-zinc-500 mt-2">{capNote}</p>}
+      <Pager total={view.total} page={page} totalPages={view.total_pages}
+        noun={['chat', 'chats']} onPage={onPage} />
+    </>
   );
 }
 

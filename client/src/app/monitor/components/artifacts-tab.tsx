@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  BookOpen, Plus, ArrowLeft, Save, X, Trash2, History, Eye, Edit2, RotateCcw, Loader2, ChevronRight,
+  BookOpen, Plus, ArrowLeft, Save, X, Trash2, History, Eye, Edit2, RotateCcw, Loader2, ChevronRight, Upload,
 } from 'lucide-react';
 import { useQuery, jsonFetcher, queryClient } from '@/lib/query';
 import { postmortemMarkdownComponents } from '@/lib/markdown-components';
@@ -13,6 +13,8 @@ import { FilterBar } from '@/components/page/PageShell';
 import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { Tag, type Tone } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { useCanEditMemory } from '@/hooks/useCanEditMemory';
+import { useMemoryUpload } from '@/hooks/useMemoryUpload';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { CATEGORY_META, MEMORY_CATEGORIES, type MemoryCategory, type MemoryEntry } from '@/lib/memory-constants';
 import { ChartPanel, EmptyState } from './charts';
@@ -88,6 +90,8 @@ const CATEGORY_TONES: Record<MemoryCategory, Tone> = {
 const CATEGORY_FILTERS = ['all', ...MEMORY_CATEGORIES] as const;
 type CategoryFilter = typeof CATEGORY_FILTERS[number];
 
+const BAR_BUTTON = 'flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100';
+
 /** Column widths: the header row and the rows use the same ones. */
 const COL = {
   name: 'min-w-0 flex-1',
@@ -119,6 +123,9 @@ export default function ArtifactsTab() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const canEdit = useCanEditMemory() === true;
+  const upload = useMemoryUpload(() => { void mutate(); void mutateMemory(); });
+
   const [categoryParam, setCategory] = useUrlParam('category', 'all');
   const [query, setQuery] = useUrlParam('q', '');
   const { sort, toggle } = useTableSort();
@@ -128,7 +135,8 @@ export default function ArtifactsTab() {
   // failed fetch would read as "no artifacts" and let the create flow's
   // title-collision guard pass with an empty existingTitles set.
   const loadFailed = !!error && !data;
-  const refresh = () => { mutate(); mutateMemory(); };
+  // Refetch both lists; a failed refetch keeps what is shown and is retried by the query itself.
+  const refresh = () => { void mutate(); void mutateMemory(); };
 
   if (creating) {
     return (
@@ -196,6 +204,16 @@ export default function ArtifactsTab() {
   const filtered = category !== 'all' || query !== '';
   const clearFilters = () => { setCategory('all'); setQuery(''); };
 
+  const emptyState = isLoading
+    ? <div className="py-12 text-center text-sm text-zinc-500">Loading...</div>
+    : (
+      <EmptyState
+        icon={BookOpen}
+        message="Nothing in memory yet"
+        hint="Aurora keeps what it learns here: context, runbooks, infrastructure notes, postmortems and the documents it maintains across runs."
+      />
+    );
+
   return (
     <div>
       <FilterBar
@@ -203,10 +221,17 @@ export default function ArtifactsTab() {
         end={
           <>
             {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
-            <button
-              onClick={() => setCreating(true)}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-700/50 bg-zinc-800 px-2.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-zinc-100"
-            >
+            {/* The same upload as Settings → Memory, for the people that page lets edit memory. */}
+            {canEdit && (
+              <>
+                <input {...upload.inputProps} aria-label="Upload files to memory" />
+                <button onClick={upload.open} disabled={upload.isUploading} className={`${BAR_BUTTON} disabled:opacity-60`}>
+                  {upload.isUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  {upload.isUploading ? 'Uploading...' : 'Upload'}
+                </button>
+              </>
+            )}
+            <button onClick={() => setCreating(true)} className={BAR_BUTTON}>
               <Plus className="h-3.5 w-3.5" />
               New artifact
             </button>
@@ -227,17 +252,7 @@ export default function ArtifactsTab() {
         )}
       </FilterBar>
 
-      {all.length === 0 ? (
-        isLoading
-          ? <div className="py-12 text-center text-sm text-zinc-500">Loading...</div>
-          : (
-            <EmptyState
-              icon={BookOpen}
-              message="Nothing in memory yet"
-              hint="Aurora keeps what it learns here: context, runbooks, infrastructure notes, postmortems and the documents it maintains across runs."
-            />
-          )
-      ) : (
+      {all.length === 0 ? emptyState : (
         <>
           <List
             header={
