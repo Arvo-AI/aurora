@@ -1002,6 +1002,11 @@ def initialize_tables():
                         verified_at TIMESTAMP
                     );
 
+                    -- A database that ran an earlier revision of this table has
+                    -- an install-wide UNIQUE(phone) and no added_by.
+                    ALTER TABLE rca_notification_phones ADD COLUMN IF NOT EXISTS added_by VARCHAR(1000);
+                    ALTER TABLE rca_notification_phones DROP CONSTRAINT IF EXISTS rca_notification_phones_phone_key;
+
                     CREATE INDEX IF NOT EXISTS idx_rca_phones_org ON rca_notification_phones(org_id, is_verified, is_enabled);
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_owner ON rca_notification_phones(user_id, phone);
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_confirmed ON rca_notification_phones(phone) WHERE is_verified;
