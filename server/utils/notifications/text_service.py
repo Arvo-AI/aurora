@@ -78,6 +78,13 @@ def mask_phone(phone: Any) -> str:
     return text[:2] + "*" * (len(text) - 6) + text[-4:]
 
 
+def loggable_trigger(trigger_metadata: Any) -> Any:
+    """A background chat's trigger metadata as it may appear in a log line."""
+    if not isinstance(trigger_metadata, dict) or "phone" not in trigger_metadata:
+        return trigger_metadata
+    return {**trigger_metadata, "phone": mask_phone(trigger_metadata.get("phone"))}
+
+
 def send_text(to: str, body: str) -> bool:
     """Send *body* to *to*. True when Linq accepted it."""
     token = os.getenv("LINQ_API_TOKEN")
@@ -125,7 +132,8 @@ def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -
     # The header can carry several space-separated signatures (key rotation).
     for candidate in signatures.split():
         version, _, value = candidate.partition(",")
-        if version == "v1" and hmac.compare_digest(value, expected):
+        # Compared as bytes: a header with non-ASCII characters is a mismatch, not an error.
+        if version == "v1" and hmac.compare_digest(value.encode(), expected.encode()):
             return True
     return False
 
@@ -255,6 +263,10 @@ def confirm_instruction(code: str) -> str:
 CONFIRMED_TEXT = (
     "Aurora: this number is confirmed. You will get incident texts here, "
     "and you can text me questions."
+)
+PENDING_SENDER_TEXT = (
+    "Aurora: this number is waiting to be confirmed. Text me the 6-digit code "
+    "shown in Aurora where you added it."
 )
 UNKNOWN_SENDER_TEXT = (
     "Aurora: this number is not set up. Add it in Aurora under Settings, "

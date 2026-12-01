@@ -32,6 +32,7 @@ _LOG_PREFIX = "[RCAPhones]"
 
 CODE_EXPIRATION_MINUTES = 15
 MAX_PHONES_PER_ORG = 50
+_NO_ORG = "Could not resolve organization"
 
 
 def _generate_code() -> str:
@@ -76,7 +77,7 @@ def list_rca_phones(user_id):
     try:
         org_id = _get_org_id(user_id)
         if not org_id:
-            return jsonify({"error": "Could not resolve organization"}), 400
+            return jsonify({"error": _NO_ORG}), 400
         manager = _can_manage(user_id, org_id)
 
         with db_pool.get_admin_connection() as conn:
@@ -132,7 +133,7 @@ def add_rca_phone(user_id):
 
     org_id = _get_org_id(user_id)
     if not org_id:
-        return jsonify({"error": "Could not resolve organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
 
     try:
         code = _generate_code()
@@ -194,7 +195,7 @@ def new_code(user_id, phone_id: int):
     """A fresh code for a number that is still waiting to be confirmed."""
     org_id = _get_org_id(user_id)
     if not org_id:
-        return jsonify({"error": "Could not resolve organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
     if not is_text_configured():
         return _not_set_up()
 
@@ -234,7 +235,7 @@ def toggle_rca_phone(user_id, phone_id: int):
 
     org_id = _get_org_id(user_id)
     if not org_id:
-        return jsonify({"error": "Could not resolve organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
 
     try:
         with db_pool.get_admin_connection() as conn:
@@ -266,7 +267,7 @@ def remove_rca_phone(user_id, phone_id: int):
     """Remove a phone number."""
     org_id = _get_org_id(user_id)
     if not org_id:
-        return jsonify({"error": "Could not resolve organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
 
     try:
         with db_pool.get_admin_connection() as conn:

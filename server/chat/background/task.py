@@ -326,6 +326,12 @@ def _ensure_llm_context_history(
 # RCA sources that use rca_context in system prompt
 _RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'action', 'text'}
 
+def _loggable_trigger(trigger_metadata: Optional[Dict[str, Any]]) -> Any:
+    """trigger_metadata as it may appear in a log line: a texter's phone number is masked."""
+    from utils.notifications.text_service import loggable_trigger
+    return loggable_trigger(trigger_metadata)
+
+
 _GUARDRAIL_BLOCKED_MSG = 'Action blocked by safety guardrails'
 _GUARDRAIL_USER_MSG = (
     "Your message was blocked by our safety system. Please rephrase your request."
@@ -512,7 +518,7 @@ def run_background_chat(
     _prewarm_ready.wait(timeout=30)
 
     logger.info(f"[BackgroundChat] Starting for user {user_id}, session {session_id}")
-    logger.info(f"[BackgroundChat] Trigger: {trigger_metadata}")
+    logger.info(f"[BackgroundChat] Trigger: {_loggable_trigger(trigger_metadata)}")
     _remember_reply_target(session_id, user_id, trigger_metadata)
 
     # Eagerly persist the initial user message so it's visible in the UI immediately (opt-in)
@@ -948,12 +954,14 @@ def run_background_chat(
 
         if trigger_metadata and trigger_metadata.get('source') == 'text':
             try:
-                text_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                # A text conversation reuses its session, so the last saved answer can be
+                # the one to the previous question: a blocked message is said outright.
+                blocked = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                 _chat_reply_sent = bool(_send_response_to_text(
-                    user_id, session_id, trigger_metadata, fallback_text=text_fallback,
+                    user_id, session_id, trigger_metadata, force_text=blocked,
                 ))
-            except Exception as e:
-                logger.error(f"[BackgroundChat] Failed to send response by text: {e}", exc_info=True)
+            except Exception:
+                logger.exception("[BackgroundChat] Failed to send response by text")
         
         if trigger_metadata and trigger_metadata.get('source') == 'action':
             if not result.get("action_notification_sent"):
@@ -2690,8 +2698,8 @@ def _send_response_to_text(
             return False
         body = reply_text(answer)
         return bool(body) and send_text(phone, body)
-    except Exception as e:
-        logger.error("[BackgroundChat] Error sending response by text: %s", e, exc_info=True)
+    except Exception:
+        logger.exception("[BackgroundChat] Error sending response by text")
         return False
 
 

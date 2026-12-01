@@ -51,7 +51,8 @@ def test_a_stranger_gets_one_pointer_a_day_and_nothing_else(world):
     inbound.handle(_text("hello"))
     inbound.handle(_text("what is running in prod?"))
     assert world["sent"] == [(PHONE, inbound.UNKNOWN_SENDER_TEXT)]
-    assert world["asked"] == [] and world["confirmed"] == []
+    assert world["asked"] == []
+    assert world["confirmed"] == []
 
 
 def test_the_right_code_confirms_the_number(world):
@@ -84,15 +85,17 @@ def test_an_expired_code_confirms_nothing(world):
 def test_an_unconfirmed_number_cannot_ask_questions(world):
     world["sender"] = _pending()
     inbound.handle(_text("what is running in prod?"))
+    inbound.handle(_text("hello?"))
     assert world["asked"] == []
-    assert world["sent"] == [(PHONE, inbound.WRONG_CODE_TEXT)]
+    # Told once a day what the number is waiting for, and nothing more.
+    assert world["sent"] == [(PHONE, inbound.PENDING_SENDER_TEXT)]
 
 
 def test_too_many_wrong_codes_go_unanswered(world):
     world["sender"] = _pending()
-    for _ in range(inbound.MAX_CODE_ATTEMPTS_PER_HOUR + 3):
+    for _ in range(inbound.MAX_WRONG_CODE_REPLIES_PER_HOUR + 3):
         inbound.handle(_text("000000"))
-    assert len(world["sent"]) == inbound.MAX_CODE_ATTEMPTS_PER_HOUR
+    assert len(world["sent"]) == inbound.MAX_WRONG_CODE_REPLIES_PER_HOUR
     assert world["confirmed"] == []
 
 
@@ -106,7 +109,8 @@ def test_a_confirmed_member_asks_aurora(world):
 def test_a_number_switched_off_gets_no_answer(world):
     world["sender"] = _member(enabled=False)
     inbound.handle(_text("is prod ok?"))
-    assert world["asked"] == [] and world["sent"] == []
+    assert world["asked"] == []
+    assert world["sent"] == []
 
 
 def test_inbound_route_is_open_at_the_internal_secret_gate():
@@ -123,3 +127,43 @@ def test_inbound_route_is_open_at_the_internal_secret_gate():
     )
     open_paths = {item.value for item in prefixes.elts if isinstance(item, ast.Constant)}
     assert "/text/inbound" in open_paths
+
+
+def test_without_redis_the_right_code_still_confirms_and_a_wrong_one_gets_no_reply(world, monkeypatch):
+    monkeypatch.setattr(inbound.recipients, "count_within", lambda key, seconds=3600: None)
+    world["sender"] = _pending()
+    inbound.handle(_text("000000"))
+    assert world["sent"] == []
+    inbound.handle(_text("123456"))
+    assert world["confirmed"] == [7]
+    assert world["sent"] == [(PHONE, inbound.CONFIRMED_TEXT)]
+
+
+def test_without_redis_nobody_unconfirmed_gets_a_reply(world, monkeypatch):
+    # claim_once answers False when it cannot count.
+    monkeypatch.setattr(inbound.recipients, "claim_once", lambda key, seconds: False)
+    inbound.handle(_text("hello"))
+    world["sender"] = _pending()
+    inbound.handle(_text("hello"))
+    assert world["sent"] == []
+
+
+def test_a_delivery_is_handled_once_whatever_the_event_says(world, monkeypatch):
+    """Dedupe is on the signed webhook-id, so an event without an id of its own
+    cannot make every later text look like a repeat."""
+    from flask import Flask
+
+    app = Flask(__name__)
+    app.register_blueprint(inbound.text_inbound_bp)
+    handled = []
+    monkeypatch.setattr(inbound, "verify_webhook", lambda headers, raw: True)
+    monkeypatch.setattr(inbound, "handle", lambda message: handled.append(message["text"]))
+    event = {"event_type": "message.received", "data": {
+        "direction": "inbound", "sender_handle": {"handle": PHONE},
+        "parts": [{"type": "text", "value": "is prod ok?"}],
+    }}
+    client = app.test_client()
+    for delivery in ("msg_1", "msg_1", "msg_2"):
+        response = client.post("/text/inbound", json=event, headers={"webhook-id": delivery})
+        assert response.status_code == 200
+    assert handled == ["is prod ok?", "is prod ok?"]

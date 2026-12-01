@@ -20,6 +20,7 @@ from flask import Blueprint, jsonify, request
 from utils.notifications import text_recipients as recipients
 from utils.notifications.text_service import (
     CONFIRMED_TEXT,
+    PENDING_SENDER_TEXT,
     UNKNOWN_SENDER_TEXT,
     inbound_message,
     mask_phone,
@@ -34,8 +35,8 @@ text_inbound_bp = Blueprint('text_inbound', __name__)
 _DAY_SECONDS = 86400
 # A follow-up within this long continues the same conversation.
 _CONVERSATION_SECONDS = 1800
-# Wrong codes from one phone in an hour before Aurora stops answering them.
-MAX_CODE_ATTEMPTS_PER_HOUR = 10
+# Wrong codes from one phone that Aurora answers in an hour. Past that it stays silent.
+MAX_WRONG_CODE_REPLIES_PER_HOUR = 3
 _TITLE_MAX_LENGTH = 60
 _CODE = re.compile(r"^\D*(\d{6})\D*$")
 
@@ -54,7 +55,8 @@ def inbound():
 
     message = inbound_message(event)
     # Anything that is not an inbound text (delivery receipts, reactions) is acknowledged and ignored.
-    if message and recipients.claim_once("text_event:" + message["event_id"], _DAY_SECONDS):
+    # A delivery is handled once: webhook-id is part of what the signature covers, and a retry repeats it.
+    if message and recipients.claim_once("text_event:" + request.headers.get("webhook-id", ""), _DAY_SECONDS):
         try:
             handle(message)
         except Exception:
@@ -83,20 +85,27 @@ def handle(message: dict) -> None:
 
 def _confirm(sender: dict, phone: str, text: str) -> None:
     """Confirm a pending number when the text carries its code."""
-    attempts = recipients.count_within("text_code:" + phone)
-    if attempts is not None and attempts > MAX_CODE_ATTEMPTS_PER_HOUR:
-        return
     match = _CODE.match(text.strip())
+    if not match:
+        # Not a code at all: say once a day what this number is waiting for.
+        if recipients.claim_once("text_pending:" + phone, _DAY_SECONDS):
+            send_text(phone, PENDING_SENDER_TEXT)
+        return
     expires_at = sender.get("code_expires_at")
     good = bool(
-        match and sender.get("code") and match.group(1) == sender["code"]
+        sender.get("code") and match.group(1) == sender["code"]
         and expires_at and expires_at > datetime.now()
     )
     if good and recipients.confirm(sender["id"]):
         logger.info("[Text] Phone number %s confirmed", mask_phone(phone))
         send_text(phone, CONFIRMED_TEXT)
         return
-    send_text(phone, WRONG_CODE_TEXT)
+    # The code can only arrive from the phone it belongs to, so a wrong one is a
+    # mistake, not an attack. It is answered a few times an hour, and not at all
+    # when the count cannot be kept.
+    wrong = recipients.count_within("text_code:" + phone)
+    if wrong is not None and wrong <= MAX_WRONG_CODE_REPLIES_PER_HOUR:
+        send_text(phone, WRONG_CODE_TEXT)
 
 
 def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
@@ -105,7 +114,8 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
 
     user_id = sender["user_id"]
     trigger_metadata = {"source": "text", "phone": phone, "chat_id": chat_id}
-    session_key = "text_session:" + phone
+    # Per member as well as per phone: a number that changes hands starts a new conversation.
+    session_key = "text_session:%s:%s" % (user_id, phone)
     session_id = recipients.recall(session_key)
     if not session_id:
         title = "Text: " + (text[:_TITLE_MAX_LENGTH] + "..." if len(text) > _TITLE_MAX_LENGTH else text)

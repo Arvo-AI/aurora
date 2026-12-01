@@ -4,7 +4,6 @@ and what a text says."""
 import base64
 import hashlib
 import hmac
-import json
 
 import pytest
 
@@ -148,7 +147,8 @@ def test_the_finished_text_is_the_report_cut_to_fit(monkeypatch):
     assert text.endswith("/incidents/932aab46-c5f4-4918-a4db-3a117270c480")
     # The heading line is dropped and the markdown markers are gone.
     assert "Incident Report" not in text
-    assert "**" not in text and "`" not in text and "[2]" not in text
+    for marker in ("**", "`", "[2]"):
+        assert marker not in text
     assert "Root cause undetermined." in text
 
 
@@ -245,9 +245,11 @@ def test_completed_text_leads_with_the_cause_not_the_narration(monkeypatch):
         "alert_title": "Orphaned deliveries", "aurora_summary": _HEADED_REPORT,
     })
     assert text.startswith("Aurora: HIGH incident on reviewer: Orphaned deliveries. Root cause undetermined.")
-    assert "What Happened" not in text and "84 webhook" not in text
+    assert "What Happened" not in text
+    assert "84 webhook" not in text
     # No citation markers, and no space left behind where one was removed.
-    assert "[" not in text and " ." not in text and " ," not in text
+    for leftover in ("[", " .", " ,"):
+        assert leftover not in text
     assert text.endswith(" https://aurora.example.com/incidents/abc")
     assert len(text) <= ts.MAX_TEXT_CHARS
 
@@ -259,3 +261,21 @@ def test_completed_text_uses_a_one_line_report_whole(monkeypatch):
         "alert_title": "Disk", "aurora_summary": "Disk was full.",
     })
     assert "Disk was full." in text
+
+
+def test_a_signature_with_odd_characters_is_refused_not_an_error(monkeypatch):
+    monkeypatch.setenv("LINQ_WEBHOOK_SECRET", SECRET)
+    now = 1_800_000_000
+    headers = _signed(b"{}", now)
+    headers["webhook-signature"] = "v1,caf\u00e9"
+    assert ts.verify_webhook(headers, b"{}", now=now) is False
+
+
+def test_a_phone_number_is_masked_before_trigger_metadata_is_logged():
+    shown = ts.loggable_trigger({"source": "text", "phone": "+14155550123", "chat_id": "c1"})
+    assert shown == {"source": "text", "phone": "+1******0123", "chat_id": "c1"}
+    assert "+14155550123" not in str(shown)
+    # Other triggers pass through untouched.
+    other = {"source": "pagerduty", "incident_id": "Q1"}
+    assert ts.loggable_trigger(other) is other
+    assert ts.loggable_trigger(None) is None

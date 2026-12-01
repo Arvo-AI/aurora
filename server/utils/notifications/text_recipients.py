@@ -131,15 +131,19 @@ def count_within(key: str, seconds: int = 3600) -> Optional[int]:
 
 
 def claim_once(key: str, seconds: int) -> bool:
-    """True the first time *key* is seen in *seconds*. Without Redis: True."""
+    """True the first time *key* is seen in *seconds*.
+
+    False without Redis: what cannot be counted is not done, so an outage
+    cannot turn "one reply a day" into a reply to every text.
+    """
     client = _redis()
     if client is None:
-        return True
+        return False
     try:
         return bool(client.set(key, "1", nx=True, ex=seconds))
     except Exception:
         logger.warning("[Text] Could not claim %s", key.split(":")[0], exc_info=True)
-        return True
+        return False
 
 
 def remember(key: str, value: str, seconds: int) -> None:

@@ -115,13 +115,13 @@ export function TextRecipients() {
   }, [userId, fail]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
-    (async () => {
+    void (async () => {
       const loaded: Partial<Record<SwitchKey, boolean>> = {};
       await Promise.all(SWITCHES.map(async ({ key }) => {
         try {

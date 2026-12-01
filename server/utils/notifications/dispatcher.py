@@ -13,6 +13,7 @@ Callers (task.py, summarization.py) make a single one-line call and remain unawa
 of which channels are enabled.
 """
 
+import time
 import json
 import logging
 from datetime import datetime, timezone
@@ -387,6 +388,10 @@ def _send_emails(org_id: str, user_id: str, send_fn_name: str, payload: Any) -> 
             logger.warning(f"[Dispatcher] Email dispatch failed: {e}")
 
 
+# Seconds one notification may spend texting before the remaining numbers are skipped.
+_TEXT_BATCH_SECONDS = 20
+
+
 def _send_texts(org_id: str, body: str) -> None:
     """Text *body* to the org's confirmed phone numbers.
 
@@ -400,10 +405,27 @@ def _send_texts(org_id: str, body: str) -> None:
 
         if not text_service.is_text_configured():
             return
-        for phone in org_recipients(org_id):
+        # The other channels wait behind this loop, so it gets a fixed amount of time.
+        deadline = time.monotonic() + _TEXT_BATCH_SECONDS
+        phones = org_recipients(org_id)
+        for sent, phone in enumerate(phones):
+            if time.monotonic() > deadline:
+                logger.warning("[Dispatcher] Text dispatch ran out of time: %d of %d numbers texted", sent, len(phones))
+                break
             text_service.send_text(phone, body)
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
+
+
+def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], also: Optional[str] = None) -> None:
+    """Text the org about an incident. Whatever goes wrong here stays here."""
+    try:
+        if not _texts_on(org_id, also):
+            return
+        from utils.notifications import text_service
+        _send_texts(org_id, getattr(text_service, builder)(incident_data))
+    except Exception:
+        logger.exception("[Dispatcher] Incident text failed")
 
 
 def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
@@ -448,9 +470,7 @@ def notify_investigation_started(user_id: str, incident_id: str) -> None:
             _send_emails(org_id, user_id, 'send_investigation_started_email', incident_data)
 
         # --- Text messages ---
-        if _texts_on(org_id, 'rca_text_start_notifications'):
-            from utils.notifications.text_service import investigation_started_text
-            _send_texts(org_id, investigation_started_text(incident_data))
+        _text_incident(org_id, 'investigation_started_text', incident_data, also='rca_text_start_notifications')
 
         # --- Google Chat ---
         google_chat_enabled = bool(get_org_preference(org_id, 'google_chat_investigation_notifications', default=True))
@@ -510,9 +530,8 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             _send_emails(org_id, user_id, 'send_investigation_completed_email', incident_data)
 
         # --- Text messages --- (a partial report is not a conclusion: no text for it)
-        if concluded and not refresh_only and _texts_on(org_id):
-            from utils.notifications.text_service import investigation_completed_text
-            _send_texts(org_id, investigation_completed_text(incident_data))
+        if concluded and not refresh_only:
+            _text_incident(org_id, 'investigation_completed_text', incident_data)
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):
