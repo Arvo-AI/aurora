@@ -975,6 +975,21 @@ PROVIDER_CHECKERS = {
 }
 
 
+def _check_text(org_id: str) -> Dict[str, Any]:
+    """Text messages: in use once a member confirmed a number, on an install that has texting set up.
+
+    Not token-based like the others: the provider is configured for the whole
+    install, and an organization opts in by adding a phone number.
+    """
+    from utils.notifications.text_recipients import confirmed_count
+    from utils.notifications.text_service import is_text_configured
+
+    if not org_id or not is_text_configured():
+        return {"connected": False}
+    numbers = confirmed_count(org_id)
+    return {"connected": numbers > 0, "numbers": numbers}
+
+
 # ── Route + batch logic ─────────────────────────────────────────────
 
 
@@ -1046,6 +1061,8 @@ def _check_all_connectors(
             return provider, _check_grafana(user_id, org_id)
         if provider == "github":
             return provider, _check_github(user_id, app_runtime_ready, org_id)
+        if provider == "text":
+            return provider, _check_text(org_id)
         creds = get_token_data(token_owner_id, provider)
         if not creds:
             with db_pool.get_admin_connection() as fallback_conn:
@@ -1072,6 +1089,8 @@ def _check_all_connectors(
     # github status comes from user_github_installations, not user_tokens,
     # so seed it explicitly so the dispatcher always evaluates it.
     providers.setdefault("github", user_id)
+    # Text messages have no token row either: an org opts in by confirming a phone number.
+    providers.setdefault("text", user_id)
 
     with ThreadPoolExecutor(max_workers=12) as pool:
         futures = {

@@ -324,7 +324,7 @@ def _ensure_llm_context_history(
 
 
 # RCA sources that use rca_context in system prompt
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'action'}
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'action', 'text'}
 
 _GUARDRAIL_BLOCKED_MSG = 'Action blocked by safety guardrails'
 _GUARDRAIL_USER_MSG = (
@@ -945,6 +945,15 @@ def run_background_chat(
                 ))
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to send response to Teams: {e}", exc_info=True)
+
+        if trigger_metadata and trigger_metadata.get('source') == 'text':
+            try:
+                text_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                _chat_reply_sent = bool(_send_response_to_text(
+                    user_id, session_id, trigger_metadata, fallback_text=text_fallback,
+                ))
+            except Exception as e:
+                logger.error(f"[BackgroundChat] Failed to send response by text: {e}", exc_info=True)
         
         if trigger_metadata and trigger_metadata.get('source') == 'action':
             if not result.get("action_notification_sent"):
@@ -1103,6 +1112,16 @@ def run_background_chat(
                     session_id,
                 )
                 _send_response_to_teams(
+                    user_id, session_id, trigger_metadata,
+                    **_fallback_kwargs,
+                )
+            elif src == "text" and not _chat_reply_sent:
+                logger.warning(
+                    "[BackgroundChat] Reply not sent on happy path for session %s; "
+                    "sending fallback so the text is not left unanswered",
+                    session_id,
+                )
+                _send_response_to_text(
                     user_id, session_id, trigger_metadata,
                     **_fallback_kwargs,
                 )
@@ -1563,7 +1582,7 @@ async def _execute_background_chat(
         # Slack/Google Chat messages are user-authored and should NOT be hidden.
         # Action prompts should also be visible to the user in the chat UI.
         source = trigger_metadata.get("source", "") if trigger_metadata else ""
-        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action')
+        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action', 'text')
         human_message = HumanMessage(
             content=initial_message,
             additional_kwargs={"is_rca_scaffold": is_scaffold},
@@ -2639,6 +2658,43 @@ def _record_teams_reply_delivered(user_id: str) -> None:
         logger.warning("Failed to record Teams bot reply timestamp", exc_info=True)
 
 
+def _send_response_to_text(
+    user_id: str,
+    session_id: str,
+    trigger_metadata: Dict[str, Any],
+    fallback_text: Optional[str] = None,
+    force_text: Optional[str] = None,
+) -> bool:
+    """Text Aurora's reply back to the phone that asked."""
+    try:
+        phone = trigger_metadata.get("phone")
+        if not phone:
+            logger.warning("[BackgroundChat] Missing phone for text session %s", session_id)
+            return False
+
+        # A killed worker may have saved a partial draft. That is not the answer.
+        if force_text:
+            answer = force_text
+        else:
+            answer = _last_saved_assistant_text(
+                user_id, session_id, "[BackgroundChat:TextResponse]",
+            ) or fallback_text
+            if not answer:
+                return False
+
+        from utils.notifications.text_recipients import is_reachable
+        from utils.notifications.text_service import reply_text, send_text
+
+        # They may have said STOP, or left the organization, while Aurora was working.
+        if not is_reachable(phone):
+            return False
+        body = reply_text(answer)
+        return bool(body) and send_text(phone, body)
+    except Exception as e:
+        logger.error("[BackgroundChat] Error sending response by text: %s", e, exc_info=True)
+        return False
+
+
 def _send_response_to_google_chat(
     user_id: str,
     session_id: str,
@@ -2982,7 +3038,7 @@ def _claim_orphaned_sessions(cursor, where: str, params: tuple) -> list:
     return cursor.fetchall()
 
 
-_CHAT_REPLY_SOURCES = frozenset({"slack", "slack_button", "google_chat", "google_chat_button", "teams"})
+_CHAT_REPLY_SOURCES = frozenset({"slack", "slack_button", "google_chat", "google_chat_button", "teams", "text"})
 
 # Merges into ui_state.triggerMetadata; a non-object value there is replaced.
 _REMEMBER_REPLY_TARGET_SQL = """
@@ -3041,6 +3097,10 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             )
         elif src == "teams":
             _send_response_to_teams(
+                user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
+            )
+        elif src == "text":
+            _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
     except Exception:

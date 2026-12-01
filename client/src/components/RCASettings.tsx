@@ -29,6 +29,7 @@ import {
   type RCAEmail,
 } from "@/lib/services/rcaEmails";
 import { NotificationToggle } from "@/components/NotificationToggle";
+import { TextRecipients } from "@/components/TextRecipients";
 
 export function RCASettings() {
   const [preferences, setPreferences] = useState({
@@ -347,6 +348,8 @@ export function RCASettings() {
           </div>
         </CardContent>
       </Card>
+
+      <TextRecipients />
 
       {/* RCA Investigation Notifications */}
       <Card>

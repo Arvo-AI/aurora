@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Text messages: Aurora can text people about incidents and answer questions
+  they text back, through Linq. A member adds their number in Settings and
+  confirms it by texting a code to Aurora's number, so Aurora never texts a
+  number nobody proved is theirs. The start of an investigation and, when it
+  finishes, the cause it found are texted to the organization's confirmed
+  numbers, cut to fit a text, with a link to the incident. A Dynamic alerting
+  "worth a look" notice is texted too. A question by text is answered read-only, as the
+  member who owns the number. Each organization gets three switches (Texts,
+  Investigation start, Dynamic alerting), all on once a number is added.
+  The numbers and switches are managed from a Text Messages card on the
+  Connectors page and from Settings, and the switches also show under
+  Activity, Features.
+  Texting stays off unless `LINQ_API_TOKEN` and `LINQ_PHONE_NUMBER` are set;
+  inbound texts also need `LINQ_WEBHOOK_SECRET` and a Linq webhook
+  subscription for `message.received` pointing at `/text/inbound`.
+
 ## [1.5.30] - 2026-11-30
 
 ### Added

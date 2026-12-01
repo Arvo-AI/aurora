@@ -387,6 +387,43 @@ def _send_emails(org_id: str, user_id: str, send_fn_name: str, payload: Any) -> 
             logger.warning(f"[Dispatcher] Email dispatch failed: {e}")
 
 
+def _send_texts(org_id: str, body: str) -> None:
+    """Text *body* to the org's confirmed phone numbers.
+
+    Nothing happens when texting is not set up on this install, or when nobody
+    in the organization added a number: adding one is how an organization
+    switches texts on.
+    """
+    try:
+        from utils.notifications import text_service
+        from utils.notifications.text_recipients import org_recipients
+
+        if not text_service.is_text_configured():
+            return
+        for phone in org_recipients(org_id):
+            text_service.send_text(phone, body)
+    except Exception:
+        logger.exception("[Dispatcher] Text dispatch failed")
+
+
+def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
+    """Whether the org's texts switch is on, and *also* its second switch when one is named."""
+    if not get_org_preference(org_id, 'rca_text_notifications', default=True):
+        return False
+    return bool(get_org_preference(org_id, also, default=True)) if also else True
+
+
+def notify_worth_a_look(org_id: str, candidate: Dict[str, Any]) -> None:
+    """Dynamic alerting: text what Aurora just posted in Slack on its own."""
+    try:
+        if not _texts_on(org_id, 'rca_text_dynamic_alerting'):
+            return
+        from utils.notifications.text_service import worth_a_look_text
+        _send_texts(org_id, worth_a_look_text(candidate))
+    except Exception:
+        logger.exception("[Dispatcher] Worth-a-look text failed")
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -409,6 +446,11 @@ def notify_investigation_started(user_id: str, incident_id: str) -> None:
         email_start = bool(get_org_preference(org_id, 'rca_email_start_notifications', default=False))
         if email_general and email_start:
             _send_emails(org_id, user_id, 'send_investigation_started_email', incident_data)
+
+        # --- Text messages ---
+        if _texts_on(org_id, 'rca_text_start_notifications'):
+            from utils.notifications.text_service import investigation_started_text
+            _send_texts(org_id, investigation_started_text(incident_data))
 
         # --- Google Chat ---
         google_chat_enabled = bool(get_org_preference(org_id, 'google_chat_investigation_notifications', default=True))
@@ -466,6 +508,11 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         email_enabled = bool(get_org_preference(org_id, 'rca_email_notifications', default=False))
         if email_enabled and not refresh_only:
             _send_emails(org_id, user_id, 'send_investigation_completed_email', incident_data)
+
+        # --- Text messages --- (a partial report is not a conclusion: no text for it)
+        if concluded and not refresh_only and _texts_on(org_id):
+            from utils.notifications.text_service import investigation_completed_text
+            _send_texts(org_id, investigation_completed_text(incident_data))
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):

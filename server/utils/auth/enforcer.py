@@ -48,6 +48,7 @@ _DEFAULT_POLICIES = [
     ("viewer", "*", "user_preferences", "read"),
     ("viewer", "*", "user_preferences", "write"),
     ("viewer", "*", "rca_emails", "read"),
+    ("viewer", "*", "rca_phones", "read"),
     ("viewer", "*", "actions", "read"),
     ("viewer", "*", "detection_checks", "read"),
 
@@ -60,6 +61,7 @@ _DEFAULT_POLICIES = [
     ("editor", "*", "ssh_keys", "write"),
     ("editor", "*", "vms", "write"),
     ("editor", "*", "rca_emails", "write"),
+    ("editor", "*", "rca_phones", "write"),
     ("editor", "*", "notification_settings", "write"),
     ("editor", "*", "graph", "write"),
     ("editor", "*", "actions", "write"),

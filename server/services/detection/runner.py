@@ -340,6 +340,9 @@ def _post_worth_a_look(cur, conn, client, org_id: str, channel: str, waiting) ->
         )
         if ts:
             attention.record_post(cur, candidate["fire_id"], ts)
+            # The same notice by text, for organizations that added a phone number.
+            from utils.notifications.dispatcher import notify_worth_a_look
+            notify_worth_a_look(org_id, candidate)
         elif refused:
             attention.release(cur, candidate["fire_id"])
         else:

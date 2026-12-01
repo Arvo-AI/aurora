@@ -228,6 +228,28 @@ const googleChat: FeatureLoader = {
   },
 };
 
+// ─── Text messages ───────────────────────────────────────────────────
+
+// On until someone turns them off: an organization opts in by adding a number.
+const TEXT_SWITCHES: readonly (readonly [key: string, name: string, description: string])[] = [
+  ['rca_text_notifications', 'Texts', "Text the organization's confirmed phone numbers about incidents."],
+  ['rca_text_start_notifications', 'Investigation start', 'Also text when an investigation begins, not only when it ends.'],
+  ['rca_text_dynamic_alerting', 'Dynamic alerting', 'Text when Aurora decides on its own that something is worth a look.'],
+];
+
+const text: FeatureLoader = {
+  id: 'text',
+  source: 'Text Messages',
+  connector: 'text',
+  load: async () => {
+    const prefs = await readPrefs(TEXT_SWITCHES.map(([key]) => key));
+    return TEXT_SWITCHES.map(([key, name, description]): SwitchFeature => ({
+      id: key, source: 'Text Messages', name, description, need: 'editor',
+      control: 'switch', on: prefOn(prefs[key], true), set: (on) => writePref(key, on),
+    }));
+  },
+};
+
 /** The dynamic alerting level: the same answer, and the same cache, as the bar in Settings. */
 const alerting: FeatureLoader = {
   id: 'alerting',
@@ -532,6 +554,7 @@ export const FEATURE_LOADERS: readonly FeatureLoader[] = [
   slack,
   teams,
   googleChat,
+  text,
   github,
   bitbucket,
   jira,
@@ -556,6 +579,7 @@ export const SOURCES: Readonly<Record<string, { readonly icon?: string; readonly
   Slack: { icon: '/slack.png', href: '/slack/manage' },
   'Microsoft Teams': { icon: '/microsoft-teams.svg', href: '/teams/manage' },
   'Google Chat': { icon: '/google-chat.svg', href: '/google-chat/setup' },
+  'Text Messages': { href: '/text-messages' },
   GitHub: { icon: '/github-mark.svg', invert: true, href: '/connectors' },
   Bitbucket: { icon: '/bitbucket.svg', href: '/connectors' },
   Jira: { icon: '/jira.svg', href: '/jira/connect' },

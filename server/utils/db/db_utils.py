@@ -975,6 +975,29 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_rca_emails_verified ON rca_notification_emails(user_id, is_verified);
                     CREATE INDEX IF NOT EXISTS idx_rca_emails_enabled ON rca_notification_emails(user_id, is_verified, is_enabled);
                 """,
+                # Phone numbers that get incident texts and may text Aurora back.
+                # Not row-level-security protected, like users: an inbound text
+                # arrives with nothing but a phone number, so the lookup runs
+                # before any organization is known. Every other query filters
+                # on org_id explicitly. A number belongs to one person in one
+                # organization, hence UNIQUE(phone) across the install.
+                "rca_notification_phones": """
+                    CREATE TABLE IF NOT EXISTS rca_notification_phones (
+                        id SERIAL PRIMARY KEY,
+                        user_id VARCHAR(1000) NOT NULL,
+                        org_id VARCHAR(255) NOT NULL,
+                        phone VARCHAR(20) NOT NULL UNIQUE,
+                        is_verified BOOLEAN DEFAULT FALSE,
+                        is_enabled BOOLEAN DEFAULT TRUE,
+                        verification_code VARCHAR(6),
+                        verification_code_expires_at TIMESTAMP,
+                        consented_at TIMESTAMP,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        verified_at TIMESTAMP
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_rca_phones_org ON rca_notification_phones(org_id, is_verified, is_enabled);
+                """,
                 "splunk_alerts": """
                     CREATE TABLE IF NOT EXISTS splunk_alerts (
                         id SERIAL PRIMARY KEY,
