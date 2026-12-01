@@ -10,6 +10,7 @@ import pytest
 from utils.notifications import dispatcher, text_recipients, text_service
 
 PHONES = ["+1415555%04d" % n for n in range(10)]
+CANDIDATE = {"name": "checkout pods", "asset": "checkout", "hours_failing": 3.0}
 
 
 @pytest.fixture
@@ -25,7 +26,13 @@ def texting(monkeypatch):
     monkeypatch.setattr(text_service, "is_text_configured", lambda: True)
     monkeypatch.setattr(text_service, "send_text", send_text)
     monkeypatch.setattr(text_recipients, "org_recipients", lambda org_id: list(state["phones"]))
-    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org_id, key, default=None: state["prefs"].get(key, default))
+    def get_org_preference(org_id, key, default=None, strict=False):
+        state["asked_strictly"] = state.get("asked_strictly", True) and strict
+        if state.get("lookup_fails"):
+            raise RuntimeError("database is away")
+        return state["prefs"].get(key, default)
+
+    monkeypatch.setattr(dispatcher, "get_org_preference", get_org_preference)
     return state
 
 
@@ -63,7 +70,9 @@ def test_one_send_that_hangs_does_not_cost_the_others_their_text(texting, monkey
     monkeypatch.setattr(text_service, "send_text", send_text)
     began = time.monotonic()
     try:
-        assert dispatcher._send_texts("org-1", "hello") == len(PHONES) - 1
+        # Nine accepted, and the stuck one still in flight: counted as reached,
+        # because it may yet go through.
+        assert dispatcher._send_texts("org-1", "hello") == len(PHONES)
         assert time.monotonic() - began < 2
         assert sorted(delivered) == sorted(PHONES[1:])
     finally:
@@ -80,6 +89,31 @@ def test_a_send_linq_refuses_or_that_fails_is_not_counted(texting, monkeypatch):
 
     monkeypatch.setattr(text_service, "send_text", send_text)
     assert dispatcher._send_texts("org-1", "hello") == len(PHONES) - 2
+
+
+def test_a_send_still_in_flight_when_time_runs_out_counts_as_reached(texting, monkeypatch):
+    """It may yet be accepted. A caller that sends again when nobody was reached
+    (the worth-a-look notice without Slack) must not text the same number twice."""
+    monkeypatch.setattr(dispatcher, "_TEXT_BATCH_SECONDS", 0.3)
+    texting["phones"] = PHONES[:1]
+    stuck = threading.Event()
+    monkeypatch.setattr(text_service, "send_text", lambda phone, body: stuck.wait(5) or True)
+    try:
+        assert dispatcher._send_texts("org-1", "hello") == 1
+    finally:
+        stuck.set()
+
+
+def test_a_switch_that_cannot_be_read_sends_no_text(texting):
+    """An organization that turned texts off must not get one because the lookup failed."""
+    texting["lookup_fails"] = True
+    incident = {"incident_id": "i1", "alert_title": "High CPU", "severity": "high", "aurora_summary": "Disk was full."}
+    dispatcher._text_incident("org-1", "investigation_completed_text", incident)
+    assert dispatcher.notify_worth_a_look("org-1", CANDIDATE) == 0
+    assert dispatcher.worth_a_look_texts_wanted("org-1") is False
+    assert texting["sent"] == []
+    # Asked in the way that raises instead of answering with the default.
+    assert texting["asked_strictly"] is True
 
 
 def test_nothing_is_sent_when_texting_is_not_set_up_or_nobody_added_a_number(texting, monkeypatch):
@@ -111,9 +145,6 @@ def test_the_finished_investigation_text_follows_the_texts_switch(texting):
     texting["prefs"]["rca_text_notifications"] = False
     dispatcher._text_incident("org-1", "investigation_completed_text", incident)
     assert texting["sent"] == []
-
-
-CANDIDATE = {"name": "checkout pods", "asset": "checkout", "hours_failing": 3.0}
 
 
 def test_the_worth_a_look_text_says_how_many_numbers_it_reached(texting):

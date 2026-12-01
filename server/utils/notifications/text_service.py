@@ -239,7 +239,10 @@ def _cut(text: str, limit: int) -> str:
     stop = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
     if stop >= limit // 2:
         return head[:stop + 1]
-    return head[:max(limit - 3, 0)].rstrip() + "..."
+    if limit <= 3:
+        # No room for an ellipsis: the limit is the limit.
+        return head
+    return head[:limit - 3].rstrip() + "..."
 
 
 def _incident_url(incident_id: Any) -> str:
@@ -300,10 +303,9 @@ UNKNOWN_SENDER_TEXT = (
     "Aurora: this number is not set up. Add it in Aurora under Settings, Account, "
     "then text the code shown there."
 )
-TEXTS_OFF_TEXT = (
-    "Aurora: texts to this number are off. Text START to turn them back on, "
-    "or use the switch in Aurora under Settings, Account."
-)
+# START, not the switch in Settings: after a STOP Linq itself refuses texts to
+# the number until the phone texts again.
+TEXTS_OFF_TEXT = "Aurora: texts to this number are off. Text START to turn them back on."
 TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
 # The same words Slack uses when a viewer's role may not start a chat.
 ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."

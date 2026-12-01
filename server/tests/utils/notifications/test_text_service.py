@@ -203,6 +203,21 @@ def test_an_unknown_service_is_left_out_of_the_headline(monkeypatch):
     assert text.startswith("Aurora: HIGH incident: ")
 
 
+@pytest.mark.parametrize("limit", [0, 1, 2, 3, 4, 10])
+def test_a_cut_never_runs_past_its_limit(limit):
+    """With one character of room there is no room for an ellipsis either."""
+    assert len(ts._cut("abcdefghijklmnopqrstuvwxyz", limit)) <= limit
+
+
+def test_a_text_never_exceeds_its_length_however_long_the_headline(monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://a.test")
+    text = ts.investigation_completed_text({
+        "incident_id": "932aab46-c5f4-4918-a4db-3a117270c480", "severity": "low",
+        "alert_title": "t" * 394, "aurora_summary": "abcd",
+    })
+    assert len(text) <= ts.MAX_TEXT_CHARS
+
+
 def test_a_chat_answer_becomes_one_plain_text():
     answer = "**All 12 pods** are `Running` — nothing is restarting. " + "More detail follows. " * 60
     text = ts.reply_text(answer)
@@ -318,3 +333,53 @@ def test_a_phone_number_is_masked_before_trigger_metadata_is_logged():
     other = {"source": "pagerduty", "incident_id": "Q1"}
     assert ts.loggable_trigger(other) is other
     assert ts.loggable_trigger(None) is None
+
+
+class _Redis:
+    """Just enough of Redis for the counter: SET NX EX, INCR, TTL, EXPIRE."""
+
+    def __init__(self, expire_fails=False):
+        self.values, self.ttls, self.expire_fails = {}, {}, expire_fails
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.values:
+            return None
+        self.values[key], self.ttls[key] = int(value), ex
+        return True
+
+    def incr(self, key):
+        if key not in self.values:
+            self.values[key], self.ttls[key] = 0, None
+        self.values[key] += 1
+        return self.values[key]
+
+    def ttl(self, key):
+        return -1 if self.ttls.get(key) is None else self.ttls[key]
+
+    def expire(self, key, seconds):
+        if self.expire_fails:
+            raise ConnectionError("redis went away")
+        self.ttls[key] = seconds
+
+
+def test_a_counter_is_made_with_its_expiry_so_it_can_never_be_left_without_one(monkeypatch):
+    """Counting first and setting the expiry second could leave a counter that
+    never resets when the second command failed: a number locked out for good."""
+    from utils.notifications import text_recipients
+
+    client = _Redis(expire_fails=True)
+    monkeypatch.setattr(text_recipients, "_redis", lambda: client)
+    assert [text_recipients.count_within("text_ask:x", 86400) for _ in range(3)] == [1, 2, 3]
+    assert client.ttls["text_ask:x"] == 86400
+
+
+def test_a_counter_that_expired_between_the_two_commands_gets_its_expiry_back(monkeypatch):
+    from utils.notifications import text_recipients
+
+    client = _Redis()
+    real_set = client.set
+    # The key is created with its expiry, then expires before the increment.
+    client.set = lambda key, value, nx=False, ex=None: real_set(key, value, nx=nx, ex=ex) and client.values.pop(key) and None
+    monkeypatch.setattr(text_recipients, "_redis", lambda: client)
+    assert text_recipients.count_within("text_ask:x", 3600) == 1
+    assert client.ttls["text_ask:x"] == 3600

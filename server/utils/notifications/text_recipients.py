@@ -292,10 +292,15 @@ def count_within(key: str, seconds: int = 3600) -> Optional[int]:
     if client is None:
         return None
     try:
-        count = client.incr(key)
-        if count == 1:
+        # Created with its expiry in one command, then counted: an increment
+        # that succeeded while a separate EXPIRE failed would leave a counter
+        # that never resets, and a number locked out for good.
+        client.set(key, 0, nx=True, ex=seconds)
+        count = int(client.incr(key))
+        if client.ttl(key) == -1:
+            # It expired between the two commands and the increment made it anew.
             client.expire(key, seconds)
-        return int(count)
+        return count
     except Exception:
         logger.warning("[Text] Rate limit check failed", exc_info=True)
         return None

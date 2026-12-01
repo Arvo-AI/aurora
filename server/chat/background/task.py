@@ -955,10 +955,15 @@ def run_background_chat(
         if trigger_metadata and trigger_metadata.get('source') == 'text':
             try:
                 # A text conversation reuses its session, so the last saved answer can be
-                # the one to the previous question: a blocked message is said outright.
-                blocked = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                # the one to the previous question: a blocked message, or a run that did
+                # not finish, is said outright.
+                said_outright = None
+                if result.get("guardrail_blocked"):
+                    said_outright = _GUARDRAIL_USER_MSG
+                elif result.get("workflow_succeeded") is False:
+                    said_outright = _CHAT_ERROR_FALLBACK
                 _chat_reply_sent = bool(_send_response_to_text(
-                    user_id, session_id, trigger_metadata, force_text=blocked,
+                    user_id, session_id, trigger_metadata, force_text=said_outright,
                 ))
             except Exception:
                 logger.exception("[BackgroundChat] Failed to send response by text")
@@ -1192,6 +1197,9 @@ _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
     """Whether the post-investigation Jira filing step should run."""
     if not (rca_context and rca_context.get('integrations', {}).get('jira')):
+        return False
+    # A question by text is read-only: nothing is filed for it.
+    if rca_context.get('source') == 'text':
         return False
     # Connected Jira is a context source until the org turns comment-back on.
     from routes.jira.jira_routes import jira_comment_back_enabled
@@ -1908,6 +1916,7 @@ async def _execute_background_chat(
             "trigger_metadata": trigger_metadata,
             "tool_calls": tool_calls,
             "guardrail_blocked": guardrail_blocked,
+            "workflow_succeeded": bool(succeeded),
             "after_rca_dispatched": True,
             "slack_sent_early": _slack_early_sent,
             "action_notification_sent": action_notification_sent,
@@ -2690,11 +2699,14 @@ def _send_response_to_text(
             if not answer:
                 return False
 
-        from utils.notifications.text_recipients import is_reachable
+        from utils.notifications.text_recipients import find_sender
         from utils.notifications.text_service import reply_text, send_text
 
-        # They may have said STOP, or left the organization, while Aurora was working.
-        if not is_reachable(phone):
+        # They may have said STOP, or left the organization, while Aurora was
+        # working. And the number may have been confirmed for someone else since:
+        # the answer belongs to the member who asked, not to the phone.
+        owner = find_sender(phone)
+        if not owner or not owner["is_enabled"] or owner["user_id"] != user_id:
             return False
         body = reply_text(answer)
         return bool(body) and send_text(phone, body)

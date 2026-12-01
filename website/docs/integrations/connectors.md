@@ -1139,8 +1139,11 @@ A phone number belongs to one person, like a contact method on a profile.
   number belongs to and with their role. A viewer can ask by text only while
   the organization's **Viewers can run chats** switch is on, as in Slack.
 - A number can ask up to 100 questions a day.
-- Texting `STOP` switches texts to that number off; `START`, or the switch next
-  to the number, turns them back on.
+- Texting `STOP` switches texts to that number off, and texting `START` turns
+  them back on. The switch next to the number does the same from Aurora, with
+  one exception: after a `STOP`, Linq itself refuses texts to that number
+  until the phone texts Aurora again, so the switch alone does not bring them
+  back. Text `START`.
 
 An organization has two switches, under the Text Messages card and under
 Activity → Features: **Texts** (the text sent when an investigation finishes)

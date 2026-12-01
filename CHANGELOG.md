@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they text back, through Linq. A phone number belongs to one person, like a
   contact method on a profile: everyone, whatever their role, adds their own
   under Settings, Account, and confirms it by texting a code to Aurora's
-  number, so Aurora never texts a number nobody proved is theirs. An admin
+  number. Incident texts go only to confirmed numbers, and Aurora never texts
+  a number that has not texted it first. An admin
   sees every number in the organization, can switch one off or remove it, and
   can put a number on a member's account; its code is then shown to that
   member only. When an investigation finishes, the cause it found is texted to

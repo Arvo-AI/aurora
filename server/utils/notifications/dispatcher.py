@@ -395,7 +395,11 @@ _TEXT_WORKERS = 16
 
 
 def _send_texts(org_id: str, body: str) -> int:
-    """Text *body* to the org's confirmed phone numbers. Returns how many Linq accepted.
+    """Text *body* to the org's confirmed phone numbers.
+
+    Returns how many numbers were reached: sends Linq accepted, plus any still
+    in flight when the time ran out. Those may yet be accepted, so a caller
+    that sends again when nobody was reached must not take them for refused.
 
     Nothing happens when texting is not set up on this install, or when nobody
     in the organization added a number: adding one is how an organization
@@ -419,9 +423,13 @@ def _send_texts(org_id: str, body: str) -> int:
         finally:
             # Does not wait: a send still in flight finishes by itself, one not yet started is dropped.
             pool.shutdown(wait=False, cancel_futures=True)
+        in_flight = sum(1 for send in late if not send.cancelled())
         if late:
-            logger.warning("[Dispatcher] Text dispatch ran out of time: %d of %d numbers not done", len(late), len(phones))
-        return sum(1 for send in done if send.exception() is None and send.result())
+            logger.warning(
+                "[Dispatcher] Text dispatch ran out of time: %d of %d numbers not done (%d still sending)",
+                len(late), len(phones), in_flight,
+            )
+        return sum(1 for send in done if send.exception() is None and send.result()) + in_flight
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
         return 0
@@ -439,10 +447,15 @@ def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any]) -> 
 
 
 def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
-    """Whether the org's texts switch is on, and *also* its second switch when one is named."""
-    if not get_org_preference(org_id, 'rca_text_notifications', default=True):
+    """Whether the org's texts switch is on, and *also* its second switch when one is named.
+
+    A switch nobody has touched is on. A switch that cannot be read raises
+    (strict), and every caller then skips the text: an organization that turned
+    texts off must not get one because the lookup failed.
+    """
+    if not get_org_preference(org_id, 'rca_text_notifications', default=True, strict=True):
         return False
-    return bool(get_org_preference(org_id, also, default=True)) if also else True
+    return bool(get_org_preference(org_id, also, default=True, strict=True)) if also else True
 
 
 def worth_a_look_texts_wanted(org_id: str) -> bool:

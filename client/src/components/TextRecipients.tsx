@@ -109,24 +109,42 @@ function useTextNumbers() {
     void load();
   }, [load]);
 
-  // While your number waits for its code, look for the confirmation every few seconds.
+  // While one of your numbers waits with a live code, look for the confirmation
+  // every few seconds, whether or not the code's window is still open. It ends by
+  // itself: a confirmed number, or a code that has expired, is no longer waiting.
+  const waiting = phones
+    .filter(p => p.is_mine && !p.is_verified && p.confirm_code)
+    .map(p => p.phone)
+    .sort()
+    .join(",");
+
   useEffect(() => {
-    if (!confirming) return;
+    if (!waiting) return;
+    const wanted = new Set(waiting.split(","));
+    // An answer that arrives after this effect was cleaned up is dropped: the
+    // list may have changed since (a number removed), and it must not be put back.
+    let cancelled = false;
     const timer = setInterval(async () => {
       try {
         const data = await listRCAPhones();
+        if (cancelled) return;
         setPhones(data.phones);
-        if (data.phones.some(p => p.is_mine && p.phone === confirming.phone && p.is_verified)) {
-          setConfirming(null);
-          announceChange();
-          toast({ title: "Number confirmed", description: `${pretty(confirming.phone)} will now get incident texts` });
+        const confirmed = data.phones.filter(p => p.is_mine && p.is_verified && wanted.has(p.phone));
+        if (confirmed.length === 0) return;
+        setConfirming(current => (current && confirmed.some(p => p.phone === current.phone) ? null : current));
+        announceChange();
+        for (const phone of confirmed) {
+          toast({ title: "Number confirmed", description: `${pretty(phone.phone)} will now get incident texts` });
         }
       } catch {
         // The next tick tries again.
       }
     }, 4000);
-    return () => clearInterval(timer);
-  }, [confirming, toast]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [waiting, toast]);
 
   /** Returns whether the number was added. */
   const add = async (phone: string, consent: boolean, ownerId?: string): Promise<boolean> => {
@@ -149,6 +167,8 @@ function useTextNumbers() {
   const showCode = async (phone: RCAPhone) => {
     try {
       const step = await newRCAPhoneCode(phone.id);
+      // Reloaded so the number counts as waiting again and its confirmation is looked for.
+      await load();
       setConfirming({ phone: step.phone, step });
     } catch (error) {
       fail(error, "Failed to make a new code");
@@ -369,7 +389,7 @@ function NumberDialogs({ numbers, isAddOpen, setIsAddOpen, assignable }: {
                   className="mt-0.5"
                 />
                 <Label htmlFor="text-consent" className="text-sm font-normal leading-snug text-muted-foreground">
-                  I agree to get text messages from Aurora at this number about incidents in my organization. Message and data rates may apply. I can remove the number here at any time, or text STOP.
+                  I agree to get text messages from Aurora at this number about incidents in my organization. Message and data rates may apply. I can remove the number here at any time, or text STOP (and START to get texts again).
                 </Label>
               </div>
             )}
@@ -480,26 +500,35 @@ export function TextRecipients() {
   });
   const [switchesLoading, setSwitchesLoading] = useState(true);
   const [saving, setSaving] = useState<Partial<Record<SwitchKey, boolean>>>({});
+  // Switches whose saved value could not be read. They stay unavailable: showing
+  // the default (on) would claim something that may not be true.
+  const [unread, setUnread] = useState<Partial<Record<SwitchKey, boolean>>>({});
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
     void (async () => {
       const loaded: Partial<Record<SwitchKey, boolean>> = {};
+      const failed: Partial<Record<SwitchKey, boolean>> = {};
       await Promise.all(SWITCHES.map(async ({ key }) => {
         try {
           const response = await fetch(`/api/proxy/user-preferences?key=${key}`);
-          if (!response.ok) return;
+          if (!response.ok) {
+            failed[key] = true;
+            return;
+          }
           const data = await response.json();
+          // Nothing saved keeps the default (on), which is also what the server assumes.
           if (data.value !== null && data.value !== undefined) {
             loaded[key] = data.value === true || data.value === "true";
           }
         } catch {
-          // Keeps the default (on), which is also what the server assumes.
+          failed[key] = true;
         }
       }));
       if (!cancelled) {
         setSwitches(prev => ({ ...prev, ...loaded }));
+        setUnread(failed);
         setSwitchesLoading(false);
       }
     })();
@@ -573,7 +602,7 @@ export function TextRecipients() {
                 icon={icon}
                 checked={switches[key]}
                 onChange={checked => saveSwitch(key, checked)}
-                isLoading={switchesLoading || !!saving[key]}
+                isLoading={switchesLoading || !!saving[key] || !!unread[key]}
                 disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
               />
             ))}

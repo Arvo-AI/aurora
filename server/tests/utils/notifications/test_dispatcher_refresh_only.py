@@ -18,7 +18,7 @@ def wired(monkeypatch):
         "email": MagicMock(), "pd": MagicMock(return_value=True), "incidentio": MagicMock(return_value=True),
     }
     monkeypatch.setattr(dispatcher, "get_org_id_for_user", lambda user_id: "org-1")
-    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org_id, key, default=None: True)
+    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org_id, key, default=None, **_kwargs: True)
     monkeypatch.setattr(dispatcher, "_has_slack_connected", lambda user_id: True)
     monkeypatch.setattr(dispatcher, "_has_teams_connected", lambda user_id: False)
     monkeypatch.setattr(dispatcher, "_has_google_chat_connected", lambda user_id: True)

@@ -425,7 +425,7 @@ def dispatch(monkeypatch):
 
     sent = []
     monkeypatch.setattr(dispatcher, "get_org_id_for_user", lambda u: "org-1")
-    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org, key, default=None: True)
+    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org, key, default=None, **_kwargs: True)
     monkeypatch.setattr(dispatcher, "get_user_preference", lambda user, key, default=None: True)
     monkeypatch.setattr(dispatcher, "_has_slack_connected", lambda u: True)
     monkeypatch.setattr(dispatcher, "_has_teams_connected", lambda u: False)

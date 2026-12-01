@@ -168,6 +168,18 @@ def _listed(client):
     return client.get("/api/rca-phones").get_json()
 
 
+def _new_code(client, phone_id=1):
+    return client.post("/api/rca-phones/%d/code" % phone_id)
+
+
+def _toggle(client, on, phone_id=1):
+    return client.post("/api/rca-phones/%d/toggle" % phone_id, json={"is_enabled": on}).status_code
+
+
+def _remove(client, phone_id=1):
+    return client.delete("/api/rca-phones/%d" % phone_id).status_code
+
+
 def test_a_viewer_adds_their_own_number_and_is_shown_its_code(api):
     response = _add(api.as_user(ALICE))
     assert response.status_code == 200
@@ -188,7 +200,8 @@ def test_your_own_number_needs_your_agreement(api):
 
 
 def test_what_is_not_a_phone_number_is_refused(api):
-    assert _add(api.as_user(ALICE), phone="not a number").status_code == 400
+    refused = _add(api.as_user(ALICE), phone="not a number")
+    assert refused.status_code == 400
 
 
 def test_a_member_sees_only_their_own_numbers(api):
@@ -262,47 +275,50 @@ def test_a_confirmed_number_is_not_added_twice_to_the_same_account(api):
 def test_the_same_number_can_wait_on_two_accounts_and_in_two_organizations(api):
     """Typing a number in claims nothing: it cannot keep the number from its real
     owner, in this organization or another, and says nothing about who has it."""
-    assert _add(api.as_user(ALICE)).status_code == 200
-    assert _add(api.as_user(BOB)).status_code == 200
-    assert _add(api.as_user("mallory", "org-2")).status_code == 200
+    added = [_add(api.as_user(ALICE)), _add(api.as_user(BOB)), _add(api.as_user("mallory", "org-2"))]
+    assert [response.status_code for response in added] == [200, 200, 200]
     assert len(api.store.rows) == 3
 
 
 def test_an_account_and_an_organization_each_have_a_limit(api, monkeypatch):
     monkeypatch.setattr(routes, "MAX_PHONES_PER_USER", 2)
     monkeypatch.setattr(routes, "MAX_PHONES_PER_ORG", 3)
-    assert _add(api.as_user(ALICE), phone="+14155550001").status_code == 200
-    assert _add(api.as_user(ALICE), phone="+14155550002").status_code == 200
+    within = [_add(api.as_user(ALICE), phone="+14155550001"), _add(api.as_user(ALICE), phone="+14155550002")]
+    assert [response.status_code for response in within] == [200, 200]
     over = _add(api.as_user(ALICE), phone="+14155550003")
     assert over.status_code == 400 and "account" in over.get_json()["error"]
-    assert _add(api.as_user(BOB), phone="+14155550004").status_code == 200
+    third = _add(api.as_user(BOB), phone="+14155550004")
+    assert third.status_code == 200
     full = _add(api.as_user(ADMIN), phone="+14155550005")
     assert full.status_code == 400 and "organization" in full.get_json()["error"]
 
 
 def test_a_new_code_is_only_for_the_owner(api):
     _add(api.as_user(ALICE))
-    assert api.as_user(ADMIN).post("/api/rca-phones/1/code").status_code == 404
-    assert api.as_user(BOB).post("/api/rca-phones/1/code").status_code == 404
-    fresh = api.as_user(ALICE).post("/api/rca-phones/1/code")
+    not_theirs = [_new_code(api.as_user(ADMIN)).status_code, _new_code(api.as_user(BOB)).status_code]
+    assert not_theirs == [404, 404]
+    fresh = _new_code(api.as_user(ALICE))
     assert fresh.status_code == 200 and len(fresh.get_json()["code"]) == 6
 
 
 def test_a_member_cannot_switch_off_or_remove_someone_elses_number(api):
     _add(api.as_user(ALICE))
     api.store.confirm(1)
-    assert api.as_user(BOB).post("/api/rca-phones/1/toggle", json={"is_enabled": False}).status_code == 404
-    assert api.as_user(BOB).delete("/api/rca-phones/1").status_code == 404
+    bob = api.as_user(BOB)
+    refused = [_toggle(bob, False), _remove(bob)]
+    assert refused == [404, 404]
     assert api.store.rows[0]["is_enabled"] is True
 
 
 def test_the_owner_and_an_admin_can_switch_off_and_remove_a_number(api):
     _add(api.as_user(ALICE))
     api.store.confirm(1)
-    assert api.as_user(ALICE).post("/api/rca-phones/1/toggle", json={"is_enabled": False}).status_code == 200
+    switched_off = _toggle(api.as_user(ALICE), False)
+    assert switched_off == 200
     assert api.store.rows[0]["is_enabled"] is False
-    assert api.as_user(ADMIN).post("/api/rca-phones/1/toggle", json={"is_enabled": True}).status_code == 200
-    assert api.as_user(ADMIN).delete("/api/rca-phones/1").status_code == 200
+    admin = api.as_user(ADMIN)
+    by_admin = [_toggle(admin, True), _remove(admin)]
+    assert by_admin == [200, 200]
     assert api.store.rows == []
 
 
@@ -311,8 +327,8 @@ def test_an_admin_of_another_organization_reaches_nothing_here(api):
     api.store.confirm(1)
     other = api.as_user("mallory", "org-2")
     assert _listed(other)["phones"] == []
-    assert other.post("/api/rca-phones/1/toggle", json={"is_enabled": False}).status_code == 404
-    assert other.delete("/api/rca-phones/1").status_code == 404
+    refused = [_toggle(other, False), _remove(other)]
+    assert refused == [404, 404]
     assert len(api.store.rows) == 1
 
 
@@ -349,3 +365,15 @@ def test_the_blueprint_serves_the_five_routes_the_tests_drive():
         ("'/api/rca-phones/<int:phone_id>'", "DELETE"),
     ):
         assert "@rca_phones_bp.route(%s, methods=['%s'])" % (rule, method) in source
+
+
+def test_removing_a_member_removes_their_phone_numbers():
+    """Both ways a member leaves delete their numbers. A left-behind row would
+    keep a person's number in the database, out of every admin's sight, and
+    count against the organization's limit for good."""
+    from pathlib import Path
+
+    routes_dir = Path(routes.__file__).resolve().parent
+    for name in ("org_routes.py", "admin_routes.py"):
+        source = (routes_dir / name).read_text()
+        assert '"rca_notification_emails", "rca_notification_phones",' in source, name

@@ -50,7 +50,10 @@ MAX_WRONG_CODE_REPLIES_PER_HOUR = 3
 # Questions one number may ask in a day. Each one starts a full Ask-mode run.
 MAX_QUESTIONS_PER_DAY = 100
 _TITLE_MAX_LENGTH = 60
-_CODE = re.compile(r"^\D*(\d{6})\D*$")
+# The six digits alone, or introduced as a code ("Code: 123456.", "my code is
+# 123456"). A question that happens to hold a six-digit number ("what failed in
+# build 123456?") is a question.
+_CODE = re.compile(r"^\W*(?:(?:my|the)\W+)?(?:code\W+)?(?:is\W+)?(\d{6})\W*$", re.IGNORECASE)
 
 WRONG_CODE_TEXT = "Aurora: that code is not right or has expired. Get a new one in Aurora under Settings, Account."
 LIMIT_TEXT = (

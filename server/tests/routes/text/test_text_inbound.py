@@ -136,6 +136,23 @@ def test_a_confirmed_member_asks_aurora(world):
     assert world["sent"] == []
 
 
+def test_a_question_that_holds_a_six_digit_number_is_not_taken_for_a_code(world):
+    """Anyone can type someone's number into their own account, which leaves a
+    row waiting for it. That must not turn the owner's questions into wrong codes."""
+    world["sender"] = _member()
+    world["waiting"] = [_pending(code="222222", phone_id=8)]
+    inbound.handle(_text("What failed in build 123456?"))
+    assert world["asked"] == [("user-1", "What failed in build 123456?", "chat-1")]
+    assert world["sent"] == [] and world["confirmed"] == []
+
+
+@pytest.mark.parametrize("text", ["123456", " 123456 ", "Code: 123456.", "my code is 123456", "the code 123456!"])
+def test_a_code_may_be_introduced_as_a_code(world, text):
+    world["waiting"] = [_pending()]
+    inbound.handle(_text(text))
+    assert world["confirmed"] == [(7, PHONE)]
+
+
 def test_six_digits_from_a_confirmed_number_with_nothing_waiting_are_a_question(world):
     world["sender"] = _member()
     inbound.handle(_text("502503"))
