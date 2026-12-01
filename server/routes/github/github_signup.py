@@ -893,6 +893,12 @@ def _provision_and_handoff(
         except Exception:
             logger.warning("[GITHUB-SIGNUP] command policy seeding failed", exc_info=True)
         try:
+            # A new org gets every built-in action now, not on first visit to Actions.
+            from services.actions.system_actions import seed_system_actions
+            seed_system_actions(org_id, user_id)
+        except Exception:
+            logger.warning("[GITHUB-SIGNUP] built-in action seeding failed", exc_info=True)
+        try:
             from routes.audit_routes import record_audit_event
 
             record_audit_event(

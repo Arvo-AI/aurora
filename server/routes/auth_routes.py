@@ -382,6 +382,12 @@ def register():
                     seed_default_command_policy(org_id, user_id)
                 except Exception as policy_err:
                     logging.warning("Failed to seed command policy for org %s", org_id, exc_info=policy_err)
+                try:
+                    # A new org gets every built-in action now, not on first visit to Actions.
+                    from services.actions.system_actions import seed_system_actions
+                    seed_system_actions(org_id, user_id)
+                except Exception as err:
+                    logging.warning("Failed to seed built-in actions for org %s", org_id, exc_info=err)
 
                 try:
                     from utils.auth.tool_registry import seed_org_tool_permissions
@@ -510,6 +516,12 @@ def setup_org(user_id):
                     seed_default_command_policy(org_id, user_id)
                 except Exception as policy_err:
                     logging.warning("Failed to seed command policy for org %s", org_id, exc_info=policy_err)
+                try:
+                    # A new org gets every built-in action now, not on first visit to Actions.
+                    from services.actions.system_actions import seed_system_actions
+                    seed_system_actions(org_id, user_id)
+                except Exception as err:
+                    logging.warning("Failed to seed built-in actions for org %s", org_id, exc_info=err)
 
                 try:
                     from utils.auth.tool_registry import seed_org_tool_permissions

@@ -272,6 +272,12 @@ def _provision_user(identity: dict):
     except Exception:
         logger.warning("[SLACK-SIGNUP] command policy seeding failed", exc_info=True)
     try:
+        # A new org gets every built-in action now, not on first visit to Actions.
+        from services.actions.system_actions import seed_system_actions
+        seed_system_actions(org_id, user_id)
+    except Exception:
+        logger.warning("[SLACK-SIGNUP] built-in action seeding failed", exc_info=True)
+    try:
         from utils.auth.tool_registry import seed_org_tool_permissions
         seed_org_tool_permissions(org_id, user_id)
     except Exception:
