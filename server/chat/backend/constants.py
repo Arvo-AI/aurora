@@ -5,4 +5,4 @@
 MAX_TOOL_OUTPUT_CHARS = 5000
 
 # Infrastructure tools that trigger visualization updates
-INFRASTRUCTURE_TOOLS = frozenset(['on_prem_kubectl', 'cloud_exec', 'terminal_exec', 'tailscale_ssh'])
+INFRASTRUCTURE_TOOLS = frozenset(['on_prem_kubectl', 'cloud_exec', 'terminal_exec', 'tailscale_ssh', 'laptop_exec'])

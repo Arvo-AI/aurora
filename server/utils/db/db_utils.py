@@ -1194,6 +1194,55 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
                 """,
+                # A laptop running the aurora CLI. It runs Aurora's read-only commands
+                # with the engineer's own login and returns the output
+                # (services/laptop). Only a hash of its token is stored.
+                "laptop_installs": """
+                    CREATE TABLE IF NOT EXISTS laptop_installs (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(255) NOT NULL,
+                        token_hash VARCHAR(64) NOT NULL UNIQUE,
+                        name VARCHAR(255),
+                        platform VARCHAR(64),
+                        cli_version VARCHAR(32),
+                        agent VARCHAR(64),
+                        inventory JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        inventory_at TIMESTAMPTZ,
+                        status VARCHAR(16) NOT NULL DEFAULT 'active'
+                            CHECK (status IN ('active', 'revoked')),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        last_seen_at TIMESTAMPTZ
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_laptop_installs_org
+                        ON laptop_installs(org_id) WHERE status = 'active';
+                """,
+                # Which finished investigations a laptop has already been told about.
+                "laptop_deliveries": """
+                    CREATE TABLE IF NOT EXISTS laptop_deliveries (
+                        install_id UUID NOT NULL,
+                        org_id VARCHAR(255) NOT NULL,
+                        incident_id UUID NOT NULL,
+                        delivered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (install_id, incident_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_laptop_deliveries_org
+                        ON laptop_deliveries(org_id);
+                """,
+                # An org the CLI created with no sign-up, and the code that lets a
+                # signed-in person take it over. Looked up before any org context
+                # exists, so it is not RLS-protected (like org_invitations).
+                "laptop_claims": """
+                    CREATE TABLE IF NOT EXISTS laptop_claims (
+                        org_id VARCHAR(255) PRIMARY KEY,
+                        placeholder_user_id VARCHAR(255) NOT NULL,
+                        code_hash VARCHAR(64) NOT NULL UNIQUE,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        claimed_at TIMESTAMPTZ,
+                        claimed_by VARCHAR(255),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                """,
                 "active_kubectl_connections": """
                     CREATE TABLE IF NOT EXISTS active_kubectl_connections (
                         id SERIAL PRIMARY KEY,
@@ -2021,6 +2070,8 @@ def initialize_tables():
             rls_tables.append("detection_chat_cursors")
             rls_tables.append("detection_chat_reads")
             rls_tables.append("detection_replay_attempts")
+            rls_tables.append("laptop_installs")
+            rls_tables.append("laptop_deliveries")
 
 
             # Migration: columns added to the detection tables after they first
@@ -3707,6 +3758,28 @@ def initialize_tables():
                 END $$;
             """)
             logging.info("Added kubectl token resolve RLS policies on kubectl_agent_tokens.")
+
+            # The aurora CLI polls with a Bearer token before any org context
+            # exists. Same pattern as the two token tables above.
+            cursor.execute("""
+                DO $$ BEGIN
+                    DROP POLICY IF EXISTS select_by_token_resolve ON laptop_installs;
+                    CREATE POLICY select_by_token_resolve ON laptop_installs
+                    FOR SELECT USING (
+                        current_setting('myapp.laptop_token_resolve', true) = 'true'
+                    );
+                END $$;
+            """)
+            cursor.execute("""
+                DO $$ BEGIN
+                    DROP POLICY IF EXISTS update_by_token_resolve ON laptop_installs;
+                    CREATE POLICY update_by_token_resolve ON laptop_installs
+                    FOR UPDATE USING (
+                        current_setting('myapp.laptop_token_resolve', true) = 'true'
+                    );
+                END $$;
+            """)
+            logging.info("Added laptop token resolve RLS policies on laptop_installs.")
 
             conn.commit()
 

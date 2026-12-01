@@ -40,8 +40,11 @@ Read-only: change nothing in the customer's systems.
 - If a service graph tool is available (list_services), use it too.
 - For on-prem Kubernetes, call get_connected_clusters first and pass its cluster_id to
   on_prem_kubectl. The cluster's display name is not its id.
-- Confirm against the live systems with read-only commands (cloud_exec, on_prem_kubectl, the
-  integration tools): services and deployments, databases, caches, queues, load balancers and
+- For a connected laptop, call get_laptop_tools first: it lists the programs (aws, kubectl,
+  gh) and the profiles and clusters in scope. Read through laptop_exec, and save a check on
+  what you read there with provider='laptop' and the same full command.
+- Confirm against the live systems with read-only commands (cloud_exec, on_prem_kubectl,
+  laptop_exec, the integration tools): services and deployments, databases, caches, queues, load balancers and
   endpoints, scheduled jobs, certificates, nodes.
 
 ## STEP 2: FIND WHAT ALREADY WATCHES EACH ONE

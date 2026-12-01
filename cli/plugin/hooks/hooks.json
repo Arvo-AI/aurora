@@ -1,0 +1,18 @@
+{
+  "description": "Tells Claude about investigations Aurora finished while no session was open.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aurora",
+            "args": ["hook", "session-start"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

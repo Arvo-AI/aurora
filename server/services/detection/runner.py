@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 
 from celery_config import celery_app
-from services.detection import STATE_PROVEN, STATUS_ERROR, checks_enabled
+from services.detection import PROVIDER_LAPTOP, STATE_PROVEN, STATUS_ERROR, checks_enabled
 from services.detection import access, attention, cases, consolidation, ownership, record, replay
 from services.detection.assertion import Verdict
 from services.detection.execution import judge
@@ -79,6 +79,27 @@ def _org_of(cur, user_id: str):
     return row[0] if row else None
 
 
+def _laptop_online(user_id: str, org_id: str) -> bool:
+    """Whether a laptop of this org can take a command now. False when that cannot be told."""
+    try:
+        from services.laptop import routing
+        return routing.any_online(user_id, org_id)
+    except Exception:
+        logger.exception("%s Could not tell whether a laptop is online for org %s",
+                         _LOG, sanitize(org_id))
+        return False
+
+
+def _unreachable_providers(user_id: str, org_id: str) -> tuple:
+    """Providers whose checks cannot run this tick, so they are not claimed.
+
+    A laptop check has no executor while every laptop is closed. That is the
+    normal state outside working hours, not a failure: running it would record
+    an error on every check and tell the org Aurora had lost access.
+    """
+    return () if _laptop_online(user_id, org_id) else (PROVIDER_LAPTOP,)
+
+
 def _for_each_org(work, what: str) -> None:
     """Run work(cursor, conn, user_id, org_id) per org; one org failing skips only itself."""
     try:
@@ -110,7 +131,10 @@ def run_due_checks():
         _admin, handed = ownership.reassign_orphaned_checks(cur, org_id)
         if handed:
             handed_over.append((user_id, handed))
-        due = claim_due_checks(cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK)
+        due = claim_due_checks(
+            cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK,
+            skip_providers=_unreachable_providers(user_id, org_id),
+        )
         conn.commit()
         claimed.extend((check_id, org_id, created_by, claim) for check_id, created_by, claim in due)
         awaiting.extend(
@@ -194,6 +218,10 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
             check = get_runnable_check(cur, check_id) if cur is not None else None
             owner_org = _org_of(cur, check["created_by"]) if check is not None else None
         if check is None:
+            return
+        if check["provider"] == PROVIDER_LAPTOP and not _laptop_online(user_id, org_id):
+            # The laptop closed between the claim and this run. Nothing is
+            # recorded; the claim expires and the check is due again.
             return
 
         # The owner as of this read, from the same row as the definition: a

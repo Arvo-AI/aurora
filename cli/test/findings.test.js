@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { block, gist, line, read, take } from '../src/findings.js';
+
+const SUMMARY = `**Incident Report: checkout unavailable**
+
+At 07:36 UTC the alert fired. The deployment showed 0/2 pods ready.
+
+The root cause was a rollout to an image tag that does not exist. The new pods are stuck in ImagePullBackOff.
+
+## Ruled Out
+
+- Node failure
+
+## Suggested Next Steps
+
+- Run \`kubectl rollout undo deployment/checkout -n shop\` to return to the previous image.
+- Confirm the tag with the change author.`;
+
+const finding = {
+  id: 'd59f2deb-8d93-4fe5-bca0-33044fdb077d', title: 'checkout failing', service: 'checkout',
+  severity: 'medium', summary: SUMMARY, url: 'http://app/incidents/d59f2deb',
+};
+
+test('the message leads with the root cause and the first next step', () => {
+  const { cause, next } = gist(SUMMARY);
+  assert.match(cause, /^The root cause was a rollout to an image tag that does not exist/);
+  assert.match(next, /^Run `kubectl rollout undo/);
+});
+
+test('a report with no root-cause paragraph falls back to its first paragraph', () => {
+  assert.equal(gist('## Title\n\nNothing was wrong.\n\nMore.').cause, 'Nothing was wrong.');
+  assert.deepEqual(gist(''), { cause: '', next: '' });
+});
+
+test('a notification is exactly one line, whatever the report contains', () => {
+  const text = line(finding);
+  assert.equal(text.includes('\n'), false);
+  assert.match(text, /root cause was a rollout/);
+  assert.match(text, /aurora finding d59f2deb-8d93-4fe5-bca0-33044fdb077d/);
+  assert.ok(text.length < 1800);
+});
+
+test('a session-start block lists each investigation once', () => {
+  const text = block([finding, { ...finding, id: 'x'.repeat(36), title: 'second' }]);
+  assert.equal(text.split('\n').length, 3);
+  assert.match(text, /finished 2 investigations/);
+});
+
+test('taking findings keeps them on disk, acknowledges them, and a second take finds nothing', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
+  try {
+    const env = { AURORA_HOME: home };
+    const acked = [];
+    let pending = [finding];
+    const api = {
+      findings: async () => ({ findings: pending }),
+      ackFindings: async (ids) => { acked.push(ids); pending = []; },
+    };
+    const first = await take({ api, env });
+    assert.equal(first.length, 1);
+    assert.deepEqual(acked, [[finding.id]]);
+    assert.equal((await read(finding.id, env)).title, 'checkout failing');
+    assert.deepEqual(await take({ api, env }), []);
+    assert.equal(await read('../../etc/passwd', env), null);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a finding that could not be acknowledged is not lost: the next take sees it again', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
+  try {
+    const env = { AURORA_HOME: home };
+    let fail = true;
+    const api = {
+      findings: async () => ({ findings: [finding] }),
+      ackFindings: async () => { if (fail) throw new Error('offline'); },
+    };
+    await assert.rejects(take({ api, env }));
+    fail = false;
+    assert.equal((await take({ api, env })).length, 1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

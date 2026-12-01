@@ -29,6 +29,8 @@ RLS_EXCLUSIONS: Set[str] = {
     "org_sso_configs",            # read by SAML discovery/ACS before any session exists
     "org_sso_domains",            # email-domain -> org lookup runs before login
     "saml_requests",              # burned by the ACS callback, which has no session
+    "laptop_claims",              # looked up by claim code (stored hashed) before the
+                                  # claimer has any tie to the org it names
 }
 
 

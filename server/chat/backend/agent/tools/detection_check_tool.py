@@ -74,8 +74,9 @@ class SaveDetectionCheckArgs(BaseModel):
     )
     provider: str = Field(
         description=(
-            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), or "
-            "'onprem_kubectl' for a cluster from get_connected_clusters."
+            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), "
+            "'onprem_kubectl' for a cluster from get_connected_clusters, or 'laptop' for a "
+            "command you ran with laptop_exec."
         )
     )
     target: str = Field(
@@ -92,7 +93,8 @@ class SaveDetectionCheckArgs(BaseModel):
             "short text, and prefer a form that always prints something: an expected number that "
             "comes back empty is treated as a failure. Cloud providers may pipe into `grep -c`, `jq` "
             "or `wc -l`. onprem_kubectl runs with no shell: no pipes; use -o jsonpath or "
-            "--no-headers with expect 'lines' or 'text'."
+            "--no-headers with expect 'lines' or 'text'. A 'laptop' command is the whole command as "
+            "passed to laptop_exec, program and --profile or --context included, also with no shell."
         )
     )
     expect: str = Field(

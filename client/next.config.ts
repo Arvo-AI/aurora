@@ -121,6 +121,12 @@ const nextConfig: NextConfig = {
         source: "/google-chat/events",
         destination: `${backendUrl}/google-chat/events`,
       },
+      // The aurora CLI on an engineer's laptop. It authenticates with its own
+      // Bearer token, which the backend checks; there is no session to attach.
+      {
+        source: "/cli/v1/:path*",
+        destination: `${backendUrl}/cli/v1/:path*`,
+      },
     ];
   },
   async redirects() {

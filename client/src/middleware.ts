@@ -23,6 +23,7 @@ const publicRoutes = [
   "/api/auth/sso-discover", // Email domain -> SSO login URL (caller isn't signed in yet)
   "/api/slack/signin-available", // Whether to show "Continue with Slack" (no account data)
   "/google-chat/events",  // Google Chat event POSTs (rewritten to backend)
+  "/cli/v1",              // aurora CLI on a laptop (rewritten to backend, Bearer token)
   "/api/ping",            // Connection health check
 ]
 

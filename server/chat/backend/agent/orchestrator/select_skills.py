@@ -30,6 +30,9 @@ _TOOL_METADATA: dict = {
     # by this static flag. Sub-agents need cloud_exec to actually query state.
     "cloud_exec": {"capability_tags": ["runtime_state", "metrics", "logs", "observability"], "mutates": False, "cacheable": False},
     "on_prem_kubectl": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": False},
+    # A connected engineer's laptop: read-only by construction (services/laptop/readonly.py).
+    "laptop_exec": {"capability_tags": ["runtime_state", "metrics", "logs", "observability", "source_control_read", "ci_cd"], "mutates": False, "cacheable": False},
+    "get_laptop_tools": {"capability_tags": ["runtime_state", "metrics", "logs", "observability", "source_control_read", "ci_cd"], "mutates": False, "cacheable": False},
     "terminal_exec": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": False},
     "tailscale_ssh": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": False},
     # Observability platforms — read-only query tools

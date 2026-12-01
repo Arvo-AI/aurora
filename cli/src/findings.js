@@ -1,0 +1,108 @@
+// Finished investigations: fetched from Aurora, kept on disk, shown once.
+
+import { mkdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ensureHome, paths } from './config.js';
+
+const LOCK_STALE_MS = 60 * 1000;
+
+// One process at a time fetches, shows and acknowledges, so two open sessions
+// do not both announce the same investigation.
+async function withLock(env, work) {
+  const { lock } = await ensureHome(env);
+  try {
+    await mkdir(lock);
+  } catch {
+    try {
+      if (Date.now() - (await stat(lock)).mtimeMs < LOCK_STALE_MS) return null;
+      await rmdir(lock);
+      await mkdir(lock);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await rmdir(lock).catch(() => {});
+  }
+}
+
+const folder = (env) => path.join(paths(env).root, 'findings');
+
+async function keep(finding, env) {
+  await mkdir(folder(env), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(folder(env), `${finding.id}.json`), JSON.stringify(finding, null, 2), { mode: 0o600 });
+}
+
+export async function read(id, env = process.env) {
+  if (!/^[0-9a-f-]{30,40}$/i.test(id)) return null;
+  try {
+    return JSON.parse(await readFile(path.join(folder(env), `${id}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const oneLine = (text, limit) => {
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  return flat.length > limit ? `${flat.slice(0, limit).trimEnd()}...` : flat;
+};
+
+const paragraphs = (text) => String(text || '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+const isHeading = (p) => /^(#{1,6}\s|\*\*[^*]+\*\*$)/.test(p);
+
+// The two things a person wants first: what caused it and what to do. A
+// report opens with what happened, which the person usually already knows.
+export function gist(summary) {
+  const parts = paragraphs(summary);
+  const cause = parts.find((p) => !isHeading(p) && /root cause/i.test(p))
+    || parts.find((p) => !isHeading(p))
+    || '';
+  const at = parts.findIndex((p) => /^#{1,6}\s*(suggested\s+)?next steps/i.test(p));
+  const steps = at >= 0 ? (parts[at].split('\n').slice(1).join('\n') || parts[at + 1] || '') : '';
+  const first = steps.split('\n').map((l) => l.replace(/^[-*\d.\s]+/, '').trim()).find(Boolean) || '';
+  return { cause: oneLine(cause, 700), next: oneLine(first, 300) };
+}
+
+const body = (finding) => {
+  const { cause, next } = gist(finding.summary);
+  return `${cause}${next ? ` Suggested next step: ${next}` : ''}`;
+};
+
+// A single line, because a session monitor delivers output line by line.
+export function line(finding) {
+  const where = finding.service ? ` on ${finding.service}` : '';
+  const severity = finding.severity ? ` (${finding.severity})` : '';
+  return `Aurora finished a root-cause analysis${where}${severity}: "${oneLine(finding.title, 160)}". `
+    + `${body(finding)} `
+    + `Full report: run \`aurora finding ${finding.id}\` or open ${finding.url} . `
+    + 'Times in the report are UTC. Tell the user about this now, briefly, then offer the full report.';
+}
+
+// Several lines, for the start of a session.
+export function block(found) {
+  const lines = [`Aurora, which watches this user's production, finished ${found.length} `
+    + `investigation${found.length === 1 ? '' : 's'} since their last session. Tell them first, briefly. `
+    + 'Times are UTC.'];
+  for (const finding of found) {
+    lines.push(`- "${oneLine(finding.title, 160)}"${finding.service ? ` (${finding.service})` : ''}: `
+      + `${body(finding)} Full report: \`aurora finding ${finding.id}\` or ${finding.url}`);
+  }
+  return lines.join('\n');
+}
+
+// Fetch what is new, keep it, mark it shown. Returns the findings, or [] when
+// another process is already doing this.
+export async function take({ api, env = process.env, onClaimed }) {
+  const taken = await withLock(env, async () => {
+    const { findings, claimed } = await api.findings();
+    if (claimed === true) await onClaimed?.();
+    const found = Array.isArray(findings) ? findings.filter((f) => f && typeof f.id === 'string') : [];
+    if (!found.length) return [];
+    for (const finding of found) await keep(finding, env);
+    await api.ackFindings(found.map((f) => f.id));
+    return found;
+  });
+  return taken || [];
+}

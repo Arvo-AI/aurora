@@ -25,6 +25,7 @@ _TOOL_NAME_MAPPING: Dict[str, str] = {
     "execute_kubectl": "kubectl",
     "on_prem_kubectl": "kubectl",
     "kubectl_onprem": "kubectl",
+    "laptop_exec": "Laptop CLI",
     "gcloud_command": "gcloud",
     "aws_command": "AWS CLI",
     "azure_command": "Azure CLI",

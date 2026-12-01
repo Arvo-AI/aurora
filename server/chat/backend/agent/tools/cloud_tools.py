@@ -25,6 +25,9 @@ from .github_rca_tool import github_rca, GitHubRCAArgs
 from .github_fix_tool import github_fix, GitHubFixArgs
 from .github_repos_tool import get_connected_repos, GetConnectedReposArgs
 from .list_clusters_tool import get_connected_clusters, GetConnectedClustersArgs
+from .laptop_tool import (
+    GetLaptopToolsArgs, LaptopExecArgs, get_laptop_tools, is_laptop_connected, laptop_exec,
+)
 from utils.auth.github_auth_router import is_github_connected
 from .jenkins_rca_tool import jenkins_rca, JenkinsRCAArgs, is_jenkins_connected
 from .cloudbees_rca_tool import cloudbees_rca, CloudBeesRCAArgs, is_cloudbees_connected
@@ -1468,6 +1471,12 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         tool_functions.append((on_prem_kubectl, "on_prem_kubectl"))
         logging.info(f"Added on-prem kubectl tools for user {user_id}")
 
+    # An engineer's laptop running the aurora CLI: read-only commands with their own login.
+    if _safe_connected(is_laptop_connected, "laptop") and _open("laptop") and not is_pr_review:
+        tool_functions.append((get_laptop_tools, "get_laptop_tools"))
+        tool_functions.append((laptop_exec, "laptop_exec"))
+        logging.info(f"Added laptop tools for user {user_id}")
+
     # Slack tools (if Slack connected)
     try:
         from .slack_tool import (
@@ -1613,6 +1622,33 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "Returns cluster names, IDs, connection status, and metadata."
                 ),
                 args_schema=GetConnectedClustersArgs
+            )
+        elif name == 'get_laptop_tools':
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "List the engineers' laptops connected through the aurora CLI and what each can run: "
+                    "the programs (aws, kubectl, gh, ...), the profiles, clusters and accounts in scope, "
+                    "and whether the laptop is online. Call this first, before laptop_exec."
+                ),
+                args_schema=GetLaptopToolsArgs
+            )
+        elif name == 'laptop_exec':
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "Run one read-only command on a connected engineer's laptop, with the login they "
+                    "already have, and get its output. This is how you reach AWS, Kubernetes and GitHub "
+                    "for an organization that connected a laptop instead of connectors. "
+                    "Write the whole command including the program: "
+                    "laptop_exec(command='aws ecs list-clusters --profile work'). "
+                    "Only reads run; anything that changes something is refused, and there is no shell "
+                    "(no pipes). It works only while a laptop is online: when it is not, say so and "
+                    "carry on with what you have. Call get_laptop_tools first."
+                ),
+                args_schema=LaptopExecArgs
             )
         elif name == 'github_rca':
             tool = StructuredTool.from_function(

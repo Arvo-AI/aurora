@@ -1,0 +1,10 @@
+{
+  "name": "aurora",
+  "version": "0.1.0",
+  "description": "Aurora watches production with the logins this laptop already has, and tells you when it has a finished root-cause analysis.",
+  "author": {
+    "name": "Arvo AI"
+  },
+  "homepage": "https://github.com/Arvo-AI/aurora/tree/main/cli",
+  "repository": "https://github.com/Arvo-AI/aurora"
+}

@@ -459,6 +459,14 @@ config:
   RECURRENCE_DETECTION_MODE: "live"
   DETECTION_CHECKS_ENABLED: "true"
   DETECTION_CHAT_INTAKE_ENABLED: "true"
+  # The aurora CLI: an engineer's laptop runs Aurora's read-only commands with
+  # the logins it already has. false turns the whole feature off.
+  LAPTOP_RUNNER_ENABLED: "true"
+  # Let the CLI create a workspace with no sign-up, claimed later. This is a
+  # public endpoint that creates accounts: leave it off unless you want that.
+  LAPTOP_ANONYMOUS_ACCOUNTS_ENABLED: "false"
+  # Hours an unclaimed workspace keeps working.
+  LAPTOP_UNCLAIMED_TTL_HOURS: "72"
   # Wall-clock budget (seconds) for one recurrence check; keep well under the
   # summarization task's soft time limit (330s) minus summary work.
   RECURRENCE_AGENT_TIMEOUT_SECONDS: "120"

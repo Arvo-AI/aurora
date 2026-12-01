@@ -148,3 +148,54 @@ def test_a_command_that_ran_and_failed_is_not_counted_as_lost_access():
     # Never executed: a setup or gate failure has no result of a command.
     assert not _ran_and_failed({"success": False, "error": "No cluster connected", "return_code": 1})
     assert not _ran_and_failed({"success": False, "error": "blocked", "final_command": "x"})
+
+
+def test_a_laptop_check_goes_to_the_laptop_with_its_whole_command(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    cloud_calls = _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+    laptop_calls = []
+
+    def fake_laptop(command, **kwargs):
+        laptop_calls.append((command, kwargs))
+        return json.dumps({"success": True, "output": "3"})
+
+    monkeypatch.setattr(laptop_tool, "laptop_exec", fake_laptop)
+    check = {
+        "provider": "laptop", "target": "",
+        "command": "aws ecs list-clusters --profile work --query 'length(clusterArns)'",
+        "assertion": {"expect": "number", "op": "gte", "value": 1},
+    }
+
+    verdict = runner.judge(check, "user-1", "check-1")
+
+    assert verdict.status == STATUS_PASS
+    assert laptop_calls[0][0] == check["command"]
+    assert [call for call in cloud_calls if call[0] != "context"] == []
+
+
+def test_a_laptop_check_is_held_to_the_laptop_rule_not_the_server_one(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    called = []
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda *a, **k: called.append(a) or "{}")
+    _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+    # A pipe is a read for the server's executors and is refused for a laptop.
+    piped = {
+        "provider": "laptop", "target": "",
+        "command": "kubectl get pods -A --no-headers | grep -c CrashLoopBackOff",
+        "assertion": {"expect": "number", "op": "eq", "value": 0},
+    }
+
+    verdict = runner.judge(piped, "user-1", "check-1")
+
+    assert verdict.status == STATUS_ERROR
+    assert "no shell" in verdict.detail
+    assert called == []
+
+
+def test_a_laptop_command_is_gated_exactly_as_written():
+    assert runner.gated_form("laptop", " gh run list --repo acme/api ") == "gh run list --repo acme/api"
+    assert runner.read_only_rejection("laptop", "gh run list --repo acme/api") == ""
+    assert runner.read_only_rejection("aws", "kubectl get pods | grep -c x") == ""
+    assert runner.read_only_rejection("laptop", "kubectl get pods | grep -c x") != ""

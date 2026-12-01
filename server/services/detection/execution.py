@@ -9,7 +9,7 @@ import re
 import logging
 from contextlib import contextmanager
 
-from services.detection import PROVIDER_ONPREM_KUBECTL, STATUS_ERROR
+from services.detection import PROVIDER_LAPTOP, PROVIDER_ONPREM_KUBECTL, STATUS_ERROR
 from services.detection import window
 from services.detection.assertion import Verdict, evaluate
 from utils.log_sanitizer import sanitize
@@ -28,6 +28,22 @@ def _is_onprem(provider: str) -> bool:
     return provider == PROVIDER_ONPREM_KUBECTL
 
 
+def _is_laptop(provider: str) -> bool:
+    return provider == PROVIDER_LAPTOP
+
+
+def read_only_rejection(provider: str, command: str) -> str:
+    """Why *command* is not a read its executor may run, or ''.
+
+    A laptop command has its own, narrower rules: no shell at all, and no flag
+    that points the engineer's login somewhere else.
+    """
+    if _is_laptop(provider):
+        from services.laptop import readonly
+        return readonly.rejection(command)
+    return describe_rejection(command)
+
+
 def _kubectl_args(command: str) -> str:
     """*command* without a leading `kubectl`, as on_prem_kubectl normalises it."""
     command = command.strip()
@@ -43,6 +59,9 @@ def gated_form(provider: str, command: str) -> str:
     """
     if _is_onprem(provider):
         return "kubectl " + _kubectl_args(command)
+    if _is_laptop(provider):
+        # laptop_exec takes the whole command and hands it to the gate unchanged.
+        return command.strip()
     from chat.backend.agent.tools.cloud_exec_tool import (
         _command_for_policy,
         _normalize_cloud_exec_provider,
@@ -105,6 +124,9 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
                 command, cluster_id=target, user_id=user_id, session_id=session_id,
                 timeout=timeout,
             )
+        elif _is_laptop(provider):
+            from chat.backend.agent.tools.laptop_tool import laptop_exec
+            raw = laptop_exec(command, user_id=user_id, session_id=session_id, timeout=timeout)
         else:
             from chat.backend.agent.tools.cloud_exec_tool import cloud_exec
             raw = cloud_exec(
@@ -168,7 +190,9 @@ def judge(check: dict, user_id: str, check_id: str, at=None, timeout=None) -> Ve
         # Fixed once: the command classified here and the one executed below
         # must be the same string, and "now" moves between the two.
         at = window.span_end(check.get("lag_seconds"))
-    rejection = describe_rejection(window.render(check["command"], check.get("window_seconds"), at))
+    rejection = read_only_rejection(
+        check["provider"], window.render(check["command"], check.get("window_seconds"), at),
+    )
     if rejection:
         return Verdict(STATUS_ERROR, detail="command is not read-only: " + rejection)
     try:

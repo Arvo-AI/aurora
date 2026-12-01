@@ -194,6 +194,10 @@ def seed_system_actions(org_id: str, user_id: Optional[str] = None) -> int:
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
+                # actions is RLS-protected. A request sets the org on its
+                # connections; a Celery task (prediscovery, the scheduler) does
+                # not, and the insert below is then refused.
+                cur.execute("SET myapp.current_org_id = %s", (org_id,))
                 for action_def in SYSTEM_ACTIONS:
                     key = action_def["system_key"]
                     try:
