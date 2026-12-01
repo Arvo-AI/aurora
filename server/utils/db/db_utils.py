@@ -4565,6 +4565,14 @@ def initialize_tables():
                 migrate_kb_to_memory.delay()
                 logging.info("Triggered automatic KB → memory migration task")
 
+            # Built-in actions added by this release reach existing orgs. Enqueued,
+            # not run inline: startup stays fast and one slow org can't block it.
+            try:
+                from services.actions.scheduler import backfill_system_actions
+                backfill_system_actions.delay()
+            except Exception:
+                logging.exception("Could not enqueue the built-in actions backfill")
+
             logging.info("Database tables initialized successfully.")
             cursor.close()
 

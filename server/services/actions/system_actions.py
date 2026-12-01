@@ -183,75 +183,83 @@ def _get_default_instructions(system_key: str) -> str:
         raise ValueError(f"Unknown system action: {system_key}") from None
 
 
+def seed_system_actions_with_cursor(cur, org_id: str, creator: str) -> int:
+    """Insert the org's missing built-in actions on *cur*. Returns how many were added.
+
+    Sets the org on the connection first: ``actions`` has forced RLS, and a
+    role that is neither superuser nor BYPASSRLS sees no rows and may insert
+    none without it. The caller commits.
+    """
+    cur.execute("SET myapp.current_org_id = %s", (org_id,))
+    created = 0
+    for action_def in SYSTEM_ACTIONS:
+        key = action_def["system_key"]
+        try:
+            instructions = _get_default_instructions(key)
+        except ValueError:
+            # Skip only the broken entry. Letting this propagate would
+            # abort the whole loop and leave the remaining system
+            # actions unseeded for this org.
+            logger.exception("[SystemActions] No default instructions for '%s'; skipping", key)
+            continue
+
+        cur.execute(
+            "SELECT id FROM actions WHERE org_id = %s AND system_key = %s",
+            (org_id, key),
+        )
+        if cur.fetchone():
+            # A built-in nobody edited follows the code. One that was
+            # edited (instructions != default_instructions) is left alone.
+            cur.execute(
+                """UPDATE actions
+                   SET instructions = %s, default_instructions = %s
+                   WHERE org_id = %s AND system_key = %s
+                     AND instructions = default_instructions
+                     AND default_instructions IS DISTINCT FROM %s""",
+                (instructions, instructions, org_id, key, instructions),
+            )
+            continue
+
+        enabled = action_def.get("enabled", True)
+        cur.execute(
+            """INSERT INTO actions
+               (org_id, created_by, name, description, instructions,
+                trigger_type, trigger_config, mode, enabled,
+                is_system, system_key, default_instructions)
+               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, true, %s, %s)""",
+            (
+                org_id,
+                creator,
+                action_def["name"],
+                action_def["description"],
+                instructions,
+                action_def["trigger_type"],
+                json.dumps(action_def["trigger_config"]),
+                action_def["mode"],
+                enabled,
+                key,
+                instructions,
+            ),
+        )
+        created += 1
+        logger.info("[SystemActions] Seeded '%s' for org %s", key, org_id)
+    return created
+
+
 def seed_system_actions(org_id: str, user_id: Optional[str] = None) -> int:
     """Ensure all system actions exist for an org.
 
-    Returns the number of actions newly created.
+    Returns the number of actions newly created (0 when the transaction fails).
     """
     created = 0
-    creator = user_id or "system"
-
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
-                # actions is RLS-protected. A request sets the org on its
-                # connections; a Celery task (prediscovery, the scheduler) does
-                # not, and the insert below is then refused.
-                cur.execute("SET myapp.current_org_id = %s", (org_id,))
-                for action_def in SYSTEM_ACTIONS:
-                    key = action_def["system_key"]
-                    try:
-                        instructions = _get_default_instructions(key)
-                    except ValueError:
-                        # Skip only the broken entry. Letting this propagate would
-                        # abort the whole loop and leave the remaining system
-                        # actions unseeded for this org.
-                        logger.exception("[SystemActions] No default instructions for '%s'; skipping", key)
-                        continue
-
-                    cur.execute(
-                        "SELECT id FROM actions WHERE org_id = %s AND system_key = %s",
-                        (org_id, key),
-                    )
-                    if cur.fetchone():
-                        # A built-in nobody edited follows the code. One that was
-                        # edited (instructions != default_instructions) is left alone.
-                        cur.execute(
-                            """UPDATE actions
-                               SET instructions = %s, default_instructions = %s
-                               WHERE org_id = %s AND system_key = %s
-                                 AND instructions = default_instructions
-                                 AND default_instructions IS DISTINCT FROM %s""",
-                            (instructions, instructions, org_id, key, instructions),
-                        )
-                        continue
-
-                    enabled = action_def.get("enabled", True)
-                    cur.execute(
-                        """INSERT INTO actions
-                           (org_id, created_by, name, description, instructions,
-                            trigger_type, trigger_config, mode, enabled,
-                            is_system, system_key, default_instructions)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, true, %s, %s)""",
-                        (
-                            org_id,
-                            creator,
-                            action_def["name"],
-                            action_def["description"],
-                            instructions,
-                            action_def["trigger_type"],
-                            json.dumps(action_def["trigger_config"]),
-                            action_def["mode"],
-                            enabled,
-                            key,
-                            instructions,
-                        ),
-                    )
-                    created += 1
-                    logger.info("[SystemActions] Seeded '%s' for org %s", key, org_id)
-
+                created = seed_system_actions_with_cursor(cur, org_id, user_id or "system")
             conn.commit()
     except Exception:
         logger.exception("[SystemActions] Failed to seed actions for org %s", org_id)
+        # Nothing was committed: rows inserted before the failure are rolled back.
+        created = 0
 
     return created
