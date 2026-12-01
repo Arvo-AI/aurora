@@ -98,6 +98,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What a tool returned is no longer written to the worker log. One line
   logged every tool result in full, which with a connected database would
   have included its rows. The log now records only how long the result was.
+## [1.5.31] - 2026-12-01
+
+### Fixed
+- Actions: built-in actions now reach every organization. Before, they were
+  added to an org only when someone loaded the action list or resolved an
+  incident, so the Monitoring Coverage Scan added in 1.5.30 had reached no
+  existing org. A new org now gets them when it is created, and existing orgs
+  get any missing ones once per server start (a background backfill, one pod
+  at a time). If the broker is down at startup, that start's backfill is
+  skipped (logged) and runs at the next start. The backfill makes an org admin
+  the owner, or another org member when the org has no admin. A built-in that
+  has never run first runs at a point spread across its interval, so seeding
+  every org at once doesn't start the same run in every org in the same
+  minute.
 
 ## [1.5.30] - 2026-11-30
 
