@@ -71,6 +71,15 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
     providers = rca_context.get('providers', [])
     integrations = rca_context.get('integrations', {})
 
+    from chat.backend.agent.utils.state import QUESTION_SOURCES
+    if source in QUESTION_SOURCES:
+        # A standing question, not an alert: the connected integrations' skills and
+        # the memory contract, and none of the mandates below (list every
+        # provider, state a root cause, give remediation steps).
+        question_parts: List[str] = [build_action_mode_segment(state)]
+        _append_segment(question_parts, "memory", leading_blank=True, base_dir=CORE_SKILLS_DIR)
+        return "\n".join(question_parts)
+
     source_display = "USER-REPORTED INCIDENT" if source == "chat" else f"{source.upper()} alert"
     providers_display = ", ".join(providers) if providers else "None"
     providers_tools_display = ", ".join(providers) if providers else "none"

@@ -64,6 +64,12 @@ Specify the cluster using the `cluster_id` returned by `get_connected_clusters`.
 7. Check resource usage:
    `on_prem_kubectl(cluster_id='ID', command='top pods -n NAMESPACE')`
 
+### Narrowing output
+A command may pipe into `grep`, `wc`, `head`, `tail`, `sort` and `uniq`. Aurora applies them to what kubectl printed (no shell runs the command), so a long log can be cut down to the lines that matter:
+- `on_prem_kubectl(cluster_id='ID', command="logs -n NS -l app=X --since=1h --tail=-1 --prefix | grep -i error | tail -n 50")`
+- `on_prem_kubectl(cluster_id='ID', command="logs -n NS -l app=X --since=15m --tail=-1 | grep -c 'status=failed'")`
+With `-l`, kubectl returns only the last 10 lines of each pod unless `--tail=-1` is given. Nothing else may follow a pipe, and `;`, `&&`, redirection and `$( )` are refused.
+
 ### Important Rules
 - Always specify `cluster_id` to target the correct cluster.
 - For cloud-managed clusters (GCP GKE, AWS EKS, Azure AKS), use `terminal_exec` with kubectl commands.

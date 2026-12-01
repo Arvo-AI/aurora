@@ -548,6 +548,10 @@ app.register_blueprint(servicenow_bp, url_prefix="/servicenow")
 from routes.coroot import bp as coroot_bp  # noqa: F401
 app.register_blueprint(coroot_bp, url_prefix="/coroot")
 
+# --- PostgreSQL (read-only database) Routes ---
+from routes.postgres import bp as postgres_bp  # noqa: F401
+app.register_blueprint(postgres_bp, url_prefix="/postgres")
+
 # --- RabbitMQ Integration Routes ---
 from routes.rabbitmq import bp as rabbitmq_bp  # noqa: F401
 app.register_blueprint(rabbitmq_bp, url_prefix="/rabbitmq")

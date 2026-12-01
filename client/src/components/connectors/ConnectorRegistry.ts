@@ -459,6 +459,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "postgres",
+      name: "PostgreSQL",
+      description: "Let Aurora read a PostgreSQL database, read-only, to answer questions and run monitors on your own data.",
+      iconPath: "/postgres.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Infrastructure",
+      path: "/postgres/auth",
+      storageKey: "isPostgresConnected",
+    });
+
+    this.register({
       id: "jenkins",
       name: "Jenkins",
       description: "Connect to Jenkins to view jobs, builds, pipeline status, and build agents. Read-only access to your CI/CD server.",

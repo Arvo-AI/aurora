@@ -64,16 +64,22 @@ def test_origin_must_be_a_known_kind():
     assert normalize_origin({"kind": "because", "ref": ""})[0] is None
 
 
-def test_an_onprem_check_needs_its_cluster_and_cannot_use_a_pipe():
-    # That executor has no shell: a pipe would reach kubectl as arguments and
-    # the check would error on every run, forever.
+def test_an_onprem_check_needs_its_cluster_and_pipes_only_into_filters_aurora_applies():
+    # That executor has no shell. A pipe into grep, wc, head, tail, sort or uniq
+    # is applied by Aurora to kubectl's output; anything else would reach kubectl
+    # as arguments and the check would error on every run, forever.
     onprem = dict(provider="onprem_kubectl", command="kubectl get pods -n checkout --no-headers",
                   assertion={"expect": "lines", "op": "gte", "value": 1})
     assert normalize_definition(_definition(**onprem))[0] is None
     assert normalize_definition(_definition(**onprem, target="cluster-7"))[1] == ""
-    piped = dict(onprem, target="cluster-7",
-                 command="kubectl get pods -n checkout --no-headers | grep -c Running")
-    assert "no pipes" in normalize_definition(_definition(**piped))[1]
+    counted = dict(onprem, target="cluster-7", assertion={"expect": "number", "op": "gte", "value": 1},
+                   command="kubectl get pods -n checkout --no-headers | grep -c Running")
+    assert normalize_definition(_definition(**counted))[1] == ""
+    for command in ("kubectl get pods -n checkout | cut -d' ' -f1",
+                    "kubectl get pods -n checkout && kubectl get nodes",
+                    "kubectl get pods -n checkout | grep -f /etc/passwd"):
+        refused = dict(onprem, target="cluster-7", command=command)
+        assert normalize_definition(_definition(**refused))[0] is None, command
 
 
 @pytest.mark.parametrize("field", ["name", "asset", "pattern"])

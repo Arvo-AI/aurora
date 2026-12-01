@@ -59,6 +59,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "jira",       # Jira connector tokens
     "sharepoint", # SharePoint connector tokens
     "coroot",   # Coroot connector tokens
+    "postgres", # Read-only PostgreSQL connection (host, user, password)
     "rabbitmq", # RabbitMQ management API credentials
     "bitbucket", # Bitbucket connector tokens
     "dynatrace", # Dynatrace connector tokens

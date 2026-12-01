@@ -1,0 +1,89 @@
+"""Connect a PostgreSQL database for Aurora to read.
+
+One database per org. What Aurora may do with it is decided in
+connectors/postgres_connector/client.py: read-only, one statement, bounded.
+"""
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from flask import Blueprint, jsonify, request
+
+from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
+from connectors.postgres_connector.client import PROVIDER, PostgresError, clean_settings, probe
+from utils.auth.rbac_decorators import require_permission
+from utils.auth.token_management import get_token_data, store_tokens_in_db
+from utils.log_sanitizer import sanitize
+from utils.secrets.secret_ref_utils import delete_user_secret
+
+logger = logging.getLogger(__name__)
+
+postgres_bp = Blueprint("postgres", __name__)
+
+_SHOWN = ("name", "host", "port", "database", "user", "sslmode")
+
+
+def _stored(user_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        return get_token_data(user_id, PROVIDER) or None
+    except Exception:
+        logger.exception("[POSTGRES] Could not read the stored connection")
+        return None
+
+
+def _public(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """What may leave the server: never the password."""
+    shown = {key: settings.get(key) for key in _SHOWN}
+    shown["serverVersion"] = settings.get("server_version") or ""
+    shown["canWrite"] = bool(settings.get("can_write"))
+    shown["validatedAt"] = settings.get("validated_at")
+    return shown
+
+
+@postgres_bp.route("/connect", methods=["POST"])
+@require_permission("connectors", "write")
+def connect(user_id):
+    payload = request.get_json(force=True, silent=True) or {}
+    try:
+        settings = clean_settings(payload)
+        found = probe(settings)
+    except PostgresError as refused:
+        return jsonify({"error": str(refused)}), 400
+    except Exception:
+        logger.exception("[POSTGRES] Connection test failed unexpectedly")
+        return jsonify({"error": "Could not connect to the database."}), 400
+
+    settings.update(found)
+    settings["validated_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        store_tokens_in_db(user_id, settings, PROVIDER)
+    except Exception:
+        logger.exception("[POSTGRES] Failed to store the connection")
+        return jsonify({"error": "Failed to store the database connection."}), 500
+    clear_credentials_cache(user_id)
+    logger.info("[POSTGRES] User %s connected a database", sanitize(user_id))
+    return jsonify({"success": True, **_public(settings)})
+
+
+@postgres_bp.route("/status", methods=["GET"])
+@require_permission("connectors", "read")
+def status(user_id):
+    settings = _stored(user_id)
+    if not settings or not settings.get("host"):
+        return jsonify({"connected": False})
+    return jsonify({"connected": True, **_public(settings)})
+
+
+@postgres_bp.route("/disconnect", methods=["DELETE", "POST"])
+@require_permission("connectors", "write")
+def disconnect(user_id):
+    try:
+        vault_ok, rows = delete_user_secret(user_id, PROVIDER)
+        if not vault_ok:
+            logger.warning("[POSTGRES] Disconnected, but the stored secret could not be deleted")
+        clear_credentials_cache(user_id)
+        return jsonify({"success": True, "message": "Database disconnected", "tokensDeleted": rows})
+    except Exception:
+        logger.exception("[POSTGRES] Failed to disconnect")
+        return jsonify({"error": "Failed to disconnect the database."}), 500

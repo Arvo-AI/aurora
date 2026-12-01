@@ -60,7 +60,7 @@ Answer with JSON only: {{"unsupported": ["each unsupported statement, quoted"], 
 "supported" is true only when "unsupported" is empty."""
 
 
-def _steps(cursor, org_id: str, session_id: str) -> List[tuple]:
+def _steps(cursor, org_id: str, session_id: str, answer_tool: str = _CONCLUDE_TOOL) -> List[tuple]:
     cursor.execute(
         # The newest steps when there are more than fit, in the order they ran.
         """SELECT tool_name, tool_input, tool_output, status FROM (
@@ -68,13 +68,20 @@ def _steps(cursor, org_id: str, session_id: str) -> List[tuple]:
                WHERE org_id = %s AND split_part(session_id, '::', 1) = %s AND tool_name <> %s
                ORDER BY started_at DESC, id DESC LIMIT %s
            ) newest ORDER BY started_at, id""",
-        (org_id, session_id, _CONCLUDE_TOOL, _MAX_STEPS),
+        (org_id, session_id, answer_tool, _MAX_STEPS),
     )
     return cursor.fetchall()
 
 
-def evidence(user_id: str, org_id: str, session_id: str) -> List[Dict[str, Any]]:
+def evidence(user_id: str, org_id: str, session_id: str,
+             answer_tool: str = _CONCLUDE_TOOL,
+             step_chars: int = _STEP_OUTPUT_CHARS) -> List[Dict[str, Any]]:
     """What the look ran and what came back: [{command, output}], oldest first.
+
+    *answer_tool* is the tool the look answers through. Its own calls are left
+    out: what a look says is not something it saw. *step_chars* is how much of
+    each result is kept: a short look into a chat report needs little, a long
+    one that read tables of counts needs the rows.
 
     Only calls that returned without an error. Waits a moment for calls still
     being written, since the look concludes right after its last command.
@@ -85,7 +92,7 @@ def evidence(user_id: str, org_id: str, session_id: str) -> List[Dict[str, Any]]
     deadline = time.monotonic() + _SETTLE_SECONDS
     while True:
         with _org_cursor(user_id, org_id) as (cur, _conn):
-            rows = _steps(cur, org_id, session_id) if cur is not None else []
+            rows = _steps(cur, org_id, session_id, answer_tool) if cur is not None else []
         if all(status != "running" for *_rest, status in rows) or time.monotonic() >= deadline:
             break
         time.sleep(_SETTLE_STEP_SECONDS)
@@ -95,13 +102,13 @@ def evidence(user_id: str, org_id: str, session_id: str) -> List[Dict[str, Any]]
             continue
         command = derive_command(tool_input) or json.dumps(tool_input or {}, sort_keys=True)[:500]
         seen.append({"command": "%s: %s" % (tool_name, command),
-                     "output": tool_output[:_STEP_OUTPUT_CHARS]})
+                     "output": tool_output[:step_chars]})
     return seen
 
 
-def _render(seen: List[Dict[str, Any]]) -> str:
+def _render(seen: List[Dict[str, Any]], room: int = _EVIDENCE_CHARS) -> str:
     # Newest kept when it does not all fit: the conclusion rests on the last things seen.
-    parts, room = [], _EVIDENCE_CHARS
+    parts = []
     for step in reversed(seen):
         part = "$ %s\n%s" % (step["command"], step["output"])
         if len(part) > room:
@@ -131,7 +138,8 @@ def read_verdict(text: str) -> List[str]:
     return []
 
 
-def unsupported(reply: str, seen: List[Dict[str, Any]], user_id: str) -> List[str]:
+def unsupported(reply: str, seen: List[Dict[str, Any]], user_id: str,
+                evidence_chars: int = _EVIDENCE_CHARS) -> List[str]:
     """The statements in *reply* that *seen* does not show. [] means every one is shown.
 
     Never raises. Anything that keeps the check from answering counts against the reply.
@@ -155,7 +163,7 @@ def unsupported(reply: str, seen: List[Dict[str, Any]], user_id: str) -> List[st
         model = ModelConfig.MAIN_MODEL
         llm = create_chat_model(model, temperature=0, streaming=False)
         response = tracked_invoke(
-            llm, [HumanMessage(content=_PROMPT.format(reply=reply, evidence=_render(seen)))],
+            llm, [HumanMessage(content=_PROMPT.format(reply=reply, evidence=_render(seen, evidence_chars)))],
             user_id=user_id, model_name=model, request_type="detection_chat_proof",
         )
         return read_verdict(extract_text_from_content(response.content))

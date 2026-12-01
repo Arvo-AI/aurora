@@ -6,8 +6,14 @@ and alarms, and Aurora's checks), and saves a read-only detection check for
 each real blind spot. An org with no monitoring at all gets its baseline this
 way, with no incident and no person involved.
 
-Runs weekly, and right after prediscovery when a new integration is connected
-(prediscovery has just refreshed the infrastructure map).
+It also audits the checks Aurora already runs: one whose command stopped
+working is fixed, one whose asset is gone or that a working alert now covers is
+removed. A check a person asked for is never removed here (the tool refuses and
+keeps the reason for them).
+
+Runs weekly, right after prediscovery when a new integration is connected
+(prediscovery has just refreshed the infrastructure map), and when someone
+clicks Rebuild on the Monitoring page (start_from_page).
 
 Not the Alert Gap Audit (alert_gap_action.py): that one reads alert
 definitions in the org's repos and opens PRs. This scan looks at the live
@@ -50,14 +56,34 @@ Read-only: change nothing in the customer's systems.
   (cloud_exec('gcp', 'alpha monitoring policies list ...')); Azure metric alerts
   (cloud_exec('azure', 'monitor metrics alert list ...')); Grafana, Dynatrace, New Relic and
   other connected tools where they can list their rules.
-- Aurora's own checks: list_detection_checks().
+- Aurora's own checks: list_detection_checks(). Its answer may carry "deleted_by_people": checks
+  a person removed on purpose. That is a decision, not a gap. Do not save a check for the same
+  thing, with the same command or another one.
 - read_memory(category='infrastructure', title='%(memory)s') for what the last scan found.
 
 An alert covers a failure only if it can actually fire: it is not muted or disabled, it
 watches a metric or log that still exists, and it notifies someone. A muted, broken or
 unrouted alert is a blind spot.
 
-## STEP 3: DECIDE WHAT A BLIND SPOT IS
+## STEP 3: AUDIT THE CHECKS AURORA ALREADY RUNS
+Before adding anything, go through every check list_detection_checks() returned and decide
+whether it still earns its place. Its record is in the listing: last status, errors in a row,
+the last value seen, when it last ran.
+- Its record shows a problem (it errors, it has never passed, it has not run in a long time):
+  run its command yourself and look at what comes back.
+- The command no longer works (a renamed resource, output that changed shape, a wrong flag):
+  fix it and save it under the SAME name with save_detection_check. Keep its asset, pattern and
+  origin.
+- The asset it watches no longer exists, or a working alert you found in STEP 2 now covers the
+  same failure: retire it with retire_detection_check. Give the reason as one plain sentence
+  with no command in it; people read it on the Monitoring page.
+- It errors because Aurora lost access to that system: leave it. That is reported separately.
+- You are not sure: leave it.
+A check a person asked for is theirs. You may fix its command. retire_detection_check will
+refuse to remove it and keeps your reason for them instead; do not try another way.
+Do not make a check quieter just to stop it firing.
+
+## STEP 4: DECIDE WHAT A BLIND SPOT IS
 For each asset, think about the failures that would hurt users and how they would show:
 - A service or endpoint: down / not answering, error rate, latency, zero traffic when it should have some.
 - A database, cache or queue: unreachable, saturated (connections, storage, memory), backlog growing.
@@ -69,7 +95,7 @@ Use these to think, not as a checklist: a batch job needs no latency check.
 Do NOT save a check for something an existing working alert or Aurora check already covers.
 Duplicating it only adds noise.
 
-## STEP 4: CLOSE THE GAPS
+## STEP 5: CLOSE THE GAPS
 For each real blind spot that one read-only command can observe, call save_detection_check:
 - origin_kind 'graph' when it is the standard check for this kind of asset, 'explore' when it
   is specific to something you noticed. origin_ref: what you found (e.g. "no monitor on payments-db").
@@ -87,10 +113,10 @@ Save at most %(max_new)d new checks in this run, most important assets first
 (user-facing and data stores before internal tooling). Skip a gap you cannot express as one
 read-only command with a clear healthy condition, and list it in the memory entry instead.
 
-## STEP 5: WRITE DOWN THE COVERAGE
+## STEP 6: WRITE DOWN THE COVERAGE
 Write or update the memory entry category='infrastructure', title='%(memory)s':
 one line per asset with what watches it (existing alert, Aurora check, or nothing), the gaps you
-closed this run, and the gaps left open and why. Use edit_memory/append_to_memory when it exists.
+closed this run, the checks you fixed or retired and why, and the gaps left open and why. Use edit_memory/append_to_memory when it exists.
 The next scan starts from it.
 
 ## RULES
@@ -194,3 +220,96 @@ def start_after_prediscovery(user_id: str, trigger: str) -> bool:
                             trigger_context={"source": "prediscovery", "trigger": trigger})
         conn.commit()
     return bool(owner)
+
+
+# Why a Rebuild from the Monitoring page did not start a run.
+REFRESH_OFF = "off"
+REFRESH_RUNNING = "running"
+REFRESH_NO_OWNER = "no_owner"
+
+_PAGE_TRIGGER = {"source": "monitoring_page", "trigger_label": "Rebuild on the Monitoring page"}
+
+
+def start_from_page(user_id: str, org_id: str):
+    """Start the scan because someone clicked Rebuild. Returns (run_id, why_not).
+
+    *why_not* is '' when a run was started. REFRESH_RUNNING comes with the id
+    of the run already in flight: a second click, or a click during the weekly
+    run, never starts a second scan. Raises ValueError("Rate limited") from the
+    limit every background run shares.
+
+    The model-free clean-up (duplicates, the weakest past the per-asset
+    ceiling) runs here too, stamped with the run, instead of waiting for its
+    nightly pass: a person asked for the set to be put in order now.
+    """
+    from services.actions.executor import dispatch_action
+    from services.actions.system_actions import seed_system_actions
+    from services.detection import consolidation
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    # Orgs created before this action existed get it here.
+    seed_system_actions(org_id, user_id)
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        if set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CoverageScan]") != org_id:
+            return None, REFRESH_NO_OWNER
+        # The same lock as the start after prediscovery: one scan per org at a time.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("coverage-scan:%s" % org_id,))
+        cur.execute(
+            """SELECT a.id, a.created_by, a.enabled,
+                      (SELECT r.id FROM action_runs r WHERE r.action_id = a.id
+                         AND r.status IN ('pending', 'running')
+                       ORDER BY r.started_at DESC LIMIT 1)
+               FROM actions a WHERE a.org_id = %s AND a.system_key = %s""",
+            (org_id, SYSTEM_KEY),
+        )
+        row = cur.fetchone()
+        if row is None or not row[2]:
+            return None, REFRESH_OFF
+        if row[3] is not None:
+            return str(row[3]), REFRESH_RUNNING
+        owner = owner_to_run_as(str(row[0]), org_id, row[1])
+        if not owner:
+            return None, REFRESH_NO_OWNER
+        # Dispatched under the lock: the run row it creates is what a second click then sees.
+        run_id = dispatch_action(action_id=str(row[0]), user_id=owner, trigger_context=dict(_PAGE_TRIGGER))
+        consolidation.consolidate(cur, org_id, run_id)
+        conn.commit()
+    return run_id, ""
+
+
+def latest_run(cursor, org_id: str) -> dict:
+    """The org's most recent scan run, whoever started it, for the Monitoring page.
+
+    {"available": whether Rebuild can start one, "run": the run or None}. A
+    scan that does not exist yet is available: the first click creates it.
+
+    "by_page" says the run was started with Rebuild. Such a run is known to
+    have stamped what it changed (store.run_changes), so "it changed nothing"
+    can be said of it. An older run that stamped nothing may simply predate
+    the stamps.
+    """
+    cursor.execute(
+        """SELECT a.enabled, r.id, r.status, r.started_at, r.completed_at, r.error, r.source
+           FROM actions a
+           LEFT JOIN LATERAL (SELECT id, status, started_at, completed_at, error,
+                                     trigger_context->>'source' AS source
+                              FROM action_runs
+                              WHERE action_id = a.id ORDER BY started_at DESC LIMIT 1) r ON TRUE
+           WHERE a.org_id = %s AND a.system_key = %s""",
+        (org_id, SYSTEM_KEY),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return {"available": True, "run": None}
+    run = None
+    if row[1] is not None:
+        # action_runs keeps UTC in timestamps without a time zone.
+        run = {
+            "id": str(row[1]), "status": row[2],
+            "started_at": row[3].isoformat() + "Z" if row[3] else None,
+            "completed_at": row[4].isoformat() + "Z" if row[4] else None,
+            "error": row[5],
+            "by_page": row[6] == _PAGE_TRIGGER["source"],
+        }
+    return {"available": bool(row[0]), "run": run}

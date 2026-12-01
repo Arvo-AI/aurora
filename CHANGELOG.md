@@ -7,6 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Monitoring: each monitor now reads in plain words. A row shows a title that
+  says what it watches, the last value in its unit with the healthy condition
+  ("18.1 GB. Healthy above 2 GB."), the system, and when it last ran. Aurora
+  writes the title, the unit and a priority once per monitor with one small
+  model call, asked for when the page is about to show a monitor without them.
+  The call is given the monitor's definition, never what its command printed.
+- Monitoring: a priority on every monitor (Critical, High, Medium, Low), shown
+  as a tag, sortable, with a Priority filter kept in the URL. An editor can
+  change it in the open row; Aurora does not overwrite a priority a person set.
+- Monitoring: a Stale status. A monitor whose last run is older than twice its
+  interval plus 10 minutes no longer reads OK or Firing, and the row says what
+  its last result was. A monitor that should have run and never did is Stale too.
+
+- Monitoring: Create monitor, at the top right. Say what to watch in one
+  sentence and Aurora writes the monitor in a background session, with the
+  same read-only and command checks a chat gets. The request shows in the list
+  while it is being written, and if Aurora cannot write it the row says why.
+  A monitor asked for this way is the requester's, like one asked for in a
+  chat, so it opens an incident when it fires.
+- Monitoring: Rebuild, at the top right. It starts the Monitoring Coverage
+  Scan now and the page shows it running, then what it added, removed and
+  fixed, with the reason for each. A second click while one runs starts
+  nothing. The clean-up that needs no model (duplicates, the weakest past the
+  per-asset ceiling) runs with it instead of waiting for the night.
+- Monitoring Coverage Scan: it now audits the monitors Aurora already runs
+  before adding new ones. One whose command stopped working is fixed; one
+  whose asset is gone, or that a working alert now covers, is removed. This
+  also applies to the weekly run. An org that edited the scan's instructions
+  keeps its own text until it restores the default.
+- Monitoring: a cycle icon beside each monitor's last-checked time. Clicking
+  it runs that monitor through the worker at once, as the scheduler would,
+  with the same result when it fails. The same icon beside the column's name
+  runs every monitor in the list as it is filtered. A paused monitor is left
+  out.
+- PostgreSQL connector: connect one of your own databases for Aurora to read.
+  It runs one SELECT at a time in a read-only session, with a time limit and a
+  cap on rows, and refuses a superuser. The agent gets `query_postgres`, in
+  Ask mode and in background investigations too, since it cannot change
+  anything. Aurora does not connect to loopback or link-local addresses, and
+  to a private address only where the install allows private targets.
+- Monitoring: a monitor's command can be a database query (provider
+  `postgres`). It is held to the same rule as `query_postgres`, when it is
+  saved and again before every run.
+- Monitoring: a monitor can be a question. Some things have no single number
+  that is healthy or not ("is pull request review working for every customer
+  that opens pull requests?"). Aurora asks such a question again on a
+  schedule, a day by default, by investigating with the rules an RCA follows,
+  and answers OK, Problem or Not sure in a few sentences. The first Problem
+  opens an incident; later answers change nothing until one says OK. Every
+  statement in an answer is checked against what Aurora's tools returned:
+  it is sent back twice to say only what they show, and anything still not
+  shown is listed under the answer as not confirmed. Only a person can start
+  one: Create monitor now chooses between a
+  check, a question, or both. Questions are in the same list, with their own
+  cycle icon; the icon in the header does not ask them, since each answer is
+  an investigation.
+- Infrastructure discovery also writes down the product, when code, a
+  database or documentation is connected: what each feature does for a
+  customer, what "working" means for one customer, and where the outcome is
+  recorded. It is kept as the memory entry "Product Context", which
+  investigations and questions read first.
+
+### Changed
+- Monitoring: Aurora no longer removes a monitor a person asked for or vouched
+  for when nobody is there to decide (a scan, the Check Review). It may still
+  fix its command; its reason for wanting it gone is kept and shown in that
+  monitor's row for a person to act on.
+- Monitoring: the "Open incidents when it fires" button is gone. When a
+  monitor opens incidents is Aurora's call, from its record.
+- Monitoring: the open row leads with the plain facts; the command, the kind
+  and the run counts are under a closed Details, with the trash can on the
+  same line. The page says "monitor" where it said "check".
+- Monitoring: a trash can in the open row replaces "Stop this check". The
+  monitor stops running and leaves the list, and its record is kept. Aurora no
+  longer writes a monitor a person deleted again under another name: saving
+  one with the same system, target, command and condition is refused, and a
+  session that lists the monitors is told what people deleted. A viewer still
+  does not see the last value and cannot delete or rank a monitor.
+
+### Fixed
+- Monitoring: the instructions for writing a monitor said a cloud provider's
+  command may pipe into `grep -c`, `jq` or `wc -l`. It cannot: the command
+  runs with no shell, so such a monitor errored on every run. The text now
+  says to shape the output with the CLI's own options.
+
 ## [1.5.30] - 2026-11-30
 
 ### Added

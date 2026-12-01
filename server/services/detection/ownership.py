@@ -79,6 +79,6 @@ def handed_over_message(names: List[str]) -> str:
     return (
         "%d of my checks belonged to someone who is no longer in your organization: %s%s. "
         "I have paused them instead of running them with someone else's access. "
-        "An editor can look at each one on the Checks page and resume or stop it."
+        "An editor can look at each one on the Monitoring page and resume or delete it."
         % (len(names), shown, more)
     )
