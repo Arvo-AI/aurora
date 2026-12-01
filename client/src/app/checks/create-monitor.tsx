@@ -71,7 +71,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
             id="monitor-request"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(); }}
             maxLength={MAX_CHARS}
             rows={3}
             autoFocus

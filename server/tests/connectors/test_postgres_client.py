@@ -139,3 +139,51 @@ def test_cells_are_made_plain_and_bounded():
     assert pg._cell(b"abc") == "<3 bytes>"
     assert pg._cell({"b": 1, "a": 2}) == '{"a": 2, "b": 1}'
     assert len(pg._cell("x" * 5000)) == pg.MAX_CELL_CHARS + 3
+
+
+# ---- what the connect page may say ------------------------------------------------
+
+def test_the_connect_page_gets_a_sentence_for_bad_settings_without_an_exception():
+    settings, wrong = pg.read_settings(_settings(port=0))
+    assert settings is None and wrong == "Port must be a number between 1 and 65535."
+    settings, wrong = pg.read_settings(_settings())
+    assert wrong == "" and settings["host"] == "db.example.com"
+
+
+@pytest.mark.parametrize("driver_said, kind", [
+    ('connection to server at "10.0.0.5", port 5432 failed: FATAL:  password authentication failed for user "x"', "auth"),
+    ('FATAL:  no pg_hba.conf entry for host "10.0.0.9", user "x", database "app"', "auth"),
+    ('FATAL:  database "nope" does not exist', "no_database"),
+    ("server does not support SSL, but SSL was required", "ssl"),
+    ('connection to server at "10.0.0.5", port 5432 failed: Connection refused', "unreachable"),
+    ("timeout expired", "unreachable"),
+])
+def test_a_driver_error_is_sorted_into_a_kind(driver_said, kind):
+    assert pg._connection_code(Exception(driver_said)) == kind
+
+
+def test_the_connect_page_is_told_the_kind_of_problem_and_never_the_databases_words(monkeypatch):
+    secret_words = 'connection to server at "10.0.0.5" failed: FATAL: password authentication failed for user "svc_internal"'
+
+    def _refused(_settings):
+        raise PostgresError("Could not reach the database: " + secret_words, "auth")
+
+    monkeypatch.setattr(pg, "probe", _refused)
+    found, kind = pg.try_probe(clean_settings(_settings()))
+    assert found is None and kind == "auth"
+    assert "svc_internal" not in pg.CONNECT_PROBLEMS[kind] and "10.0.0.5" not in pg.CONNECT_PROBLEMS[kind]
+
+    def _crashed(_settings):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pg, "probe", _crashed)
+    assert pg.try_probe(clean_settings(_settings())) == (None, "failed")
+    # A kind the page has no words for falls back to the plain one.
+    monkeypatch.setattr(pg, "probe", lambda _s: (_ for _ in ()).throw(PostgresError("x", "statement")))
+    assert pg.try_probe(clean_settings(_settings())) == (None, "failed")
+
+
+def test_a_number_that_is_not_one_is_shown_as_text():
+    assert pg._cell(1.5) == 1.5
+    assert pg._cell(float("nan")) == "nan"
+    assert pg._cell(float("inf")) == "inf"

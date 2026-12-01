@@ -27,6 +27,7 @@ is then made to the address that was checked, not to the name again.
 import ipaddress
 import json
 import logging
+import math
 import re
 import socket
 import time
@@ -61,51 +62,87 @@ _LOCK_TIMEOUT_MS = 2000
 
 
 class PostgresError(Exception):
-    """Something the person or the agent can act on. The message is shown as it is."""
+    """Something the person or the agent can act on.
+
+    The message goes to the agent as it is: it needs a database's own words
+    to repair a query. *code* names the kind of problem, for a caller that
+    must not pass those words on (the connect page, CONNECT_PROBLEMS).
+    """
+
+    def __init__(self, message: str, code: str = "failed"):
+        super().__init__(message)
+        self.code = code
+
+
+# What the connect page may say when a connection cannot be made. The words are
+# Aurora's own: a database's error text can carry addresses and names, and does
+# not belong in a web response.
+CONNECT_PROBLEMS = {
+    "host_not_found": "That host name could not be found.",
+    "host_refused": "Aurora does not connect to that address.",
+    "auth": "The database refused this user or password.",
+    "no_database": "That database does not exist on the server.",
+    "ssl": "The connection failed over SSL. Check the SSL mode.",
+    "unreachable": "The database did not answer at that host and port.",
+    "superuser": (
+        "This user is a superuser. Connect with a user that can only read, "
+        "for example one that was granted pg_read_all_data."
+    ),
+    "failed": "Could not connect to the database.",
+}
 
 
 # ---- the connection's settings ------------------------------------------------
 
-def clean_settings(raw: Any) -> Dict[str, Any]:
-    """The settings as stored, or PostgresError saying which one is wrong."""
+def read_settings(raw: Any) -> tuple:
+    """(settings as stored, '') or (None, which one is wrong). Never raises."""
     if not isinstance(raw, dict):
-        raise PostgresError("Connection details are missing.")
-
-    def text(key: str, label: str, limit: int, required: bool = True) -> str:
+        return None, "Connection details are missing."
+    text = {}
+    for key, label, limit, required in (
+        ("host", "Host", _MAX_HOST, True), ("database", "Database", _MAX_IDENTIFIER, True),
+        ("user", "User", _MAX_IDENTIFIER, True), ("name", "Name", _MAX_NAME, False),
+    ):
         value = raw.get(key)
         value = value.strip() if isinstance(value, str) else ""
         if required and not value:
-            raise PostgresError("%s is required." % label)
+            return None, "%s is required." % label
         if len(value) > limit:
-            raise PostgresError("%s must be at most %d characters." % (label, limit))
-        return value
-
-    host = text("host", "Host", _MAX_HOST)
-    if any(c.isspace() for c in host) or host.startswith("/") or "/" in host or "@" in host:
-        raise PostgresError("Host must be a host name or an IP address.")
+            return None, "%s must be at most %d characters." % (label, limit)
+        text[key] = value
+    host = text["host"]
+    if any(c.isspace() for c in host) or "/" in host or "@" in host:
+        return None, "Host must be a host name or an IP address."
     port = raw.get("port", DEFAULT_PORT)
     if isinstance(port, str) and port.strip().isdigit():
         port = int(port.strip())
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise PostgresError("Port must be a number between 1 and 65535.")
+        return None, "Port must be a number between 1 and 65535."
     password = raw.get("password")
     if not isinstance(password, str) or not password:
-        raise PostgresError("Password is required.")
+        return None, "Password is required."
     if len(password) > _MAX_PASSWORD:
-        raise PostgresError("Password must be at most %d characters." % _MAX_PASSWORD)
+        return None, "Password must be at most %d characters." % _MAX_PASSWORD
     sslmode = raw.get("sslmode") or DEFAULT_SSL_MODE
     if sslmode not in SSL_MODES:
-        raise PostgresError("SSL mode must be one of: %s." % ", ".join(SSL_MODES))
-    database = text("database", "Database", _MAX_IDENTIFIER)
+        return None, "SSL mode must be one of: %s." % ", ".join(SSL_MODES)
     return {
-        "name": text("name", "Name", _MAX_NAME, required=False) or database,
+        "name": text["name"] or text["database"],
         "host": host,
         "port": port,
-        "database": database,
-        "user": text("user", "User", _MAX_IDENTIFIER),
+        "database": text["database"],
+        "user": text["user"],
         "password": password,
         "sslmode": sslmode,
-    }
+    }, ""
+
+
+def clean_settings(raw: Any) -> Dict[str, Any]:
+    """The settings as stored, or PostgresError saying which one is wrong."""
+    settings, problem = read_settings(raw)
+    if settings is None:
+        raise PostgresError(problem, "settings")
+    return settings
 
 
 def _allowed_address(host: str, port: int) -> str:
@@ -115,7 +152,7 @@ def _allowed_address(host: str, port: int) -> str:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
-        raise PostgresError("The host name %s could not be found." % host) from None
+        raise PostgresError("The host name %s could not be found." % host, "host_not_found") from None
     private_ok = allow_private_targets()
     chosen = ""
     for info in infos:
@@ -124,14 +161,16 @@ def _allowed_address(host: str, port: int) -> str:
         except ValueError:
             continue
         if ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise PostgresError("%s resolves to %s, which Aurora does not connect to." % (host, ip))
+            raise PostgresError(
+                "%s resolves to %s, which Aurora does not connect to." % (host, ip), "host_refused")
         if ip.is_private and not private_ok:
             raise PostgresError(
-                "%s resolves to the internal address %s, which this install does not connect to." % (host, ip)
+                "%s resolves to the internal address %s, which this install does not connect to." % (host, ip),
+                "host_refused",
             )
         chosen = chosen or str(ip)
     if not chosen:
-        raise PostgresError("The host name %s could not be found." % host)
+        raise PostgresError("The host name %s could not be found." % host, "host_not_found")
     return chosen
 
 
@@ -289,6 +328,19 @@ def _connect(settings: Dict[str, Any], timeout_seconds: int):
     return conn
 
 
+def _connection_code(failed: Exception) -> str:
+    """Which kind of connection problem a driver error is: a key of CONNECT_PROBLEMS."""
+    said = str(failed).lower()
+    if ("password authentication failed" in said or "pg_hba.conf" in said
+            or ("role" in said and "does not exist" in said)):
+        return "auth"
+    if "database" in said and "does not exist" in said:
+        return "no_database"
+    if "ssl" in said:
+        return "ssl"
+    return "unreachable"
+
+
 def _plain(error: Exception) -> str:
     """A database error as one line with no connection details in it."""
     text = " ".join(str(getattr(error, "pgerror", None) or error).split())
@@ -299,7 +351,7 @@ def _cell(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
-        return value if value == value and value not in (float("inf"), float("-inf")) else str(value)
+        return value if math.isfinite(value) else str(value)
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() and abs(value) < 10 ** 15 else str(value)
     if isinstance(value, (datetime, date, clock_time)):
@@ -325,7 +377,7 @@ def run_query(settings: Dict[str, Any], sql: str, *, max_rows: int = DEFAULT_MAX
 
     problem = statement_problem(sql)
     if problem:
-        raise PostgresError("Query refused: %s." % problem)
+        raise PostgresError("Query refused: %s." % problem, "statement")
     max_rows = max(1, min(MAX_ROWS_CEILING, int(max_rows or DEFAULT_MAX_ROWS)))
     timeout_seconds = max(1, min(MAX_TIMEOUT_SECONDS, int(timeout_seconds or DEFAULT_TIMEOUT_SECONDS)))
     started = time.monotonic()
@@ -341,24 +393,25 @@ def run_query(settings: Dict[str, Any], sql: str, *, max_rows: int = DEFAULT_MAX
     except psycopg2.errors.QueryCanceled:
         raise PostgresError(
             "The query was stopped after %d seconds. Narrow it: filter on a time column, or count "
-            "instead of listing." % timeout_seconds) from None
+            "instead of listing." % timeout_seconds, "timeout") from None
     except psycopg2.errors.ReadOnlySqlTransaction:
-        raise PostgresError("Query refused: it would change data, and Aurora only reads this database.") from None
+        raise PostgresError(
+            "Query refused: it would change data, and Aurora only reads this database.", "statement") from None
     except psycopg2.OperationalError as failed:
         logger.warning("[Postgres] Could not connect or run: %s", type(failed).__name__)
-        raise PostgresError("Could not reach the database: %s" % _plain(failed)) from None
+        raise PostgresError(
+            "Could not reach the database: %s" % _plain(failed), _connection_code(failed)) from None
     except psycopg2.Error as failed:
-        raise PostgresError("The database refused the query: %s" % _plain(failed)) from None
+        raise PostgresError("The database refused the query: %s" % _plain(failed), "query") from None
     finally:
         if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            try:
-                conn.close()
-            except Exception:
-                pass
+            # Nothing was written, so a rollback or a close that fails loses nothing:
+            # the connection is being thrown away either way.
+            for give_up in (conn.rollback, conn.close):
+                try:
+                    give_up()
+                except Exception:
+                    logger.debug("[Postgres] Could not tidy up a connection", exc_info=True)
 
     truncated = len(fetched) > max_rows
     rows: List[List[Any]] = []
@@ -408,6 +461,26 @@ def probe(settings: Dict[str, Any]) -> Dict[str, Any]:
     if row[0]:
         raise PostgresError(
             "This user is a superuser. Connect with a user that can only read: "
-            "CREATE ROLE aurora_reader LOGIN PASSWORD '...'; GRANT pg_read_all_data TO aurora_reader;"
+            "CREATE ROLE aurora_reader LOGIN PASSWORD '...'; GRANT pg_read_all_data TO aurora_reader;",
+            "superuser",
         )
     return {"server_version": str(row[2] or ""), "can_write": bool(row[1])}
+
+
+def try_probe(settings: Dict[str, Any]) -> tuple:
+    """(what was found, '') or (None, a key of CONNECT_PROBLEMS). Never raises.
+
+    The connect page answers a browser, so it is told which kind of problem it
+    was and words it itself, rather than being handed what the database said.
+    """
+    try:
+        return probe(settings), ""
+    except PostgresError as refused:
+        code = refused.code
+    except Exception:
+        logger.exception("[Postgres] Connection test failed unexpectedly")
+        code = "failed"
+    for known in CONNECT_PROBLEMS:
+        if code == known:
+            return None, known
+    return None, "failed"

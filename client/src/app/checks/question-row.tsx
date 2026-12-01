@@ -128,13 +128,15 @@ export function QuestionRow({ question: q, canEdit, onChanged }: {
           <span className={COL.status}>{statusTag}</span>
         </button>
         <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
-          <span
+          <button
+            type="button"
+            tabIndex={-1}
             onClick={() => setOpen(!open)}
             className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
             title={runError || `Asked ${askedAgain(q.interval_seconds)}`}
           >
             {checked}
-          </span>
+          </button>
           {canEdit && live && (
             <button
               type="button"

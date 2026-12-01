@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 from flask import Blueprint, jsonify, request
 
 from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
-from connectors.postgres_connector.client import PROVIDER, PostgresError, clean_settings, probe
+from connectors.postgres_connector.client import CONNECT_PROBLEMS, PROVIDER, read_settings, try_probe
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.token_management import get_token_data, store_tokens_in_db
 from utils.log_sanitizer import sanitize
@@ -45,14 +45,14 @@ def _public(settings: Dict[str, Any]) -> Dict[str, Any]:
 @require_permission("connectors", "write")
 def connect(user_id):
     payload = request.get_json(force=True, silent=True) or {}
-    try:
-        settings = clean_settings(payload)
-        found = probe(settings)
-    except PostgresError as refused:
-        return jsonify({"error": str(refused)}), 400
-    except Exception:
-        logger.exception("[POSTGRES] Connection test failed unexpectedly")
-        return jsonify({"error": "Could not connect to the database."}), 400
+    settings, wrong = read_settings(payload)
+    if settings is None:
+        return jsonify({"error": wrong}), 400
+    # Told which kind of problem it was, and worded here: what a database says
+    # about a failed connection does not go into a web response.
+    found, problem = try_probe(settings)
+    if found is None:
+        return jsonify({"error": CONNECT_PROBLEMS[problem]}), 400
 
     settings.update(found)
     settings["validated_at"] = datetime.now(timezone.utc).isoformat()

@@ -159,7 +159,7 @@ export default function ChecksPage() {
         ...Object.fromEntries(wanted.filter((c) => queued.includes(c.id)).map((c) => [c.id, { count: c.run_count, at }])),
       }));
       setNow(at);
-      mutate();
+      void mutate();
     } catch {
       failed('could not run');
     }

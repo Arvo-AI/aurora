@@ -232,13 +232,15 @@ export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onC
       {/* The time and its icon read as one thing: "3m ago", and the way to make it "just now". */}
       <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
         {/* Clicking the time opens the row like the rest of the line; the chevron is the keyboard's way in. */}
-        <span
+        <button
+          type="button"
+          tabIndex={-1}
           onClick={() => setOpen(!open)}
           className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
           title={runError || `Runs ${every(check.interval_seconds)}`}
         >
           {checked}
-        </span>
+        </button>
         {canEdit && live && (
           <button
             type="button"

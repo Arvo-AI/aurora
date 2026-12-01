@@ -55,7 +55,7 @@ export default function PostgresAuthPage() {
             updateLocalStorageConnection(parsed?.connected ?? false);
             if (isInitialLoad) {
               setIsInitialLoad(false);
-              fetchAndUpdateStatus();
+              void fetchAndUpdateStatus();
               return;
             }
             return;
@@ -77,7 +77,7 @@ export default function PostgresAuthPage() {
   };
 
   useEffect(() => {
-    loadStatus();
+    void loadStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
