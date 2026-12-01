@@ -18,6 +18,9 @@ export function questionHealth(q: Question): Health {
   return 'pending';
 }
 
+/** What a row says when it was asked and no look started. */
+export const NOT_STARTED = 'Not started. It is already being looked into, or too many runs were started just now.';
+
 /** "every day", "every 15 minutes". */
 export function askedAgain(seconds: number): string {
   const unit = (size: number, name: string) => {
@@ -30,9 +33,11 @@ export function askedAgain(seconds: number): string {
   return `every ${seconds} seconds`;
 }
 
-export function QuestionRow({ question: q, canEdit, onChanged }: {
+export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: {
   readonly question: Question;
   readonly canEdit: boolean;
+  /** Why the header's ask-everything did not start this one, or ''. */
+  readonly askError?: string;
   readonly onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -63,7 +68,9 @@ export function QuestionRow({ question: q, canEdit, onChanged }: {
 
   let checked = ago || 'not asked yet';
   let checkedLook = health === 'stale' ? 'text-orange-400' : 'text-zinc-500';
-  if (runError) [checked, checkedLook] = [runError, 'text-red-400'];
+  // Its own cycle icon, or the one in the header that asks every question.
+  const notAsked = runError || (q.running ? '' : askError);
+  if (notAsked) [checked, checkedLook] = [notAsked, 'text-red-400'];
   else if (q.running) [checked, checkedLook] = ['asking now...', 'text-zinc-500'];
 
   const ask = async () => {
@@ -77,6 +84,10 @@ export function QuestionRow({ question: q, canEdit, onChanged }: {
         body: JSON.stringify({ ids: [q.id] }),
       });
       if (!res.ok) throw new Error(String(res.status));
+      const queued: unknown = (await res.json().catch(() => null))?.queued;
+      if (Array.isArray(queued) && !queued.includes(q.id)) {
+        setRunError(NOT_STARTED);
+      }
       onChanged();
     } catch {
       setRunError('could not ask');

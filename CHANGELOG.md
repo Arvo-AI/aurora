@@ -57,13 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedule, a day by default, by investigating with the rules an RCA follows,
   and answers OK, Problem or Not sure in a few sentences. The first Problem
   opens an incident; later answers change nothing until one says OK. Every
-  statement in an answer is checked against what Aurora's tools returned:
-  it is sent back twice to say only what they show, and anything still not
-  shown is listed under the answer as not confirmed. Only a person can start
+  statement in an answer is checked against what Aurora's tools returned in
+  that look: it is sent back twice to say only what they show, and anything
+  still not shown is listed under the answer as not confirmed. When the check
+  itself cannot run, the answer is kept and marked as not checked. Only a
+  person can start
   one: Create monitor now chooses between a
   check, a question, or both. Questions are in the same list, with their own
-  cycle icon; the icon in the header does not ask them, since each answer is
-  an investigation.
+  cycle icon. The icon in the header runs every monitor and asks every
+  question in the list; one that could not be started says so on its row.
+  Picking a sort orders monitors and questions together.
 - Infrastructure discovery also writes down the product, when code, a
   database or documentation is connected: what each feature does for a
   customer, what "working" means for one customer, and where the outcome is
@@ -92,6 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command may pipe into `grep -c`, `jq` or `wc -l`. It cannot: the command
   runs with no shell, so such a monitor errored on every run. The text now
   says to shape the output with the CLI's own options.
+- What a tool returned is no longer written to the worker log. One line
+  logged every tool result in full, which with a connected database would
+  have included its rows. The log now records only how long the result was.
 
 ## [1.5.30] - 2026-11-30
 

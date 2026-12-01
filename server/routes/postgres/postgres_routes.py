@@ -57,7 +57,9 @@ def connect(user_id):
     settings.update(found)
     settings["validated_at"] = datetime.now(timezone.utc).isoformat()
     try:
-        store_tokens_in_db(user_id, settings, PROVIDER)
+        # A person connected it, whether for the first time or in place of another
+        # database: either way there is something new for discovery to read.
+        store_tokens_in_db(user_id, settings, PROVIDER, schedule_prediscovery=True)
     except Exception:
         logger.exception("[POSTGRES] Failed to store the connection")
         return jsonify({"error": "Failed to store the database connection."}), 500
@@ -80,9 +82,12 @@ def status(user_id):
 def disconnect(user_id):
     try:
         vault_ok, rows = delete_user_secret(user_id, PROVIDER)
-        if not vault_ok:
-            logger.warning("[POSTGRES] Disconnected, but the stored secret could not be deleted")
         clear_credentials_cache(user_id)
+        if not vault_ok:
+            # Saying "disconnected" while the stored connection is still there would
+            # leave Aurora reading a database someone believes they took away.
+            logger.warning("[POSTGRES] The stored connection could not be removed")
+            return jsonify({"error": "The database connection could not be removed. Try again."}), 500
         return jsonify({"success": True, "message": "Database disconnected", "tokensDeleted": rows})
     except Exception:
         logger.exception("[POSTGRES] Failed to disconnect")

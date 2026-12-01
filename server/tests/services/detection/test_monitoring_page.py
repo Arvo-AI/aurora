@@ -180,10 +180,81 @@ def test_a_check_a_person_deleted_is_not_saved_again_under_another_name():
     with pytest.raises(store.DeletedByPerson) as refused:
         store._insert_new(cursor, "org-1", "user-1", definition, {"kind": "graph", "ref": ""})
     assert str(refused.value) == "old-name"
-    twin_sql = cursor.execute.call_args_list[-1][0][0]
+    twin_sql, twin_params = cursor.execute.call_args_list[-1][0]
     # Only what a person deleted. Aurora's own clean-up may be written again.
     assert "retired_by IS NOT NULL" in twin_sql
     assert "INSERT" not in twin_sql
+    # The match is on the whole definition of the check being saved, in this org.
+    assert twin_params[:7] == (
+        "org-1", "retired", "aws", "", "staging-db", definition["command"], json.dumps(definition["assertion"]),
+    )
+
+
+def _revision_cursor(deleted_twin):
+    cursor = MagicMock()
+    cursor.fetchone.return_value = deleted_twin
+    return cursor
+
+
+def _live_row(definition):
+    return ("chk-live", 2, "silent", None, *[definition[f] for f in store.DEFINITION_FIELDS])
+
+
+def test_a_check_cannot_be_revised_into_one_a_person_deleted():
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    new = dict(old, command="aws cloudwatch get-metric-statistics --metric-name Other")
+    cursor = _revision_cursor(("old-name",))
+    with pytest.raises(store.DeletedByPerson) as refused:
+        store._revise(cursor, "org-1", "user-1", _live_row(old), new, "why", "model")
+    assert str(refused.value) == "old-name"
+    sql, params = cursor.execute.call_args[0]
+    # The check being revised is not its own twin, and nothing was written.
+    assert "id <> %s::uuid" in sql and params[-1] == "chk-live"
+    assert "UPDATE" not in sql and "INSERT" not in sql
+
+
+def test_saving_the_same_definition_again_does_not_look_for_a_deleted_twin():
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    cursor = _revision_cursor(("old-name",))
+    assert store._revise(cursor, "org-1", "user-1", _live_row(old), dict(old), "why", "model") == ("chk-live", 2, False)
+    cursor.execute.assert_not_called()
+
+
+def test_a_revision_nobody_deleted_is_still_saved(monkeypatch):
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    new = dict(old, command="aws cloudwatch get-metric-statistics --metric-name Other")
+    monkeypatch.setattr(store, "set_definition", lambda *_a, **_k: None)
+    monkeypatch.setattr(store, "insert_revision", lambda *_a, **_k: None)
+    result = store._revise(_revision_cursor(None), "org-1", "user-1", _live_row(old), new, "why", "model")
+    assert result == ("chk-live", 3, True)
+
+
+def test_the_clean_up_never_retires_a_check_a_person_asked_for_or_vouched_for():
+    cursor = MagicMock()
+    cursor.rowcount = 0
+    consolidation._retire(cursor, ["chk-1"], "why")
+    sql = cursor.execute.call_args[0][0]
+    assert "vouched_by IS NULL" in sql
+    assert "origin->>'kind' IS DISTINCT FROM 'person'" in sql
+
+
+def test_the_ownership_read_holds_the_row_until_the_retire_that_follows_it():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (True,)
+    assert store.asked_for_by_a_person(cursor, "org-1", "x")
+    assert cursor.execute.call_args[0][0].rstrip().endswith("FOR UPDATE")
+
+
+def test_stopping_a_check_from_slack_records_the_person_who_pressed_stop():
+    from services.detection import attention
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = ("chk-1", None, "some-check")
+    cursor.rowcount = 1
+    done, _name = attention.answer(cursor, "org-1", "fire-1", attention.ACTION_STOP_CHECK, True, stopped_by="user-9")
+    assert done == "stopped"
+    sql, params = cursor.execute.call_args[0]
+    assert "retired_by = %s" in sql and params[2] == "user-9"
 
 
 @contextmanager
@@ -457,3 +528,64 @@ def test_run_now_takes_the_schedulers_own_claim_and_runs_as_the_owner():
     cursor.fetchone.side_effect = [(False, False), ("owner-1", at)]
     assert store.claim_for_run_now(cursor, "org-1", "chk-1") == ("owner-1", at.isoformat())
     assert "SET claimed_at = NOW()" in cursor.execute.call_args[0][0]
+
+
+def test_a_model_call_the_hook_refused_is_not_an_attempt_against_the_checks(monkeypatch):
+    seen = {"applied": 0}
+    pool = MagicMock()
+    monkeypatch.setattr("utils.db.connection_pool.db_pool", pool)
+    monkeypatch.setattr("utils.auth.stateless_auth.set_rls_context", lambda *a, **k: "org-1")
+    monkeypatch.setattr(describe, "undescribed", lambda cur, org: [_check("a")])
+    monkeypatch.setattr(describe, "ask", lambda checks, user: describe.NOT_ASKED)
+    monkeypatch.setattr(describe, "apply", lambda *a: seen.__setitem__("applied", seen["applied"] + 1) or 0)
+    assert describe.describe_org("user-1", "org-1") == 0
+    assert seen["applied"] == 0
+
+
+def test_a_request_whose_task_cannot_be_published_is_marked_failed(monkeypatch):
+    import importlib
+
+    # The module start() itself imports from. Other tests re-import it, and then
+    # the package's attribute and the import system no longer name the same one.
+    task = importlib.import_module("chat.background.task")
+
+    failed = []
+    monkeypatch.setattr(task, "is_background_chat_allowed", lambda user: True)
+    monkeypatch.setattr(task, "create_background_chat_session", lambda **k: "sess-1")
+    monkeypatch.setattr(task, "_update_session_status", lambda sid, status, user_id: failed.append((sid, status)))
+    monkeypatch.setattr(task.run_background_chat, "delay", MagicMock(side_effect=RuntimeError("broker down")))
+    monkeypatch.setattr(requests, "_name_of", lambda user: "Sam")
+    with pytest.raises(RuntimeError):
+        requests.start("user-1", "org-1", "watch the staging database disk")
+    assert failed == [("sess-1", "failed")]
+
+
+def test_the_recent_requests_are_limited_after_the_finished_ones_are_left_out():
+    cursor = MagicMock()
+    cursor.fetchall.return_value = []
+    requests.recent(cursor, "org-1")
+    sql = cursor.execute.call_args[0][0]
+    assert "NOT EXISTS (SELECT 1 FROM detection_checks" in sql
+    assert "NOT EXISTS (SELECT 1 FROM detection_questions" in sql
+    assert sql.index("NOT EXISTS") < sql.index("LIMIT")
+
+
+def test_run_now_gives_back_the_claims_of_checks_it_could_not_send(monkeypatch):
+    import routes.detection.detection_routes as routes
+    import services.detection.runner as runner
+
+    sent = []
+
+    def delay(check_id, org_id, owner, claim):
+        if check_id == "b":
+            raise RuntimeError("broker down")
+        sent.append(check_id)
+
+    released = []
+    monkeypatch.setattr(runner.run_check, "delay", delay)
+    monkeypatch.setattr(routes, "db_pool", MagicMock())
+    monkeypatch.setattr(routes, "set_rls_context", lambda *a, **k: "org-1")
+    monkeypatch.setattr(routes, "_release_claim", lambda cur, check_id, claim: released.append((check_id, claim)))
+    claimed = [("a", "o", "t1"), ("b", "o", "t2"), ("c", "o", "t3")]
+    assert routes._dispatch_runs("org-1", "user-1", claimed) == ["a"]
+    assert released == [("b", "t2"), ("c", "t3")]

@@ -19,7 +19,7 @@ Being quiet costs a little. Being wrong in a team's channel costs the channel.
 import json
 import logging
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from utils.log_sanitizer import sanitize
 
@@ -60,28 +60,33 @@ Answer with JSON only: {{"unsupported": ["each unsupported statement, quoted"], 
 "supported" is true only when "unsupported" is empty."""
 
 
-def _steps(cursor, org_id: str, session_id: str, answer_tool: str = _CONCLUDE_TOOL) -> List[tuple]:
+def _steps(cursor, org_id: str, session_id: str, answer_tool: str = _CONCLUDE_TOOL,
+           within_minutes: Optional[int] = None) -> List[tuple]:
     cursor.execute(
         # The newest steps when there are more than fit, in the order they ran.
         """SELECT tool_name, tool_input, tool_output, status FROM (
                SELECT tool_name, tool_input, tool_output, status, started_at, id FROM execution_steps
                WHERE org_id = %s AND split_part(session_id, '::', 1) = %s AND tool_name <> %s
+                 AND (%s::int IS NULL OR started_at >= NOW() - %s::int * INTERVAL '1 minute')
                ORDER BY started_at DESC, id DESC LIMIT %s
            ) newest ORDER BY started_at, id""",
-        (org_id, session_id, answer_tool, _MAX_STEPS),
+        (org_id, session_id, answer_tool, within_minutes, within_minutes, _MAX_STEPS),
     )
     return cursor.fetchall()
 
 
 def evidence(user_id: str, org_id: str, session_id: str,
              answer_tool: str = _CONCLUDE_TOOL,
-             step_chars: int = _STEP_OUTPUT_CHARS) -> List[Dict[str, Any]]:
+             step_chars: int = _STEP_OUTPUT_CHARS,
+             within_minutes: Optional[int] = None) -> List[Dict[str, Any]]:
     """What the look ran and what came back: [{command, output}], oldest first.
 
     *answer_tool* is the tool the look answers through. Its own calls are left
     out: what a look says is not something it saw. *step_chars* is how much of
     each result is kept: a short look into a chat report needs little, a long
-    one that read tables of counts needs the rows.
+    one that read tables of counts needs the rows. *within_minutes* leaves out
+    what ran longer ago than that: a conversation can be days old, and a result
+    from its first day does not show how things are now.
 
     Only calls that returned without an error. Waits a moment for calls still
     being written, since the look concludes right after its last command.
@@ -92,7 +97,7 @@ def evidence(user_id: str, org_id: str, session_id: str,
     deadline = time.monotonic() + _SETTLE_SECONDS
     while True:
         with _org_cursor(user_id, org_id) as (cur, _conn):
-            rows = _steps(cur, org_id, session_id, answer_tool) if cur is not None else []
+            rows = _steps(cur, org_id, session_id, answer_tool, within_minutes) if cur is not None else []
         if all(status != "running" for *_rest, status in rows) or time.monotonic() >= deadline:
             break
         time.sleep(_SETTLE_STEP_SECONDS)

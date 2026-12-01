@@ -151,3 +151,32 @@ def test_a_failed_kubectl_is_reported_as_it_was_not_filtered(monkeypatch):
     tool, _seen = _tool(monkeypatch, success=False)
     answer = json.loads(tool.on_prem_kubectl("logs x | grep -c y", "c1", user_id="u1"))
     assert not answer["success"] and answer["error"] == "boom"
+
+
+def test_an_explicitly_empty_regexp_matches_every_line_like_dash_e_with_an_empty_pattern():
+    assert run("logs x | grep -c --regexp=")[1] == run("logs x | grep -c -e ''")[1] == "5"
+
+
+def test_wc_counts_bytes_for_dash_c_and_characters_for_dash_m():
+    assert run("logs x | wc -c", "\u00e9\n")[1] == "3"
+    assert run("logs x | wc -m", "\u00e9\n")[1] == "2"
+    assert run("logs x | wc --bytes", "\u00e9\n")[1] == "3"
+    assert run("logs x | wc --chars", "\u00e9\n")[1] == "2"
+
+
+def test_a_later_tail_count_replaces_an_earlier_plus_count():
+    assert run("logs x | tail -n +3 -n 2", "1\n2\n3\n4\n5\n")[1] == "4\n5"
+    assert run("logs x | tail -n 2 -n +3", "1\n2\n3\n4\n5\n")[1] == "3\n4\n5"
+
+
+def test_sort_n_tells_apart_numbers_a_float_would_make_equal():
+    big, bigger = "9007199254740993", "9007199254740992"
+    assert run("logs x | sort -n", big + "\n" + bigger + "\n")[1] == bigger + "\n" + big
+    assert run("logs x | sort -n", "5\n-3\nabc\n")[1] == "-3\nabc\n5"
+
+
+def test_wc_l_counts_newline_characters_so_an_unterminated_last_line_is_not_counted():
+    assert run("logs x | wc -l", "error")[1] == "0"
+    assert run("logs x | wc -l", "a\nerror")[1] == "1"
+    assert run("logs x | tail -n 1 | wc -l", "a\nerror")[1] == "0"
+    assert run("logs x | grep error | wc -l", "a\nerror")[1] == "1"

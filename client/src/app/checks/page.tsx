@@ -11,7 +11,7 @@ import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag } from '@/components/ui/tag';
 import { CreateMonitorDialog } from './create-monitor';
 import { Refresh } from './refresh';
-import { QuestionRow, questionHealth } from './question-row';
+import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
 import { CheckRow, COL, HEALTH_LABEL, HEALTH_RANK, healthOf, PRIORITY_LABEL, PRIORITY_RANK, type Health, type RunState } from './row';
 import { PRIORITIES, refreshRunning, type Check, type ChecksResponse, type MonitorRequest, type Question } from './types';
 
@@ -130,8 +130,9 @@ export default function ChecksPage() {
   }, [data]);
 
   // The cycle icon beside a monitor's last-checked time runs that monitor; the one beside
-  // the column's name runs every monitor in the list. One request, with one id or many.
-  // A monitor that is paused, or already running, is left out.
+  // the column's name runs every monitor in the list and asks every question in it. One
+  // request for each kind, with one id or many. A monitor that is paused or already
+  // running is left out, and so is a question that is being looked into.
   const [runErrors, setRunErrors] = useState<Record<string, string>>({});
   const runnable = (c: Check) => c.state !== 'retired' && !c.paused_reason && runStateOf(c) !== 'running';
   const runThese = async (targets: readonly Check[]) => {
@@ -164,6 +165,39 @@ export default function ChecksPage() {
       failed('could not run');
     }
   };
+
+  // Asking is an investigation for each question, and only so many may start at once.
+  // A question that was not started says so on its own row.
+  const [askErrors, setAskErrors] = useState<Record<string, string>>({});
+  const askable = (q: Question) => q.state !== 'retired' && !q.running;
+  const askThese = async (targets: readonly Question[]) => {
+    const wanted = targets.filter(askable);
+    if (!wanted.length) return;
+    const tell = (message: string, rows: readonly Question[]) => setAskErrors(
+      Object.fromEntries(rows.map((q) => [q.id, message])),
+    );
+    tell('', []);
+    try {
+      const res = await fetch('/api/detection/questions/run', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: wanted.map((q) => q.id) }),
+      });
+      if (!res.ok) {
+        tell('could not ask', wanted);
+        return;
+      }
+      const queued: string[] = (await res.json()).queued ?? [];
+      tell(NOT_STARTED, wanted.filter((q) => !queued.includes(q.id)));
+      void mutate();
+    } catch {
+      tell('could not ask', wanted);
+    }
+  };
+  const forgetAskError = (id: string) => setAskErrors(
+    (current) => Object.fromEntries(Object.entries(current).filter(([asked]) => asked !== id)),
+  );
 
   // Requests that produced nothing stay until dismissed; the choice is kept in this browser.
   const [dismissed, setDismissed] = useState<string[]>([]);
@@ -221,27 +255,32 @@ export default function ChecksPage() {
   const shownQuestions = matchingQuestions.filter((q) => status === 'all' || questionHealth(q) === status);
 
   const { sort, toggle } = useTableSort();
-  // No sort chosen: the order the server sends.
-  const rows = sortRows(shown, sort, {
-    monitor: (c) => c.title ?? c.name,
-    system: (c) => c.asset,
-    priority: (c) => PRIORITY_RANK[c.priority ?? ''] ?? 0,
-    status: (c) => HEALTH_RANK[healthOf(c)],
-    checked: (c) => (c.last_run_at ? new Date(c.last_run_at).getTime() : 0),
-  });
-
-  // Questions come first. With no sort chosen, the ones with a problem lead.
-  const questionRows = sortRows<Question>(
-    sort ? shownQuestions : [...shownQuestions].sort((a, b) => HEALTH_RANK[questionHealth(b)] - HEALTH_RANK[questionHealth(a)]),
-    sort,
-    {
-      monitor: (q) => q.title,
-      system: () => '',
-      priority: (q) => PRIORITY_RANK[q.priority ?? ''] ?? 0,
-      status: (q) => HEALTH_RANK[questionHealth(q)],
-      checked: (q) => (q.last_run_at ? new Date(q.last_run_at).getTime() : 0),
-    },
+  // Monitors and questions are one list. With no sort chosen: questions first, the
+  // ones with a problem leading, then the monitors in the order the server sends.
+  // With a sort chosen, both kinds are ordered together by that column.
+  type Item = { readonly kind: 'question'; readonly question: Question } | { readonly kind: 'check'; readonly check: Check };
+  const questionItems: Item[] = (sort
+    ? shownQuestions
+    : [...shownQuestions].sort((a, b) => HEALTH_RANK[questionHealth(b)] - HEALTH_RANK[questionHealth(a)])
+  ).map((question) => ({ kind: 'question', question }));
+  const checkItems: Item[] = shown.map((check) => ({ kind: 'check', check }));
+  const pick = <T,>(item: Item, forQuestion: (q: Question) => T, forCheck: (c: Check) => T): T => (
+    item.kind === 'question' ? forQuestion(item.question) : forCheck(item.check)
   );
+  const items = sortRows<Item>([...questionItems, ...checkItems], sort, {
+    monitor: (i) => pick(i, (q) => q.title, (c) => c.title ?? c.name),
+    system: (i) => pick(i, () => '', (c) => c.asset),
+    priority: (i) => pick(i, (q) => PRIORITY_RANK[q.priority ?? ''] ?? 0, (c) => PRIORITY_RANK[c.priority ?? ''] ?? 0),
+    status: (i) => pick(i, (q) => HEALTH_RANK[questionHealth(q)], (c) => HEALTH_RANK[healthOf(c)]),
+    checked: (i) => pick(
+      i,
+      (q) => (q.last_run_at ? new Date(q.last_run_at).getTime() : 0),
+      (c) => (c.last_run_at ? new Date(c.last_run_at).getTime() : 0),
+    ),
+  });
+  // Each kind alone, in the order shown: what the header icon runs and asks.
+  const rows = items.flatMap((i) => (i.kind === 'check' ? [i.check] : []));
+  const questionRows = items.flatMap((i) => (i.kind === 'question' ? [i.question] : []));
 
   const requestRows = requests.map((request) => (
     <RequestRow
@@ -291,19 +330,19 @@ export default function ChecksPage() {
             <span className={COL.priority}><SortHeader label="Priority" sortKey="priority" natural="desc" sort={sort} onToggle={toggle} /></span>
             <span className={COL.status}><SortHeader label="Status" sortKey="status" natural="desc" sort={sort} onToggle={toggle} /></span>
             {/* The name sits over the times, and the icon over the rows' icons: it runs every
-                monitor in the list as it is filtered now. */}
+                monitor and asks every question in the list as it is filtered now. */}
             <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
               <SortHeader label="Last checked" sortKey="checked" natural="desc" align="right" sort={sort} onToggle={toggle} />
               {canEdit && (
                 <button
                   type="button"
-                  onClick={() => runThese(rows)}
-                  disabled={!rows.some(runnable)}
-                  aria-label="Run all monitors now"
-                  title="Run every monitor in this list now"
+                  onClick={() => { void runThese(rows); void askThese(questionRows); }}
+                  disabled={!rows.some(runnable) && !questionRows.some(askable)}
+                  aria-label="Run every monitor and ask every question now"
+                  title="Run every monitor and ask every question in this list now"
                   className="shrink-0 rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-zinc-500"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${rows.some((c) => runStateOf(c) === 'running') ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${rows.some((c) => runStateOf(c) === 'running') || questionRows.some((q) => q.running) ? 'animate-spin' : ''}`} />
                 </button>
               )}
             </span>
@@ -312,16 +351,19 @@ export default function ChecksPage() {
         }
       >
         {requestRows}
-        {questionRows.map((q) => (
-          <QuestionRow key={q.id} question={q} canEdit={canEdit} onChanged={() => mutate()} />
-        ))}
-        {rows.map((check) => (
+        {items.map((item) => (item.kind === 'question' ? (
+          <QuestionRow
+            key={item.question.id} question={item.question} canEdit={canEdit}
+            askError={askErrors[item.question.id] ?? ''}
+            onChanged={() => { forgetAskError(item.question.id); void mutate(); }}
+          />
+        ) : (
           <CheckRow
-            key={check.id} check={check} canEdit={canEdit} isNew={addedByRefresh.has(check.id)}
-            runState={runStateOf(check)} runError={runErrors[check.id] ?? ''}
+            key={item.check.id} check={item.check} canEdit={canEdit} isNew={addedByRefresh.has(item.check.id)}
+            runState={runStateOf(item.check)} runError={runErrors[item.check.id] ?? ''}
             onRun={(c) => runThese([c])} onChanged={() => mutate()}
           />
-        ))}
+        )))}
       </List>
     );
   };

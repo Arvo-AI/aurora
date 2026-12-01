@@ -105,4 +105,12 @@ def run_for_check(user_id: str, sql: str, timeout: int = DEFAULT_TIMEOUT_SECONDS
     except Exception:
         logger.exception("[PostgresTool] A monitor's query failed unexpectedly")
         return {"success": False, "error": "The query could not be run."}
+    if result["truncated"]:
+        # A monitor judges what it is given. Part of a result judged as the whole
+        # can read healthy when it is not: 500 of 1,500 rows are "under 1,000".
+        return {
+            "success": False, "final_command": sql, "return_code": 1,
+            "error": "The query returned more than %d rows, so only part of the result was read. "
+                     "Count or aggregate in the query so it returns one value." % MAX_ROWS_CEILING,
+        }
     return {"success": True, "output": as_text(result), "final_command": sql, "return_code": 0}

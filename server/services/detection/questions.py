@@ -123,17 +123,26 @@ class TooMany(Exception):
 def save(cursor, org_id: str, user_id: str, *, title: str, question: str,
          interval_seconds: int, priority: str, origin: Dict[str, Any]) -> tuple:
     """Create the question, or reword the live one with the same title. Returns (id, created)."""
+    # One save at a time for an org. Two at once would both count under the
+    # limit, or both find no question with this title, and both insert.
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("detection-questions:%s" % org_id,))
     cursor.execute(
         "SELECT id FROM detection_questions WHERE org_id = %s AND lower(title) = lower(%s) AND state = %s",
         (org_id, title, STATE_LIVE),
     )
     existing = cursor.fetchone()
     if existing:
+        # A look that is running was given the old words. What it finds answers
+        # a question that is no longer asked, so new words take its claim away
+        # and its answer is refused when it comes (under_investigation). Every
+        # value on the right is the row's as it was before this statement.
         cursor.execute(
             """UPDATE detection_questions
-               SET question = %s, interval_seconds = %s, priority = %s, updated_at = NOW()
+               SET running_session_id = CASE WHEN question = %s THEN running_session_id END,
+                   running_since = CASE WHEN question = %s THEN running_since END,
+                   question = %s, interval_seconds = %s, priority = %s, updated_at = NOW()
                WHERE id = %s""",
-            (question, interval_seconds, priority, existing[0]),
+            (question, question, question, interval_seconds, priority, existing[0]),
         )
         return str(existing[0]), False
     cursor.execute(
@@ -277,8 +286,32 @@ def record_answer(cursor, org_id: str, question: Dict[str, Any], session_id: Opt
 
 
 def set_incident(cursor, question_id: str, run_id: str, incident_id: str) -> None:
-    cursor.execute("UPDATE detection_questions SET incident_id = %s WHERE id = %s", (incident_id, question_id))
+    """Link the incident opened for the run that first said "problem".
+
+    Opening one takes seconds, with no transaction held. By the time it is
+    back, the question may have been answered "ok" and then "problem" again.
+    That is another problem, with a first run and an incident of its own, so
+    the question is linked only while this run's problem is the one standing.
+    The run keeps its incident either way.
+    """
     cursor.execute("UPDATE detection_question_runs SET incident_id = %s WHERE id = %s", (incident_id, run_id))
+    cursor.execute(
+        """UPDATE detection_questions q SET incident_id = %s
+           WHERE q.id = %s AND q.problem_since IS NOT NULL
+             AND EXISTS (SELECT 1 FROM detection_question_runs r
+                         WHERE r.id = %s AND r.question_id = q.id AND r.created_at >= q.problem_since)""",
+        (incident_id, question_id, run_id),
+    )
+
+
+def _held_by(cursor, org_id: str, question_id: str, session_id: str, running_since) -> Optional[Dict[str, Any]]:
+    """The question, locked, while the look that settle saw still holds it."""
+    cursor.execute(
+        _SELECT + " WHERE org_id = %s AND id = %s AND running_session_id = %s AND running_since = %s FOR UPDATE",
+        (org_id, question_id, session_id, running_since),
+    )
+    record = cursor.fetchone()
+    return _row(record) if record else None
 
 
 def settle(cursor, org_id: str) -> int:
@@ -288,7 +321,7 @@ def settle(cursor, org_id: str) -> int:
     is over and whose question is still marked running never answered.
     """
     cursor.execute(
-        """SELECT q.id, q.running_session_id, s.status,
+        """SELECT q.id, q.running_session_id, q.running_since, s.status,
                   q.running_since < NOW() - %s * INTERVAL '1 minute',
                   q.running_since < NOW() - INTERVAL '5 minutes'
            FROM detection_questions q
@@ -297,11 +330,14 @@ def settle(cursor, org_id: str) -> int:
         (_GIVEN_UP_AFTER_MINUTES, org_id),
     )
     closed = 0
-    for question_id, session_id, session_status, given_up, never_started in cursor.fetchall():
+    for question_id, session_id, running_since, session_status, given_up, never_started in cursor.fetchall():
         over = session_status in ("completed", "failed", "cancelled")
         if not (over or given_up or (session_id == _STARTING and never_started)):
             continue
-        question = get(cursor, org_id, str(question_id))
+        # The list was read without a lock. Since then the look may have
+        # answered, or the question been taken for another look: writing
+        # "unknown" now would cover a real answer. Only the look seen is closed.
+        question = _held_by(cursor, org_id, str(question_id), session_id, running_since)
         if question is None:
             continue
         record_answer(

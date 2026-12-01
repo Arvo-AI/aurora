@@ -129,12 +129,14 @@ function clip(text: string): string {
  */
 export function lastValue(check: Described): string | null {
   if (check.last_observed === undefined || !check.last_run_at) return null;
-  const observed = (check.last_observed ?? '').trim();
+  const stored = check.last_observed ?? '';
+  const observed = stored.trim();
   const { expect } = check.assertion;
   if (expect === 'lines') {
     const lines = observed.split('\n').filter((l) => l.trim()).length;
-    // Past what the server keeps, the count is only a lower bound.
-    return `${formatNumber(lines, 'count')}${observed.length >= OBSERVED_MAX_CHARS ? ' or more' : ''} found`;
+    // Past what the server keeps, the count is only a lower bound. The cut is judged
+    // on the stored text before trimming, so a cut that ends in a newline still counts.
+    return `${formatNumber(lines, 'count')}${stored.length >= OBSERVED_MAX_CHARS ? ' or more' : ''} found`;
   }
   if (expect === 'text') return observed ? clip(observed) : 'Nothing found';
   if (!observed) return 'Nothing printed';

@@ -260,11 +260,15 @@ def worth_a_look_blocks(candidate: Dict[str, Any], budget: int) -> List[Dict[str
     ]
 
 
-def answer(cursor, org_id: str, fire_id: str, action_id: str, may_stop: bool) -> Tuple[str, str]:
+def answer(cursor, org_id: str, fire_id: str, action_id: str, may_stop: bool,
+           stopped_by: Optional[str] = None) -> Tuple[str, str]:
     """Apply a person's answer to a post. Returns (what was done, the check's name).
 
     What was done is one of: "false" (graded as nothing), "stopped", "already"
     (someone or something answered first), "not_allowed", "missing".
+
+    *stopped_by* is the Aurora user who pressed Stop. It is kept as the person
+    who deleted the check, so Aurora does not write it again under another name.
     """
     from services.detection import record
     from services.detection.store import retire_check_by_id
@@ -282,7 +286,8 @@ def answer(cursor, org_id: str, fire_id: str, action_id: str, may_stop: bool) ->
     if action_id == ACTION_STOP_CHECK:
         if not may_stop:
             return "not_allowed", name
-        stopped = retire_check_by_id(cursor, org_id, check_id, "Stopped from a worth-a-look post in Slack.")
+        stopped = retire_check_by_id(cursor, org_id, check_id, "Stopped from a worth-a-look post in Slack.",
+                                    retired_by=stopped_by)
         return ("stopped" if stopped else "already"), name
     if outcome is not None:
         return "already", name

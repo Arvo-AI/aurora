@@ -1220,7 +1220,7 @@ def get_cloud_tools():
                     for call_id, call_info in calls_snapshot:
                         logging.info(f"TOOL CAPTURE: Call info: {call_info}")
                         logging.info(f"TOOL CAPTURE: Call signature right side: {tool_signature}")
-                        logging.info(f"TOOL CAPTURE: Call result: {result}")
+                        logging.info(f"TOOL CAPTURE: Call result size: {len(str(result))} characters")
                         if call_info.get('signature') == tool_signature:
                             matching_tool_call_id = call_id
                             logging.info(f"Found matching tool call for completion: {matching_tool_call_id}")

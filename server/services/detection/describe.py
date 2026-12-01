@@ -213,14 +213,22 @@ def apply(cursor, org_id: str, asked: List[Dict[str, Any]],
     return written
 
 
+# What ask returns when the hook refused the call. Not None: that is an answer
+# that could not be read, which does count against the checks asked about.
+NOT_ASKED: Dict[str, Dict[str, str]] = {}
+
+
 def ask(checks: List[Dict[str, Any]], user_id: str) -> Optional[Dict[str, Dict[str, str]]]:
-    """Ask the model about *checks*. None when it may not be asked or its answer cannot be read."""
+    """Ask the model about *checks*.
+
+    NOT_ASKED when it may not be asked, None when its answer cannot be read.
+    """
     from utils.auth.stateless_auth import get_org_id_for_user
     from utils.hooks import get_hook
 
     allowed, _message = get_hook("before_llm_call")(get_org_id_for_user(user_id), user_id)
     if not allowed:
-        return None
+        return NOT_ASKED
 
     from chat.backend.agent.llm import ModelConfig
     from chat.backend.agent.providers import create_chat_model
@@ -259,6 +267,9 @@ def describe_org(user_id: str, org_id: str) -> int:
         if not checks:
             break
         described = ask(checks, user_id)
+        if described is NOT_ASKED:
+            # The model was never asked, so no check has failed an attempt.
+            break
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             if not set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG):
                 return total

@@ -15,6 +15,7 @@ is supported.
 
 import shlex
 import time
+from decimal import Decimal
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
@@ -133,11 +134,12 @@ def _parse_grep(argv: List[str]) -> Filter:
         if options and token == "--":
             options = False
         elif options and token.startswith("--"):
-            name, _, value = token.partition("=")
+            name, separator, value = token.partition("=")
             if name in _GREP_LONG:
                 setattr(f, _GREP_LONG[name], True)
             elif name == "--regexp":
-                if not value:
+                # '--regexp=' gives an empty pattern; only a bare '--regexp' takes the next word.
+                if not separator:
                     i += 1
                     if i >= len(argv):
                         raise FilterError("grep --regexp needs a pattern")
@@ -226,9 +228,9 @@ def _parse_wc(argv: List[str]) -> Filter:
     f = Filter(program="wc")
     for token in argv[1:]:
         if token in ("--lines", "--words", "--chars", "--bytes"):
-            f.wc_fields += {"--lines": "l", "--words": "w", "--chars": "c", "--bytes": "c"}[token]
+            f.wc_fields += {"--lines": "l", "--words": "w", "--chars": "m", "--bytes": "c"}[token]
         elif token.startswith("-") and len(token) > 1 and all(c in "lwcm" for c in token[1:]):
-            f.wc_fields += token[1:].replace("m", "c")
+            f.wc_fields += token[1:]
         else:
             raise FilterError("wc %s is not supported (use -l, -w or -c)" % token)
     return f
@@ -252,9 +254,11 @@ def _parse_head_tail(argv: List[str]) -> Filter:
             value = token[1:]
         else:
             raise FilterError("%s %s is not supported (use -n N)" % (f.program, token))
-        if f.program == "tail" and value.startswith("+"):
-            f.from_line = True
+        has_plus = value.startswith("+")
+        if has_plus:
             value = value[1:]
+        # Each count decides on its own whether it is '+N', so a later '-n 2' undoes '-n +3'.
+        f.from_line = f.program == "tail" and has_plus
         f.lines = _number(value, "%s -n" % f.program)
         i += 1
     return f
@@ -319,12 +323,13 @@ def _lines(text: str) -> List[str]:
     return lines
 
 
-def _numeric_key(line: str) -> float:
+def _numeric_key(line: str) -> Decimal:
+    """The leading number as an exact value: a float would make 2**53 and 2**53+1 equal."""
     match = regex.match(r"\s*(-?\d+(?:\.\d+)?)", line)
-    return float(match.group(1)) if match else 0.0
+    return Decimal(match.group(1)) if match else Decimal(0)
 
 
-def _apply_one(f: Filter, lines: List[str], deadline: float) -> List[str]:
+def _apply_one(f: Filter, lines: List[str], deadline: float, final_newline: bool = True) -> List[str]:
     if f.program == "grep":
         kept = []
         for line in lines:
@@ -340,7 +345,9 @@ def _apply_one(f: Filter, lines: List[str], deadline: float) -> List[str]:
         return [str(len(kept))] if f.count else kept
     if f.program == "wc":
         text = "\n".join(lines)
-        counts = {"l": len(lines), "w": len(text.split()), "c": len(text) + (1 if lines else 0)}
+        ends = 1 if lines and final_newline else 0
+        counts = {"l": len(lines) - (1 if lines and not final_newline else 0), "w": len(text.split()),
+                  "m": len(text) + ends, "c": len(text.encode("utf-8")) + ends}
         fields = f.wc_fields or "lwc"
         return [" ".join(str(counts[c]) for c in dict.fromkeys(fields))]
     if f.program == "head":
@@ -367,6 +374,15 @@ def _apply_one(f: Filter, lines: List[str], deadline: float) -> List[str]:
     raise FilterError("unknown filter %s" % f.program)
 
 
+def _final_newline_after(f: Filter, before: List[str], after: List[str], final_newline: bool) -> bool:
+    """Whether the output ends with a newline. Only head and tail can pass on a last line that had none."""
+    if final_newline or not after:
+        return True
+    if f.program == "head":
+        return len(after) != len(before)
+    return f.program != "tail"
+
+
 def apply(filters: List[Filter], output: str) -> str:
     """Run *filters* over what kubectl printed, in order. Raises FilterError."""
     if not filters:
@@ -376,6 +392,10 @@ def apply(filters: List[Filter], output: str) -> str:
                           % (MAX_INPUT_CHARS // 1_000_000))
     deadline = time.monotonic() + TIME_BUDGET_SECONDS
     lines = _lines(output)
+    # `wc -l` counts newline characters, so it must know whether the last line had one.
+    final_newline = output == "" or output.endswith("\n")
     for f in filters:
-        lines = _apply_one(f, lines, deadline)
+        result = _apply_one(f, lines, deadline, final_newline)
+        final_newline = _final_newline_after(f, lines, result, final_newline)
+        lines = result
     return "\n".join(lines)

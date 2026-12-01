@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { postgresService, PostgresStatus, PostgresSslMode } from "@/lib/services/postgres";
 import { PostgresConnectionStep } from "@/components/postgres/PostgresConnectionStep";
@@ -21,7 +21,8 @@ export default function PostgresAuthPage() {
   const [sslmode, setSslmode] = useState<PostgresSslMode>("require");
   const [status, setStatus] = useState<PostgresStatus | null>(null);
   const [loading, setLoading] = useState(false);
-  const [isInitialLoad, setIsInitialLoad] = useState(true);
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   const updateLocalStorageConnection = (connected: boolean) => {
     if (typeof window === "undefined") return;
@@ -33,38 +34,31 @@ export default function PostgresAuthPage() {
     window.dispatchEvent(new CustomEvent("providerStateChanged"));
   };
 
+  // Each connect, disconnect or status request takes a number. A status answer that
+  // started before the latest connect or disconnect is out of date and is ignored.
+  const requestId = useRef(0);
+
   const fetchAndUpdateStatus = async () => {
+    const mine = ++requestId.current;
     const result = await postgresService.getStatus();
-    setStatus(result);
+    if (mine !== requestId.current) return;
+    setStatusLoaded(true);
 
-    if (typeof window !== "undefined" && result) {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(result));
+    if (!result) {
+      // Could not ask: keep what was last confirmed on screen.
+      setRefreshFailed(true);
+      return;
     }
-
-    updateLocalStorageConnection(result?.connected ?? false);
+    setRefreshFailed(false);
+    setStatus(result);
+    updateLocalStorageConnection(result.connected);
   };
 
-  const loadStatus = async (skipCache = false) => {
+  // The status is always asked live. A saved copy in this browser could show a
+  // connection that was signed out of or removed, so none is kept or read.
+  const loadStatus = async () => {
     try {
-      if (!skipCache && typeof window !== "undefined") {
-        const cached = localStorage.getItem(CACHE_KEY);
-        if (cached) {
-          try {
-            const parsed = JSON.parse(cached) as PostgresStatus;
-            setStatus(parsed);
-            updateLocalStorageConnection(parsed?.connected ?? false);
-            if (isInitialLoad) {
-              setIsInitialLoad(false);
-              void fetchAndUpdateStatus();
-              return;
-            }
-            return;
-          } catch {
-            localStorage.removeItem(CACHE_KEY);
-          }
-        }
-      }
-
+      if (typeof window !== "undefined") localStorage.removeItem(CACHE_KEY);
       await fetchAndUpdateStatus();
     } catch (error: unknown) {
       console.error("[postgres] Failed to load status", error);
@@ -83,6 +77,7 @@ export default function PostgresAuthPage() {
 
   const handleConnect = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    requestId.current += 1;
     setLoading(true);
 
     try {
@@ -118,6 +113,8 @@ export default function PostgresAuthPage() {
         canWrite: result.canWrite,
       };
       setStatus(newStatus);
+      setStatusLoaded(true);
+      setRefreshFailed(false);
       updateLocalStorageConnection(true);
 
       toast({
@@ -156,6 +153,7 @@ export default function PostgresAuthPage() {
   };
 
   const handleDisconnect = async () => {
+    requestId.current += 1;
     setLoading(true);
 
     try {
@@ -169,7 +167,10 @@ export default function PostgresAuthPage() {
         throw new Error(text || "Failed to disconnect PostgreSQL");
       }
 
+      requestId.current += 1;
       setStatus({ connected: false });
+      setRefreshFailed(false);
+      setStatusLoaded(true);
 
       if (typeof window !== "undefined") {
         localStorage.removeItem(CACHE_KEY);
@@ -221,7 +222,9 @@ export default function PostgresAuthPage() {
           </p>
         </div>
 
-        {!isConnected ? (
+        {!statusLoaded ? (
+          <p className="text-sm text-muted-foreground">Loading...</p>
+        ) : !isConnected ? (
           <PostgresConnectionStep
           name={name}
           setName={setName}
@@ -247,6 +250,9 @@ export default function PostgresAuthPage() {
           loading={loading}
         />
       ) : null}
+      {refreshFailed && (
+        <p className="mt-4 text-sm text-muted-foreground">Could not refresh the status just now.</p>
+      )}
     </div>
     </ConnectorAuthGuard>
   );

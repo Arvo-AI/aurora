@@ -11,10 +11,12 @@ answer_monitor_question  How a scheduled look into a question says what it found
 "ok" and "problem" count only from a look that ran something. Every statement
 in an answer is then held against what its tools returned
 (services/detection/chat_proof.py), and the look is sent back, twice, to say
-only what they show. What it still says after that stands, with the statements
-that were not shown listed under it. A person reads an answer on the Monitoring
-page, and a problem gets an RCA of its own, so a statement too many costs less
-here than a customer nobody was told about.
+only what they show. What it still says after that stands, with the
+statements that were not shown listed under it. When the check itself cannot
+answer (no model call allowed, or a reply that cannot be read), the answer
+stands unchecked and says so. A person reads an answer on the Monitoring page,
+and a problem gets an RCA of its own, so a statement too many costs less here
+than a customer nobody was told about.
 """
 
 import json
@@ -46,10 +48,18 @@ ANSWER_TOOL = "answer_monitor_question"
 # How many times a look may be sent back to say less.
 _PROOF_CHECKS = 2
 # A look into a question runs for minutes and reads tables of counts. The check
-# is given every recorded result in full (a step's output is stored up to 10,240
+# is given every result it reads in full (a step's output is stored up to 10,240
 # characters), not the short tail that is enough for a look into a chat report.
+# There is room for all of them at that size: a result left out for space, and
+# then ruled on, would have its own count called "not shown".
 _STEP_CHARS = 10_240
-_EVIDENCE_CHARS = 300_000
+_COMMAND_CHARS = 2_000
+_EVIDENCE_CHARS = chat_proof._MAX_STEPS * (_STEP_CHARS + _COMMAND_CHARS + 16)
+# "What was found just now." With a person in the conversation, that conversation
+# can be days old, and a count from an earlier part of it does not show how
+# things are now. A look nobody is in is one turn, stopped inside the longer time.
+_JUST_NOW_MINUTES = 30
+_ONE_LOOK_MINUTES = questions._GIVEN_UP_AFTER_MINUTES
 _NOT_SHOWN_HEAD = "Not confirmed by what Aurora looked at:"
 _NOT_CHECKED = "(These statements could not be checked against what Aurora looked at this time.)"
 _NOT_THIS_SESSION = "This session is not looking into a question with that id."
@@ -136,15 +146,20 @@ def _hold_to_evidence(user_id: str, org_id: str, session_id: str, tool_name: str
     the answer knows which parts to trust. A look that ran nothing is the one
     thing refused outright.
     """
-    seen = chat_proof.evidence(user_id, org_id, session_id, answer_tool=tool_name, step_chars=_STEP_CHARS)
+    recent = _JUST_NOW_MINUTES if _person_present() else _ONE_LOOK_MINUTES
+    seen = chat_proof.evidence(user_id, org_id, session_id, answer_tool=tool_name,
+                               step_chars=_STEP_CHARS, within_minutes=recent)
     if not seen:
         # "I could not find out" needs nothing to show it. Anything else does.
         if finding["status"] == questions.STATUS_UNKNOWN:
             return None
         return _error(
-            "You have not run anything that returned a result, so nothing shows this. Look at the "
-            "systems with your read-only tools, then call %s again." % tool_name
+            "You have not run anything in the last %d minutes that returned a result, so nothing "
+            "shows this as it is now. Look at the systems with your read-only tools, then call %s "
+            "again." % (recent, tool_name)
         )
+    for step in seen:
+        step["command"] = step["command"][:_COMMAND_CHARS]
     stated = finding["answer"] + ("\n" + finding["evidence"] if finding["evidence"] else "")
     missing = chat_proof.unsupported(stated, seen, user_id, evidence_chars=_EVIDENCE_CHARS)
     if not missing:
@@ -156,13 +171,17 @@ def _hold_to_evidence(user_id: str, org_id: str, session_id: str, tool_name: str
         return None
     used = _sent_back.get(session_id, 0)
     if used < _PROOF_CHECKS:
-        if len(_sent_back) >= _SENT_BACK_KEPT:
-            _sent_back.clear()
+        if session_id not in _sent_back and len(_sent_back) >= _SENT_BACK_KEPT:
+            # The oldest goes, not all of them: a look that has used its chances
+            # must not get them back because another look started.
+            _sent_back.pop(next(iter(_sent_back)))
         _sent_back[session_id] = used + 1
         return json.dumps({
             "error": "Not recorded yet. These statements are not shown by the output of the tools you "
                      "ran. Run what would show them, or call %s again saying only what that "
-                     "output shows, with counts and times as they were returned." % tool_name,
+                     "output shows, with counts and times as they were returned. What is read: "
+                     "your latest %d results, from the last %d minutes."
+                     % (tool_name, chat_proof._MAX_STEPS, recent),
             "not_shown": missing,
         })
     _sent_back.pop(session_id, None)
@@ -171,25 +190,37 @@ def _hold_to_evidence(user_id: str, org_id: str, session_id: str, tool_name: str
 
 
 def _note(finding: dict, text: str) -> None:
-    """Add a line under what the look rested on, within the limit."""
-    finding["evidence"] = ("%s\n%s" % (finding["evidence"], text)).strip()[:questions.MAX_EVIDENCE_CHARS]
+    """Add a line under what the look rested on.
+
+    The line tells a reader which parts to trust. When the two do not fit, it
+    is what the look wrote that gives up the room.
+    """
+    text = text[:questions.MAX_EVIDENCE_CHARS]
+    kept = finding["evidence"][:max(0, questions.MAX_EVIDENCE_CHARS - len(text) - 1)].rstrip()
+    finding["evidence"] = ("%s\n%s" % (kept, text)).strip()
 
 
-def _record(user_id: str, org_id: str, session_id: str, question_id: str, finding: dict,
-            asset: str, incident_title: str, tied_to_session: bool) -> Optional[dict]:
-    """Write the answer, and open the incident when a problem is new. None when the
-    question is not this session's to answer."""
-    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-        set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
-        question = (questions.under_investigation(cursor, org_id, question_id, session_id)
-                    if tied_to_session else questions.get(cursor, org_id, question_id))
-        if question is None:
-            conn.rollback()
-            return None
-        outcome = questions.record_answer(
-            cursor, org_id, question, session_id, finding["status"], finding["answer"], finding["evidence"],
-        )
-        conn.commit()
+def _write(cursor, org_id: str, session_id: str, question_id: str, finding: dict,
+           tied_to_session: bool) -> Optional[Tuple[dict, dict]]:
+    """Write the answer on *cursor*, for the caller to commit: (question, outcome).
+    None when the question is not this session's to answer."""
+    question = (questions.under_investigation(cursor, org_id, question_id, session_id)
+                if tied_to_session else questions.get(cursor, org_id, question_id))
+    if question is None:
+        return None
+    outcome = questions.record_answer(
+        cursor, org_id, question, session_id, finding["status"], finding["answer"], finding["evidence"],
+    )
+    return question, outcome
+
+
+def _after_recording(user_id: str, org_id: str, question: dict, outcome: dict, finding: dict,
+                     asset: str, incident_title: str) -> dict:
+    """What the look is told, once the incident is opened when a problem is new.
+
+    Called with the answer committed and no transaction open: opening an
+    incident takes seconds and starts an investigation of its own.
+    """
     result = {"status": finding["status"], "recorded": True}
     if not outcome["newly_problem"]:
         return result
@@ -198,13 +229,18 @@ def _record(user_id: str, org_id: str, session_id: str, question_id: str, findin
         questions.clean_line(asset, 120), questions.clean_line(incident_title, 200),
     )
     if not incident_id:
-        result["note"] = "The incident could not be opened right now. Aurora will try again shortly."
+        result["incident_note"] = "The incident could not be opened right now. Aurora will try again shortly."
         return result
-    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-        set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
-        questions.set_incident(cursor, question_id, outcome["run_id"], incident_id)
-        conn.commit()
     result["incident_id"] = incident_id
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
+            questions.set_incident(cursor, question["id"], outcome["run_id"], incident_id)
+            conn.commit()
+    except Exception:
+        # The answer is recorded and the incident is open. The scheduler links
+        # them on its next pass (questions.awaiting_incident finds the same one).
+        logger.exception("%s Could not link an incident to its question", _LOG)
     return result
 
 
@@ -233,10 +269,14 @@ def answer_monitor_question(question_id: str, status: str, answer: str, evidence
         sent_back = _hold_to_evidence(user_id, org_id, session_id, ANSWER_TOOL, finding)
         if sent_back:
             return sent_back
-        result = _record(user_id, org_id, session_id, question_id, finding, asset, incident_title, True)
-        if result is None:
-            return _error(_NOT_THIS_SESSION)
-        return json.dumps(result)
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
+            written = _write(cursor, org_id, session_id, question_id, finding, True)
+            if written is None:
+                conn.rollback()
+                return _error(_NOT_THIS_SESSION)
+            conn.commit()
+        return json.dumps(_after_recording(user_id, org_id, *written, finding, asset, incident_title))
     except Exception:
         logger.exception("%s Failed to record an answer", _LOG)
         return _error("Failed to record the answer.")
@@ -294,10 +334,14 @@ def save_monitor_question(title: str, question: str, status: str, answer: str, e
                 return _error(
                     "This organisation already asks %d standing questions, the most it may. "
                     "One has to be deleted first." % questions.MAX_LIVE_PER_ORG)
+            # One transaction: a question kept without its first answer would be
+            # on the page with nothing under it, after the person was told it failed.
+            written = _write(cursor, org_id, session_id, question_id, finding, False)
+            if written is None:
+                conn.rollback()
+                return _error("Failed to save the question.")
             conn.commit()
-        result = _record(user_id, org_id, session_id, question_id, finding, asset, incident_title, False)
-        if result is None:
-            return _error("The question was saved, but its first answer could not be recorded.")
+        result = _after_recording(user_id, org_id, *written, finding, asset, incident_title)
         result.update(
             status="saved", question_id=question_id, created=created, first_answer=finding["status"],
             note="Aurora asks this again every %s by looking, and opens an incident the first time "

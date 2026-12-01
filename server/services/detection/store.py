@@ -314,6 +314,31 @@ def save_check(
     return check_id, revision, changed
 
 
+def _refuse_if_a_person_deleted(cursor, org_id: str, definition: Dict[str, Any],
+                                own_id: Optional[str] = None) -> None:
+    """Raise DeletedByPerson when a person deleted a check with this definition.
+
+    A retired name is refused in _revise. That stops the same check coming
+    back only while it keeps its name, and a model picks a new one freely. So
+    the check itself is compared, on what makes two checks one check
+    (consolidation.retire_duplicates). *own_id* is the check being revised,
+    which is never its own twin.
+    """
+    cursor.execute(
+        """SELECT name FROM detection_checks
+           WHERE org_id = %s AND state = %s AND retired_by IS NOT NULL
+             AND provider = %s AND target = %s AND lower(asset) = lower(%s)
+             AND command = %s AND assertion = %s::jsonb
+             AND (%s::uuid IS NULL OR id <> %s::uuid)
+           LIMIT 1""",
+        (org_id, STATE_RETIRED, definition["provider"], definition["target"], definition["asset"],
+         definition["command"], json.dumps(definition["assertion"]), own_id, own_id),
+    )
+    deleted = cursor.fetchone()
+    if deleted is not None:
+        raise DeletedByPerson(deleted[0])
+
+
 def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
                 origin: Dict[str, str]) -> Optional[str]:
     """Insert a check under a new name. None when another session took the name first."""
@@ -333,22 +358,7 @@ def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
     )
     if cursor.fetchone()[0] >= MAX_ACTIVE_CHECKS_PER_ORG:
         raise TooManyChecks()
-    # A retired name is refused in _revise. That stops the same check coming
-    # back only while it keeps its name, and a model picks a new one freely.
-    # So the check itself is compared, on what makes two checks one check
-    # (consolidation.retire_duplicates).
-    cursor.execute(
-        """SELECT name FROM detection_checks
-           WHERE org_id = %s AND state = %s AND retired_by IS NOT NULL
-             AND provider = %s AND target = %s AND lower(asset) = lower(%s)
-             AND command = %s AND assertion = %s::jsonb
-           LIMIT 1""",
-        (org_id, STATE_RETIRED, definition["provider"], definition["target"], definition["asset"],
-         definition["command"], json.dumps(definition["assertion"])),
-    )
-    deleted = cursor.fetchone()
-    if deleted is not None:
-        raise DeletedByPerson(deleted[0])
+    _refuse_if_a_person_deleted(cursor, org_id, definition)
     values = [definition[f] for f in DEFINITION_FIELDS]
     values[DEFINITION_FIELDS.index("assertion")] = json.dumps(definition["assertion"])
     cursor.execute(
@@ -372,6 +382,8 @@ def _revise(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str,
     current = _definition_of(row[4:])
     if all(current[f] == definition[f] for f in DEFINITION_FIELDS):
         return check_id, revision, False
+    # A revision may turn this check into one a person deleted under another name.
+    _refuse_if_a_person_deleted(cursor, org_id, definition, own_id=check_id)
     revision += 1
     set_definition(cursor, check_id, definition, revision, owner=user_id)
     insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
@@ -518,10 +530,15 @@ def asked_for_by_a_person(cursor, org_id: str, name: str) -> bool:
 
     Aurora may fix such a check. Removing it is that person's call: stopping a
     check removes monitoring others may rely on.
+
+    The row is locked until the caller's transaction ends, so a page save that
+    vouches for the check cannot slip in between this read and the retire that
+    follows it. The only caller commits right after, on every path.
     """
     cursor.execute(
         """SELECT vouched_by IS NOT NULL OR origin->>'kind' = 'person'
-           FROM detection_checks WHERE org_id = %s AND name = %s AND state <> %s""",
+           FROM detection_checks WHERE org_id = %s AND name = %s AND state <> %s
+           FOR UPDATE""",
         (org_id, _clean(name), STATE_RETIRED),
     )
     row = cursor.fetchone()

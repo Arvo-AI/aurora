@@ -1168,9 +1168,16 @@ def run_background_chat(
 _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 
 
+# A look for the Monitoring page is given an investigation's context to read
+# with. It is not an incident's investigation, so it has no findings to file.
+_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question'})
+
+
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
     """Whether the post-investigation Jira filing step should run."""
     if not (rca_context and rca_context.get('integrations', {}).get('jira')):
+        return False
+    if rca_context.get('source') in _MONITORING_SOURCES:
         return False
     # Connected Jira is a context source until the org turns comment-back on.
     from routes.jira.jira_routes import jira_comment_back_enabled

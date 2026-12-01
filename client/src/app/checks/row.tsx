@@ -310,7 +310,7 @@ export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onC
               <div className="flex items-center gap-2">
                 {confirming ? (
                   <>
-                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list.</span>
+                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list. Aurora will not write this monitor again.</span>
                     <Button variant="destructive" size="sm" disabled={deleting} onClick={remove}>
                       {deleting ? 'Deleting...' : 'Delete monitor'}
                     </Button>

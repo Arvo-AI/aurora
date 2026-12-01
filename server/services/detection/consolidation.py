@@ -6,7 +6,8 @@ model and no person: duplicates, checks that have only ever been wrong, and the
 weakest checks on an asset that has too many.
 
 Retiring keeps the row, its revisions and its fires, so a pattern's record is
-not lost with the check. Proven checks are never retired here.
+not lost with the check. Proven checks are never retired here, and neither is a check a person asked
+for or vouched for.
 """
 
 from typing import Dict, Optional
@@ -16,7 +17,8 @@ from services.detection.record import MAX_ACTIVE_CHECKS_PER_ASSET, RETIRE_AFTER_
 
 _RETIRE = """UPDATE detection_checks
              SET state = %s, retired_reason = %s, retired_run_id = %s, updated_at = NOW()
-             WHERE id = ANY(%s::uuid[]) AND state = %s"""
+             WHERE id = ANY(%s::uuid[]) AND state = %s
+               AND vouched_by IS NULL AND origin->>'kind' IS DISTINCT FROM 'person'"""
 
 # Best record first: hits, then fewest false fires, then the oldest check.
 _STRONGEST_FIRST = "hit_count DESC, false_fire_count ASC, created_at ASC"
@@ -26,6 +28,8 @@ def _retire(cursor, check_ids, reason: str, run_id: Optional[str] = None) -> int
     if not check_ids:
         return 0
     # Guarded on silent: grading may have promoted a candidate since it was selected.
+    # A check a person asked for or vouched for is theirs to remove (the same
+    # rule as store.asked_for_by_a_person), so no pass here may take it.
     cursor.execute(_RETIRE, (STATE_RETIRED, reason, run_id, [str(i) for i in check_ids], STATE_SILENT))
     return cursor.rowcount
 

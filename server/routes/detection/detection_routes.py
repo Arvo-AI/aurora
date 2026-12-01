@@ -20,6 +20,7 @@ from services.detection.ownership import resume_check
 from services.detection.store import (
     MAX_ACTIVE_CHECKS_PER_ORG,
     PRIORITIES,
+    _release_claim,
     claim_for_run_now,
     list_checks,
     retire_check_by_id,
@@ -226,15 +227,45 @@ def run_many(user_id):
                 if isinstance(result, tuple):
                     claimed.append((check_id, result[0], result[1]))
             conn.commit()
-        from services.detection.runner import run_check
-
-        for check_id, owner, claim in claimed:
-            run_check.delay(check_id, org_id, owner, claim)
     except Exception:
         logger.exception("[Detection] Failed to start runs")
         return jsonify({"error": _ERR_INTERNAL}), 500
-    queued = [check_id for check_id, _owner, _claim in claimed]
+    queued = _dispatch_runs(org_id, user_id, claimed)
+    if claimed and not queued:
+        return jsonify({"error": _ERR_INTERNAL}), 500
     return jsonify({"status": "queued", "queued": queued, "skipped": len(wanted) - len(queued)}), 202
+
+
+def _dispatch_runs(org_id, user_id, claimed):
+    """Send each claimed check to the worker. Returns the ids that were sent.
+
+    When sending fails part-way, the checks not yet sent give their claims
+    back (only if still the claim this request took) so a retry is not refused
+    as already running. The ones sent keep theirs: a worker holds them.
+    """
+    from services.detection.runner import run_check
+
+    sent = []
+    try:
+        for check_id, owner, claim in claimed:
+            run_check.delay(check_id, org_id, owner, claim)
+            sent.append(check_id)
+    except Exception:
+        logger.exception("[Detection] Failed to start runs")
+        _release_unsent(user_id, org_id, [c for c in claimed if c[0] not in sent])
+    return sent
+
+
+def _release_unsent(user_id, org_id, unsent):
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            if not set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[Detection:run-many]"):
+                return
+            for check_id, _owner, claim in unsent:
+                _release_claim(cur, check_id, claim)
+            conn.commit()
+    except Exception:
+        logger.exception("[Detection] Could not release claims of checks that were not started")
 
 
 @detection_bp.route("/questions/run", methods=["POST"])
@@ -243,8 +274,10 @@ def run_questions(user_id):
     """Ask standing questions now instead of waiting for their schedule.
 
     Each one is an investigation: it takes minutes and costs a model run, so
-    this is only ever started for the rows a person clicked. One that is
-    already being looked into, or is gone, is skipped.
+    this is only ever started by a person: from a question's own row, or with
+    the icon in the list's header, which asks every question in the list. One
+    that is already being looked into, or is gone, is skipped, and so is one
+    past the number of background runs a person may start at once.
     """
     if not checks_enabled():
         return jsonify({"error": _ERR_OFF}), 404

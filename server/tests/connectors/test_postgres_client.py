@@ -26,6 +26,8 @@ from connectors.postgres_connector.client import PostgresError, clean_settings, 
     "SELECT /* update */ 1",
     "SELECT $$ delete from x; $$ AS text",
     "SELECT updated_at, deleted_at, inserted FROM things",
+    # An ampersand next to a quoted name is not an escaped name.
+    "SELECT 'bu&' || \"col\" FROM things",
 ])
 def test_one_read_is_accepted(sql):
     assert statement_problem(sql) == ""
@@ -57,6 +59,9 @@ def test_one_read_is_accepted(sql):
     "SELECT * FROM dblink('host=other', 'select 1') AS t(x int)",
     # Quoting the name does not hide the call.
     'SELECT "pg_sleep"(600)',
+    # Nor does spelling it with escapes the database decodes after this check has read it.
+    'SELECT U&"pg_c\\0061ncel_backend"(pid) FROM pg_stat_activity',
+    'select u&"d\\0061ta" from things',
     # A comment or a literal that is never closed could be hiding the rest.
     "SELECT 'unclosed",
     "SELECT 1 /* never closed",
@@ -90,6 +95,9 @@ def test_settings_are_cleaned_and_defaulted():
     {"host": "db example com"},
     {"port": 0},
     {"port": "five"},
+    # Digits to str.isdigit, not to int(): refused with the port sentence, not a crash.
+    {"port": "\u00b2"},
+    {"port": "\u0665\u0664\u0663\u0662"},
     {"port": True},
     {"database": ""},
     {"user": ""},
@@ -187,3 +195,65 @@ def test_a_number_that_is_not_one_is_shown_as_text():
     assert pg._cell(1.5) == 1.5
     assert pg._cell(float("nan")) == "nan"
     assert pg._cell(float("inf")) == "inf"
+
+
+# ---- how much of a result ever reaches this process ------------------------------
+
+class _Cursor:
+    def __init__(self, rows):
+        self.rows, self.ran, self.asked, self.description = rows, None, None, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_failed):
+        return False
+
+    def execute(self, sql):
+        self.ran = sql
+
+    def fetchmany(self, count):
+        from types import SimpleNamespace
+
+        self.asked = count
+        self.description = [SimpleNamespace(name="value")]
+        return self.rows[:count]
+
+
+class _Connection:
+    def __init__(self, rows):
+        self.cur, self.cursor_name = _Cursor(rows), None
+
+    def cursor(self, name=None):
+        self.cursor_name = name
+        return self.cur
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _run(monkeypatch, rows, sql="SELECT value FROM things;", **limits):
+    conn = _Connection(rows)
+    monkeypatch.setattr(pg, "_connect", lambda *_a, **_k: conn)
+    return conn, pg.run_query(clean_settings(_settings()), sql, **limits)
+
+
+def test_the_database_keeps_the_rows_and_sends_only_as_many_as_are_shown(monkeypatch):
+    conn, result = _run(monkeypatch, [[n] for n in range(100_000)], max_rows=5)
+    # A named cursor is a server-side one: without it every row arrives first.
+    assert conn.cursor_name
+    assert conn.cur.asked == 6
+    # It is declared around the statement, so the statement ends without a semicolon.
+    assert conn.cur.ran == "SELECT value FROM things"
+    assert result["rows"] == [[0], [1], [2], [3], [4]] and result["truncated"] is True
+    assert result["columns"] == ["value"]
+
+
+def test_one_row_wider_than_the_limit_is_refused_and_not_returned_whole(monkeypatch):
+    wide = [["x" * pg.MAX_CELL_CHARS] * 100]
+    with pytest.raises(PostgresError) as refused:
+        _run(monkeypatch, wide)
+    assert refused.value.code == "too_wide"

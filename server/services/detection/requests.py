@@ -167,6 +167,7 @@ def start(user_id: str, org_id: str, request: str) -> str:
     background runs in the last minutes, the limit every such run shares.
     """
     from chat.background.task import (
+        _update_session_status,
         create_background_chat_session,
         is_background_chat_allowed,
         run_background_chat,
@@ -179,18 +180,24 @@ def start(user_id: str, org_id: str, request: str) -> str:
     session_id = create_background_chat_session(
         user_id=user_id, title="Monitor: %s" % request[:80], trigger_metadata=metadata, org_id=org_id,
     )
-    run_background_chat.delay(
-        user_id=user_id,
-        session_id=session_id,
-        initial_message=build_prompt(request, requester),
-        trigger_metadata=metadata,
-        # Every command it runs is a read. Saving the check is a write to
-        # Aurora's own store and stays available in ask mode, as for the scan.
-        mode="ask",
-        # The input rail judges what the person wrote, not the instructions around it.
-        rail_text=request,
-        send_notifications=False,
-    )
+    try:
+        run_background_chat.delay(
+            user_id=user_id,
+            session_id=session_id,
+            initial_message=build_prompt(request, requester),
+            trigger_metadata=metadata,
+            # Every command it runs is a read. Saving the check is a write to
+            # Aurora's own store and stays available in ask mode, as for the scan.
+            mode="ask",
+            # The input rail judges what the person wrote, not the instructions around it.
+            rail_text=request,
+            send_notifications=False,
+        )
+    except Exception:
+        # No worker will ever finish this session; left in progress the page
+        # would show it as writing until it times out.
+        _update_session_status(session_id, "failed", user_id=user_id)
+        raise
     return session_id
 
 
@@ -211,26 +218,25 @@ def _name_of(user_id: str) -> str:
 def recent(cursor, org_id: str) -> List[Dict[str, Any]]:
     """The org's recent requests that are still being written or produced nothing, newest first.
 
-    A request whose check exists is not listed: the check's own row is on the page.
+    A request whose check or question exists is not listed: its own row is on the page. That
+    is decided in the query, so the limit counts only the requests left to show.
     """
     # created_at is a timestamp without time zone holding UTC.
     cursor.execute(
         """SELECT s.id, s.ui_state->'triggerMetadata'->>'request', s.status, s.messages, s.created_at,
-                  s.created_at < (NOW() AT TIME ZONE 'UTC') - %s * INTERVAL '1 minute',
-                  EXISTS (SELECT 1 FROM detection_checks c
-                          WHERE c.org_id = s.org_id AND c.origin->>'request' = s.id::text)
-                  OR EXISTS (SELECT 1 FROM detection_questions q
-                             WHERE q.org_id = s.org_id AND q.origin->>'request' = s.id::text)
+                  s.created_at < (NOW() AT TIME ZONE 'UTC') - %s * INTERVAL '1 minute'
            FROM chat_sessions s
            WHERE s.org_id = %s AND s.ui_state->'triggerMetadata'->>'source' = %s
              AND s.created_at > (NOW() AT TIME ZONE 'UTC') - %s * INTERVAL '1 hour'
+             AND NOT EXISTS (SELECT 1 FROM detection_checks c
+                             WHERE c.org_id = s.org_id AND c.origin->>'request' = s.id::text)
+             AND NOT EXISTS (SELECT 1 FROM detection_questions q
+                             WHERE q.org_id = s.org_id AND q.origin->>'request' = s.id::text)
            ORDER BY s.created_at DESC LIMIT %s""",
         (_GIVEN_UP_AFTER_MINUTES, org_id, SOURCE, RECENT_HOURS, _LISTED),
     )
     listed = []
-    for session_id, request, status, messages, created_at, overdue, has_check in cursor.fetchall():
-        if has_check:
-            continue
+    for session_id, request, status, messages, created_at, overdue in cursor.fetchall():
         entry = {"id": str(session_id), "text": request or "", "created_at": created_at.isoformat() + "Z"}
         if status == "in_progress" and not overdue:
             entry["status"] = STATUS_WRITING

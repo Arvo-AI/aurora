@@ -1112,7 +1112,8 @@ def _handle_detection_nudge(payload: dict, action: dict, slack_user_id: str, tea
                 _send_ephemeral(client, channel_id, slack_user_id, _DETECTION_NUDGE_NOTES["missing"])
                 return {"text": ""}
             may_stop = enforce_with_reload(clicker_user_id, org_id, "detection_checks", "write")
-            done, _name = attention.answer(cursor, org_id, fire_id, action.get("action_id", ""), may_stop)
+            done, _name = attention.answer(cursor, org_id, fire_id, action.get("action_id", ""), may_stop,
+                                         stopped_by=clicker_user_id)
             conn.commit()
 
         if done not in _DETECTION_NUDGE_REPLIES:

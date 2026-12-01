@@ -114,7 +114,8 @@ def read_settings(raw: Any) -> tuple:
     if any(c.isspace() for c in host) or "/" in host or "@" in host:
         return None, "Host must be a host name or an IP address."
     port = raw.get("port", DEFAULT_PORT)
-    if isinstance(port, str) and port.strip().isdigit():
+    # isdecimal, and ASCII: isdigit also says yes to "²", which int() then refuses.
+    if isinstance(port, str) and port.strip().isascii() and port.strip().isdecimal():
         port = int(port.strip())
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         return None, "Port must be a number between 1 and 65535."
@@ -190,6 +191,10 @@ _SIDE_EFFECT_FUNCTION = re.compile(
 )
 
 
+# What _bare returns for a statement that spells a name with Unicode escapes.
+ESCAPED_NAME = ("", "")
+
+
 def _bare(sql: str) -> Optional[tuple]:
     """*sql* with comments and literals blanked, twice: (keywords, calls). None if unbalanced.
 
@@ -239,6 +244,10 @@ def _bare(sql: str) -> Optional[tuple]:
             calls.append(" '' ")
             continue
         if ch == '"':
+            if sql[max(0, i - 2):i].lower() == "u&":
+                # U&"pg\\005fsleep" is decoded by the database, after this check has
+                # read it as some other name. Nothing Aurora writes needs one.
+                return ESCAPED_NAME
             end = i + 1
             while end < n:
                 if sql[end] == '"':
@@ -280,6 +289,8 @@ def statement_problem(sql: Any) -> str:
     bare = _bare(sql)
     if bare is None:
         return "a quote or a comment in the query is not closed"
+    if bare is ESCAPED_NAME:
+        return "a name is written with Unicode escapes (U&\"...\"): write it plainly"
     keywords, calls = bare
     body = keywords.strip()
     if body.endswith(";"):
@@ -384,10 +395,14 @@ def run_query(settings: Dict[str, Any], sql: str, *, max_rows: int = DEFAULT_MAX
     conn = None
     try:
         conn = _connect(settings, timeout_seconds)
-        with conn.cursor() as cur:
-            cur.execute(sql)
+        # A named cursor keeps the result on the server and sends rows as they are
+        # asked for. A plain one receives every row first, so a query on a large
+        # table would fill this worker's memory before any cap applied.
+        with conn.cursor(name="aurora_read") as cur:
+            cur.itersize = max_rows + 1
+            cur.execute(sql.strip().rstrip(";").rstrip())
+            fetched = cur.fetchmany(max_rows + 1)
             columns = [column.name for column in (cur.description or [])]
-            fetched = cur.fetchmany(max_rows + 1) if cur.description else []
     except PostgresError:
         raise
     except psycopg2.errors.QueryCanceled:
@@ -419,7 +434,11 @@ def run_query(settings: Dict[str, Any], sql: str, *, max_rows: int = DEFAULT_MAX
     for record in fetched[:max_rows]:
         row = [_cell(value) for value in record]
         used += len(json.dumps(row, default=str))
-        if used > MAX_OUTPUT_CHARS and rows:
+        if used > MAX_OUTPUT_CHARS:
+            if not rows:
+                raise PostgresError(
+                    "One row of this result is larger than Aurora reads. Select fewer columns, "
+                    "or shorter ones.", "too_wide")
             truncated = True
             break
         rows.append(row)
