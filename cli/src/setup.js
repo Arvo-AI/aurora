@@ -5,7 +5,7 @@
 import os from 'node:os';
 import { ApiError, createApi } from './api.js';
 import { CLI_VERSION, DEFAULT_URL, apiUrl, readConfig, removeHome, writeConfig, writeState } from './config.js';
-import { collect, defaultScope, describe } from './inventory.js';
+import { decorate, defaultScope, describe } from './inventory.js';
 import { detect } from './detect.js';
 import * as plugin from './plugin.js';
 
@@ -19,9 +19,9 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
   const scope = existing?.scope && !hasScopeFlags(options)
     ? existing.scope
     : defaultScope(found, options, env);
-  const { inventory } = await collect(scope, { env, cwd: options.cwd, ...(deps.detect ? { run: undefined } : {}) })
-    .catch(() => ({ inventory: null }));
-  const decorated = inventory || (await import('./inventory.js')).decorate(found, scope);
+  // One detection for both the scope and what is reported: a second run could
+  // disagree with the first, and it doubles how long setup takes.
+  const decorated = decorate(found, scope);
 
   let config = existing && existing.token && existing.url === url ? { ...existing, scope } : null;
   let created = false;

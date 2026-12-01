@@ -71,13 +71,26 @@ const body = (finding) => {
 };
 
 // A single line, because a session monitor delivers output line by line.
+//
+// Claude Code hands the model about the first 500 characters of a monitor line
+// (measured on 2.1.333). So what must arrive comes first, in this order: that
+// there is a finding, what to do about it, and the command for the full
+// report. The cause and the next step share what is left, and the whole line
+// stays under the cut.
+const LINE_MAX = 480;
+const NEXT_MAX = 110;
+
 export function line(finding) {
-  const where = finding.service ? ` on ${finding.service}` : '';
+  const where = finding.service ? ` on ${oneLine(finding.service, 40)}` : '';
   const severity = finding.severity ? ` (${finding.severity})` : '';
-  return `Aurora finished a root-cause analysis${where}${severity}: "${oneLine(finding.title, 160)}". `
-    + `${body(finding)} `
-    + `Full report: run \`aurora finding ${finding.id}\` or open ${finding.url} . `
-    + 'Times in the report are UTC. Tell the user about this now, briefly, then offer the full report.';
+  const head = `Aurora finished a root-cause analysis${where}${severity}. `
+    + `Tell the user now, briefly. Full report: \`aurora finding ${finding.id}\` (times are UTC). `;
+  const { cause, next } = gist(finding.summary);
+  const step = next ? ` Next step: ${oneLine(next, NEXT_MAX)}` : '';
+  // Room for the three dots oneLine adds when it cuts.
+  const room = LINE_MAX - head.length - step.length - 3;
+  const what = room > 40 ? oneLine(cause || finding.title, room) : '';
+  return `${head}${what}${step}`.trimEnd();
 }
 
 // Several lines, for the start of a session.

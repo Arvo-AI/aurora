@@ -112,6 +112,14 @@ function safeCallbackUrl(raw: string | null): string {
   return raw?.startsWith("/") && !raw.startsWith("//") ? raw : "/"
 }
 
+// Someone who signs up from the aurora CLI's claim link goes back to it, not
+// to connector onboarding: claiming the laptop's workspace is why they came.
+const AFTER_SIGNUP_KEY = "aurora_after_signup"
+function claimReturnUrl(raw: string | null): string | null {
+  const url = safeCallbackUrl(raw)
+  return url.startsWith("/laptop/claim") ? url : null
+}
+
 function AuthPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -391,10 +399,17 @@ function AuthPage() {
       if (result?.ok) {
         sessionStorage.removeItem("aurora_onboarding_state")
         sessionStorage.removeItem("aurora_onboarding_queue")
-        sessionStorage.setItem("aurora_needs_onboarding", "true")
+        const claimReturn = claimReturnUrl(callbackUrl)
+        if (claimReturn) {
+          // Kept for the path that verifies the email first.
+          sessionStorage.setItem(AFTER_SIGNUP_KEY, claimReturn)
+        } else {
+          sessionStorage.setItem("aurora_needs_onboarding", "true")
+        }
         const updated = await update()
         if (updated?.user?.emailVerified) {
-          router.push("/onboarding")
+          sessionStorage.removeItem(AFTER_SIGNUP_KEY)
+          router.push(claimReturn || "/onboarding")
         } else {
           switchMode("verify-email")
         }
@@ -423,7 +438,9 @@ function AuthPage() {
         return
       }
       setVerified(true)
-      const dest = sessionStorage.getItem("aurora_needs_onboarding") ? "/onboarding" : "/"
+      const dest = claimReturnUrl(sessionStorage.getItem(AFTER_SIGNUP_KEY))
+        || (sessionStorage.getItem("aurora_needs_onboarding") ? "/onboarding" : "/")
+      sessionStorage.removeItem(AFTER_SIGNUP_KEY)
       sessionStorage.removeItem("aurora_needs_onboarding")
       setTimeout(() => router.push(dest), 800)
     } catch {

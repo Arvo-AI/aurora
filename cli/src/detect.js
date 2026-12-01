@@ -8,8 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { TOOLS, ENV_HINTS, CONFIG_HINTS, MCP_HINTS, REPO_HINTS } from './catalog.js';
 
-const DEFAULT_TIMEOUT_MS = 4000;
-const OVERALL_BUDGET_MS = 10000;
+// Every tool is probed at once, and a login check (`gh auth status`,
+// `aws sts get-caller-identity`) is a network call. On a busy machine 4 s was
+// not enough: the check was cut off and the tool dropped out of scope silently.
+const DEFAULT_TIMEOUT_MS = 10000;
+const OVERALL_BUDGET_MS = 25000;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const VERSION_MAX_CHARS = 80;
 

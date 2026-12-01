@@ -41,7 +41,23 @@ test('a notification is exactly one line, whatever the report contains', () => {
   assert.equal(text.includes('\n'), false);
   assert.match(text, /root cause was a rollout/);
   assert.match(text, /aurora finding d59f2deb-8d93-4fe5-bca0-33044fdb077d/);
-  assert.ok(text.length < 1800);
+});
+
+test('a notification fits in what Claude Code passes on, with the report command before the cause', () => {
+  // Claude Code cuts a monitor line at about 500 characters. A long report
+  // used to push the command for the full report past the cut.
+  const long = {
+    ...finding,
+    service: 'checkout',
+    summary: `## Root cause\n\nThe root cause was a rollout. ${'It pulled an image tag that does not exist. '.repeat(40)}`
+      + `\n\n## Next steps\n\n1. ${'Roll the deployment back to the previous revision. '.repeat(10)}`,
+  };
+  const text = line(long);
+  assert.ok(text.length <= 480, `line is ${text.length} characters`);
+  assert.ok(text.indexOf('aurora finding d59f2deb') < text.indexOf('The root cause was a rollout'));
+  assert.ok(text.indexOf('Tell the user now') < text.indexOf('aurora finding'));
+  assert.match(text, /Next step: Roll the deployment back/);
+  assert.equal(text.includes('\n'), false);
 });
 
 test('a session-start block lists each investigation once', () => {

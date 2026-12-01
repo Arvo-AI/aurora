@@ -106,6 +106,8 @@ def poll(install):
             logger.info("[Laptop] dropped a result that was not this laptop's to give")
     if channel.mark_live(install.id):
         store.touch(install.id)
+        # The laptop just connected: a mapping asked for at setup can start now.
+        onboarding.on_connected(install)
     return jsonify({
         "commands": channel.next_commands(install.id),
         "poll_ms": channel.poll_interval_ms(install.id),

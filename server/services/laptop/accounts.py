@@ -290,7 +290,7 @@ def claim(user_id: str, code: str) -> Dict[str, Any]:
     if outcome == "moved":
         # The laptops reach the same things from a new org, which has no map of them yet.
         from services.laptop import onboarding
-        onboarding.start_mapping(user_id, new_org)
+        onboarding.want_mapping(user_id, new_org)
     if outcome == "joined":
         try:
             from utils.auth.enforcer import (

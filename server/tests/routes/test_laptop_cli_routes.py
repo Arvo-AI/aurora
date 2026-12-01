@@ -84,6 +84,23 @@ def test_a_poll_hands_results_in_and_commands_out_for_this_laptop_only(client, m
     assert seen["results"] == [("laptop-1", {"id": "b" * 32, "exit_code": 0})]
 
 
+def test_the_first_poll_after_being_away_starts_the_mapping_that_was_waiting(client, routes, monkeypatch):
+    connected = []
+    monkeypatch.setattr(channel, "next_commands", lambda install_id: [])
+    monkeypatch.setattr(channel, "poll_interval_ms", lambda install_id: 2500)
+    monkeypatch.setattr(routes.store, "touch", lambda install_id: None)
+    monkeypatch.setattr(routes.onboarding, "on_connected", lambda install: connected.append(install.id))
+
+    monkeypatch.setattr(channel, "mark_live", lambda install_id: True)
+    assert client.post("/cli/v1/poll", json={}, headers=AUTH).status_code == 200
+    assert connected == ["laptop-1"]
+
+    # Every later poll of the same session is just a heartbeat.
+    monkeypatch.setattr(channel, "mark_live", lambda install_id: False)
+    assert client.post("/cli/v1/poll", json={}, headers=AUTH).status_code == 200
+    assert connected == ["laptop-1"]
+
+
 def test_a_poll_with_a_malformed_body_still_answers(client, monkeypatch):
     monkeypatch.setattr(channel, "mark_live", lambda install_id: False)
     monkeypatch.setattr(channel, "next_commands", lambda install_id: [])
