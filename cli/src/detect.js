@@ -358,7 +358,7 @@ async function repoHints(root, listDir, exists) {
     }
     if (hit) hints.push(rule.hint);
   }
-  return hints.sort();
+  return hints.sort((a, b) => a.localeCompare(b));
 }
 
 async function collectRepo({ cwd, home, readFile, exists, listDir }) {

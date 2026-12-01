@@ -103,5 +103,6 @@ export function describe(inventory, scope) {
   const hinted = [...new Set([
     ...(inventory.env_hints || []), ...(inventory.config_hints || []), ...(inventory.mcp_servers || []),
   ].map((h) => h.tool).filter(Boolean))].filter((t) => !tools.some((tool) => tool.id === t));
-  return { runs, idle, found: found.sort(), hinted: hinted.sort() };
+  const byName = (a, b) => a.localeCompare(b);
+  return { runs, idle, found: found.sort(byName), hinted: hinted.sort(byName) };
 }

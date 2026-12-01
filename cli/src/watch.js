@@ -25,7 +25,8 @@ const alive = (pid) => {
 // it does even if nothing tells it to. Best effort: null when it cannot tell.
 export function agentPid(start = process.ppid) {
   return new Promise((resolve) => {
-    execFile('ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+    // The full path: a program found through PATH could be someone else's `ps`.
+    execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
       if (error) { resolve(null); return; }
       const table = new Map();
       for (const row of stdout.split('\n')) {
