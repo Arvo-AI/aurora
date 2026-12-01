@@ -222,6 +222,14 @@ celery_app.conf.update(
             'task': 'services.actions.scheduler.run_scheduled_actions',
             'schedule': 60.0,  # Check every minute
         },
+        # Safety net for the startup backfill: during a rolling update an old
+        # worker can take the startup message and drop it as unregistered, and
+        # nothing is enqueued while the broker is down. One query per org when
+        # nothing is missing.
+        'backfill-system-actions': {
+            'task': 'services.actions.scheduler.backfill_system_actions',
+            'schedule': 86400.0,  # daily
+        },
         # Detection checks: saved read-only commands, run with no model.
         'run-due-detection-checks': {
             'task': 'services.detection.runner.run_due_checks',

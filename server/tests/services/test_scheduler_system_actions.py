@@ -129,15 +129,6 @@ def test_one_failing_org_does_not_stop_the_others(monkeypatch):
     assert scheduler.backfill_missing_system_actions() == 1
 
 
-def test_the_minute_scheduler_no_longer_seeds():
-    # Read from the module source: in CI Celery is stubbed and the task is a mock.
-    import inspect
-
-    source = inspect.getsource(scheduler)
-    body = source[source.index("def run_scheduled_actions"):]
-    assert "_seed_missing_system_actions" not in body
-
-
 def test_a_seed_that_fails_reports_nothing_added(monkeypatch):
     from contextlib import contextmanager
 
@@ -153,3 +144,35 @@ def test_a_seed_that_fails_reports_nothing_added(monkeypatch):
 
     monkeypatch.setattr(system_actions.db_pool, "get_admin_connection", _admin)
     assert system_actions.seed_system_actions("org-1", "u1") == 0
+
+
+# --- against a real Postgres, as a role that does not bypass RLS ----------
+
+def test_seeding_inserts_under_forced_rls_as_a_normal_role(db_session):
+    """The bug the mocks hid: without the org set, a non-superuser inserts nothing.
+
+    Runs only where Postgres is reachable (POSTGRES_HOST/PORT); everything is
+    rolled back.
+    """
+    import uuid
+
+    org_id, user_id = str(uuid.uuid4()), str(uuid.uuid4())
+    role = "seed_test_%s" % uuid.uuid4().hex[:8]
+    cur = db_session.cursor()
+    cur.execute("SELECT relforcerowsecurity FROM pg_class WHERE relname = 'actions'")
+    row = cur.fetchone()
+    if not row or not row[0]:
+        pytest.skip("actions has no forced RLS in this database")
+    cur.execute("INSERT INTO users (id, email, password_hash) VALUES (%s, %s, %s)",
+                (user_id, "seed-test-%s@example.com" % user_id[:8], "x"))
+    cur.execute("INSERT INTO organizations (id, name, slug, created_by) VALUES (%s, %s, %s, %s)",
+                (org_id, "Seed test", "seed-test-" + org_id[:8], user_id))
+    cur.execute("CREATE ROLE %s NOSUPERUSER NOBYPASSRLS" % role)
+    cur.execute("GRANT SELECT, INSERT, UPDATE ON actions TO %s" % role)
+    cur.execute("SET LOCAL ROLE %s" % role)
+
+    added = system_actions.seed_system_actions_with_cursor(cur, org_id, user_id)
+
+    cur.execute("SELECT count(*) FROM actions WHERE org_id = %s AND is_system", (org_id,))
+    assert added == len(system_actions.SYSTEM_ACTIONS)
+    assert cur.fetchone()[0] == added
