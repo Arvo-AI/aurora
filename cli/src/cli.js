@@ -7,6 +7,8 @@ import { detect, summarize } from './detect.js';
 import { read as readFinding } from './findings.js';
 import { sessionStart } from './hooks.js';
 import { decorate, describe } from './inventory.js';
+import { manualEntry, serverCommand } from './agents.js';
+import { SERVER_NAME, serve } from './mcp.js';
 import { render, setup, uninstall } from './setup.js';
 import { watch } from './watch.js';
 
@@ -23,8 +25,11 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
   aurora claim             The link that keeps a workspace made with no account.
   aurora uninstall         Disconnect, remove the plugin and delete ~/.aurora.
 
-  Started by Claude Code, not by you:
-  aurora watch             Run for the length of one session.
+  aurora mcp-config        The one entry that connects any other coding agent.
+
+  Started by your coding agent, not by you:
+  aurora mcp               The MCP server a harness starts with a session.
+  aurora watch             The same engine, for Claude Code's monitor.
   aurora hook session-start
 `;
 
@@ -51,6 +56,11 @@ const print = (out, value) => out.write(typeof value === 'string' ? `${value}\n`
 
 async function status(options, { env, out }) {
   const config = await readConfig(env);
+  if (config?.token_unreadable) {
+    const why = 'Aurora is set up, but its token could not be read from the keychain. Unlock the keychain, or run: aurora setup';
+    print(out, options.json ? { set_up: true, running: false, error: why } : why);
+    return 1;
+  }
   if (!config?.token) {
     print(out, options.json ? { set_up: false } : 'Aurora is not set up on this laptop. Run: aurora setup');
     return 1;
@@ -80,7 +90,7 @@ async function status(options, { env, out }) {
     `Aurora: ${report.url}`,
     report.running
       ? 'Running: this laptop answered Aurora in the last minute.'
-      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a Claude Code session is open.`,
+      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a coding-agent session is open.`,
     `In scope: aws ${config.scope?.aws?.profiles?.join(', ') || (config.scope?.aws?.environment ? '(environment)' : '-')}`
       + ` | kubectl ${config.scope?.kubectl?.contexts?.join(', ') || '-'}`
       + ` | gh ${config.scope?.gh?.all_owners ? 'all' : config.scope?.gh?.owners?.join(', ') || '-'}`,
@@ -139,6 +149,27 @@ export async function main(args, { env = process.env, out = process.stdout } = {
     return 0;
   }
   if (command === 'watch') return watch({ env, out });
+  if (command === 'mcp') {
+    // The tools answer with what the matching command would print.
+    const run = async (words) => {
+      let printed = '';
+      await main(words, { env, out: { write: (chunk) => { printed += chunk; } } });
+      return printed.trim();
+    };
+    return serve({ env, command: run });
+  }
+  if (command === 'mcp-config') {
+    if (options.json) { print(out, manualEntry()); return 0; }
+    print(out, [
+      `Add this MCP server to your coding agent. It is named ${SERVER_NAME} and takes no settings:`,
+      '',
+      JSON.stringify(manualEntry(), null, 2),
+      '',
+      'In a harness with an `mcp add` command, the same thing is:',
+      `  <harness> mcp add ${SERVER_NAME} -- ${serverCommand().map((part) => (/\s/.test(part) ? `"${part}"` : part)).join(' ')}`,
+    ].join('\n'));
+    return 0;
+  }
   if (command === 'hook' && sub === 'session-start') return sessionStart({ env, out });
   if (command === 'log') return showLog(options, { env, out });
   if (command === 'finding') {

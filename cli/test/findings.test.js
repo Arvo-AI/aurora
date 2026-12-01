@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { block, gist, line, read, take } from '../src/findings.js';
+import { block, gist, hold, line, read, take, waiting } from '../src/findings.js';
 
 const SUMMARY = `**Incident Report: checkout unavailable**
 
@@ -99,6 +99,62 @@ test('a finding that could not be acknowledged is not lost: the next take sees i
     await assert.rejects(take({ api, env }));
     fail = false;
     assert.equal((await take({ api, env })).length, 1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a finding held for later is shown once, by whoever can show it first', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
+  try {
+    const env = { AURORA_HOME: home };
+    let pending = [finding];
+    const api = { findings: async () => ({ findings: pending }), ackFindings: async () => { pending = []; } };
+
+    // An MCP server fetched it. It cannot make a model speak, so it holds it.
+    assert.equal((await hold({ api, env })).length, 1);
+    assert.equal(await waiting(env), 1);
+    assert.deepEqual(await hold({ api, env }), [], 'holding again fetches nothing new');
+
+    // A monitor, a session-start hook or an inbox call takes it.
+    const shown = await take({ api, env });
+    assert.deepEqual(shown.map((f) => f.id), [finding.id]);
+    assert.equal(await waiting(env), 0);
+    assert.deepEqual(await take({ api, env }), []);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a held finding is written down before Aurora is told the laptop has it', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
+  try {
+    const env = { AURORA_HOME: home };
+    let heldAtAck = null;
+    const api = {
+      findings: async () => ({ findings: [finding] }),
+      ackFindings: async () => { heldAtAck = await waiting(env); throw new Error('network went away'); },
+    };
+    await assert.rejects(hold({ api, env }));
+    assert.equal(heldAtAck, 1);
+    // Aurora still has it pending and the laptop holds it: it is shown once, not lost and not twice.
+    const calm = { findings: async () => ({ findings: [finding] }), ackFindings: async () => {} };
+    assert.deepEqual((await take({ api: calm, env })).map((f) => f.id), [finding.id]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('with Aurora unreachable, what the laptop already holds can still be shown', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
+  try {
+    const env = { AURORA_HOME: home };
+    let pending = [finding];
+    await hold({ api: { findings: async () => ({ findings: pending }), ackFindings: async () => { pending = []; } }, env });
+    const offline = { findings: async () => { throw new Error('offline'); }, ackFindings: async () => {} };
+    assert.deepEqual((await take({ api: offline, env })).map((f) => f.id), [finding.id]);
+    await assert.rejects(take({ api: offline, env }), /offline/);
+    assert.deepEqual(await take({ env }), [], 'with no api, only what was held');
   } finally {
     await rm(home, { recursive: true, force: true });
   }

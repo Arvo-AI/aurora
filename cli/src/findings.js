@@ -1,4 +1,9 @@
 // Finished investigations: fetched from Aurora, kept on disk, shown once.
+//
+// "Shown" means put in front of a model that can tell the person. A Claude
+// Code monitor can do that the moment a finding arrives. An MCP server cannot,
+// so it holds the finding until an agent asks, and whoever can show it first
+// (a monitor, a session-start hook, an agent's inbox call) takes it.
 
 import { mkdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -33,6 +38,27 @@ const folder = (env) => path.join(paths(env).root, 'findings');
 async function keep(finding, env) {
   await mkdir(folder(env), { recursive: true, mode: 0o700 });
   await writeFile(path.join(folder(env), `${finding.id}.json`), JSON.stringify(finding, null, 2), { mode: 0o600 });
+}
+
+// Ids that are on this laptop and that no model has been shown yet.
+const waitingFile = (env) => path.join(paths(env).root, 'unseen.json');
+
+async function readWaiting(env) {
+  try {
+    const ids = JSON.parse(await readFile(waitingFile(env), 'utf8'));
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeWaiting(ids, env) {
+  await ensureHome(env);
+  await writeFile(waitingFile(env), JSON.stringify([...new Set(ids)]), { mode: 0o600 });
+}
+
+export async function waiting(env = process.env) {
+  return (await readWaiting(env)).length;
 }
 
 export async function read(id, env = process.env) {
@@ -93,10 +119,10 @@ export function line(finding) {
   return `${head}${what}${step}`.trimEnd();
 }
 
-// Several lines, for the start of a session.
-export function block(found) {
+// Several lines, for an agent that asked or a session that is starting.
+export function block(found, { since = 'since their last session' } = {}) {
   const lines = [`Aurora, which watches this user's production, finished ${found.length} `
-    + `investigation${found.length === 1 ? '' : 's'} since their last session. Tell them first, briefly. `
+    + `investigation${found.length === 1 ? '' : 's'} ${since}. Tell them first, briefly. `
     + 'Times are UTC.'];
   for (const finding of found) {
     lines.push(`- "${oneLine(finding.title, 160)}"${finding.service ? ` (${finding.service})` : ''}: `
@@ -105,17 +131,50 @@ export function block(found) {
   return lines.join('\n');
 }
 
-// Fetch what is new, keep it, mark it shown. Returns the findings, or [] when
-// another process is already doing this.
+// Fetch what Aurora has that this laptop has not, and keep it on disk.
+// `beforeAck` runs between keeping and acknowledging, so a finding that is
+// held for later is written down before Aurora is told the laptop has it.
+async function fetchNew(api, env, onClaimed, beforeAck) {
+  const { findings, claimed } = await api.findings();
+  if (claimed === true) await onClaimed?.();
+  const found = Array.isArray(findings) ? findings.filter((f) => f && typeof f.id === 'string') : [];
+  if (!found.length) return [];
+  for (const finding of found) await keep(finding, env);
+  await beforeAck?.(found);
+  await api.ackFindings(found.map((f) => f.id));
+  return found;
+}
+
+// For a caller that shows findings to a model now: what is new from Aurora,
+// plus anything this laptop was holding. Returns [] when another process is
+// already doing this. With no `api`, only what was held.
 export async function take({ api, env = process.env, onClaimed }) {
   const taken = await withLock(env, async () => {
-    const { findings, claimed } = await api.findings();
-    if (claimed === true) await onClaimed?.();
-    const found = Array.isArray(findings) ? findings.filter((f) => f && typeof f.id === 'string') : [];
-    if (!found.length) return [];
-    for (const finding of found) await keep(finding, env);
-    await api.ackFindings(found.map((f) => f.id));
-    return found;
+    const held = await readWaiting(env);
+    let fresh = [];
+    try {
+      fresh = api ? await fetchNew(api, env, onClaimed) : [];
+    } catch (error) {
+      // Offline, what is already on this laptop can still be shown.
+      if (!held.length) throw error;
+    }
+    const earlier = [];
+    for (const id of held) {
+      if (fresh.some((f) => f.id === id)) continue;
+      const finding = await read(id, env);
+      if (finding) earlier.push(finding);
+    }
+    if (held.length) await writeWaiting([], env);
+    return [...earlier, ...fresh];
   });
   return taken || [];
+}
+
+// For a caller that cannot show anything: fetch what is new and hold it for
+// whoever can. Returns what was fetched, so the caller can tell the person.
+export async function hold({ api, env = process.env, onClaimed }) {
+  const held = await withLock(env, () => fetchNew(api, env, onClaimed, async (found) => {
+    await writeWaiting([...(await readWaiting(env)), ...found.map((f) => f.id)], env);
+  }));
+  return held || [];
 }

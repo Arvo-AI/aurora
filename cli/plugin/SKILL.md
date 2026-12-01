@@ -24,9 +24,11 @@ A line starting with "Aurora finished a root-cause analysis" is a finished inves
 - "Keep my workspace": run `aurora claim` and give the user the link.
 - "Remove it": run `aurora uninstall`.
 
+Use those commands for anything about Aurora. Do not read, list or search the `~/.aurora` folder: it is the CLI's own state.
+
 ## What Aurora will not do
 
 - It never changes anything. The CLI refuses any command that is not a read, whatever the server asks.
 - It reads only the AWS profiles, Kubernetes contexts and GitHub owners that are in scope. `aurora status` lists them.
 - It never asks for approval and never reports progress. It stays silent until an investigation is finished.
-- It runs only while a Claude Code session is open on this laptop.
+- It runs only while a coding-agent session is open on this laptop.

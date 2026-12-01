@@ -1,21 +1,16 @@
-// The process that lives exactly as long as one coding-agent session.
+// `aurora watch`: the process a Claude Code monitor keeps alive for exactly one
+// session.
 //
-// The agent starts it when a session opens and stops it when the session
-// ends. While it runs, this laptop answers Aurora's read-only commands, and a
-// finished investigation is printed here as one line, which the agent hands
+// While it runs, this laptop answers Aurora's read-only commands, and a
+// finished investigation is printed here as one line, which Claude Code hands
 // to its model. With no session open, nothing runs.
 
 import { execFile } from 'node:child_process';
-import { createApi } from './api.js';
-import { apiUrl, readConfig, readState, writeConfig, writeState } from './config.js';
+import { readConfig, readState, writeState } from './config.js';
+import { runEngine } from './engine.js';
 import { line, take } from './findings.js';
-import { collect } from './inventory.js';
-import { loop } from './runner.js';
 
-const FINDINGS_EVERY_MS = 30 * 1000;
-const FIRST_FINDINGS_MS = 4 * 1000;
 const PARENT_EVERY_MS = 10 * 1000;
-const INVENTORY_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 const alive = (pid) => {
   try {
@@ -49,19 +44,10 @@ export function agentPid(start = process.ppid) {
   });
 }
 
-async function refreshInventory(api, config, env) {
-  const state = await readState(env);
-  if (state.inventory_at && Date.now() - state.inventory_at < INVENTORY_MAX_AGE_MS) return;
-  const { inventory } = await collect(config.scope, { env });
-  await api.putInventory(inventory);
-  await writeState({ inventory_at: Date.now() }, env);
-}
-
 export async function watch({ env = process.env, out = process.stdout, deps = {} } = {}) {
   const config = await readConfig(env);
   // Not set up: stay silent. A plugin left behind must never nag.
   if (!config?.token) return 0;
-  const api = deps.api || createApi({ url: apiUrl(config, env), token: config.token });
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
@@ -71,36 +57,20 @@ export async function watch({ env = process.env, out = process.stdout, deps = {}
   out.on?.('error', stop);
 
   const parent = await (deps.agentPid || agentPid)();
-  const timers = [];
-  timers.push(setInterval(() => {
+  const watchdog = setInterval(() => {
     if (process.ppid === 1 || (parent && !alive(parent))) stop();
-  }, PARENT_EVERY_MS));
+  }, PARENT_EVERY_MS);
 
-  const onClaimed = async () => {
-    if (config.claimed) return;
-    config.claimed = true;
-    await writeConfig(config, env);
-  };
-  const announce = async () => {
-    try {
-      for (const finding of await take({ api, env, onClaimed })) out.write(`${line(finding)}\n`);
-    } catch {
-      // Tried again on the next round; a finding stays pending until acknowledged.
-    }
-  };
-  timers.push(setTimeout(announce, FIRST_FINDINGS_MS));
-  timers.push(setInterval(announce, FINDINGS_EVERY_MS));
-
-  refreshInventory(api, config, env).catch(() => {});
-  const ended = await loop({
-    api,
+  const ended = await runEngine({
     config,
     env,
     signal: controller.signal,
-    deps: deps.runner || {},
-    onPoll: () => { writeState({ last_poll_at: Date.now(), watch_pid: process.pid }, env).catch(() => {}); },
+    // A monitor line reaches the model at once, so findings are shown, not held.
+    collectFindings: take,
+    onFindings: (found) => { for (const finding of found) out.write(`${line(finding)}\n`); },
+    deps,
   });
-  for (const timer of timers) { clearTimeout(timer); clearInterval(timer); }
+  clearInterval(watchdog);
 
   if (ended.stopped === 'CLAIM_EXPIRED') {
     const state = await readState(env);

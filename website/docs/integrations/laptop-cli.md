@@ -10,14 +10,14 @@ The `aurora` CLI lets Aurora watch production through an engineer's laptop, with
 
 Aurora's server decides what to look at and sends a read-only command. The CLI on the laptop runs it with the engineer's own `aws`, `kubectl` or `gh` login and returns the output. Aurora holds no credential for that organization.
 
-1. `aurora setup` finds the incident-relevant tools on the machine, records a narrow scope, connects to Aurora and installs a Claude Code plugin.
+1. `aurora setup` finds the incident-relevant tools on the machine, records a narrow scope, connects to Aurora, and connects Aurora to the coding agents on the machine.
 2. Aurora maps what the laptop can reach, then runs the Monitoring Coverage Scan and writes checks for what nothing else watches.
-3. The checks run on their schedule while a Claude Code session is open on a connected laptop. With every laptop closed, laptop checks are skipped, not failed.
-4. When a check fails, Aurora investigates. The finished root-cause analysis is delivered once, as one message in Claude Code.
+3. The checks run on their schedule while a coding-agent session is open on a connected laptop. With every laptop closed, laptop checks are skipped, not failed.
+4. When a check fails, Aurora investigates. The finished root-cause analysis is delivered once. In Claude Code, Claude says so the moment it is ready. In any other agent, a desktop notification appears and the agent tells you at your next message.
 
 ## Install
 
-Paste this into Claude Code:
+Paste this into your coding agent:
 
 ```
 Set up Aurora on this machine by following https://aurora-ai.net/install.md
@@ -67,4 +67,6 @@ With anonymous accounts off, a laptop joins an existing organization with a toke
 
 - Three programs run today. Other tools the CLI finds are reported and never run.
 - Checks and investigations that need the laptop run only while a session is open on one.
-- Claude Code is the only agent the plugin supports so far.
+- Any coding agent that can start an MCP server works: Aurora is one MCP server, `aurora-laptop`, that the agent starts and stops with each session. `aurora setup` connects Claude Code, Codex, Cursor, opencode, Gemini CLI, GitHub Copilot CLI and Amp when they are installed, and `aurora mcp-config` prints the entry for any other. Claude Code, Codex, opencode and T3 Code (through its Codex) were run on a real install. Gemini CLI, Copilot CLI and Amp use the command from each vendor's documentation.
+- The workspace token is kept in the operating system's keychain, not in `~/.aurora/config.json`.
+- Only Claude Code can be told about a finding with nobody typing. Elsewhere the laptop shows a desktop notification.
