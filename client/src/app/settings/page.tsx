@@ -12,6 +12,7 @@ import { OrgSettings } from '@/components/OrgSettings';
 import { ProfileSettings } from '@/components/ProfileSettings';
 import { RCASettings } from '@/components/RCASettings';
 import { SecuritySettings } from '@/components/SecuritySettings';
+import { MyTextNumbers } from '@/components/TextRecipients';
 import { useUser } from '@/hooks/useAuthHooks';
 import { useToast } from '@/hooks/use-toast';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -44,6 +45,9 @@ export default function SettingsPage() {
       {tab === 'account' && (
         <div className="max-w-3xl space-y-10">
           <ProfileSettings />
+          <SettingsSection title="Text messages">
+            <MyTextNumbers />
+          </SettingsSection>
           <SettingsSection title="Appearance">
             <SettingRow label="Theme" description="Light, dark, or the same as your computer. Remembered on this device.">
               <ThemeSwitch />

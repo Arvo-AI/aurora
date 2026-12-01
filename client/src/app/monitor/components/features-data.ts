@@ -232,8 +232,7 @@ const googleChat: FeatureLoader = {
 
 // On until someone turns them off: an organization opts in by adding a number.
 const TEXT_SWITCHES: readonly (readonly [key: string, name: string, description: string])[] = [
-  ['rca_text_notifications', 'Texts', "Text the organization's confirmed phone numbers about incidents."],
-  ['rca_text_start_notifications', 'Investigation start', 'Also text when an investigation begins, not only when it ends.'],
+  ['rca_text_notifications', 'Texts', 'Text confirmed phone numbers when an investigation finishes, with the cause it found.'],
   ['rca_text_dynamic_alerting', 'Dynamic alerting', 'Text when Aurora decides on its own that something is worth a look.'],
 ];
 

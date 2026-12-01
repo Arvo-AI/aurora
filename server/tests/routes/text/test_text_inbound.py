@@ -1,4 +1,4 @@
-"""Inbound texts: a text can confirm a number or ask a question, and nothing else."""
+"""Inbound texts: a text can confirm a number, switch it off or on, or ask a question, and nothing else."""
 
 from datetime import datetime, timedelta
 
@@ -12,7 +12,10 @@ PHONE = "+14155550123"
 @pytest.fixture
 def world(monkeypatch):
     """Recipients and Linq replaced by plain records of what happened."""
-    state = {"sender": None, "sent": [], "confirmed": [], "asked": [], "claims": set(), "counts": {}}
+    state = {
+        "sender": None, "waiting": [], "sent": [], "confirmed": [], "asked": [], "switched": [],
+        "claims": set(), "counts": {}, "may_run": True,
+    }
 
     def claim_once(key, seconds):
         if key in state["claims"]:
@@ -24,27 +27,34 @@ def world(monkeypatch):
         state["counts"][key] = state["counts"].get(key, 0) + 1
         return state["counts"][key]
 
+    def set_enabled(phone_id, is_enabled):
+        state["switched"].append((phone_id, is_enabled))
+        return True
+
     monkeypatch.setattr(inbound.recipients, "find_sender", lambda phone: state["sender"])
+    monkeypatch.setattr(inbound.recipients, "pending_for", lambda phone: state["waiting"])
     monkeypatch.setattr(inbound.recipients, "claim_once", claim_once)
     monkeypatch.setattr(inbound.recipients, "count_within", count_within)
-    monkeypatch.setattr(inbound.recipients, "confirm", lambda phone_id: state["confirmed"].append(phone_id) or True)
+    monkeypatch.setattr(inbound.recipients, "set_enabled", set_enabled)
+    monkeypatch.setattr(
+        inbound.recipients, "confirm", lambda phone_id, phone: state["confirmed"].append((phone_id, phone)) or True,
+    )
     monkeypatch.setattr(inbound, "send_text", lambda to, body: state["sent"].append((to, body)) or True)
     monkeypatch.setattr(inbound, "_ask_aurora", lambda sender, phone, text, chat_id: state["asked"].append((sender["user_id"], text, chat_id)))
+    monkeypatch.setattr(inbound, "_refusal", lambda sender: None if state["may_run"] else inbound.ROLE_REFUSED_TEXT)
     return state
 
 
-def _pending(code="123456", minutes=10):
-    return {"id": 7, "org_id": "org-1", "user_id": "user-1", "is_verified": False, "is_enabled": True,
-            "code": code, "code_expires_at": datetime.now() + timedelta(minutes=minutes)}
+def _pending(code="123456", minutes=10, phone_id=7):
+    return {"id": phone_id, "code": code, "code_expires_at": datetime.now() + timedelta(minutes=minutes)}
 
 
-def _member(enabled=True):
-    return {"id": 7, "org_id": "org-1", "user_id": "user-1", "is_verified": True, "is_enabled": enabled,
-            "code": None, "code_expires_at": None}
+def _member(enabled=True, user_id="user-1"):
+    return {"id": 7, "org_id": "org-1", "user_id": user_id, "is_enabled": enabled}
 
 
-def _text(text):
-    return {"event_id": "evt", "sender": PHONE, "text": text, "chat_id": "chat-1"}
+def _text(text, opted_out=False):
+    return {"event_id": "evt", "sender": PHONE, "text": text, "chat_id": "chat-1", "opted_out": opted_out}
 
 
 def test_a_stranger_gets_one_pointer_a_day_and_nothing_else(world):
@@ -56,34 +66,52 @@ def test_a_stranger_gets_one_pointer_a_day_and_nothing_else(world):
 
 
 def test_the_right_code_confirms_the_number(world):
-    world["sender"] = _pending()
+    world["waiting"] = [_pending()]
     inbound.handle(_text("123456"))
-    assert world["confirmed"] == [7]
+    assert world["confirmed"] == [(7, PHONE)]
     assert world["sent"] == [(PHONE, inbound.CONFIRMED_TEXT)]
 
 
 def test_the_code_is_found_inside_a_short_message(world):
-    world["sender"] = _pending()
+    world["waiting"] = [_pending()]
     inbound.handle(_text("Code: 123456."))
-    assert world["confirmed"] == [7]
+    assert world["confirmed"] == [(7, PHONE)]
 
 
 def test_a_wrong_code_confirms_nothing(world):
-    world["sender"] = _pending()
+    world["waiting"] = [_pending()]
     inbound.handle(_text("654321"))
     assert world["confirmed"] == []
     assert world["sent"] == [(PHONE, inbound.WRONG_CODE_TEXT)]
 
 
 def test_an_expired_code_confirms_nothing(world):
-    world["sender"] = _pending(minutes=-1)
+    world["waiting"] = [_pending(minutes=-1)]
     inbound.handle(_text("123456"))
     assert world["confirmed"] == []
     assert world["sent"] == [(PHONE, inbound.WRONG_CODE_TEXT)]
 
 
+def test_the_code_picks_its_own_row_when_two_people_added_the_same_number(world):
+    """Two members (or two organizations) typed in one number. Whoever's code the
+    phone texts is the one it is confirmed for; the other row claims nothing."""
+    world["waiting"] = [_pending(code="111111", phone_id=7), _pending(code="222222", phone_id=8)]
+    inbound.handle(_text("222222"))
+    assert world["confirmed"] == [(8, PHONE)]
+
+
+def test_a_number_confirmed_for_someone_else_moves_to_whoever_texts_a_new_code(world):
+    """The phone changed hands, or its owner changed organization: it is already
+    confirmed for one person, and texting the code of a new row moves it."""
+    world["sender"] = _member(user_id="previous-owner")
+    world["waiting"] = [_pending(code="222222", phone_id=8)]
+    inbound.handle(_text("222222"))
+    assert world["confirmed"] == [(8, PHONE)]
+    assert world["asked"] == []
+
+
 def test_an_unconfirmed_number_cannot_ask_questions(world):
-    world["sender"] = _pending()
+    world["waiting"] = [_pending()]
     inbound.handle(_text("what is running in prod?"))
     inbound.handle(_text("hello?"))
     assert world["asked"] == []
@@ -91,11 +119,13 @@ def test_an_unconfirmed_number_cannot_ask_questions(world):
     assert world["sent"] == [(PHONE, inbound.PENDING_SENDER_TEXT)]
 
 
-def test_too_many_wrong_codes_go_unanswered(world):
-    world["sender"] = _pending()
-    for _ in range(inbound.MAX_WRONG_CODE_REPLIES_PER_HOUR + 3):
+def test_too_many_wrong_codes_go_unanswered_and_then_unchecked(world):
+    world["waiting"] = [_pending()]
+    for _ in range(inbound.MAX_CODE_TRIES_PER_HOUR):
         inbound.handle(_text("000000"))
     assert len(world["sent"]) == inbound.MAX_WRONG_CODE_REPLIES_PER_HOUR
+    # Past the limit even the right code is not looked at: guessing has stopped paying.
+    inbound.handle(_text("123456"))
     assert world["confirmed"] == []
 
 
@@ -106,11 +136,87 @@ def test_a_confirmed_member_asks_aurora(world):
     assert world["sent"] == []
 
 
+def test_six_digits_from_a_confirmed_number_with_nothing_waiting_are_a_question(world):
+    world["sender"] = _member()
+    inbound.handle(_text("502503"))
+    assert world["asked"] == [("user-1", "502503", "chat-1")]
+
+
 def test_a_number_switched_off_gets_no_answer(world):
     world["sender"] = _member(enabled=False)
     inbound.handle(_text("is prod ok?"))
     assert world["asked"] == []
     assert world["sent"] == []
+
+
+@pytest.mark.parametrize("word", ["STOP", "stop", "Stop.", "UNSUBSCRIBE", "cancel", "END", "quit", "OPT OUT", "opt-out"])
+def test_a_stop_word_switches_the_number_off_and_is_not_asked_as_a_question(world, word):
+    world["sender"] = _member()
+    inbound.handle(_text(word))
+    assert world["switched"] == [(7, False)]
+    assert world["asked"] == []
+    assert world["sent"] == [(PHONE, inbound.TEXTS_OFF_TEXT)]
+
+
+def test_linq_saying_the_person_opted_out_switches_the_number_off(world):
+    world["sender"] = _member()
+    inbound.handle(_text("no more of these please", opted_out=True))
+    assert world["switched"] == [(7, False)]
+    assert world["asked"] == []
+
+
+def test_a_sentence_with_stop_in_it_is_still_a_question(world):
+    world["sender"] = _member()
+    inbound.handle(_text("why did the deploy stop?"))
+    assert world["switched"] == []
+    assert world["asked"] == [("user-1", "why did the deploy stop?", "chat-1")]
+
+
+def test_start_switches_the_number_back_on(world):
+    world["sender"] = _member(enabled=False)
+    inbound.handle(_text("START"))
+    assert world["switched"] == [(7, True)]
+    assert world["sent"] == [(PHONE, inbound.TEXTS_ON_TEXT)]
+    assert world["asked"] == []
+
+
+def test_a_member_whose_role_may_not_start_a_chat_is_told_so_once_an_hour(world):
+    """The same rule and the same words as Slack: the number answers with its
+    owner's role, so a viewer follows the organization's switch."""
+    world["sender"] = _member()
+    world["may_run"] = False
+    inbound.handle(_text("is prod ok?"))
+    inbound.handle(_text("hello?"))
+    assert world["asked"] == []
+    assert world["sent"] == [(PHONE, "Starting a chat isn't enabled for your role. Ask an admin to turn it on.")]
+
+
+def test_the_refusal_follows_the_owners_role(monkeypatch):
+    from utils.auth import viewer_run
+
+    asked = []
+    monkeypatch.setattr(viewer_run, "viewer_may_run", lambda user_id, org_id: asked.append((user_id, org_id)) or False)
+    assert inbound._refusal(_member(user_id="viewer-9")) == inbound.ROLE_REFUSED_TEXT
+    assert asked == [("viewer-9", "org-1")]
+    monkeypatch.setattr(viewer_run, "viewer_may_run", lambda user_id, org_id: True)
+    assert inbound._refusal(_member()) is None
+
+
+def test_a_number_asks_at_most_a_hundred_questions_a_day(world):
+    assert inbound.MAX_QUESTIONS_PER_DAY == 100
+    world["sender"] = _member()
+    for _ in range(inbound.MAX_QUESTIONS_PER_DAY + 5):
+        inbound.handle(_text("is prod ok?"))
+    assert len(world["asked"]) == inbound.MAX_QUESTIONS_PER_DAY
+    # Said once, on the first text past the limit.
+    assert world["sent"] == [(PHONE, inbound.LIMIT_TEXT)]
+
+
+def test_without_the_count_no_question_is_started(world, monkeypatch):
+    monkeypatch.setattr(inbound.recipients, "count_within", lambda key, seconds=3600: None)
+    world["sender"] = _member()
+    inbound.handle(_text("is prod ok?"))
+    assert world["asked"] == []
 
 
 def test_inbound_route_is_open_at_the_internal_secret_gate():
@@ -129,21 +235,21 @@ def test_inbound_route_is_open_at_the_internal_secret_gate():
     assert "/text/inbound" in open_paths
 
 
-def test_without_redis_the_right_code_still_confirms_and_a_wrong_one_gets_no_reply(world, monkeypatch):
+def test_without_the_count_no_code_is_checked(world, monkeypatch):
+    """What cannot be counted is not done: with no Redis a code confirms nothing
+    and gets no reply (the route does not get this far then either)."""
     monkeypatch.setattr(inbound.recipients, "count_within", lambda key, seconds=3600: None)
-    world["sender"] = _pending()
-    inbound.handle(_text("000000"))
-    assert world["sent"] == []
+    world["waiting"] = [_pending()]
     inbound.handle(_text("123456"))
-    assert world["confirmed"] == [7]
-    assert world["sent"] == [(PHONE, inbound.CONFIRMED_TEXT)]
+    assert world["confirmed"] == []
+    assert world["sent"] == []
 
 
 def test_without_redis_nobody_unconfirmed_gets_a_reply(world, monkeypatch):
     # claim_once answers False when it cannot count.
     monkeypatch.setattr(inbound.recipients, "claim_once", lambda key, seconds: False)
     inbound.handle(_text("hello"))
-    world["sender"] = _pending()
+    world["waiting"] = [_pending()]
     inbound.handle(_text("hello"))
     assert world["sent"] == []
 

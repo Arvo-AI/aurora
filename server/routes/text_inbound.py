@@ -3,9 +3,10 @@
 No login reaches this route: it is trusted only when Linq's signature on the
 exact body checks out. What a text can do is small on purpose:
 
-- confirm a number that was added in Settings (the code shown there),
+- confirm a number that was added in Settings (the code shown to its owner),
+- switch its own number off (STOP) and back on (START),
 - ask Aurora a question, answered in read-only (Ask) mode as the member who
-  owns the number.
+  owns the number, with that member's role.
 
 Nothing here changes infrastructure. A number nobody added gets at most one
 pointer to Settings a day, and nothing else.
@@ -14,6 +15,7 @@ import json
 import logging
 import re
 from datetime import datetime
+from typing import Optional
 
 from flask import Blueprint, jsonify, request
 
@@ -21,8 +23,13 @@ from utils.notifications import text_recipients as recipients
 from utils.notifications.text_service import (
     CONFIRMED_TEXT,
     PENDING_SENDER_TEXT,
+    ROLE_REFUSED_TEXT,
+    TEXTS_OFF_TEXT,
+    TEXTS_ON_TEXT,
     UNKNOWN_SENDER_TEXT,
     inbound_message,
+    is_opt_in,
+    is_opt_out,
     mask_phone,
     send_text,
     verify_webhook,
@@ -32,15 +39,24 @@ logger = logging.getLogger(__name__)
 
 text_inbound_bp = Blueprint('text_inbound', __name__)
 
+_HOUR_SECONDS = 3600
 _DAY_SECONDS = 86400
 # A follow-up within this long continues the same conversation.
 _CONVERSATION_SECONDS = 1800
-# Wrong codes from one phone that Aurora answers in an hour. Past that it stays silent.
+# Codes one phone may try in an hour, and how many wrong ones Aurora answers.
+# Past the first it stops looking, past the second it stays silent.
+MAX_CODE_TRIES_PER_HOUR = 10
 MAX_WRONG_CODE_REPLIES_PER_HOUR = 3
+# Questions one number may ask in a day. Each one starts a full Ask-mode run.
+MAX_QUESTIONS_PER_DAY = 100
 _TITLE_MAX_LENGTH = 60
 _CODE = re.compile(r"^\D*(\d{6})\D*$")
 
-WRONG_CODE_TEXT = "Aurora: that code is not right or has expired. Get a new one in Aurora under Settings."
+WRONG_CODE_TEXT = "Aurora: that code is not right or has expired. Get a new one in Aurora under Settings, Account."
+LIMIT_TEXT = (
+    "Aurora: this number has reached its limit of %d questions a day. "
+    "Ask again tomorrow, or in Aurora itself." % MAX_QUESTIONS_PER_DAY
+)
 
 
 @text_inbound_bp.route('/text/inbound', methods=['POST'])
@@ -66,46 +82,101 @@ def inbound():
 
 
 def handle(message: dict) -> None:
-    """Act on one inbound text: confirm a number, or pass a question on."""
+    """Act on one inbound text: confirm a number, switch it off or on, or pass a question on."""
     phone, text = message["sender"], message["text"]
     sender = recipients.find_sender(phone)
 
+    # A code is looked at first, whoever sends it: texting the code of a number
+    # someone added is how that number is confirmed, and how it moves to them
+    # when it was confirmed for someone else before.
+    code = _CODE.match(text.strip())
+    waiting = recipients.pending_for(phone) if (code or sender is None) else []
+    if code and waiting:
+        _confirm(waiting, phone, code.group(1))
+        return
+
     if sender is None:
-        if recipients.claim_once("text_unknown:" + phone, _DAY_SECONDS):
+        # Said once a day: what this number is waiting for, or that it is not set up.
+        if waiting:
+            if recipients.claim_once("text_pending:" + phone, _DAY_SECONDS):
+                send_text(phone, PENDING_SENDER_TEXT)
+        elif recipients.claim_once("text_unknown:" + phone, _DAY_SECONDS):
             send_text(phone, UNKNOWN_SENDER_TEXT)
         return
-    if not sender["is_verified"]:
-        _confirm(sender, phone, text)
+
+    if message.get("opted_out") or is_opt_out(text):
+        _switch_off(sender, phone)
+        return
+    if is_opt_in(text):
+        if recipients.set_enabled(sender["id"], True):
+            send_text(phone, TEXTS_ON_TEXT)
         return
     if not sender["is_enabled"]:
-        # Texts to this number are switched off in Settings, so there is no way to answer.
+        # Texts to this number are switched off, so there is no way to answer.
         return
-    _ask_aurora(sender, phone, text, message.get("chat_id") or "")
+    _answer(sender, phone, text, message.get("chat_id") or "")
 
 
-def _confirm(sender: dict, phone: str, text: str) -> None:
-    """Confirm a pending number when the text carries its code."""
-    match = _CODE.match(text.strip())
-    if not match:
-        # Not a code at all: say once a day what this number is waiting for.
-        if recipients.claim_once("text_pending:" + phone, _DAY_SECONDS):
-            send_text(phone, PENDING_SENDER_TEXT)
+def _confirm(waiting: list, phone: str, code: str) -> None:
+    """Confirm the pending row of *phone* that *code* belongs to."""
+    # Counted before the code is looked at, so guessing stops being checked at
+    # all after a few tries. Without the count nothing is confirmed.
+    tries = recipients.count_within("text_code:" + phone)
+    if tries is None or tries > MAX_CODE_TRIES_PER_HOUR:
         return
-    expires_at = sender.get("code_expires_at")
-    good = bool(
-        sender.get("code") and match.group(1) == sender["code"]
-        and expires_at and expires_at > datetime.now()
+    now = datetime.now()
+    match = next(
+        (row for row in waiting
+         if row.get("code") and row["code"] == code and row.get("code_expires_at") and row["code_expires_at"] > now),
+        None,
     )
-    if good and recipients.confirm(sender["id"]):
+    if match and recipients.confirm(match["id"], phone):
         logger.info("[Text] Phone number %s confirmed", mask_phone(phone))
         send_text(phone, CONFIRMED_TEXT)
         return
     # The code can only arrive from the phone it belongs to, so a wrong one is a
-    # mistake, not an attack. It is answered a few times an hour, and not at all
-    # when the count cannot be kept.
-    wrong = recipients.count_within("text_code:" + phone)
-    if wrong is not None and wrong <= MAX_WRONG_CODE_REPLIES_PER_HOUR:
+    # mistake, not an attack. It is answered a few times an hour.
+    if tries <= MAX_WRONG_CODE_REPLIES_PER_HOUR:
         send_text(phone, WRONG_CODE_TEXT)
+
+
+def _switch_off(sender: dict, phone: str) -> None:
+    """STOP: no more texts to this number until START or the switch in Settings."""
+    was_on = sender["is_enabled"]
+    recipients.set_enabled(sender["id"], False)
+    logger.info("[Text] Phone number %s switched off by text", mask_phone(phone))
+    # One confirmation. Linq refuses it when it has already blocked the number itself.
+    if was_on:
+        send_text(phone, TEXTS_OFF_TEXT)
+
+
+def _answer(sender: dict, phone: str, text: str, chat_id: str) -> None:
+    """A question from a confirmed number: asked as its owner, when their role allows it."""
+    refusal = _refusal(sender)
+    if refusal:
+        if recipients.claim_once("text_refused:" + phone, _HOUR_SECONDS):
+            send_text(phone, refusal)
+        return
+    asked = recipients.count_within("text_ask:" + phone, _DAY_SECONDS)
+    if asked is None or asked > MAX_QUESTIONS_PER_DAY:
+        # Said once, on the first text past the limit.
+        if asked == MAX_QUESTIONS_PER_DAY + 1:
+            send_text(phone, LIMIT_TEXT)
+        return
+    _ask_aurora(sender, phone, text, chat_id)
+
+
+def _refusal(sender: dict) -> Optional[str]:
+    """Why this member may not start a chat, in the words Slack uses, or None.
+
+    The same switch as Slack and the chat page: editors and admins may, a
+    viewer may when the organization's Access tab lets viewers ask.
+    """
+    from utils.auth.viewer_run import viewer_may_run
+
+    if viewer_may_run(sender["user_id"], sender["org_id"]):
+        return None
+    return ROLE_REFUSED_TEXT
 
 
 def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:

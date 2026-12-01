@@ -979,24 +979,33 @@ def initialize_tables():
                 # Not row-level-security protected, like users: an inbound text
                 # arrives with nothing but a phone number, so the lookup runs
                 # before any organization is known. Every other query filters
-                # on org_id explicitly. A number belongs to one person in one
-                # organization, hence UNIQUE(phone) across the install.
+                # on org_id explicitly.
+                # user_id is the member the number belongs to (a question texted
+                # from it runs as them); added_by is who typed it in, the owner
+                # or an admin. A number is confirmed for one person across the
+                # install, the last to text its code from that phone; rows still
+                # waiting for a code are not unique, so nobody can hold a number
+                # they have not proved is theirs.
                 "rca_notification_phones": """
                     CREATE TABLE IF NOT EXISTS rca_notification_phones (
                         id SERIAL PRIMARY KEY,
                         user_id VARCHAR(1000) NOT NULL,
                         org_id VARCHAR(255) NOT NULL,
-                        phone VARCHAR(20) NOT NULL UNIQUE,
+                        phone VARCHAR(20) NOT NULL,
                         is_verified BOOLEAN DEFAULT FALSE,
                         is_enabled BOOLEAN DEFAULT TRUE,
                         verification_code VARCHAR(6),
                         verification_code_expires_at TIMESTAMP,
                         consented_at TIMESTAMP,
+                        added_by VARCHAR(1000),
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         verified_at TIMESTAMP
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_rca_phones_org ON rca_notification_phones(org_id, is_verified, is_enabled);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_owner ON rca_notification_phones(user_id, phone);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_confirmed ON rca_notification_phones(phone) WHERE is_verified;
+                    CREATE INDEX IF NOT EXISTS idx_rca_phones_phone ON rca_notification_phones(phone);
                 """,
                 "splunk_alerts": """
                     CREATE TABLE IF NOT EXISTS splunk_alerts (

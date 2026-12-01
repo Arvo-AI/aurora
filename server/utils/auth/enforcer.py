@@ -48,7 +48,9 @@ _DEFAULT_POLICIES = [
     ("viewer", "*", "user_preferences", "read"),
     ("viewer", "*", "user_preferences", "write"),
     ("viewer", "*", "rca_emails", "read"),
+    # A phone number is a person's own: every role adds and removes theirs.
     ("viewer", "*", "rca_phones", "read"),
+    ("viewer", "*", "rca_phones", "write"),
     ("viewer", "*", "actions", "read"),
     ("viewer", "*", "detection_checks", "read"),
 
@@ -61,7 +63,6 @@ _DEFAULT_POLICIES = [
     ("editor", "*", "ssh_keys", "write"),
     ("editor", "*", "vms", "write"),
     ("editor", "*", "rca_emails", "write"),
-    ("editor", "*", "rca_phones", "write"),
     ("editor", "*", "notification_settings", "write"),
     ("editor", "*", "graph", "write"),
     ("editor", "*", "actions", "write"),
@@ -73,6 +74,8 @@ _DEFAULT_POLICIES = [
     ("admin", "*", "llm_config", "read"),
     ("admin", "*", "admin", "access"),
     ("admin", "*", "org", "manage"),
+    # Other members' phone numbers: see them, remove them, assign one.
+    ("admin", "*", "rca_phones", "manage"),
 ]
 
 # Role hierarchy: admin > editor > viewer

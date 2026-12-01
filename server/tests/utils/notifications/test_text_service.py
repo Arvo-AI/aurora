@@ -64,6 +64,17 @@ def test_an_old_webhook_is_not_trusted(monkeypatch):
     assert not ts.verify_webhook(_signed(body, 1_000_000), body, now=1_000_000 + 301)
 
 
+@pytest.mark.parametrize("secret", ["whsec_", "whsec_!!!!", "!!!!", "whsec_====", "whsec_not base64"])
+def test_a_secret_that_holds_no_key_trusts_nothing(monkeypatch, secret):
+    """"whsec_" alone decodes to an empty key, and so does a secret made of
+    characters outside base64 when decoding is lenient. Anyone can sign with an
+    empty key, so the signature they would produce must not be accepted."""
+    monkeypatch.setenv("LINQ_WEBHOOK_SECRET", secret)
+    body = b'{"event_type":"message.received"}'
+    forged = _signed(body, 1_000_000, key=b"")
+    assert ts.verify_webhook(forged, body, now=1_000_010) is False
+
+
 def test_nothing_is_trusted_without_a_secret(monkeypatch):
     monkeypatch.delenv("LINQ_WEBHOOK_SECRET", raising=False)
     body = b"{}"
@@ -94,7 +105,37 @@ def test_an_inbound_text_is_read_from_the_current_payload():
     }
     assert ts.inbound_message(event) == {
         "event_id": "evt_1", "sender": "+14155550123", "text": "is prod ok?", "chat_id": "chat_9",
+        "opted_out": False,
     }
+
+
+def test_linq_marking_the_chat_opted_out_is_read_from_the_event():
+    event = {
+        "event_type": "message.received",
+        "data": {
+            "direction": "inbound", "sender_handle": {"handle": "+14155550123"},
+            "chat": {"id": "chat_9", "health_status": {"status": "OPTED_OUT"}},
+            "parts": [{"type": "text", "value": "STOP"}],
+        },
+    }
+    assert ts.inbound_message(event)["opted_out"] is True
+    event["data"]["chat"]["health_status"]["status"] = "HEALTHY"
+    assert ts.inbound_message(event)["opted_out"] is False
+
+
+@pytest.mark.parametrize("text", ["STOP", "stop", " Stop. ", "UNSUBSCRIBE", "OPTOUT", "opt out", "Opt-Out", "CANCEL", "END", "QUIT"])
+def test_a_message_that_is_only_a_stop_word_is_an_opt_out(text):
+    assert ts.is_opt_out(text) is True
+
+
+@pytest.mark.parametrize("text", ["please stop", "stop the deploy", "why did it end?", "START", "", "stop 2", None])
+def test_anything_longer_is_not_an_opt_out(text):
+    assert ts.is_opt_out(text) is False
+
+
+def test_start_words_are_an_opt_in_and_nothing_else_is():
+    assert all(ts.is_opt_in(text) for text in ("START", "start", "Unstop", "OPTIN", "opt in"))
+    assert not any(ts.is_opt_in(text) for text in ("STOP", "start the investigation", "", None))
 
 
 def test_an_inbound_text_is_read_from_the_older_payload():
@@ -132,12 +173,10 @@ INCIDENT = {
 }
 
 
-def test_the_start_text_names_the_incident_and_links_to_it(monkeypatch):
-    monkeypatch.setenv("FRONTEND_URL", "https://aurora.example.com/")
-    text = ts.investigation_started_text(INCIDENT)
-    assert text.startswith("Aurora: HIGH incident on ledger-sync: ledger-sync: replication lag above 120s.")
-    assert "Investigating now." in text
-    assert text.endswith("https://aurora.example.com/incidents/932aab46-c5f4-4918-a4db-3a117270c480")
+def test_there_is_no_text_for_the_start_of_an_investigation():
+    """A text when an investigation begins is noise on a phone: the one worth
+    sending is the result."""
+    assert not hasattr(ts, "investigation_started_text")
 
 
 def test_the_finished_text_is_the_report_cut_to_fit(monkeypatch):
@@ -160,7 +199,7 @@ def test_a_short_report_is_sent_whole(monkeypatch):
 
 def test_an_unknown_service_is_left_out_of_the_headline(monkeypatch):
     monkeypatch.setenv("FRONTEND_URL", "https://aurora.example.com")
-    text = ts.investigation_started_text({**INCIDENT, "service": "unknown"})
+    text = ts.investigation_completed_text({**INCIDENT, "service": "unknown"})
     assert text.startswith("Aurora: HIGH incident: ")
 
 

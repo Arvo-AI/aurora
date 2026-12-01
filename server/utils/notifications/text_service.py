@@ -122,8 +122,13 @@ def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -
         return False
     try:
         sent_at = int(timestamp)
-        key = base64.b64decode(secret[6:] if secret.startswith("whsec_") else secret)
+        # Strict: a secret with characters outside base64 is a wrong secret, not
+        # a shorter one. Lenient decoding drops them and can leave an empty key.
+        key = base64.b64decode(secret[6:] if secret.startswith("whsec_") else secret, validate=True)
     except (ValueError, TypeError):
+        return False
+    if not key:
+        # "whsec_" alone: anyone can sign with an empty key.
         return False
     if abs((now if now is not None else time.time()) - sent_at) > _SIGNATURE_TOLERANCE_SECONDS:
         return False
@@ -138,10 +143,12 @@ def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -
     return False
 
 
-def inbound_message(event: Dict[str, Any]) -> Optional[Dict[str, str]]:
-    """{'event_id', 'sender', 'text', 'chat_id'} for an inbound text, else None.
+def inbound_message(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """{'event_id', 'sender', 'text', 'chat_id', 'opted_out'} for an inbound text, else None.
 
     Reads both payload versions Linq sends (2026-02-03 and 2025-01-01).
+    'opted_out' is Linq saying this person asked for no more texts; only the
+    newer payload carries it.
     """
     if not isinstance(event, dict) or event.get("event_type") != "message.received":
         return None
@@ -158,6 +165,8 @@ def inbound_message(event: Dict[str, Any]) -> Optional[Dict[str, str]]:
     ).strip()
     chat = data.get("chat")
     chat_id = (chat.get("id") if isinstance(chat, dict) else None) or data.get("chat_id") or ""
+    health = chat.get("health_status") if isinstance(chat, dict) else None
+    opted_out = isinstance(health, dict) and health.get("status") == "OPTED_OUT"
     sender = normalize_phone(sender)
     if not sender or not text:
         return None
@@ -166,7 +175,30 @@ def inbound_message(event: Dict[str, Any]) -> Optional[Dict[str, str]]:
         "sender": sender,
         "text": text,
         "chat_id": str(chat_id),
+        "opted_out": opted_out,
     }
+
+
+# The words Linq itself treats as "stop texting me", and the ones that undo it.
+# Linq blocks its own sends after the first set; Aurora switches the number off
+# too, so Settings shows what is true and the word is not answered as a question.
+_OPT_OUT_WORDS = frozenset({"stop", "unsubscribe", "optout", "cancel", "end", "quit"})
+_OPT_IN_WORDS = frozenset({"start", "optin", "unstop"})
+
+
+def _whole_word(text: Any) -> str:
+    """*text* when it is one bare word (or "opt out" / "opt-in"), lowercased, else ''."""
+    word = re.sub(r"[\s\-]+", "", str(text or "").strip().strip(".!").lower())
+    return word if word.isalpha() else ""
+
+
+def is_opt_out(text: Any) -> bool:
+    """Whether the whole message is a stop word. "please stop the deploy" is not."""
+    return _whole_word(text) in _OPT_OUT_WORDS
+
+
+def is_opt_in(text: Any) -> bool:
+    return _whole_word(text) in _OPT_IN_WORDS
 
 
 # ---------------------------------------------------------------------------
@@ -243,10 +275,6 @@ def _assemble(headline: str, middle: str, incident_id: Any) -> str:
     return (head + (" " + rest if rest else "")).rstrip() + tail
 
 
-def investigation_started_text(incident: Dict[str, Any]) -> str:
-    return _assemble(_headline(incident) + ".", "Investigating now.", incident.get("incident_id"))
-
-
 def investigation_completed_text(incident: Dict[str, Any]) -> str:
     """The cause Aurora found, cut to fit a text, with the link to the full report."""
     return _assemble(
@@ -266,12 +294,19 @@ CONFIRMED_TEXT = (
 )
 PENDING_SENDER_TEXT = (
     "Aurora: this number is waiting to be confirmed. Text me the 6-digit code "
-    "shown in Aurora where you added it."
+    "shown in Aurora under Settings, Account."
 )
 UNKNOWN_SENDER_TEXT = (
-    "Aurora: this number is not set up. Add it in Aurora under Settings, "
+    "Aurora: this number is not set up. Add it in Aurora under Settings, Account, "
     "then text the code shown there."
 )
+TEXTS_OFF_TEXT = (
+    "Aurora: texts to this number are off. Text START to turn them back on, "
+    "or use the switch in Aurora under Settings, Account."
+)
+TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
+# The same words Slack uses when a viewer's role may not start a chat.
+ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."
 
 
 def worth_a_look_text(candidate: Dict[str, Any]) -> str:

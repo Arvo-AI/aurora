@@ -1,31 +1,50 @@
 /**
  * Phone numbers that get incident texts and may text Aurora back.
+ * A number belongs to one person: everyone manages their own, and an admin
+ * also sees and removes the rest of the organization's.
  */
 
 export interface RCAPhone {
   id: number;
-  /** Full number for people who may manage the list, masked for everyone else. */
   phone: string;
   is_verified: boolean;
   is_enabled: boolean;
   created_at: string;
   verified_at?: string;
-  /** Present while the number waits to be confirmed, for people who may manage the list. */
+  /** Whether the number is on the signed-in person's own account. */
+  is_mine: boolean;
+  owner_id: string;
+  owner_name: string;
+  /** Set when someone other than the owner (an admin) added the number. */
+  added_by_name?: string | null;
+  /** Present on your own number while it waits to be confirmed. Nobody else is shown it. */
   confirm_code?: string | null;
 }
 
+export interface RCAPhoneMember {
+  id: string;
+  name: string;
+}
+
 export interface RCAPhonesResponse {
+  /** Your own numbers; for an admin, every member's. */
   phones: RCAPhone[];
   /** Whether this Aurora install has texting set up at all. */
   configured: boolean;
   /** The number people text, in E.164. Empty when texting is not set up. */
   aurora_number: string;
+  /** Whether the signed-in person may see, remove and assign other members' numbers. */
+  can_manage: boolean;
+  /** The people a number can be put on. Empty unless can_manage. */
+  members: RCAPhoneMember[];
 }
 
 export interface ConfirmStep {
   /** The number as Aurora stored it, e.g. +14155550123. */
   phone: string;
-  code: string;
+  /** Null when the number was put on someone else's account: the code is theirs to see. */
+  code: string | null;
+  owner_name?: string;
   aurora_number: string;
   instruction: string;
   expires_in_minutes: number;
@@ -48,12 +67,15 @@ export function listRCAPhones(): Promise<RCAPhonesResponse> {
   return send('', 'GET', undefined, 'Failed to fetch phone numbers');
 }
 
-/** Add a number. It stays pending until its code is texted to Aurora's number. */
-export function addRCAPhone(phone: string, consent: boolean): Promise<ConfirmStep> {
-  return send('/add', 'POST', { phone, consent }, 'Failed to add phone number');
+/**
+ * Add a number to your own account, or as an admin to a member's (ownerUserId).
+ * It stays pending until its owner texts its code to Aurora's number.
+ */
+export function addRCAPhone(phone: string, consent: boolean, ownerUserId?: string): Promise<ConfirmStep> {
+  return send('/add', 'POST', { phone, consent, owner_user_id: ownerUserId }, 'Failed to add phone number');
 }
 
-/** A fresh code for a number that is still waiting to be confirmed. */
+/** A fresh code for one of your own numbers that is still waiting to be confirmed. */
 export function newRCAPhoneCode(phoneId: number): Promise<ConfirmStep> {
   return send(`/${phoneId}/code`, 'POST', {}, 'Failed to make a new code');
 }

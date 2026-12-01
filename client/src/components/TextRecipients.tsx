@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -19,7 +20,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuthHooks";
 import { canWrite } from "@/lib/roles";
-import { Bell, Check, Clock, MessageSquare, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2 } from "lucide-react";
 import { NotificationToggle } from "@/components/NotificationToggle";
 import {
   addRCAPhone,
@@ -29,22 +30,17 @@ import {
   toggleRCAPhone,
   type ConfirmStep,
   type RCAPhone,
+  type RCAPhoneMember,
 } from "@/lib/services/rcaPhones";
 
-// The three switches. Each is on until someone turns it off: an organization
-// opts in by adding a number, not by finding a switch.
+// The organization's two switches. Each is on until someone turns it off: an
+// organization opts in by adding a number, not by finding a switch.
 const SWITCHES = [
   {
     key: "rca_text_notifications",
     title: "Texts",
-    description: "Text the numbers below about incidents",
+    description: "Text confirmed numbers when an investigation finishes, with the cause it found",
     icon: <MessageSquare className="h-4 w-4" />,
-  },
-  {
-    key: "rca_text_start_notifications",
-    title: "Investigation start",
-    description: "Also text when an investigation begins, not only when it ends",
-    icon: <Bell className="h-4 w-4" />,
   },
   {
     key: "rca_text_dynamic_alerting",
@@ -55,6 +51,10 @@ const SWITCHES = [
 ] as const;
 
 type SwitchKey = (typeof SWITCHES)[number]["key"];
+
+const DOCS_URL = "https://arvo-ai.github.io/aurora/docs/integrations/connectors#text-messages";
+/** The drop-down's value for "my own account". */
+const ME = "me";
 
 /** The Connectors page and the Features tab re-read their state on this event. */
 function announceChange() {
@@ -67,29 +67,18 @@ function pretty(phone: string): string {
   return match ? `+1 (${match[1]}) ${match[2]}-${match[3]}` : phone;
 }
 
-export function TextRecipients() {
+/** The numbers, and everything a person can do to one. Shared by both places they show. */
+function useTextNumbers() {
   const { toast } = useToast();
-  const { userId, role } = useAuth();
-  const canEdit = canWrite(role);
+  const { userId } = useAuth();
 
   const [phones, setPhones] = useState<RCAPhone[]>([]);
   const [configured, setConfigured] = useState(true);
   const [auroraNumber, setAuroraNumber] = useState("");
+  const [canManage, setCanManage] = useState(false);
+  const [members, setMembers] = useState<RCAPhoneMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-
-  const [switches, setSwitches] = useState<Record<SwitchKey, boolean>>({
-    rca_text_notifications: true,
-    rca_text_start_notifications: true,
-    rca_text_dynamic_alerting: true,
-  });
-  const [switchesLoading, setSwitchesLoading] = useState(true);
-  const [saving, setSaving] = useState<Partial<Record<SwitchKey, boolean>>>({});
-
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [newPhone, setNewPhone] = useState("");
-  const [consent, setConsent] = useState(false);
-  const [isAdding, setIsAdding] = useState(false);
-  // The number waiting for its code, and the step that confirms it.
+  // Your own number waiting for its code, and the step that confirms it.
   const [confirming, setConfirming] = useState<{ phone: string; step: ConfirmStep } | null>(null);
 
   const fail = useCallback((error: unknown, fallback: string) => {
@@ -107,6 +96,8 @@ export function TextRecipients() {
       setPhones(data.phones);
       setConfigured(data.configured);
       setAuroraNumber(data.aurora_number);
+      setCanManage(data.can_manage);
+      setMembers(data.members);
     } catch (error) {
       fail(error, "Failed to load phone numbers");
     } finally {
@@ -118,41 +109,14 @@ export function TextRecipients() {
     void load();
   }, [load]);
 
-  useEffect(() => {
-    if (!userId) return;
-    let cancelled = false;
-    void (async () => {
-      const loaded: Partial<Record<SwitchKey, boolean>> = {};
-      await Promise.all(SWITCHES.map(async ({ key }) => {
-        try {
-          const response = await fetch(`/api/proxy/user-preferences?key=${key}`);
-          if (!response.ok) return;
-          const data = await response.json();
-          if (data.value !== null && data.value !== undefined) {
-            loaded[key] = data.value === true || data.value === "true";
-          }
-        } catch {
-          // Keeps the default (on), which is also what the server assumes.
-        }
-      }));
-      if (!cancelled) {
-        setSwitches(prev => ({ ...prev, ...loaded }));
-        setSwitchesLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
-
-  // While a number waits for its code, look for the confirmation every few seconds.
+  // While your number waits for its code, look for the confirmation every few seconds.
   useEffect(() => {
     if (!confirming) return;
     const timer = setInterval(async () => {
       try {
         const data = await listRCAPhones();
         setPhones(data.phones);
-        if (data.phones.some(p => p.phone === confirming.phone && p.is_verified)) {
+        if (data.phones.some(p => p.is_mine && p.phone === confirming.phone && p.is_verified)) {
           setConfirming(null);
           announceChange();
           toast({ title: "Number confirmed", description: `${pretty(confirming.phone)} will now get incident texts` });
@@ -164,41 +128,21 @@ export function TextRecipients() {
     return () => clearInterval(timer);
   }, [confirming, toast]);
 
-  const saveSwitch = async (key: SwitchKey, value: boolean) => {
-    setSwitches(prev => ({ ...prev, [key]: value }));
-    setSaving(prev => ({ ...prev, [key]: true }));
+  /** Returns whether the number was added. */
+  const add = async (phone: string, consent: boolean, ownerId?: string): Promise<boolean> => {
     try {
-      const response = await fetch(`/api/proxy/user-preferences`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key, value }),
-      });
-      if (!response.ok) throw new Error("Failed to save");
-    } catch (error) {
-      setSwitches(prev => ({ ...prev, [key]: !value }));
-      fail(error, "Failed to save");
-    } finally {
-      setSaving(prev => ({ ...prev, [key]: false }));
-    }
-  };
-
-  const add = async () => {
-    if (!newPhone.trim()) {
-      toast({ title: "Error", description: "Enter a phone number", variant: "destructive" });
-      return;
-    }
-    try {
-      setIsAdding(true);
-      const step = await addRCAPhone(newPhone.trim(), consent);
-      setIsAddOpen(false);
-      setNewPhone("");
-      setConsent(false);
+      const step = await addRCAPhone(phone, consent, ownerId);
       await load();
-      setConfirming({ phone: step.phone, step });
+      if (step.code) {
+        setConfirming({ phone: step.phone, step });
+      } else {
+        // Someone else's number: its code is theirs to see, not the admin's.
+        toast({ title: "Number added", description: `${pretty(step.phone)}: ${step.instruction}` });
+      }
+      return true;
     } catch (error) {
       fail(error, "Failed to add phone number");
-    } finally {
-      setIsAdding(false);
+      return false;
     }
   };
 
@@ -231,117 +175,158 @@ export function TextRecipients() {
     }
   };
 
-  const textsOn = switches.rca_text_notifications;
+  return {
+    userId, phones, configured, auroraNumber, canManage, members, isLoading,
+    confirming, setConfirming, add, showCode, toggle, remove,
+  };
+}
+
+type TextNumbers = ReturnType<typeof useTextNumbers>;
+
+/** What an install has to do once before anyone can add a number. */
+function SetupSteps() {
+  return (
+    <div className="text-sm text-muted-foreground p-4 border border-dashed rounded-lg space-y-2">
+      <p className="font-medium text-foreground">Text messaging is not set up on this Aurora install.</p>
+      <p>Whoever runs this install sets it up once:</p>
+      <ol className="list-decimal pl-5 space-y-1">
+        <li>Create a line and an API token at Linq (linqapp.com).</li>
+        <li>
+          Set <code className="font-mono text-xs">LINQ_API_TOKEN</code> and{" "}
+          <code className="font-mono text-xs">LINQ_PHONE_NUMBER</code> in Aurora&apos;s environment.
+        </li>
+        <li>
+          Create a Linq webhook subscription for <code className="font-mono text-xs">message.received</code> that
+          points at <code className="font-mono text-xs">/text/inbound</code> on Aurora&apos;s API, and set{" "}
+          <code className="font-mono text-xs">LINQ_WEBHOOK_SECRET</code> to the signing secret it returns. It is shown once.
+        </li>
+        <li>Restart Aurora.</li>
+      </ol>
+      <p>
+        <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" className="underline">
+          Setup guide
+        </a>
+      </p>
+    </div>
+  );
+}
+
+function NumberRow({ phone, numbers, showOwner }: {
+  readonly phone: RCAPhone;
+  readonly numbers: TextNumbers;
+  /** In the organization's list, say whose number it is. */
+  readonly showOwner: boolean;
+}) {
+  const owner = phone.is_mine ? "You" : phone.owner_name;
+  return (
+    <div className="flex items-center justify-between p-3 border rounded-lg transition-colors hover:bg-muted/50">
+      <div className="flex items-center gap-3 flex-1 min-w-0">
+        <span className="text-sm truncate font-mono">{pretty(phone.phone)}</span>
+        {showOwner && <span className="text-sm text-muted-foreground truncate">{owner}</span>}
+        {phone.is_verified ? (
+          <Badge variant="default" className="bg-green-600 shrink-0 flex items-center gap-1">
+            <Check className="h-3 w-3" />
+            Confirmed
+          </Badge>
+        ) : (
+          <Badge variant="secondary" className="shrink-0 flex items-center gap-1">
+            <Clock className="h-3 w-3" />
+            {phone.is_mine ? "Waiting for its code" : `Waiting for ${phone.owner_name} to confirm`}
+          </Badge>
+        )}
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        {phone.is_verified && (
+          <Switch
+            checked={phone.is_enabled}
+            onCheckedChange={() => numbers.toggle(phone)}
+            aria-label={`Texts to ${pretty(phone.phone)}`}
+          />
+        )}
+        {!phone.is_verified && phone.is_mine && (
+          <Button variant="ghost" size="sm" onClick={() => numbers.showCode(phone)}>
+            Show code
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={() => numbers.remove(phone)} aria-label={`Remove ${pretty(phone.phone)}`}>
+          <Trash2 className="h-4 w-4 text-destructive" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function NumberList({ phones, numbers, showOwner, empty }: {
+  readonly phones: RCAPhone[];
+  readonly numbers: TextNumbers;
+  readonly showOwner: boolean;
+  readonly empty: string;
+}) {
+  if (numbers.isLoading) {
+    return (
+      <div className="flex items-center justify-center p-6">
+        <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+      </div>
+    );
+  }
+  if (phones.length === 0) {
+    return (
+      <div className="text-sm text-muted-foreground p-4 border border-dashed rounded-lg text-center">{empty}</div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {phones.map(phone => (
+        <NumberRow key={phone.id} phone={phone} numbers={numbers} showOwner={showOwner} />
+      ))}
+    </div>
+  );
+}
+
+/** The two windows: type a number in, then text its code to Aurora. */
+function NumberDialogs({ numbers, isAddOpen, setIsAddOpen, assignable }: {
+  readonly numbers: TextNumbers;
+  readonly isAddOpen: boolean;
+  readonly setIsAddOpen: (open: boolean) => void;
+  /** An admin may put the number on a member's account instead of their own. */
+  readonly assignable: boolean;
+}) {
+  const { toast } = useToast();
+  const [newPhone, setNewPhone] = useState("");
+  const [owner, setOwner] = useState(ME);
+  const [consent, setConsent] = useState(false);
+  const [isAdding, setIsAdding] = useState(false);
+  const { confirming, setConfirming } = numbers;
+  const forMe = owner === ME;
+  const others = numbers.members.filter(member => member.id !== numbers.userId);
+  const ready = forMe ? consent : true;
+
+  const add = async () => {
+    if (!newPhone.trim()) {
+      toast({ title: "Error", description: "Enter a phone number", variant: "destructive" });
+      return;
+    }
+    setIsAdding(true);
+    const added = await numbers.add(newPhone.trim(), consent, forMe ? undefined : owner);
+    setIsAdding(false);
+    if (added) {
+      setIsAddOpen(false);
+      setNewPhone("");
+      setOwner(ME);
+      setConsent(false);
+    }
+  };
 
   return (
     <>
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <MessageSquare className="h-5 w-5" />
-            Text Messages
-          </CardTitle>
-          <CardDescription>
-            Aurora texts these numbers about incidents, and answers questions they text back. Read-only: a text can ask, never change anything.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {!configured && (
-            <div className="text-sm text-muted-foreground p-4 border border-dashed rounded-lg">
-              Text messaging is not set up on this Aurora install.
-            </div>
-          )}
-
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted-foreground">
-              {auroraNumber ? `Aurora's number is ${pretty(auroraNumber)}. ` : ""}
-              Aurora never texts a number until its owner has texted Aurora first.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsAddOpen(true)}
-              className="flex items-center gap-2 shrink-0"
-              disabled={!canEdit || !configured}
-            >
-              <Plus className="h-4 w-4" />
-              Add Number
-            </Button>
-          </div>
-
-          {isLoading ? (
-            <div className="flex items-center justify-center p-6">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
-            </div>
-          ) : phones.length === 0 ? (
-            <div className="text-sm text-muted-foreground p-4 border border-dashed rounded-lg text-center">
-              No phone numbers added
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {phones.map(phone => (
-                <div
-                  key={phone.id}
-                  className="flex items-center justify-between p-3 border rounded-lg transition-colors hover:bg-muted/50"
-                >
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <span className="text-sm truncate font-mono">{pretty(phone.phone)}</span>
-                    {phone.is_verified ? (
-                      <Badge variant="default" className="bg-green-600 shrink-0 flex items-center gap-1">
-                        <Check className="h-3 w-3" />
-                        Confirmed
-                      </Badge>
-                    ) : (
-                      <Badge variant="secondary" className="shrink-0 flex items-center gap-1">
-                        <Clock className="h-3 w-3" />
-                        Waiting for its code
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {phone.is_verified && (
-                      <Switch checked={phone.is_enabled} onCheckedChange={() => toggle(phone)} disabled={!canEdit} />
-                    )}
-                    {!phone.is_verified && canEdit && (
-                      <Button variant="ghost" size="sm" onClick={() => showCode(phone)}>
-                        Show code
-                      </Button>
-                    )}
-                    {canEdit && (
-                      <Button variant="ghost" size="sm" onClick={() => remove(phone)} aria-label={`Remove ${pretty(phone.phone)}`}>
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-3 pt-2">
-            {SWITCHES.map(({ key, title, description, icon }) => (
-              <NotificationToggle
-                key={key}
-                title={title}
-                description={description}
-                icon={icon}
-                checked={switches[key]}
-                onChange={checked => saveSwitch(key, checked)}
-                isLoading={switchesLoading || !!saving[key]}
-                disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
-              />
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Add a number */}
       <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add Your Phone Number</DialogTitle>
+            <DialogTitle>Add a Phone Number</DialogTitle>
             <DialogDescription>
-              Aurora shows you a code. You text that code to Aurora from this phone, and that confirms the number is yours.
+              {forMe
+                ? "Aurora shows you a code. You text that code to Aurora from this phone, and that confirms the number is yours."
+                : "The number goes on that person's account. They see a code under Settings, Account, and text it to Aurora from the phone to confirm it."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
@@ -353,33 +338,53 @@ export function TextRecipients() {
                 placeholder="+1 415 555 0123"
                 value={newPhone}
                 onChange={e => setNewPhone(e.target.value)}
-                onKeyDown={e => e.key === "Enter" && consent && add()}
+                onKeyDown={e => e.key === "Enter" && ready && add()}
               />
             </div>
-            <div className="flex items-start gap-3">
-              <Checkbox
-                id="text-consent"
-                checked={consent}
-                onCheckedChange={value => setConsent(value === true)}
-                className="mt-0.5"
-              />
-              <Label htmlFor="text-consent" className="text-sm font-normal leading-snug text-muted-foreground">
-                I agree to get text messages from Aurora at this number about incidents in my organization. Message and data rates may apply. I can remove the number here at any time.
-              </Label>
-            </div>
+            {assignable && others.length > 0 && (
+              <div className="space-y-2">
+                <Label htmlFor="phone-owner">Belongs to</Label>
+                <Select value={owner} onValueChange={setOwner}>
+                  <SelectTrigger id="phone-owner">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ME}>Me</SelectItem>
+                    {others.map(member => (
+                      <SelectItem key={member.id} value={member.id}>{member.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Questions texted from a number are answered with its owner&apos;s access.
+                </p>
+              </div>
+            )}
+            {forMe && (
+              <div className="flex items-start gap-3">
+                <Checkbox
+                  id="text-consent"
+                  checked={consent}
+                  onCheckedChange={value => setConsent(value === true)}
+                  className="mt-0.5"
+                />
+                <Label htmlFor="text-consent" className="text-sm font-normal leading-snug text-muted-foreground">
+                  I agree to get text messages from Aurora at this number about incidents in my organization. Message and data rates may apply. I can remove the number here at any time, or text STOP.
+                </Label>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={add} disabled={isAdding || !consent}>
-              {isAdding ? "Adding..." : "Get My Code"}
+            <Button onClick={add} disabled={isAdding || !ready}>
+              {isAdding ? "Adding..." : forMe ? "Get My Code" : "Add Number"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Confirm it by texting the code */}
       <Dialog open={!!confirming} onOpenChange={open => !open && setConfirming(null)}>
         <DialogContent>
           <DialogHeader>
@@ -402,6 +407,186 @@ export function TextRecipients() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </>
+  );
+}
+
+function AddButton({ numbers, onClick }: { readonly numbers: TextNumbers; readonly onClick: () => void }) {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={onClick}
+      className="flex items-center gap-2 shrink-0"
+      disabled={!numbers.configured}
+    >
+      <Plus className="h-4 w-4" />
+      Add Number
+    </Button>
+  );
+}
+
+function AuroraNumberLine({ numbers }: { readonly numbers: TextNumbers }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      {numbers.auroraNumber ? `Aurora's number is ${pretty(numbers.auroraNumber)}. ` : ""}
+      Aurora never texts a number until its owner has texted Aurora first.
+    </p>
+  );
+}
+
+/**
+ * Your own phone numbers, for the Account tab: a contact method on your
+ * profile, whatever your role. Aurora texts them about incidents and answers
+ * what you text back, with your access.
+ */
+export function MyTextNumbers() {
+  const numbers = useTextNumbers();
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const mine = numbers.phones.filter(phone => phone.is_mine);
+
+  return (
+    <div className="space-y-4 py-3.5">
+      {!numbers.configured && <SetupSteps />}
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm text-muted-foreground">
+            Aurora texts your numbers when an investigation finishes, and answers questions you text back. Read-only: a text can ask, never change anything.
+          </p>
+          <AuroraNumberLine numbers={numbers} />
+        </div>
+        <AddButton numbers={numbers} onClick={() => setIsAddOpen(true)} />
+      </div>
+      <NumberList phones={mine} numbers={numbers} showOwner={false} empty="No phone numbers added" />
+      <NumberDialogs numbers={numbers} isAddOpen={isAddOpen} setIsAddOpen={setIsAddOpen} assignable={false} />
+    </div>
+  );
+}
+
+/**
+ * The Text Messages card on the Connectors page and in Settings, Aurora: your
+ * own numbers, for an admin everyone's, and the organization's two switches.
+ */
+export function TextRecipients() {
+  const { toast } = useToast();
+  const { userId, role } = useAuth();
+  const canEdit = canWrite(role);
+  const numbers = useTextNumbers();
+  const [isAddOpen, setIsAddOpen] = useState(false);
+
+  const [switches, setSwitches] = useState<Record<SwitchKey, boolean>>({
+    rca_text_notifications: true,
+    rca_text_dynamic_alerting: true,
+  });
+  const [switchesLoading, setSwitchesLoading] = useState(true);
+  const [saving, setSaving] = useState<Partial<Record<SwitchKey, boolean>>>({});
+
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    void (async () => {
+      const loaded: Partial<Record<SwitchKey, boolean>> = {};
+      await Promise.all(SWITCHES.map(async ({ key }) => {
+        try {
+          const response = await fetch(`/api/proxy/user-preferences?key=${key}`);
+          if (!response.ok) return;
+          const data = await response.json();
+          if (data.value !== null && data.value !== undefined) {
+            loaded[key] = data.value === true || data.value === "true";
+          }
+        } catch {
+          // Keeps the default (on), which is also what the server assumes.
+        }
+      }));
+      if (!cancelled) {
+        setSwitches(prev => ({ ...prev, ...loaded }));
+        setSwitchesLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  const saveSwitch = async (key: SwitchKey, value: boolean) => {
+    setSwitches(prev => ({ ...prev, [key]: value }));
+    setSaving(prev => ({ ...prev, [key]: true }));
+    try {
+      const response = await fetch(`/api/proxy/user-preferences`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, value }),
+      });
+      if (!response.ok) throw new Error("Failed to save");
+    } catch (error) {
+      setSwitches(prev => ({ ...prev, [key]: !value }));
+      toast({
+        title: "Error",
+        description: error instanceof Error ? error.message : "Failed to save",
+        variant: "destructive",
+      });
+    } finally {
+      setSaving(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const textsOn = switches.rca_text_notifications;
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <MessageSquare className="h-5 w-5" />
+            Text Messages
+          </CardTitle>
+          <CardDescription>
+            Aurora texts confirmed numbers when an investigation finishes, and answers questions they text back with their owner&apos;s access. Read-only: a text can ask, never change anything.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!numbers.configured && <SetupSteps />}
+
+          <div className="flex items-center justify-between gap-4">
+            <AuroraNumberLine numbers={numbers} />
+            <AddButton numbers={numbers} onClick={() => setIsAddOpen(true)} />
+          </div>
+
+          <NumberList
+            phones={numbers.phones}
+            numbers={numbers}
+            showOwner={numbers.canManage}
+            empty={numbers.canManage ? "Nobody has added a phone number" : "You have not added a phone number"}
+          />
+          {!numbers.canManage && (
+            <p className="text-xs text-muted-foreground">
+              These are your own numbers. Everyone adds theirs, here or under Settings, Account.
+            </p>
+          )}
+
+          <div className="space-y-3 pt-2">
+            {SWITCHES.map(({ key, title, description, icon }) => (
+              <NotificationToggle
+                key={key}
+                title={title}
+                description={description}
+                icon={icon}
+                checked={switches[key]}
+                onChange={checked => saveSwitch(key, checked)}
+                isLoading={switchesLoading || !!saving[key]}
+                disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
+              />
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <NumberDialogs
+        numbers={numbers}
+        isAddOpen={isAddOpen}
+        setIsAddOpen={setIsAddOpen}
+        assignable={numbers.canManage}
+      />
     </>
   );
 }

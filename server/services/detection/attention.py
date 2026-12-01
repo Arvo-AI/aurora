@@ -47,6 +47,8 @@ MUTE_PATTERN_AFTER_FALSE = 2
 STALE_CLAIM_MINUTES = 30
 # Recorded as the post's ts when the send failed in transit and may have gone out.
 TS_UNKNOWN = "unknown"
+# The budget an organization without Slack spends its text notices from.
+TEXT_CHANNEL = "text"
 # Tries at the "this cleared" thread reply before giving up (archived channel, bot removed).
 MAX_CLEAR_ATTEMPTS = 3
 # Local hours, on weekdays, in which a post is made. Outside them it waits:

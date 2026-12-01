@@ -1,16 +1,21 @@
-"""Who may be texted, and who a text came from.
+"""Phone numbers: who owns one, who may be texted, and who a text came from.
 
 rca_notification_phones is not row-level-security protected (an inbound text
 carries only a phone number), so every query here states its own scope.
 
-A number counts only while the person who added it is still a member of the
-organization: removing someone from Aurora also ends their texts and their
-ability to ask Aurora questions by text.
+A number belongs to one Aurora user, the way a Slack identity does: a question
+texted from it runs as that person, with their role. It counts only while that
+person is still a member of the organization: removing someone from Aurora also
+ends their texts and their ability to ask Aurora questions by text.
+
+Across the install a phone number is confirmed for one person at a time: the
+last one who texted a code from that phone. Rows that are still waiting for a
+code claim nothing, so adding a number can never keep it from its real owner.
 """
 
 import logging
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from utils.db.connection_pool import db_pool
 
@@ -18,15 +23,23 @@ logger = logging.getLogger(__name__)
 
 _MEMBER_JOIN = "JOIN users u ON u.id = p.user_id AND u.org_id = p.org_id"
 
+# What add_number answers.
+ADDED, ALREADY_CONFIRMED, USER_LIMIT, ORG_LIMIT = "added", "already_confirmed", "user_limit", "org_limit"
+
+
+# ---------------------------------------------------------------------------
+# Inbound texts and outbound notices
+# ---------------------------------------------------------------------------
+
 
 def find_sender(phone: str) -> Optional[Dict]:
-    """The row for *phone* whatever its state, or None. Used for inbound texts."""
+    """The confirmed owner of *phone*, still a member of their organization, or None."""
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
             cursor.execute(
-                "SELECT p.id, p.org_id, p.user_id, p.is_verified, p.is_enabled, "
-                "       p.verification_code, p.verification_code_expires_at "
-                "FROM rca_notification_phones p " + _MEMBER_JOIN + " WHERE p.phone = %s",
+                "SELECT p.id, p.org_id, p.user_id, p.is_enabled "
+                "FROM rca_notification_phones p " + _MEMBER_JOIN + " "
+                "WHERE p.phone = %s AND p.is_verified = TRUE",
                 (phone,),
             )
             row = cursor.fetchone()
@@ -35,11 +48,55 @@ def find_sender(phone: str) -> Optional[Dict]:
         return None
     if not row:
         return None
-    return {
-        "id": row[0], "org_id": row[1], "user_id": row[2],
-        "is_verified": bool(row[3]), "is_enabled": row[4] is not False,
-        "code": row[5], "code_expires_at": row[6],
-    }
+    return {"id": row[0], "org_id": row[1], "user_id": row[2], "is_enabled": row[3] is not False}
+
+
+def pending_for(phone: str) -> List[Dict]:
+    """Every row of *phone* that still waits for its code, whoever added it."""
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT p.id, p.verification_code, p.verification_code_expires_at "
+                "FROM rca_notification_phones p " + _MEMBER_JOIN + " "
+                "WHERE p.phone = %s AND p.is_verified = FALSE",
+                (phone,),
+            )
+            return [{"id": r[0], "code": r[1], "code_expires_at": r[2]} for r in cursor.fetchall()]
+    except Exception:
+        logger.exception("[Text] Could not look up pending numbers")
+        return []
+
+
+def confirm(phone_id: int, phone: str) -> bool:
+    """Mark a waiting row confirmed. True when it was waiting.
+
+    Texting the code proves who holds the phone now, so any earlier
+    confirmation of the same number (another person, another organization,
+    someone who has since left) ends in the same transaction.
+    """
+    now = datetime.now()
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM rca_notification_phones WHERE phone = %s AND is_verified = TRUE AND id <> %s",
+                (phone, phone_id),
+            )
+            cursor.execute(
+                "UPDATE rca_notification_phones SET is_verified = TRUE, is_enabled = TRUE, verified_at = %s, "
+                "consented_at = COALESCE(consented_at, %s), "
+                "verification_code = NULL, verification_code_expires_at = NULL "
+                "WHERE id = %s AND is_verified = FALSE",
+                (now, now, phone_id),
+            )
+            changed = cursor.rowcount > 0
+            if changed:
+                conn.commit()
+            else:
+                conn.rollback()
+            return changed
+    except Exception:
+        logger.exception("[Text] Could not confirm a phone number")
+        return False
 
 
 def org_recipients(org_id: str) -> List[str]:
@@ -76,28 +133,142 @@ def confirmed_count(org_id: str) -> int:
 def is_reachable(phone: str) -> bool:
     """Whether *phone* is confirmed, switched on and its owner still a member."""
     sender = find_sender(phone)
-    return bool(sender and sender["is_verified"] and sender["is_enabled"])
+    return bool(sender and sender["is_enabled"])
 
 
-def confirm(phone_id: int) -> bool:
-    """Mark a number confirmed. True when it was waiting."""
-    return _update(
-        "UPDATE rca_notification_phones SET is_verified = TRUE, is_enabled = TRUE, verified_at = %s, "
-        "verification_code = NULL, verification_code_expires_at = NULL "
-        "WHERE id = %s AND is_verified = FALSE",
-        (datetime.now(), phone_id),
+# ---------------------------------------------------------------------------
+# Settings: a person's own numbers, and the organization's for its admins
+# ---------------------------------------------------------------------------
+
+
+def list_numbers(org_id: str, user_id: str, everyone: bool) -> List[Dict[str, Any]]:
+    """*user_id*'s numbers in *org_id*, or with *everyone* all of the organization's.
+
+    Only numbers whose owner is still a member: what is listed is what the
+    send paths use.
+    """
+    sql = (
+        "SELECT p.id, p.phone, p.is_verified, p.is_enabled, p.created_at, p.verified_at, "
+        "       p.verification_code, p.verification_code_expires_at, "
+        "       p.user_id, u.name, u.email, p.added_by, a.name, a.email "
+        "FROM rca_notification_phones p " + _MEMBER_JOIN + " "
+        "LEFT JOIN users a ON a.id = p.added_by "
+        "WHERE p.org_id = %s"
+    )
+    params: tuple = (org_id,)
+    if not everyone:
+        sql += " AND p.user_id = %s"
+        params += (user_id,)
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(sql + " ORDER BY p.created_at DESC, p.id DESC", params)
+        rows = cursor.fetchall()
+    return [
+        {
+            "id": r[0], "phone": r[1], "is_verified": bool(r[2]), "is_enabled": r[3] is not False,
+            "created_at": r[4], "verified_at": r[5], "code": r[6], "code_expires_at": r[7],
+            "owner_id": r[8], "owner_name": r[9], "owner_email": r[10],
+            "added_by": r[11], "added_by_name": r[12] or r[13],
+        }
+        for r in rows
+    ]
+
+
+def org_members(org_id: str) -> List[Dict[str, Any]]:
+    """The people a number can belong to: [{'id', 'name', 'email'}]."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT id, name, email FROM users WHERE org_id = %s ORDER BY name, email", (org_id,))
+        return [{"id": r[0], "name": r[1], "email": r[2]} for r in cursor.fetchall()]
+
+
+def add_number(org_id: str, owner_id: str, added_by: str, phone: str, code: str,
+               expires_at: datetime, consented: bool, user_limit: int, org_limit: int) -> str:
+    """Put *phone* on *owner_id*'s account, waiting for *code*.
+
+    Looks only at the owner's own rows: whether anyone else has the number is
+    neither checked nor revealed. Adding a number that is already waiting
+    gives it a fresh code and leaves its owner as it was.
+    """
+    now = datetime.now()
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT id, is_verified FROM rca_notification_phones WHERE user_id = %s AND org_id = %s AND phone = %s",
+            (owner_id, org_id, phone),
+        )
+        existing = cursor.fetchone()
+        if existing and existing[1]:
+            return ALREADY_CONFIRMED
+        if existing:
+            cursor.execute(
+                "UPDATE rca_notification_phones SET verification_code = %s, verification_code_expires_at = %s, "
+                "consented_at = COALESCE(%s, consented_at) WHERE id = %s",
+                (code, expires_at, now if consented else None, existing[0]),
+            )
+        else:
+            cursor.execute(
+                "SELECT COUNT(*) FILTER (WHERE user_id = %s), COUNT(*) FROM rca_notification_phones WHERE org_id = %s",
+                (owner_id, org_id),
+            )
+            own, total = cursor.fetchone()
+            if own >= user_limit:
+                return USER_LIMIT
+            if total >= org_limit:
+                return ORG_LIMIT
+            cursor.execute(
+                "INSERT INTO rca_notification_phones "
+                "(user_id, org_id, phone, verification_code, verification_code_expires_at, consented_at, added_by) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (owner_id, org_id, phone, code, expires_at, now if consented else None, added_by),
+            )
+        conn.commit()
+    return ADDED
+
+
+def new_code(phone_id: int, org_id: str, owner_id: str, code: str, expires_at: datetime) -> Optional[str]:
+    """A fresh code for one of *owner_id*'s waiting numbers. Returns the number, or None."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE rca_notification_phones SET verification_code = %s, verification_code_expires_at = %s "
+            "WHERE id = %s AND org_id = %s AND user_id = %s AND is_verified = FALSE RETURNING phone",
+            (code, expires_at, phone_id, org_id, owner_id),
+        )
+        row = cursor.fetchone()
+        conn.commit()
+    return row[0] if row else None
+
+
+def switch(phone_id: int, org_id: str, is_enabled: bool, owner_id: Optional[str] = None) -> bool:
+    """Turn texts to a confirmed number on or off. *owner_id* limits it to that person's numbers."""
+    return _change(
+        "UPDATE rca_notification_phones SET is_enabled = %s WHERE id = %s AND org_id = %s AND is_verified = TRUE",
+        (is_enabled, phone_id, org_id), owner_id,
     )
 
 
-def _update(sql: str, params: tuple) -> bool:
+def remove(phone_id: int, org_id: str, owner_id: Optional[str] = None) -> bool:
+    """Remove a number. *owner_id* limits it to that person's numbers."""
+    return _change("DELETE FROM rca_notification_phones WHERE id = %s AND org_id = %s", (phone_id, org_id), owner_id)
+
+
+def _change(sql: str, params: tuple, owner_id: Optional[str]) -> bool:
+    if owner_id is not None:
+        sql += " AND user_id = %s"
+        params += (owner_id,)
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(sql, params)
+        changed = cursor.rowcount > 0
+        conn.commit()
+        return changed
+
+
+def set_enabled(phone_id: int, is_enabled: bool) -> bool:
+    """STOP or START by text, from the phone itself. True when the number is there and confirmed."""
     try:
-        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-            cursor.execute(sql, params)
-            changed = cursor.rowcount > 0
-            conn.commit()
-            return changed
+        return _change(
+            "UPDATE rca_notification_phones SET is_enabled = %s WHERE id = %s AND is_verified = TRUE",
+            (is_enabled, phone_id), None,
+        )
     except Exception:
-        logger.exception("[Text] Could not update a phone number")
+        logger.exception("[Text] Could not switch a phone number")
         return False
 
 

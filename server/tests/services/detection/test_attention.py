@@ -148,3 +148,85 @@ def test_a_post_full_of_escaped_characters_still_fits_in_one_slack_section():
     text = worth_a_look_blocks(candidate, 3)[0]["text"]["text"]
     assert len(text) <= 3000
     assert not text.rstrip("…").endswith(("&", "&a", "&am", "&amp"))   # no half-escaped character
+
+
+# ---------------------------------------------------------------------------
+# The same notice by text: its own channel, with or without Slack.
+# ---------------------------------------------------------------------------
+
+
+class _Ledger:
+    """attention's claim, record and release as plain records of what was called."""
+
+    def __init__(self, monkeypatch, texted):
+        from services.detection import attention
+        from utils.notifications import dispatcher
+
+        self.claims, self.recorded, self.released, self.texts = [], [], [], []
+        monkeypatch.setattr(attention, "channel_budget", lambda cur, org_id, channel: (3, 0))
+        monkeypatch.setattr(attention, "claim", lambda cur, org_id, fire_id, channel: self.claims.append((fire_id, channel)) or True)
+        monkeypatch.setattr(attention, "record_post", lambda cur, fire_id, ts: self.recorded.append((fire_id, ts)))
+        monkeypatch.setattr(attention, "release", lambda cur, fire_id: self.released.append(fire_id))
+        monkeypatch.setattr(
+            dispatcher, "notify_worth_a_look",
+            lambda org_id, candidate: self.texts.append((org_id, candidate["fire_id"])) or texted,
+        )
+
+
+class _Conn:
+    def commit(self):
+        pass
+
+
+def test_without_slack_the_notice_goes_by_text_and_is_counted_under_its_own_budget(monkeypatch):
+    from services.detection import attention, runner
+
+    ledger = _Ledger(monkeypatch, texted=2)
+    runner._post_worth_a_look(None, _Conn(), None, "org-1", attention.TEXT_CHANNEL, [_candidate("f1", "k", 3)])
+    assert ledger.claims == [("f1", "text")]
+    assert ledger.texts == [("org-1", "f1")]
+    # Kept: people were told. There is no Slack post to reply under when it clears.
+    assert ledger.recorded == [("f1", attention.TS_UNKNOWN)]
+    assert ledger.released == []
+
+
+def test_without_slack_a_notice_that_reached_no_phone_is_given_back(monkeypatch):
+    from services.detection import attention, runner
+
+    ledger = _Ledger(monkeypatch, texted=0)
+    runner._post_worth_a_look(None, _Conn(), None, "org-1", attention.TEXT_CHANNEL, [_candidate("f1", "k", 3)])
+    assert ledger.released == ["f1"]
+    assert ledger.recorded == []
+
+
+def test_with_slack_the_text_goes_out_as_well_as_the_post(monkeypatch):
+    from services.detection import runner
+
+    ledger = _Ledger(monkeypatch, texted=1)
+    runner._post_worth_a_look(None, _Conn(), _Slack({"ok": True, "ts": "1.2"}), "org-1", "C1", [_candidate("f1", "k", 3)])
+    assert ledger.claims == [("f1", "C1")]
+    assert ledger.texts == [("org-1", "f1")]
+    assert ledger.recorded == [("f1", "1.2")]
+
+
+def test_a_post_slack_refuses_does_not_stop_the_text(monkeypatch):
+    from connectors.slack_connector.client import SlackAPIError
+    from services.detection import attention, runner
+
+    ledger = _Ledger(monkeypatch, texted=1)
+    refused = _Slack(SlackAPIError("channel_not_found"))
+    runner._post_worth_a_look(None, _Conn(), refused, "org-1", "C1", [_candidate("f1", "k", 3)])
+    assert ledger.texts == [("org-1", "f1")]
+    assert ledger.recorded == [("f1", attention.TS_UNKNOWN)]
+    assert ledger.released == []
+
+
+def test_a_post_slack_refuses_with_nobody_to_text_is_still_tried_again(monkeypatch):
+    from connectors.slack_connector.client import SlackAPIError
+    from services.detection import runner
+
+    ledger = _Ledger(monkeypatch, texted=0)
+    refused = _Slack(SlackAPIError("channel_not_found"))
+    runner._post_worth_a_look(None, _Conn(), refused, "org-1", "C1", [_candidate("f1", "k", 3)])
+    assert ledger.released == ["f1"]
+    assert ledger.recorded == []

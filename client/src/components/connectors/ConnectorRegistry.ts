@@ -343,7 +343,7 @@ class ConnectorRegistry {
     this.register({
         id: "text",
         name: "Text Messages",
-        description: "Get a text when an incident opens and when its analysis is done, and text Aurora questions back. Add your phone number and confirm it by texting a code to Aurora.",
+        description: "Get a text when Aurora finishes investigating an incident, and text it questions back. Add your phone number and confirm it by texting a code to Aurora.",
         icon: MessageSquare,
         iconBgColor: "bg-muted",
         category: "Communication",

@@ -13,9 +13,9 @@ Callers (task.py, summarization.py) make a single one-line call and remain unawa
 of which channels are enabled.
 """
 
-import time
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -388,12 +388,14 @@ def _send_emails(org_id: str, user_id: str, send_fn_name: str, payload: Any) -> 
             logger.warning(f"[Dispatcher] Email dispatch failed: {e}")
 
 
-# Seconds one notification may spend texting before the remaining numbers are skipped.
+# Seconds one notification may spend texting. The other channels wait behind it.
 _TEXT_BATCH_SECONDS = 20
+# Numbers texted at the same time. One slow send then holds up nobody else.
+_TEXT_WORKERS = 16
 
 
-def _send_texts(org_id: str, body: str) -> None:
-    """Text *body* to the org's confirmed phone numbers.
+def _send_texts(org_id: str, body: str) -> int:
+    """Text *body* to the org's confirmed phone numbers. Returns how many Linq accepted.
 
     Nothing happens when texting is not set up on this install, or when nobody
     in the organization added a number: adding one is how an organization
@@ -404,23 +406,31 @@ def _send_texts(org_id: str, body: str) -> None:
         from utils.notifications.text_recipients import org_recipients
 
         if not text_service.is_text_configured():
-            return
-        # The other channels wait behind this loop, so it gets a fixed amount of time.
-        deadline = time.monotonic() + _TEXT_BATCH_SECONDS
+            return 0
         phones = org_recipients(org_id)
-        for sent, phone in enumerate(phones):
-            if time.monotonic() > deadline:
-                logger.warning("[Dispatcher] Text dispatch ran out of time: %d of %d numbers texted", sent, len(phones))
-                break
-            text_service.send_text(phone, body)
+        if not phones:
+            return 0
+        # All at once: sent one after another, three slow sends used up the whole
+        # allowance and everyone after them got nothing.
+        pool = ThreadPoolExecutor(max_workers=min(len(phones), _TEXT_WORKERS), thread_name_prefix="text-send")
+        try:
+            sends = [pool.submit(text_service.send_text, phone, body) for phone in phones]
+            done, late = wait(sends, timeout=_TEXT_BATCH_SECONDS)
+        finally:
+            # Does not wait: a send still in flight finishes by itself, one not yet started is dropped.
+            pool.shutdown(wait=False, cancel_futures=True)
+        if late:
+            logger.warning("[Dispatcher] Text dispatch ran out of time: %d of %d numbers not done", len(late), len(phones))
+        return sum(1 for send in done if send.exception() is None and send.result())
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
+        return 0
 
 
-def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], also: Optional[str] = None) -> None:
+def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any]) -> None:
     """Text the org about an incident. Whatever goes wrong here stays here."""
     try:
-        if not _texts_on(org_id, also):
+        if not _texts_on(org_id):
             return
         from utils.notifications import text_service
         _send_texts(org_id, getattr(text_service, builder)(incident_data))
@@ -435,15 +445,35 @@ def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
     return bool(get_org_preference(org_id, also, default=True)) if also else True
 
 
-def notify_worth_a_look(org_id: str, candidate: Dict[str, Any]) -> None:
-    """Dynamic alerting: text what Aurora just posted in Slack on its own."""
+def worth_a_look_texts_wanted(org_id: str) -> bool:
+    """Whether a Dynamic alerting notice would reach anyone in *org_id* by text."""
+    try:
+        from utils.notifications import text_service
+        from utils.notifications.text_recipients import org_recipients
+
+        return (
+            text_service.is_text_configured()
+            and _texts_on(org_id, 'rca_text_dynamic_alerting')
+            and bool(org_recipients(org_id))
+        )
+    except Exception:
+        logger.exception("[Dispatcher] Could not tell whether worth-a-look texts are wanted")
+        return False
+
+
+def notify_worth_a_look(org_id: str, candidate: Dict[str, Any]) -> int:
+    """Dynamic alerting: text that something is worth a look. Returns how many numbers got it.
+
+    Its own channel: it goes out whether or not the organization has Slack.
+    """
     try:
         if not _texts_on(org_id, 'rca_text_dynamic_alerting'):
-            return
+            return 0
         from utils.notifications.text_service import worth_a_look_text
-        _send_texts(org_id, worth_a_look_text(candidate))
+        return _send_texts(org_id, worth_a_look_text(candidate))
     except Exception:
         logger.exception("[Dispatcher] Worth-a-look text failed")
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -468,9 +498,6 @@ def notify_investigation_started(user_id: str, incident_id: str) -> None:
         email_start = bool(get_org_preference(org_id, 'rca_email_start_notifications', default=False))
         if email_general and email_start:
             _send_emails(org_id, user_id, 'send_investigation_started_email', incident_data)
-
-        # --- Text messages ---
-        _text_incident(org_id, 'investigation_started_text', incident_data, also='rca_text_start_notifications')
 
         # --- Google Chat ---
         google_chat_enabled = bool(get_org_preference(org_id, 'google_chat_investigation_notifications', default=True))
