@@ -128,6 +128,43 @@ def test_provider_thread_sources_can_still_route_to_slack_and_teams():
             assert "post_slack_message" in kwargs["initial_message"]
 
 
+def test_the_text_section_is_added_only_when_the_text_is_held():
+    """With a text held for the run, the same prompt also chooses who gets it.
+    Without one, the prompt is the pre-refactor one (the golden test above)."""
+    prompt = tr._build_prompt(standalone_incident(), "", [SLACK], text_people=True)
+    assert prompt.startswith(golden.STANDALONE_NO_INDEX.split("whether to tell")[0])
+    assert "whether to tell any Slack team channel about it — and if so, how, and who gets the text about it." in prompt
+    # The Slack section is untouched and the text section follows it.
+    assert tr._policy_section(SLACK, "datadog") + "\n\n" + tr._TEXT_SECTION in prompt
+    for token in ("list_text_recipients", "text_incident_report(people=[...ids...])",
+                  "text_incident_report(people=[])", "send it to everyone on the list"):
+        assert token in prompt, token
+    assert "list_text_recipients" not in tr._build_prompt(standalone_incident(), "", [SLACK])
+
+
+def test_the_run_starts_for_the_text_alone():
+    """No chat platform connected: there is still the choice of who is texted."""
+    result, run_mock, sess = _dispatch(
+        lambda user_id, incident: tr.trigger_team_routing_agent(user_id, incident, text_people=True),
+        slack_connected=False,
+    )
+    assert result is True
+    prompt = run_mock.delay.call_args.kwargs["initial_message"]
+    assert "Decide, like an on-call teammate, who gets the text about it.\n\n" in prompt
+    assert prompt.endswith(tr._TEXT_SECTION)
+    assert "post_slack_message" not in prompt
+    assert sess.call_args.kwargs["title"].startswith("Text routing: High CPU")
+    assert run_mock.delay.call_args.kwargs["mode"] == "agent"
+
+    # With Slack connected the title names both, and without a held text nothing changes.
+    _result, _run, sess = _dispatch(
+        lambda user_id, incident: tr.trigger_team_routing_agent(user_id, incident, text_people=True))
+    assert sess.call_args.kwargs["title"].startswith("Slack + Text routing: High CPU")
+    result, run_mock, _sess = _dispatch(tr.trigger_team_routing_agent, slack_connected=False)
+    assert result is False
+    run_mock.delay.assert_not_called()
+
+
 def test_platform_registries_stay_in_step():
     """A chat platform must be registered everywhere or nowhere: a routing spec
     without a memory identity raises when its prompt is built, and one without a

@@ -599,6 +599,17 @@ SMTP_FROM_EMAIL=aurora@example.com
 SMTP_FROM_NAME=Aurora
 ```
 
+## Text Messages (Linq)
+
+Optional. Leave empty to keep texting off. See
+[Text Messages](../integrations/connectors.md#text-messages) for the setup steps.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LINQ_API_TOKEN` | - | Bearer token for the Linq API |
+| `LINQ_PHONE_NUMBER` | - | The number people text, like `+14155550123` |
+| `LINQ_WEBHOOK_SECRET` | - | Signing secret of the Linq webhook subscription for `/text/inbound` (`whsec_...`, shown once) |
+
 ## Kubernetes & Pod Isolation
 
 | Variable | Default | Description |

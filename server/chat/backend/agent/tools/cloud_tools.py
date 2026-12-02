@@ -1122,7 +1122,17 @@ def get_cloud_tools():
     from utils.auth.connector_access import access_for
     access = access_for(user_id)
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
+    # The routing run of a finished investigation whose text is held for it gets
+    # the two text tools. In the key for the same reason as the action flags:
+    # no other session of this user may be handed that tool list from the cache.
+    try:
+        from .text_routing_tool import routing_incident_id
+        _text_route_incident = routing_incident_id(state_context)
+    except Exception:
+        logging.warning("Could not check for a held text; the text tools are left out", exc_info=True)
+        _text_route_incident = None
+
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
     
     current_time = time.time()
     if (
@@ -1514,6 +1524,15 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             logging.info(f"Added Microsoft Teams tools for user {user_id}")
     except Exception as e:
         logging.warning(f"Failed to add Microsoft Teams tools: {e}")
+
+    # Who gets the text about a finished investigation: only in the routing run
+    # that incident's text is held for (utils.notifications.text_routing).
+    if _text_route_incident:
+        from .text_routing_tool import list_text_recipients, text_incident_report
+        tool_functions.append((list_text_recipients, "list_text_recipients"))
+        # Write tool — filtered out of ask mode by ModeAccessController.
+        tool_functions.append((text_incident_report, "text_incident_report"))
+        logging.info(f"Added text routing tools for user {user_id}")
 
     if _safe_connected(is_jenkins_connected, "Jenkins") and _open("jenkins"):
         tool_functions.append((jenkins_rca, "jenkins_rca"))
@@ -1938,6 +1957,30 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "an existing thread. Requires team_id and channel_id."
                 ),
                 args_schema=PostTeamsMessageArgs,
+            )
+        elif name == 'list_text_recipients':
+            from .text_routing_tool import ListTextRecipientsArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "List the people who can get the text about this finished investigation: "
+                    "id, name, email, role, GitHub login, and the Slack channels each one is "
+                    "in. Use it to choose who the incident concerns."
+                ),
+                args_schema=ListTextRecipientsArgs,
+            )
+        elif name == 'text_incident_report':
+            from .text_routing_tool import TextIncidentReportArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "Text the finished investigation to the people you chose, by their id "
+                    "from list_text_recipients. The text is already written: you only choose "
+                    "who gets it. Call it once. An empty list texts nobody and records that."
+                ),
+                args_schema=TextIncidentReportArgs,
             )
         else:
             tool = StructuredTool.from_function(final_func)

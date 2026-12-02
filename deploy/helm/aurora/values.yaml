@@ -658,6 +658,11 @@ secrets:
     SMTP_FROM_EMAIL: ""
     SMTP_FROM_NAME: "Aurora"
     
+    # --- Optional: Text messages (Linq) ---
+    LINQ_API_TOKEN: ""
+    LINQ_PHONE_NUMBER: ""        # the number people text, e.g. +14155550123
+    LINQ_WEBHOOK_SECRET: ""      # signing_secret of the /text/inbound webhook subscription
+    
     # --- Optional: Rate Limiting Bypass ---
     RATE_LIMIT_BYPASS_TOKEN: ""  # Custom token to bypass rate limits
 
