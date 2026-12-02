@@ -288,7 +288,7 @@ export default function LaptopsPage() {
         connectorName={removing?.name || "laptop"}
         description="Aurora stops running commands on this laptop and its token stops working. The CLI stays installed on the machine until its owner runs aurora uninstall."
         onConfirm={() => {
-          if (removing) disconnect(removing);
+          if (removing) void disconnect(removing);
         }}
       />
     </div>

@@ -224,11 +224,36 @@ def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatc
     assert runner.judge(check, "user-1", "check-1").deferred is False
 
 
+def _runner_with_task_bodies(monkeypatch):
+    """A copy of services.detection.runner whose tasks can be called.
+
+    Where Celery is not installed (CI) it is stubbed, and @celery_app.task
+    replaces run_check with a mock that does nothing when called. This copy is
+    loaded with a decorator that keeps the function.
+    """
+    import importlib
+    import importlib.util
+    from types import SimpleNamespace
+
+    import celery_config
+
+    def keep_body(*_args, **_kwargs):
+        return lambda function: SimpleNamespace(run=function)
+
+    monkeypatch.setattr(celery_config.celery_app, "task", keep_body)
+    source = importlib.import_module("services.detection.runner")
+    spec = importlib.util.spec_from_file_location("services.detection.runner_under_test", source.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_a_run_that_was_put_off_leaves_no_record_and_gives_its_claim_back(monkeypatch):
     import contextlib
 
-    from services.detection import runner as tick
     from services.detection.assertion import Verdict
+
+    tick = _runner_with_task_bodies(monkeypatch)
 
     class Connection:
         commits = 0

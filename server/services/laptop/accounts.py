@@ -48,8 +48,11 @@ class ClaimState:
 
 
 class ClaimError(Exception):
+    """A refusal the person is shown. *message* is always a sentence written in this module."""
+
     def __init__(self, message: str, status: int):
         super().__init__(message)
+        self.message = message
         self.status = status
 
 
@@ -446,7 +449,16 @@ def unclaimed_of(user_id: str) -> Optional[Dict[str, Any]]:
     return {"org_id": row[0], "stops_at": row[1].isoformat() if row[1] else None}
 
 
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
+def _is_email(email: str) -> bool:
+    """One @ with something before it, a dot inside what follows it, and no whitespace.
+
+    Plain string checks and not a pattern: a pattern for this backtracks, and
+    the time it takes on some input grows with the square of its length.
+    """
+    local, at, domain = email.partition("@")
+    if not local or not at or "@" in domain or any(ch.isspace() for ch in email):
+        return False
+    return "." in domain[1:-1]
 
 
 def keep(user_id: str, email: Any, password: Any, name: Any = "") -> Dict[str, Any]:
@@ -457,7 +469,7 @@ def keep(user_id: str, email: Any, password: Any, name: Any = "") -> Dict[str, A
     a new account's is (a verification code when this install sends email).
     """
     email = normalize_email(email)
-    if not email or len(email) > 255 or not _EMAIL.match(email) or email.endswith("@" + PLACEHOLDER_EMAIL_DOMAIN):
+    if not email or len(email) > 255 or not _is_email(email) or email.endswith("@" + PLACEHOLDER_EMAIL_DOMAIN):
         raise ClaimError("Enter an email address.", 400)
     if not isinstance(password, str) or len(password) < 8:
         raise ClaimError("Password must be at least 8 characters.", 400)

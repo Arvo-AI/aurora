@@ -492,6 +492,12 @@ def test_the_first_user_cannot_claim_and_the_link_is_left_alone(claiming):
     ("", "long enough", "email"),
     ("no-at-sign", "long enough", "email"),
     ("two@@example.com", "long enough", "email"),
+    ("@example.com", "long enough", "email"),
+    ("me@example", "long enough", "email"),
+    ("me@.com", "long enough", "email"),
+    ("me@example.", "long enough", "email"),
+    ("me too@example.com", "long enough", "email"),
+    ("me@exam ple.com", "long enough", "email"),
     ("someone@unclaimed.aurora.invalid", "long enough", "email"),
     (["a@example.com"], "long enough", "email"),
     ("me@example.com", "short", "8 characters"),
@@ -506,6 +512,23 @@ def test_an_email_or_password_that_will_not_do_changes_nothing(monkeypatch, emai
     with pytest.raises(accounts.ClaimError) as refused:
         accounts.keep("placeholder", email, password)
     assert refused.value.status == 400 and words in str(refused.value)
+    # What the routes send back is the sentence itself.
+    assert refused.value.message == str(refused.value)
+
+
+def test_the_email_check_is_the_one_the_pattern_it_replaced_made():
+    import re
+
+    before = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
+    cases = [
+        "me@example.com", "first.last@sub.example.co", "a@b.c", "me+tag@example.com", "me@a.b.c.d",
+        "", "me", "@", "me@", "@example.com", "me@example", "me@.com", "me@example.", "me@..", "me@.",
+        "me@@example.com", "me@exa@mple.com", "me too@example.com", "me@exam ple.com", "me@example.com\n",
+        "\tme@example.com", "me@example.com ", "!@" + "!." * 60,
+    ]
+    for case in cases:
+        assert accounts._is_email(case) is bool(before.match(case)), case
+    assert accounts._is_email("me@example.com") and not accounts._is_email("me@example")
 
 
 def test_keeping_gives_the_first_user_an_email_and_ends_the_countdown(database, monkeypatch):

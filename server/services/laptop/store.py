@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
+from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
 
@@ -263,11 +264,11 @@ def revoke_if_demoted(user_id: str, org_id: str) -> int:
         with org_cursor(user_id, org_id) as cur:
             count = revoke_user_installs(cur, org_id, user_id)
     except Exception:
-        logger.exception("[Laptop] could not check a role change against the laptops of org %s", org_id)
+        logger.exception("[Laptop] could not check a role change against the laptops of org %s", sanitize(org_id))
         return 0
     if count:
         logger.info("[Laptop] revoked %d laptop(s) in org %s: the owner's role can no longer connect one",
-                    count, org_id)
+                    count, sanitize(org_id))
     return count
 
 

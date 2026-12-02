@@ -245,25 +245,26 @@ def _aws_rejection(args: List[str]) -> str:
 # Flags of kubectl itself, known to it before it knows the command. Only these
 # may come before the command.
 _KUBECTL_LEADING_FLAGS = {"--context", "-n", "--namespace", "--request-timeout"}
+_OWN_LOGIN = "credentials come from your own login"
 _KUBECTL_REFUSED_FLAGS = {
     "--kubeconfig": "this laptop uses its own kubeconfig",
     "--kuberc": "this laptop uses its own settings",
     "--server": "the cluster is fixed by your own kubeconfig",
     "-s": "the cluster is fixed by your own kubeconfig",
-    "--token": "credentials come from your own login",
+    "--token": _OWN_LOGIN,
     "--as": "impersonation is not allowed",
     "--as-group": "impersonation is not allowed",
     "--as-uid": "impersonation is not allowed",
-    "--user": "credentials come from your own login",
+    "--user": _OWN_LOGIN,
     "--cluster": "the cluster is chosen with --context",
-    "--client-certificate": "credentials come from your own login",
-    "--client-key": "credentials come from your own login",
+    "--client-certificate": _OWN_LOGIN,
+    "--client-key": _OWN_LOGIN,
     "--certificate-authority": "TLS checks stay as configured",
     "--tls-server-name": "TLS checks stay as configured",
     "--insecure-skip-tls-verify": "TLS checks stay on",
     "--insecure-skip-tls-verify-backend": "TLS checks stay on",
-    "--username": "credentials come from your own login",
-    "--password": "credentials come from your own login",
+    "--username": _OWN_LOGIN,
+    "--password": _OWN_LOGIN,
     "--cache-dir": "it writes files outside the scratch folder",
     "--log-file": "it writes a file",
     "--log-dir": "it writes files",

@@ -159,7 +159,7 @@ def laptop_enter():
     try:
         token = accounts.enter(code)
     except accounts.ClaimError as exc:
-        return jsonify({"error": str(exc)}), exc.status
+        return jsonify({"error": exc.message}), exc.status
     except Exception:
         logger.exception("[Laptop] could not sign in with a claim link")
         return jsonify({"error": "Could not sign in with this link."}), 500
@@ -191,7 +191,7 @@ def keep_workspace(user_id):
     try:
         result = accounts.keep(user_id, body.get("email"), body.get("password"), body.get("name"))
     except accounts.ClaimError as exc:
-        return jsonify({"error": str(exc)}), exc.status
+        return jsonify({"error": exc.message}), exc.status
     except Exception:
         logger.exception("[Laptop] could not keep a workspace")
         return jsonify({"error": "Could not save your email. Nothing was changed."}), 500
@@ -208,5 +208,5 @@ def claim_laptop(user_id):
     try:
         result = accounts.claim(user_id, code)
     except accounts.ClaimError as exc:
-        return jsonify({"error": str(exc)}), exc.status
+        return jsonify({"error": exc.message}), exc.status
     return jsonify(result)
