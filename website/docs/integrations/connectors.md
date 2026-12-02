@@ -1139,6 +1139,9 @@ A phone number belongs to one person, like a contact method on a profile.
   number belongs to and with their role. A viewer can ask by text only while
   the organization's **Viewers can run chats** switch is on, as in Slack.
 - A number can ask up to 100 questions a day.
+- Questions are answered one at a time, in the order they were sent. A text
+  sent while Aurora is still answering the one before it waits for that
+  answer, so a follow-up is answered with the earlier answer in mind.
 - Texting `STOP` switches texts to that number off, and texting `START` turns
   them back on. The switch next to the number does the same from Aurora, with
   one exception: after a `STOP`, Linq itself refuses texts to that number

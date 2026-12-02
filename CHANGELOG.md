@@ -32,7 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is answered read-only, as
   the person the number belongs to and with their role: a viewer may ask only
   while "Viewers can run chats" is on, as in Slack. A number asks at most 100
-  questions a day. Texting STOP switches a number off and START switches it
+  questions a day. Questions in one conversation are answered one at a time,
+  in the order they were sent: a text sent while Aurora is still answering
+  waits for that answer, so it is answered knowing it. Texting STOP switches
+  a number off and START switches it
   back on. A number is confirmed for one person across the install, the last
   to text its code from that phone; a number that is only waiting for its code
   claims nothing, so nobody can keep a number from its owner by typing it in.

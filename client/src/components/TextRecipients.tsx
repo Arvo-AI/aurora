@@ -573,29 +573,36 @@ export function TextRecipients() {
   // Switches whose saved value could not be read. They stay unavailable: showing
   // the default (on) would claim something that may not be true.
   const [unread, setUnread] = useState<Partial<Record<SwitchKey, boolean>>>({});
+  const [retrying, setRetrying] = useState<Partial<Record<SwitchKey, boolean>>>({});
+
+  // The saved value of each of these switches, and the ones that could not be read.
+  const readSwitches = useCallback(async (keys: readonly SwitchKey[]) => {
+    const loaded: Partial<Record<SwitchKey, boolean>> = {};
+    const failed: Partial<Record<SwitchKey, boolean>> = {};
+    await Promise.all(keys.map(async key => {
+      try {
+        const response = await fetch(`/api/proxy/user-preferences?key=${key}`);
+        if (!response.ok) {
+          failed[key] = true;
+          return;
+        }
+        const data = await response.json();
+        // Nothing saved keeps the default (on), which is also what the server assumes.
+        if (data.value !== null && data.value !== undefined) {
+          loaded[key] = data.value === true || data.value === "true";
+        }
+      } catch {
+        failed[key] = true;
+      }
+    }));
+    return { loaded, failed };
+  }, []);
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
     void (async () => {
-      const loaded: Partial<Record<SwitchKey, boolean>> = {};
-      const failed: Partial<Record<SwitchKey, boolean>> = {};
-      await Promise.all(SWITCHES.map(async ({ key }) => {
-        try {
-          const response = await fetch(`/api/proxy/user-preferences?key=${key}`);
-          if (!response.ok) {
-            failed[key] = true;
-            return;
-          }
-          const data = await response.json();
-          // Nothing saved keeps the default (on), which is also what the server assumes.
-          if (data.value !== null && data.value !== undefined) {
-            loaded[key] = data.value === true || data.value === "true";
-          }
-        } catch {
-          failed[key] = true;
-        }
-      }));
+      const { loaded, failed } = await readSwitches(SWITCHES.map(({ key }) => key));
       if (!cancelled) {
         setSwitches(prev => ({ ...prev, ...loaded }));
         setUnread(failed);
@@ -605,7 +612,15 @@ export function TextRecipients() {
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, readSwitches]);
+
+  const retrySwitch = async (key: SwitchKey) => {
+    setRetrying(prev => ({ ...prev, [key]: true }));
+    const { loaded, failed } = await readSwitches([key]);
+    setSwitches(prev => ({ ...prev, ...loaded }));
+    setUnread(prev => ({ ...prev, [key]: !!failed[key] }));
+    setRetrying(prev => ({ ...prev, [key]: false }));
+  };
 
   const saveSwitch = async (key: SwitchKey, value: boolean) => {
     setSwitches(prev => ({ ...prev, [key]: value }));
@@ -664,7 +679,24 @@ export function TextRecipients() {
           )}
 
           <div className="space-y-3 pt-2">
-            {SWITCHES.map(({ key, title, description, icon }) => (
+            {SWITCHES.map(({ key, title, description, icon }) => unread[key] ? (
+              // Its saved value could not be read: no switch is drawn, since on
+              // or off would both be a guess.
+              <div key={key} className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div className="space-y-1 flex-1">
+                  <h4 className="font-medium flex items-center gap-2">
+                    {icon}
+                    {title}
+                  </h4>
+                  <p className="text-sm text-muted-foreground">
+                    This setting could not be loaded, so it is not shown as on or off.
+                  </p>
+                </div>
+                <Button variant="outline" size="sm" disabled={!!retrying[key]} onClick={() => void retrySwitch(key)}>
+                  {retrying[key] ? "Loading..." : "Try again"}
+                </Button>
+              </div>
+            ) : (
               <NotificationToggle
                 key={key}
                 title={title}
@@ -672,7 +704,7 @@ export function TextRecipients() {
                 icon={icon}
                 checked={switches[key]}
                 onChange={checked => saveSwitch(key, checked)}
-                isLoading={switchesLoading || !!saving[key] || !!unread[key]}
+                isLoading={switchesLoading || !!saving[key]}
                 disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
               />
             ))}

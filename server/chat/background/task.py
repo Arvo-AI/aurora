@@ -1147,6 +1147,15 @@ def run_background_chat(
             logger.error("[BackgroundChat] Fallback chat reply failed for session %s: %s",
                          session_id, _final_reply_err, exc_info=True)
 
+        # One question at a time per text conversation: this one is saved and
+        # answered, or has failed for good, so the next one waiting may start.
+        if (trigger_metadata or {}).get("source") == "text":
+            try:
+                from utils.notifications import text_turns
+                text_turns.done(session_id, trigger_metadata.get("turn"))
+            except Exception:
+                logger.exception("[BackgroundChat] Could not start the next waiting text for session %s", session_id)
+
         # Release dedup lock so Celery retries can re-acquire after failure
         if _dedup_acquired and _dedup_redis is not None:
             try:
@@ -3128,6 +3137,9 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
+            # The task never reached its end, so it did not hand the turn on.
+            from utils.notifications import text_turns
+            text_turns.done(session_id, meta.get("turn"), lost=True)
         elif src == "team_routing":
             from utils.notifications import text_routing
             text_routing.finish(meta.get("incident_id"))

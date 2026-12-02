@@ -183,8 +183,13 @@ def _refusal(sender: dict) -> Optional[str]:
 
 
 def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
-    """Hand a question to Aurora's chat, read-only, as the member who owns the number."""
-    from chat.background.task import create_background_chat_session, run_background_chat
+    """Hand a question to Aurora's chat, read-only, as the member who owns the number.
+
+    One question at a time per conversation: a text that arrives while the one
+    before it is being answered waits for that answer (text_turns).
+    """
+    from chat.background.task import create_background_chat_session
+    from utils.notifications import text_turns
 
     user_id = sender["user_id"]
     trigger_metadata = {"source": "text", "phone": phone, "chat_id": chat_id}
@@ -198,11 +203,4 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
         )
     recipients.remember(session_key, session_id, _CONVERSATION_SECONDS)
 
-    run_background_chat.delay(
-        user_id=user_id,
-        session_id=session_id,
-        initial_message=text,
-        trigger_metadata=trigger_metadata,
-        send_notifications=False,
-        mode="ask",
-    )
+    text_turns.ask(session_id, user_id, phone, text, chat_id)
