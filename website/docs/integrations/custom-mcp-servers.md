@@ -14,7 +14,7 @@ This page is about Aurora **calling out** to your MCP servers. If you want to dr
 
 - **Remote HTTP servers only.** Aurora connects over streamable HTTP or SSE. `stdio` servers (the kind that run as a local subprocess) are not supported, because Aurora runs in a container with no access to your machine.
 - The URL must be reachable from the Aurora server, not just from your laptop.
-- Private, loopback and link-local MCP URLs are allowed by default (Compose, Helm, and unset env). Multi-tenant SaaS should set `MCP_ALLOW_PRIVATE_TARGETS=false` — see [Private network targets](#private-network-targets).
+- MCP URLs on private network addresses are allowed by default (Compose, Helm, and unset env). Loopback and link-local addresses are always refused. Multi-tenant SaaS should set `MCP_ALLOW_PRIVATE_TARGETS=false` — see [Private network targets](#private-network-targets).
 - Servers are shared **across your whole organization** — see [Scope](#scope-and-permissions).
 
 ## Connect a server
@@ -38,16 +38,15 @@ Nothing is saved until the handshake succeeds, so a server that appears in the l
 
 ### If detection gets it wrong
 
-Click **Set authentication manually** to choose the method yourself. Two cases need it:
+Click **Set authentication manually** to choose the method yourself. The usual case is a server that answers `403` instead of `401`: detection cannot tell "needs credentials" from "you are forbidden", so it may report the wrong thing.
 
-- **A server that answers `403` instead of `401`.** Detection cannot tell "needs credentials" from "you are forbidden", so it may report the wrong thing.
-- **A server whose dynamic client registration is broken or disabled.** Aurora normally registers itself with the OAuth provider automatically; if that fails you will be asked for a client ID to use instead.
+OAuth works only with providers that support dynamic client registration. Aurora registers itself with the provider automatically and has no field for a client ID you created yourself, so a provider with registration disabled cannot be connected over OAuth. If the server also accepts an API token, connect with **Bearer token** or **Custom header** instead.
 
 Manual mode also offers **Custom header**, for servers that want their key in something other than `Authorization: Bearer` — set the header name (e.g. `X-Api-Key`) alongside the token.
 
 ### OAuth redirect URI
 
-Aurora registers itself with the provider using Dynamic Client Registration (RFC 7591) and PKCE, so there is usually nothing to configure. If a provider requires you to pre-register the redirect URI, use:
+Aurora registers itself with the provider using Dynamic Client Registration (RFC 7591) and PKCE, so there is usually nothing to configure. If a provider restricts which redirect URIs a client may register, allow:
 
 ```
 <FRONTEND_URL>/mcp/callback
@@ -64,7 +63,7 @@ Aurora cannot tell what a third-party tool does to your systems, so every discov
 | **Allow** | yes | yes |
 | **Confirm** | no, asks you first | no |
 
-A **confirm** tool needs a human present to approve it, so it is withheld from automated RCA and PR review rather than silently failing there.
+A **confirm** tool needs a human present to approve it, so it is withheld from automated RCA and PR review rather than silently failing there. Organization tool permissions that pre-approve Aurora's built-in tools never apply to a custom server's tools, whatever the server or its tools are named.
 
 Defaults are derived per tool, in this order:
 
@@ -86,6 +85,8 @@ Custom MCP tools are **not** loaded into the prompt individually. A handful of s
 | `mcp_call_tool` | Runs one tool: `server`, `tool`, and an `arguments` object. |
 
 The practical effect: adding a server with 200 tools costs a line in the prompt, not 200 tool definitions. You do not need to do anything to get this — it is how the connector works.
+
+Tool results pass through the same secret redaction as Aurora's built-in tools before the model or the chat UI sees them.
 
 ## Managing servers
 
@@ -132,7 +133,8 @@ The guard also covers OAuth metadata, registration and token endpoints, not just
 | "Allow pop-ups for this site to authorize the server" | The OAuth window was blocked. Allow pop-ups for your Aurora hostname and connect again. |
 | The URL is rejected as a private address | `MCP_ALLOW_PRIVATE_TARGETS` is `false`. Set it to `true` for a server on a private network address. A non-http URL, a missing hostname, a DNS failure, or a loopback/link-local address is a different error, and this setting does not fix those. |
 | Detection says the server needs a token, but it does not | The server answered `403`. Use **Set authentication manually** and pick **None**. |
-| "Dynamic client registration is not supported" | The OAuth provider will not self-register clients. Register Aurora manually with the redirect URI above, then supply the client ID in manual mode. |
+| "This server does not support automatic client registration" | The OAuth provider will not let clients register themselves, and Aurora cannot use a client ID created by hand. Connect with an API token (**Bearer token** or **Custom header**) if the server accepts one. |
+| The agent reports `mcp_call_failed` | The call did not complete: `kind` says whether it timed out, the server was unreachable, or it rejected the stored credentials. Reconnect the server if the credentials expired. |
 | A tool the agent should use is never called | Check its mode. A **confirm** tool is withheld from background investigations by design — set it to **Allow** if it is safe to run unattended. |
 | Tools the server added are missing | Click **Refresh tools**. Discovery runs on connect, not on a schedule. |
 | "At most 10 MCP servers can be registered" | Remove one first. |

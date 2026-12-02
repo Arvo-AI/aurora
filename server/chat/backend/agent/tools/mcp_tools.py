@@ -976,9 +976,16 @@ def get_user_cloud_credentials(user_id: str) -> Dict[str, Dict]:
         logging.error(f"Error fetching cloud credentials for user {user_id}: {str(e)}")
         return {}
 
-def run_async_in_thread(coro, timeout=60):
-    """Run an async coroutine in a thread with configurable timeout."""
-    
+def run_async_in_thread(coro, timeout=60, raise_errors=False):
+    """Run an async coroutine in a thread with configurable timeout.
+
+    By default a failure or a timeout is logged and reported as ``[]``, which
+    is what the built-in MCP callers expect. With ``raise_errors`` the
+    exception (``TimeoutError`` on a timeout) reaches the caller instead, so a
+    failed call cannot be mistaken for one that returned nothing, and the
+    caller is not kept waiting for the worker once the timeout has passed.
+    """
+
     def run_coro():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -986,17 +993,28 @@ def run_async_in_thread(coro, timeout=60):
             return loop.run_until_complete(coro)
         finally:
             loop.close()
-    
-    with concurrent.futures.ThreadPoolExecutor() as executor:
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
         future = executor.submit(run_coro)
         try:
             return future.result(timeout=timeout)  # Configurable timeout
         except concurrent.futures.TimeoutError:
+            if raise_errors:
+                raise
             logging.error(f" MCP operation timed out after {timeout} seconds")
             return []
         except Exception as e:
+            if raise_errors:
+                raise
             logging.error(f" Error in MCP operation: {str(e)}")
             return []
+    finally:
+        # Built-in callers share long-lived MCP sessions, so they keep waiting
+        # for the worker to finish before the next call starts. A caller that
+        # asked for errors opens its own session per call and gets a real
+        # timeout instead.
+        executor.shutdown(wait=not raise_errors)
 
 def _mcp_tools_allowed(user_id: str, tools: List) -> List:
     """Drop MCP tools for a connector this role cannot use.

@@ -319,6 +319,7 @@ def gate_action(
     user_id: Optional[str],
     tool_name: str,
     summary: str,
+    allow_org_preapproval: bool = True,
 ) -> GateDecision:
     """Human-in-the-loop gate for structured tool actions (no shell command).
 
@@ -327,10 +328,16 @@ def gate_action(
     Yes-Always here -- these actions are not regex-addressable, so we
     cannot persist an allow rule; org policy does not apply.
 
+    An org tool permission pre-approves *tool_name* and skips the prompt.
+    Those permissions describe Aurora's built-in tools, so a caller whose
+    *tool_name* is built from third-party input (a custom MCP server's label
+    and tool name) passes ``allow_org_preapproval=False``: whatever the name
+    spells, it is never matched against them.
+
     Returns the same :class:`GateDecision` shape as :func:`gate_command`
     so callers can treat both gates uniformly.
     """
-    if _is_org_tool_permitted(tool_name):
+    if allow_org_preapproval and _is_org_tool_permitted(tool_name):
         return _ALLOWED
 
     if not user_id:

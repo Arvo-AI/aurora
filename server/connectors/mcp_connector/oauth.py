@@ -150,8 +150,9 @@ async def register_client(auth_server: AuthServer, redirect_uri: str) -> Dict[st
     """
     if not auth_server.supports_dcr:
         raise OAuthRegistrationUnsupported(
-            "This server does not support automatic client registration. Create "
-            "an OAuth app on the provider and supply its client ID."
+            "This server does not support automatic client registration, which "
+            "Aurora needs for OAuth. Connect with an API token instead if the "
+            "server accepts one."
         )
     assert_allowed_target(auth_server.registration_endpoint)
 

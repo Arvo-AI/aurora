@@ -48,6 +48,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription for `message.received` pointing at `/text/inbound`. The card
   and the docs list these steps.
 
+### Fixed
+- Custom MCP servers: a tool result now passes through the same secret
+  redaction as Aurora's built-in tools before the model or the chat sees it,
+  whatever its size. A tool set to Confirm always asks first: organization tool
+  permissions for built-in tools are never applied to a custom server's tools.
+  A call that fails (timeout, unreachable server, rejected credentials) is
+  reported to the agent as a short `mcp_call_failed` error with the kind of
+  failure, not as an empty result, and the error text carries no credential.
+  The docs no longer describe supplying an OAuth client ID by hand, which
+  Aurora has no field for, and state that loopback and link-local addresses
+  are refused whatever `MCP_ALLOW_PRIVATE_TARGETS` is set to.
+
 ## [1.5.31] - 2026-12-01
 
 ### Fixed
