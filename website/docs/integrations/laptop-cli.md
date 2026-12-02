@@ -32,6 +32,15 @@ npm install -g aurora-sre
 aurora setup
 ```
 
+With no Node or npm on the machine (macOS and Linux):
+
+```bash
+curl -fsSL https://aurora-ai.net/install.sh | sh
+aurora setup
+```
+
+The script installs into `~/.aurora-cli`, with its own copy of Node when the machine has none, and links `aurora` into a folder already on your PATH. It never uses sudo and edits no shell profile. On a self-hosted install the same script is served by your own frontend at `/install.sh`; then run `aurora setup --url https://YOUR-AURORA`.
+
 ## What is enforced, and where
 
 | Rule | Server | Laptop |

@@ -7,6 +7,15 @@ npm install -g aurora-sre
 aurora setup
 ```
 
+With no Node or npm on the machine (macOS and Linux):
+
+```
+curl -fsSL https://aurora-ai.net/install.sh | sh
+aurora setup
+```
+
+The script puts the CLI in `~/.aurora-cli` and links `aurora` into a folder that is already on your PATH. It uses the machine's Node 18 or later when there is one; otherwise it downloads the official Node build into the same folder and checks it against a hash written in the script. It never uses sudo and edits no shell profile. To remove it: `aurora uninstall`, then delete `~/.aurora-cli` and the link. `AURORA_INSTALL_DIR` changes the folder, and `AURORA_CLI_TARBALL` takes the CLI from a file or another https address, for a machine that cannot reach npm.
+
 Or paste this into your coding agent and let it do the same:
 
 ```

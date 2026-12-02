@@ -19,6 +19,15 @@ npm install -g --prefix ~/.aurora-cli aurora-sre
 ~/.aurora-cli/bin/aurora --version
 ```
 
+If `node` is missing or older than 18, or there is no `npm`, do not install Node for the user. On macOS and Linux use the install script, which needs neither:
+
+```
+curl -fsSL https://aurora-ai.net/install.sh | sh
+~/.aurora-cli/bin/aurora --version
+```
+
+If you fetched this file from an address other than `https://aurora-ai.net`, take `install.sh` from that address. The script writes only inside `~/.aurora-cli` (with its own copy of Node when the machine has none), links `aurora` into a folder that is already on PATH when it can, and prints the path to use. It never uses sudo and edits no shell profile.
+
 ### On Windows
 
 The same commands work in PowerShell, cmd or Git Bash. If the global install is refused, the home-directory form is:
