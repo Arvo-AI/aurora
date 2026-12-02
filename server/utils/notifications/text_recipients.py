@@ -122,6 +122,37 @@ def org_recipients_with_timezone(org_id: str) -> List[Tuple[str, Optional[str]]]
         return []
 
 
+def org_people(org_id: str) -> List[Dict[str, Any]]:
+    """The people of *org_id* who can be texted, each with their numbers.
+
+    One entry per person, in the order their first number was confirmed. What
+    is known of them elsewhere (GitHub login, Slack identity) comes along: it is
+    how an incident is matched to the people it concerns.
+    """
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT u.id, u.name, u.email, u.role, u.github_login, u.slack_team_id, u.slack_user_id, p.phone "
+                "FROM rca_notification_phones p " + _MEMBER_JOIN + " "
+                "WHERE p.org_id = %s AND p.is_verified = TRUE AND p.is_enabled = TRUE "
+                "ORDER BY p.verified_at ASC",
+                (org_id,),
+            )
+            rows = cursor.fetchall()
+    except Exception:
+        logger.exception("[Text] Could not fetch the people who can be texted")
+        return []
+    people: Dict[str, Dict[str, Any]] = {}
+    for user_id, name, email, role, github_login, slack_team_id, slack_user_id, phone in rows:
+        person = people.setdefault(str(user_id), {
+            "user_id": str(user_id), "name": name or "", "email": email or "", "role": role or "",
+            "github_login": github_login or "", "slack_team_id": slack_team_id or "",
+            "slack_user_id": slack_user_id or "", "phones": [],
+        })
+        person["phones"].append(phone)
+    return list(people.values())
+
+
 def confirmed_count(org_id: str) -> int:
     """How many numbers current members of *org_id* have confirmed, switched on or not."""
     try:

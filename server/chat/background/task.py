@@ -1138,6 +1138,11 @@ def run_background_chat(
                     user_id, session_id, trigger_metadata,
                     **_fallback_kwargs,
                 )
+            elif src == "team_routing":
+                # A text held for this run that it sent to nobody, and did not
+                # decide to send to nobody, goes to everyone.
+                from utils.notifications import text_routing
+                text_routing.finish((trigger_metadata or {}).get("incident_id"))
         except Exception as _final_reply_err:
             logger.error("[BackgroundChat] Fallback chat reply failed for session %s: %s",
                          session_id, _final_reply_err, exc_info=True)
@@ -3123,6 +3128,9 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
+        elif src == "team_routing":
+            from utils.notifications import text_routing
+            text_routing.finish(meta.get("incident_id"))
     except Exception:
         logger.exception(
             "[BackgroundChat:Cleanup] Failed to post the interrupted reply for session %s",

@@ -1150,6 +1150,31 @@ Activity → Features: **Texts** (the text sent when an investigation finishes)
 and **Dynamic alerting** (the text sent when Aurora decides on its own that
 something is worth a look).
 
+#### Who gets the text about an incident
+
+With one person to text, they get every finished investigation. With two or
+more, Aurora texts the people the incident concerns instead of everyone. The
+same routing step that chooses which team channels hear about an incident
+chooses them, on this evidence, strongest first:
+
+1. A rule in memory. Write one under **Activity → Memory**, in plain words,
+   for example: "Database incidents (postgres, pgbouncer): text Priya and Sam
+   only."
+2. The author of the change the investigation holds responsible, matched to a
+   person by GitHub login, name or email.
+3. The people in the Slack channel that owns the service: the channel Aurora
+   routes that service to. This needs Slack connected, and matches a person by
+   their Slack sign-in or their email address.
+
+When nothing identifies anyone, everyone is texted. The same happens when the
+routing step cannot run or ends without choosing: a finished investigation is
+never left untexted because of it. Nobody is texted only when a rule in memory
+says so.
+
+Choosing takes a few seconds, so with two or more people the text arrives
+shortly after the investigation finishes rather than at the same instant.
+The Dynamic alerting text is not routed: it goes to everyone it may reach.
+
 #### Quiet hours and your timezone
 
 A finished investigation is texted at any hour. The Dynamic alerting text can

@@ -16,9 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a number that has not texted it first. An admin
   sees every number in the organization, can switch one off or remove it, and
   can put a number on a member's account; its code is then shown to that
-  member only. When an investigation finishes, the cause it found is texted to
-  the organization's confirmed numbers, cut to fit a text, with a link to the
-  incident. A Dynamic alerting "worth a look" notice is texted too, whether or
+  member only. When an investigation finishes, the cause it found is texted,
+  cut to fit a text, with a link to the incident. With two or more people who
+  can be texted, it goes to the people the incident concerns, not to everyone:
+  the routing run that already chooses team channels also chooses them, from
+  a rule in memory about who is told, the author of the change the
+  investigation blames, and the members of the Slack channel that owns the
+  service. When nothing identifies anyone, or that run does not start or ends
+  without choosing, everyone is texted. A Dynamic alerting "worth a look"
+  notice is texted too (to everyone, it is not routed), whether or
   not the organization has Slack, and only on a weekday daytime of the person
   being texted: each person has a timezone under Settings, Account, which
   starts as that of the browser their number was added from and is theirs to

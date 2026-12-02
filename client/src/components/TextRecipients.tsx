@@ -41,7 +41,7 @@ const SWITCHES = [
   {
     key: "rca_text_notifications",
     title: "Texts",
-    description: "Text confirmed numbers when an investigation finishes, with the cause it found",
+    description: "Text the people an investigation concerns when it finishes, with the cause it found",
     icon: <MessageSquare className="h-4 w-4" />,
   },
   {
@@ -540,7 +540,7 @@ export function MyTextNumbers() {
       <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm text-muted-foreground">
-            Aurora texts your numbers when an investigation finishes, and answers questions you text back. Read-only: a text can ask, never change anything.
+            Aurora texts your numbers when an investigation that concerns you finishes, and answers questions you text back. Read-only: a text can ask, never change anything.
           </p>
           <AuroraNumberLine numbers={numbers} />
         </div>
@@ -640,7 +640,7 @@ export function TextRecipients() {
             Text Messages
           </CardTitle>
           <CardDescription>
-            Aurora texts confirmed numbers when an investigation finishes, and answers questions they text back with their owner&apos;s access. Read-only: a text can ask, never change anything.
+            Aurora texts the people an investigation concerns when it finishes, and answers questions texted back with their owner&apos;s access. Read-only: a text can ask, never change anything.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

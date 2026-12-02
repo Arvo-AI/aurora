@@ -413,8 +413,18 @@ def _send_texts(org_id: str, body: str, awake: Optional[Callable[[Optional[str]]
 
         if not text_service.is_text_configured():
             return 0
-        phones = _text_recipients(org_id, awake)
-        if not phones:
+        return send_text_to_numbers(_text_recipients(org_id, awake), body)
+    except Exception:
+        logger.exception("[Dispatcher] Text dispatch failed")
+        return 0
+
+
+def send_text_to_numbers(phones: List[str], body: str) -> int:
+    """Text *body* to these numbers. Returns how many were reached, counted as in ``_send_texts``."""
+    try:
+        from utils.notifications import text_service
+
+        if not phones or not text_service.is_text_configured():
             return 0
         # All at once: sent one after another, three slow sends used up the whole
         # allowance and everyone after them got nothing.
@@ -447,15 +457,27 @@ def _text_recipients(org_id: str, awake: Optional[Callable[[Optional[str]], bool
     ]
 
 
-def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any]) -> None:
-    """Text the org about an incident. Whatever goes wrong here stays here."""
+def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], choose: bool = False) -> bool:
+    """Text the org about an incident. Whatever goes wrong here stays here.
+
+    With *choose* and two or more people who can be texted, the text is not
+    sent here: it is held for the routing run, which texts the people the
+    incident concerns (``utils.notifications.text_routing``). True then, and
+    the caller must start that run or call ``text_routing.finish``.
+    """
     try:
         if not _texts_on(org_id):
-            return
+            return False
         from utils.notifications import text_service
-        _send_texts(org_id, getattr(text_service, builder)(incident_data))
+        body = getattr(text_service, builder)(incident_data)
+        if choose and text_service.is_text_configured():
+            from utils.notifications import text_routing
+            if text_routing.park(org_id, incident_data.get('incident_id'), body):
+                return True
+        _send_texts(org_id, body)
     except Exception:
         logger.exception("[Dispatcher] Incident text failed")
+    return False
 
 
 def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
@@ -564,6 +586,8 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     re-summarized the incident): no email, no Slack post; only the Google
     Chat card, which is edited in place, is refreshed to match the summary.
     """
+    # Whether the text is held for the routing run at the end (see _text_incident).
+    text_parked = False
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -588,8 +612,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             _send_emails(org_id, user_id, 'send_investigation_completed_email', incident_data)
 
         # --- Text messages --- (a partial report is not a conclusion: no text for it)
+        # With several people to choose between, the routing run at the end of
+        # this function sends it, to the people the incident concerns.
         if concluded and not refresh_only:
-            _text_incident(org_id, 'investigation_completed_text', incident_data)
+            text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):
@@ -667,16 +693,33 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             except Exception:
                 logger.exception("[Dispatcher] ServiceNow work note failed")
 
-        # --- Team-channel routing (once per incident, any connected chat platform) ---
-        if not refresh_only and concluded and (_has_slack_connected(user_id) or _has_teams_connected(user_id)):
+        # --- Team routing (once per incident: any connected chat platform, and
+        # who gets the text when it was held above) ---
+        if not refresh_only and concluded and (
+                text_parked or _has_slack_connected(user_id) or _has_teams_connected(user_id)):
+            routing = False
             try:
                 from utils.notifications.team_routing import trigger_team_routing_agent
-                trigger_team_routing_agent(user_id, incident_data)
+                routing = trigger_team_routing_agent(user_id, incident_data, text_people=text_parked)
             except Exception:
                 logger.exception("[Dispatcher] Team routing dispatch failed")
+            if text_parked and not routing:
+                _release_parked_text(incident_id)
 
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_completed")
+        # Whatever stopped this function, a text held for the routing run must still go out.
+        if text_parked:
+            _release_parked_text(incident_id)
+
+
+def _release_parked_text(incident_id: str) -> None:
+    """No routing run will choose who gets the held text: it goes to everyone."""
+    try:
+        from utils.notifications import text_routing
+        text_routing.finish(incident_id)
+    except Exception:
+        logger.exception("[Dispatcher] Could not release the held text")
 
 
 def _finish_continue_notice(user_id: str, incident_data: Dict[str, Any], failed: bool = False) -> None:
