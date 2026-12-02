@@ -16,7 +16,7 @@ CANDIDATE = {"name": "checkout pods", "asset": "checkout", "hours_failing": 3.0}
 @pytest.fixture
 def texting(monkeypatch):
     """Texting set up, ten confirmed numbers, both switches on, sends recorded."""
-    state = {"sent": [], "prefs": {}, "phones": list(PHONES), "lock": threading.Lock()}
+    state = {"sent": [], "prefs": {}, "phones": list(PHONES), "timezones": {}, "lock": threading.Lock()}
 
     def send_text(phone, body):
         with state["lock"]:
@@ -25,7 +25,10 @@ def texting(monkeypatch):
 
     monkeypatch.setattr(text_service, "is_text_configured", lambda: True)
     monkeypatch.setattr(text_service, "send_text", send_text)
-    monkeypatch.setattr(text_recipients, "org_recipients", lambda org_id: list(state["phones"]))
+    monkeypatch.setattr(
+        text_recipients, "org_recipients_with_timezone",
+        lambda org_id: [(phone, state["timezones"].get(phone)) for phone in state["phones"]],
+    )
     def get_org_preference(org_id, key, default=None, strict=False):
         state["asked_strictly"] = state.get("asked_strictly", True) and strict
         if state.get("lookup_fails"):
@@ -167,3 +170,42 @@ def test_worth_a_look_texts_are_wanted_only_when_someone_would_get_one(texting, 
     texting["phones"] = list(PHONES)
     monkeypatch.setattr(text_service, "is_text_configured", lambda: False)
     assert dispatcher.worth_a_look_texts_wanted("org-1") is False
+
+
+# ---------------------------------------------------------------------------
+# Quiet hours: the worth-a-look text keeps to each person's own daytime.
+# ---------------------------------------------------------------------------
+
+
+def _awake_in(*timezones):
+    """A quiet-hours rule that lets through the people in *timezones* (None: nobody saved one)."""
+    return lambda timezone_name: timezone_name in timezones
+
+
+def test_the_worth_a_look_text_goes_only_to_people_for_whom_it_is_daytime(texting):
+    texting["timezones"] = {PHONES[0]: "America/Los_Angeles", PHONES[1]: "Asia/Tokyo", PHONES[2]: "America/Los_Angeles"}
+    awake = _awake_in("America/Los_Angeles")
+    assert dispatcher.notify_worth_a_look("org-1", CANDIDATE, awake) == 2
+    assert sorted(phone for phone, _body in texting["sent"]) == [PHONES[0], PHONES[2]]
+
+
+def test_the_rule_is_asked_with_none_for_a_person_who_saved_no_timezone(texting):
+    texting["phones"] = PHONES[:2]
+    texting["timezones"] = {PHONES[0]: "Asia/Tokyo"}
+    assert dispatcher.notify_worth_a_look("org-1", CANDIDATE, _awake_in(None)) == 1
+    assert [phone for phone, _body in texting["sent"]] == [PHONES[1]]
+
+
+def test_worth_a_look_texts_are_not_wanted_while_everyone_who_would_get_one_is_asleep(texting):
+    texting["timezones"] = {phone: "Asia/Tokyo" for phone in PHONES}
+    assert dispatcher.worth_a_look_texts_wanted("org-1", _awake_in("America/Los_Angeles")) is False
+    assert dispatcher.worth_a_look_texts_wanted("org-1", _awake_in("Asia/Tokyo")) is True
+    assert texting["sent"] == []
+
+
+def test_a_finished_investigation_is_texted_at_any_hour(texting):
+    """Quiet hours are for the notice that can wait. An incident text has none."""
+    texting["timezones"] = {phone: "Asia/Tokyo" for phone in PHONES}
+    incident = {"incident_id": "i1", "alert_title": "High CPU", "severity": "high", "aurora_summary": "Disk was full."}
+    dispatcher._text_incident("org-1", "investigation_completed_text", incident)
+    assert len(texting["sent"]) == len(PHONES)

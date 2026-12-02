@@ -14,8 +14,10 @@ code claim nothing, so adding a number can never keep it from its real owner.
 """
 
 import logging
+import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from utils.db.connection_pool import db_pool
 
@@ -101,15 +103,20 @@ def confirm(phone_id: int, phone: str) -> bool:
 
 def org_recipients(org_id: str) -> List[str]:
     """Confirmed, switched-on numbers of current members of *org_id*."""
+    return [phone for phone, _timezone in org_recipients_with_timezone(org_id)]
+
+
+def org_recipients_with_timezone(org_id: str) -> List[Tuple[str, Optional[str]]]:
+    """The same numbers, each with its owner's timezone (None when they saved none)."""
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
             cursor.execute(
-                "SELECT p.phone FROM rca_notification_phones p " + _MEMBER_JOIN + " "
+                "SELECT p.phone, u.timezone FROM rca_notification_phones p " + _MEMBER_JOIN + " "
                 "WHERE p.org_id = %s AND p.is_verified = TRUE AND p.is_enabled = TRUE "
                 "ORDER BY p.verified_at ASC",
                 (org_id,),
             )
-            return [row[0] for row in cursor.fetchall()]
+            return [(row[0], row[1] or None) for row in cursor.fetchall()]
     except Exception:
         logger.exception("[Text] Could not fetch text recipients")
         return []
@@ -247,6 +254,47 @@ def switch(phone_id: int, org_id: str, is_enabled: bool, owner_id: Optional[str]
 def remove(phone_id: int, org_id: str, owner_id: Optional[str] = None) -> bool:
     """Remove a number. *owner_id* limits it to that person's numbers."""
     return _change("DELETE FROM rca_notification_phones WHERE id = %s AND org_id = %s", (phone_id, org_id), owner_id)
+
+
+# ---------------------------------------------------------------------------
+# A person's timezone
+# ---------------------------------------------------------------------------
+
+_TIMEZONE_NAME = re.compile(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$")
+_TIMEZONE_MAX_LENGTH = 64
+
+
+def valid_timezone(name: Any) -> Optional[str]:
+    """*name* when it is a timezone this server knows, like America/Los_Angeles; else None."""
+    if not isinstance(name, str) or not name or len(name) > _TIMEZONE_MAX_LENGTH:
+        return None
+    if not _TIMEZONE_NAME.match(name):
+        return None
+    try:
+        ZoneInfo(name)
+    except Exception:
+        return None
+    return name
+
+
+def timezone_of(user_id: str, org_id: str) -> Optional[str]:
+    """The timezone *user_id* saved, or None."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT timezone FROM users WHERE id = %s AND org_id = %s", (user_id, org_id))
+        row = cursor.fetchone()
+    return (row[0] or None) if row else None
+
+
+def set_timezone(user_id: str, org_id: str, name: str, only_if_unset: bool = False) -> bool:
+    """Save *name* as *user_id*'s timezone. With *only_if_unset* a saved one is left alone."""
+    sql = "UPDATE users SET timezone = %s WHERE id = %s AND org_id = %s"
+    if only_if_unset:
+        sql += " AND timezone IS NULL"
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(sql, (name, user_id, org_id))
+        changed = cursor.rowcount > 0
+        conn.commit()
+        return changed
 
 
 def _change(sql: str, params: tuple, owner_id: Optional[str]) -> bool:

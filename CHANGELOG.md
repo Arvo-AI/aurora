@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member only. When an investigation finishes, the cause it found is texted to
   the organization's confirmed numbers, cut to fit a text, with a link to the
   incident. A Dynamic alerting "worth a look" notice is texted too, whether or
-  not the organization has Slack. A question by text is answered read-only, as
+  not the organization has Slack, and only on a weekday daytime of the person
+  being texted: each person has a timezone under Settings, Account, which
+  starts as that of the browser their number was added from and is theirs to
+  change. A finished investigation is texted at any hour. A question by text
+  is answered read-only, as
   the person the number belongs to and with their role: a viewer may ask only
   while "Viewers can run chats" is on, as in Slack. A number asks at most 100
   questions a day. Texting STOP switches a number off and START switches it

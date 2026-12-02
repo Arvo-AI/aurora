@@ -3811,6 +3811,17 @@ def initialize_tables():
                 logging.warning(f"Error adding Slack identity columns: {e}")
                 cursor.execute("ROLLBACK TO SAVEPOINT sp_slack_identity_cols")
 
+            # Migration: a person's timezone, like America/Los_Angeles. A
+            # Dynamic alerting text keeps to weekday daytime on the clock of
+            # the person being texted (Settings, Account).
+            try:
+                cursor.execute("SAVEPOINT sp_users_timezone")
+                cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone VARCHAR(64);")
+                cursor.execute("RELEASE SAVEPOINT sp_users_timezone")
+            except Exception as e:
+                logging.warning(f"Error adding the users timezone column: {e}")
+                cursor.execute("ROLLBACK TO SAVEPOINT sp_users_timezone")
+
             # Migration: SAML SSO identity. The IdP's subject is only unique
             # within that org's IdP, so the auto-login key is (org, subject).
             try:

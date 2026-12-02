@@ -37,6 +37,8 @@ export interface RCAPhonesResponse {
   can_manage: boolean;
   /** The people a number can be put on. Empty unless can_manage. */
   members: RCAPhoneMember[];
+  /** Your own timezone, like America/Los_Angeles. Null until one is saved. */
+  timezone: string | null;
 }
 
 export interface ConfirmStep {
@@ -72,7 +74,26 @@ export function listRCAPhones(): Promise<RCAPhonesResponse> {
  * It stays pending until its owner texts its code to Aurora's number.
  */
 export function addRCAPhone(phone: string, consent: boolean, ownerUserId?: string): Promise<ConfirmStep> {
-  return send('/add', 'POST', { phone, consent, owner_user_id: ownerUserId }, 'Failed to add phone number');
+  // The browser's timezone goes along: it becomes the owner's when they have none saved.
+  return send(
+    '/add', 'POST',
+    { phone, consent, owner_user_id: ownerUserId, timezone: browserTimezone() },
+    'Failed to add phone number',
+  );
+}
+
+/** This browser's timezone, like America/Los_Angeles. Undefined when the browser does not say. */
+export function browserTimezone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Set your own timezone. A Dynamic alerting text keeps to weekday daytime on this clock. */
+export function setMyTimezone(timezone: string): Promise<{ timezone: string }> {
+  return send('/timezone', 'POST', { timezone }, 'Failed to save the timezone');
 }
 
 /** A fresh code for one of your own numbers that is still waiting to be confirmed. */

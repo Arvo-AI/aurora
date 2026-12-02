@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -24,9 +24,11 @@ import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2 } from "lucide-reac
 import { NotificationToggle } from "@/components/NotificationToggle";
 import {
   addRCAPhone,
+  browserTimezone,
   listRCAPhones,
   newRCAPhoneCode,
   removeRCAPhone,
+  setMyTimezone,
   toggleRCAPhone,
   type ConfirmStep,
   type RCAPhone,
@@ -77,6 +79,8 @@ function useTextNumbers() {
   const [auroraNumber, setAuroraNumber] = useState("");
   const [canManage, setCanManage] = useState(false);
   const [members, setMembers] = useState<RCAPhoneMember[]>([]);
+  // The signed-in person's own timezone. Null until one is saved.
+  const [timezone, setTimezone] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   // Your own number waiting for its code, and the step that confirms it.
   const [confirming, setConfirming] = useState<{ phone: string; step: ConfirmStep } | null>(null);
@@ -98,6 +102,7 @@ function useTextNumbers() {
       setAuroraNumber(data.aurora_number);
       setCanManage(data.can_manage);
       setMembers(data.members);
+      setTimezone(data.timezone ?? null);
     } catch (error) {
       fail(error, "Failed to load phone numbers");
     } finally {
@@ -195,9 +200,21 @@ function useTextNumbers() {
     }
   };
 
+  /** *quiet* is for the first save of the browser's own timezone: nobody chose anything, so nothing is said. */
+  const saveTimezone = async (name: string, quiet = false) => {
+    const before = timezone;
+    setTimezone(name);
+    try {
+      await setMyTimezone(name);
+    } catch (error) {
+      setTimezone(before);
+      if (!quiet) fail(error, "Failed to save the timezone");
+    }
+  };
+
   return {
     userId, phones, configured, auroraNumber, canManage, members, isLoading,
-    confirming, setConfirming, add, showCode, toggle, remove,
+    confirming, setConfirming, add, showCode, toggle, remove, timezone, saveTimezone,
   };
 }
 
@@ -455,6 +472,58 @@ function AuroraNumberLine({ numbers }: { readonly numbers: TextNumbers }) {
   );
 }
 
+/** Every timezone this browser knows, with UTC and the current choice always among them. */
+function timezoneChoices(current: string): string[] {
+  const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+  let known: string[] = [];
+  try {
+    known = supported ? supported("timeZone") : [];
+  } catch {
+    known = [];
+  }
+  return [...new Set(["UTC", ...known, current])].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The clock your Dynamic alerting texts keep to. It starts as the timezone of
+ * the browser the number was added from, and is yours to change.
+ */
+function TimezoneRow({ numbers }: { readonly numbers: TextNumbers }) {
+  const { isLoading, timezone, saveTimezone } = numbers;
+  const browser = useMemo(() => browserTimezone(), []);
+  const shown = timezone ?? browser ?? "UTC";
+  const choices = useMemo(() => timezoneChoices(shown), [shown]);
+
+  // A number added before timezones were kept has none: this browser's is saved once.
+  const savedBrowser = useRef(false);
+  useEffect(() => {
+    if (isLoading || timezone !== null || !browser || savedBrowser.current) return;
+    savedBrowser.current = true;
+    void saveTimezone(browser, true);
+  }, [isLoading, timezone, browser, saveTimezone]);
+
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div>
+        <Label htmlFor="text-timezone" className="text-sm font-medium">Timezone</Label>
+        <p className="text-sm text-muted-foreground">
+          A Dynamic alerting text reaches you only on weekdays, 8 AM to 8 PM in this timezone. A finished investigation is texted at any hour.
+        </p>
+      </div>
+      <Select value={shown} onValueChange={name => void saveTimezone(name)} disabled={isLoading}>
+        <SelectTrigger id="text-timezone" className="w-60 shrink-0">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className="max-h-72">
+          {choices.map(name => (
+            <SelectItem key={name} value={name}>{name.replace(/_/g, " ")}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 /**
  * Your own phone numbers, for the Account tab: a contact method on your
  * profile, whatever your role. Aurora texts them about incidents and answers
@@ -478,6 +547,7 @@ export function MyTextNumbers() {
         <AddButton numbers={numbers} onClick={() => setIsAddOpen(true)} />
       </div>
       <NumberList phones={mine} numbers={numbers} showOwner={false} empty="No phone numbers added" />
+      {mine.length > 0 && <TimezoneRow numbers={numbers} />}
       <NumberDialogs numbers={numbers} isAddOpen={isAddOpen} setIsAddOpen={setIsAddOpen} assignable={false} />
     </div>
   );

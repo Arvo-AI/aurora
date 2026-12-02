@@ -245,8 +245,10 @@ def _cut(text: str, limit: int) -> str:
     return head[:limit - 3].rstrip() + "..."
 
 
-def _incident_url(incident_id: Any) -> str:
-    return "%s/incidents/%s" % ((os.getenv("FRONTEND_URL") or "").rstrip("/"), incident_id)
+def _link(path: str) -> str:
+    """" <FRONTEND_URL><path>", or nothing when FRONTEND_URL is not set: a bare path opens nothing from a text."""
+    base = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    return " %s%s" % (base, path) if base else ""
 
 
 def _headline(incident: Dict[str, Any]) -> str:
@@ -271,7 +273,7 @@ def _summary_body(summary: Any) -> str:
 
 
 def _assemble(headline: str, middle: str, incident_id: Any) -> str:
-    tail = " " + _incident_url(incident_id)
+    tail = _link("/incidents/%s" % incident_id)
     room = MAX_TEXT_CHARS - len(tail)
     head = _cut(headline, room)
     rest = _cut(middle, room - len(head) - 1) if middle else ""
@@ -318,5 +320,5 @@ def worth_a_look_text(candidate: Dict[str, Any]) -> str:
     head = "Aurora: worth a look. My check %s on %s has been failing for %s." % (
         _plain(candidate.get("name")), _plain(candidate.get("asset")), lasted,
     )
-    tail = " %s/checks" % (os.getenv("FRONTEND_URL") or "").rstrip("/")
+    tail = _link("/checks")
     return _cut(head, MAX_TEXT_CHARS - len(tail)) + tail

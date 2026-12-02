@@ -1150,6 +1150,23 @@ Activity → Features: **Texts** (the text sent when an investigation finishes)
 and **Dynamic alerting** (the text sent when Aurora decides on its own that
 something is worth a look).
 
+#### Quiet hours and your timezone
+
+A finished investigation is texted at any hour. The Dynamic alerting text can
+wait, so it reaches a person only on weekdays between 8 AM and 8 PM on that
+person's own clock.
+
+Each person has a **Timezone** under **Settings → Account**, next to their
+numbers. It starts as the timezone of the browser the number was added from
+(the admin's browser, when an admin added the number for them), and they can
+change it there. Someone who has no timezone saved follows the organization's
+clock: the timezone of whoever connected Slack, or UTC when Slack is not
+connected.
+
+In Docker Compose, `LINQ_API_TOKEN` is passed to `aurora-server` and
+`celery_worker` only, and `LINQ_WEBHOOK_SECRET` to `aurora-server` only: they
+are the services that send texts and check inbound ones.
+
 ---
 
 ## Documentation & Project Management

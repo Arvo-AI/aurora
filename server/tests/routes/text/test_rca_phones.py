@@ -31,6 +31,18 @@ class FakeStore:
             "org-2": [{"id": "mallory", "name": "Mallory", "email": "mallory@example.org"}],
         }
         self._next_id = 1
+        self.timezones = {}
+
+    valid_timezone = staticmethod(real_store.valid_timezone)
+
+    def timezone_of(self, user_id, org_id):
+        return self.timezones.get((user_id, org_id))
+
+    def set_timezone(self, user_id, org_id, name, only_if_unset=False):
+        if only_if_unset and (user_id, org_id) in self.timezones:
+            return False
+        self.timezones[(user_id, org_id)] = name
+        return True
 
     def _names(self, user_id):
         for members in self.members.values():
@@ -146,6 +158,7 @@ def api(monkeypatch):
     for rule, view, method in (
         ("/api/rca-phones", routes.list_rca_phones, "GET"),
         ("/api/rca-phones/add", routes.add_rca_phone, "POST"),
+        ("/api/rca-phones/timezone", routes.set_my_timezone, "POST"),
         ("/api/rca-phones/<int:phone_id>/code", routes.new_code, "POST"),
         ("/api/rca-phones/<int:phone_id>/toggle", routes.toggle_rca_phone, "POST"),
         ("/api/rca-phones/<int:phone_id>", routes.remove_rca_phone, "DELETE"),
@@ -377,3 +390,62 @@ def test_removing_a_member_removes_their_phone_numbers():
     for name in ("org_routes.py", "admin_routes.py"):
         source = (routes_dir / name).read_text()
         assert '"rca_notification_emails", "rca_notification_phones",' in source, name
+
+
+# ---------------------------------------------------------------------------
+# A person's timezone: starts as the browser's of whoever added the number.
+# ---------------------------------------------------------------------------
+
+
+def _set_timezone(client, name):
+    return client.post("/api/rca-phones/timezone", json={"timezone": name})
+
+
+def test_adding_a_number_saves_the_browsers_timezone_as_the_owners(api):
+    assert _listed(api.as_user(ALICE))["timezone"] is None
+    assert _add(api.as_user(ALICE), timezone="America/Los_Angeles").status_code == 200
+    assert _listed(api.as_user(ALICE))["timezone"] == "America/Los_Angeles"
+
+
+def test_a_number_an_admin_adds_for_a_member_starts_on_the_admins_clock(api):
+    assert _add(api.as_user(ADMIN), owner_user_id=BOB, timezone="America/Toronto").status_code == 200
+    assert _listed(api.as_user(BOB))["timezone"] == "America/Toronto"
+    # The admin's own account is not touched by it.
+    assert _listed(api.as_user(ADMIN))["timezone"] is None
+
+
+def test_a_timezone_the_person_chose_is_not_replaced_by_adding_a_number(api):
+    assert _set_timezone(api.as_user(ALICE), "Europe/Paris").status_code == 200
+    assert _add(api.as_user(ALICE), timezone="America/Los_Angeles").status_code == 200
+    assert _add(api.as_user(ADMIN), phone=OTHER_NUMBER, owner_user_id=ALICE, timezone="Asia/Tokyo").status_code == 200
+    assert _listed(api.as_user(ALICE))["timezone"] == "Europe/Paris"
+
+
+def test_a_person_sets_their_own_timezone_and_nobody_elses(api):
+    response = _set_timezone(api.as_user(BOB), "Asia/Tokyo")
+    assert response.status_code == 200
+    assert response.get_json()["timezone"] == "Asia/Tokyo"
+    assert _listed(api.as_user(BOB))["timezone"] == "Asia/Tokyo"
+    assert _listed(api.as_user(ALICE))["timezone"] is None
+
+
+@pytest.mark.parametrize("name", [None, "", "Mars/Olympus_Mons", "../../etc/passwd", "America/Los_Angeles; DROP", "x" * 80, 5])
+def test_a_timezone_this_server_does_not_know_is_refused(api, name):
+    assert _set_timezone(api.as_user(ALICE), name).status_code == 400
+    assert _listed(api.as_user(ALICE))["timezone"] is None
+
+
+def test_an_unknown_timezone_does_not_stop_a_number_from_being_added(api):
+    assert _add(api.as_user(ALICE), timezone="Mars/Olympus_Mons").status_code == 200
+    listed = _listed(api.as_user(ALICE))
+    assert [phone["phone"] for phone in listed["phones"]] == [NUMBER]
+    assert listed["timezone"] is None
+
+
+def test_a_timezone_that_cannot_be_saved_does_not_stop_a_number_from_being_added(api, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("database is away")
+
+    monkeypatch.setattr(api.store, "set_timezone", broken)
+    assert _add(api.as_user(ALICE), timezone="America/Los_Angeles").status_code == 200
+    assert [phone["phone"] for phone in _listed(api.as_user(ALICE))["phones"]] == [NUMBER]

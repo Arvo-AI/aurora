@@ -17,7 +17,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from utils.auth.stateless_auth import (
     get_credentials_from_db,
@@ -394,8 +394,11 @@ _TEXT_BATCH_SECONDS = 20
 _TEXT_WORKERS = 16
 
 
-def _send_texts(org_id: str, body: str) -> int:
+def _send_texts(org_id: str, body: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> int:
     """Text *body* to the org's confirmed phone numbers.
+
+    With *awake*, only to the numbers whose owner it says may be texted now:
+    it is asked with each owner's timezone (None when they saved none).
 
     Returns how many numbers were reached: sends Linq accepted, plus any still
     in flight when the time ran out. Those may yet be accepted, so a caller
@@ -407,11 +410,10 @@ def _send_texts(org_id: str, body: str) -> int:
     """
     try:
         from utils.notifications import text_service
-        from utils.notifications.text_recipients import org_recipients
 
         if not text_service.is_text_configured():
             return 0
-        phones = org_recipients(org_id)
+        phones = _text_recipients(org_id, awake)
         if not phones:
             return 0
         # All at once: sent one after another, three slow sends used up the whole
@@ -433,6 +435,16 @@ def _send_texts(org_id: str, body: str) -> int:
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
         return 0
+
+
+def _text_recipients(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> List[str]:
+    """The org's confirmed numbers; with *awake*, those whose owner may be texted now."""
+    from utils.notifications.text_recipients import org_recipients_with_timezone
+
+    return [
+        phone for phone, timezone_name in org_recipients_with_timezone(org_id)
+        if awake is None or awake(timezone_name)
+    ]
 
 
 def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any]) -> None:
@@ -458,32 +470,38 @@ def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
     return bool(get_org_preference(org_id, also, default=True, strict=True)) if also else True
 
 
-def worth_a_look_texts_wanted(org_id: str) -> bool:
-    """Whether a Dynamic alerting notice would reach anyone in *org_id* by text."""
+def worth_a_look_texts_wanted(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> bool:
+    """Whether a Dynamic alerting notice would reach anyone in *org_id* by text right now.
+
+    *awake* is the quiet-hours rule, as in notify_worth_a_look.
+    """
     try:
         from utils.notifications import text_service
-        from utils.notifications.text_recipients import org_recipients
 
         return (
             text_service.is_text_configured()
             and _texts_on(org_id, 'rca_text_dynamic_alerting')
-            and bool(org_recipients(org_id))
+            and bool(_text_recipients(org_id, awake))
         )
     except Exception:
         logger.exception("[Dispatcher] Could not tell whether worth-a-look texts are wanted")
         return False
 
 
-def notify_worth_a_look(org_id: str, candidate: Dict[str, Any]) -> int:
+def notify_worth_a_look(org_id: str, candidate: Dict[str, Any],
+                        awake: Optional[Callable[[Optional[str]], bool]] = None) -> int:
     """Dynamic alerting: text that something is worth a look. Returns how many numbers got it.
 
     Its own channel: it goes out whether or not the organization has Slack.
+    This notice is not urgent, so it keeps to each person's own daytime:
+    *awake* is asked with the timezone of a number's owner and says whether
+    that person may be texted now. An incident text has no such rule.
     """
     try:
         if not _texts_on(org_id, 'rca_text_dynamic_alerting'):
             return 0
         from utils.notifications.text_service import worth_a_look_text
-        return _send_texts(org_id, worth_a_look_text(candidate))
+        return _send_texts(org_id, worth_a_look_text(candidate), awake)
     except Exception:
         logger.exception("[Dispatcher] Worth-a-look text failed")
         return 0

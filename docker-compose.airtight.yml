@@ -205,9 +205,9 @@ x-common-env: &common-env
   SMTP_PASSWORD: ${SMTP_PASSWORD}
   SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL}
   SMTP_FROM_NAME: ${SMTP_FROM_NAME}
-  LINQ_API_TOKEN: ${LINQ_API_TOKEN:-}
+  # Texting (Linq): the number people text. Not a secret. The token and the webhook
+  # secret are set on aurora-server and celery_worker only.
   LINQ_PHONE_NUMBER: ${LINQ_PHONE_NUMBER:-}
-  LINQ_WEBHOOK_SECRET: ${LINQ_WEBHOOK_SECRET:-}
   FRONTEND_URL: ${FRONTEND_URL}
 
 services:
@@ -227,6 +227,10 @@ services:
       <<: *common-env
       # GitHub App private key (wins over the secrets backend when set): only services that sign App JWTs get it.
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      # Texting (Linq). Scoped here (not in *common-env): the server answers inbound
+      # texts and checks their signature, the worker sends. Nothing else gets these.
+      LINQ_API_TOKEN: ${LINQ_API_TOKEN:-}
+      LINQ_WEBHOOK_SECRET: ${LINQ_WEBHOOK_SECRET:-}
       OTEL_SERVICE_NAME: aurora-server
       # The SSE stream cap in routes/incidents_sse.py is bounded by the thread
       # count; pass it in so the cap matches the command line above.
@@ -309,6 +313,9 @@ services:
       <<: *common-env
       # GitHub App private key (wins over the secrets backend when set): only services that sign App JWTs get it.
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      # Texting (Linq). Scoped here (not in *common-env): the worker sends incident
+      # texts and answers. It reads no inbound text, so it gets no webhook secret.
+      LINQ_API_TOKEN: ${LINQ_API_TOKEN:-}
       OTEL_SERVICE_NAME: celery-worker
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       CHATBOT_INTERNAL_URL: ${CHATBOT_INTERNAL_URL}

@@ -162,14 +162,16 @@ class _Ledger:
         from services.detection import attention
         from utils.notifications import dispatcher
 
-        self.claims, self.recorded, self.released, self.texts = [], [], [], []
+        self.claims, self.recorded, self.released, self.texts, self.rules = [], [], [], [], []
         monkeypatch.setattr(attention, "channel_budget", lambda cur, org_id, channel: (3, 0))
         monkeypatch.setattr(attention, "claim", lambda cur, org_id, fire_id, channel: self.claims.append((fire_id, channel)) or True)
         monkeypatch.setattr(attention, "record_post", lambda cur, fire_id, ts: self.recorded.append((fire_id, ts)))
         monkeypatch.setattr(attention, "release", lambda cur, fire_id: self.released.append(fire_id))
         monkeypatch.setattr(
             dispatcher, "notify_worth_a_look",
-            lambda org_id, candidate: self.texts.append((org_id, candidate["fire_id"])) or texted,
+            lambda org_id, candidate, awake=None: (
+                self.texts.append((org_id, candidate["fire_id"])), self.rules.append(awake), texted,
+            )[-1],
         )
 
 
@@ -230,3 +232,52 @@ def test_a_post_slack_refuses_with_nobody_to_text_is_still_tried_again(monkeypat
     runner._post_worth_a_look(None, _Conn(), refused, "org-1", "C1", [_candidate("f1", "k", 3)])
     assert ledger.released == ["f1"]
     assert ledger.recorded == []
+
+
+# ---------------------------------------------------------------------------
+# Quiet hours of the text: weekday daytime on the clock of the person texted.
+# ---------------------------------------------------------------------------
+
+
+def test_daytime_is_told_on_the_persons_own_clock():
+    from datetime import datetime, timezone
+
+    from services.detection.attention import daytime_in
+
+    tuesday_1700_utc = datetime(2026, 11, 24, 17, 0, tzinfo=timezone.utc)
+    assert daytime_in("America/Los_Angeles", now=tuesday_1700_utc)       # 09:00 Tuesday
+    assert daytime_in("America/Toronto", now=tuesday_1700_utc)           # 12:00 Tuesday
+    assert not daytime_in("Asia/Tokyo", now=tuesday_1700_utc)            # 02:00 Wednesday
+    assert not daytime_in("Europe/Paris", now=datetime(2026, 11, 24, 19, 0, tzinfo=timezone.utc))  # 20:00, over
+    # Saturday in Tokyo while it is still Friday afternoon in Los Angeles.
+    saturday_tokyo = datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc)
+    assert not daytime_in("Asia/Tokyo", now=saturday_tokyo)              # 09:30 Saturday
+    assert daytime_in("America/Los_Angeles", now=saturday_tokyo)         # 16:30 Friday
+
+
+def test_daytime_is_unknown_without_a_timezone_this_server_knows():
+    from services.detection.attention import daytime_in
+
+    assert daytime_in(None) is None
+    assert daytime_in("") is None
+    assert daytime_in("Mars/Olympus_Mons") is None
+
+
+def test_a_person_with_no_timezone_follows_the_clock_the_notice_went_by(monkeypatch):
+    from services.detection import attention, runner
+
+    monkeypatch.setattr(attention, "daytime_in", lambda name, now=None: {"awake/zone": True, "asleep/zone": False}.get(name))
+    for organization_daytime in (True, False):
+        awake = runner._awake(organization_daytime)
+        assert awake("awake/zone") is True
+        assert awake("asleep/zone") is False
+        assert awake(None) is organization_daytime
+
+
+def test_the_quiet_hours_rule_reaches_the_text(monkeypatch):
+    from services.detection import attention, runner
+
+    ledger = _Ledger(monkeypatch, texted=1)
+    rule = runner._awake(True)
+    runner._post_worth_a_look(None, _Conn(), None, "org-1", attention.TEXT_CHANNEL, [_candidate("f1", "k", 3)], rule)
+    assert ledger.rules == [rule]

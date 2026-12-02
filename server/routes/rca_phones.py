@@ -119,6 +119,8 @@ def list_rca_phones(user_id):
             "configured": is_text_configured(),
             "aurora_number": aurora_number(),
             "can_manage": manager,
+            # The caller's own timezone, for the quiet hours of Dynamic alerting texts.
+            "timezone": store.timezone_of(user_id, org_id),
             # The people a number can be put on, for the admin's drop-down.
             "members": [
                 {"id": m["id"], "name": _display_name(m["name"], m["email"])}
@@ -180,6 +182,16 @@ def add_rca_phone(user_id):
         if outcome == store.ORG_LIMIT:
             return jsonify({"error": "This organization has reached its limit of phone numbers"}), 400
 
+        # The owner's clock starts as that of whoever added the number (their
+        # browser's timezone). One the owner already chose is left alone.
+        browser_timezone = store.valid_timezone(data.get('timezone'))
+        if browser_timezone:
+            try:
+                store.set_timezone(owner_id, org_id, browser_timezone, only_if_unset=True)
+            except Exception:
+                # The number is added either way; the timezone can be set under Settings, Account.
+                logger.exception("%s Could not save a timezone with a new number", _LOG_PREFIX)
+
         logger.info("%s Phone number added, waiting for its code", _LOG_PREFIX)
         record_audit_event(org_id, user_id, "add_notification_phone", "rca_phone", mask_phone(phone),
                            {"owner_user_id": owner_id}, request)
@@ -195,6 +207,30 @@ def add_rca_phone(user_id):
     except Exception:
         logger.exception("%s Error adding phone number", _LOG_PREFIX)
         return jsonify({"error": "Failed to add phone number"}), 500
+
+
+@rca_phones_bp.route('/api/rca-phones/timezone', methods=['POST'])
+@require_permission("rca_phones", "write")
+def set_my_timezone(user_id):
+    """Set the caller's own timezone, like America/Los_Angeles.
+
+    A Dynamic alerting text reaches a person only on a weekday daytime of
+    this timezone.
+    """
+    data = request.get_json(silent=True) or {}
+    name = store.valid_timezone(data.get('timezone'))
+    if not name:
+        return jsonify({"error": "Choose a timezone from the list"}), 400
+    org_id = _get_org_id(user_id)
+    if not org_id:
+        return jsonify({"error": _NO_ORG}), 400
+    try:
+        if not store.set_timezone(user_id, org_id, name):
+            return jsonify({"error": "Failed to save the timezone"}), 500
+        return jsonify({"status": "success", "timezone": name})
+    except Exception:
+        logger.exception("%s Error saving a timezone", _LOG_PREFIX)
+        return jsonify({"error": "Failed to save the timezone"}), 500
 
 
 @rca_phones_bp.route('/api/rca-phones/<int:phone_id>/code', methods=['POST'])

@@ -300,17 +300,32 @@ def spend_attention():
         client, channel, installer = attention.slack_target(user_id)
         if client is None:
             # No Slack. The notice still goes by text when someone would get it.
+            # There is no workspace clock, so it waits for a weekday daytime of
+            # someone who would get it; UTC stands in for a person who saved no timezone.
             from utils.notifications.dispatcher import worth_a_look_texts_wanted
-            if waiting and worth_a_look_texts_wanted(org_id) and attention.working_hours_now(None, None):
-                _post_worth_a_look(cur, conn, None, org_id, attention.TEXT_CHANNEL, waiting)
+            awake = _awake(attention.working_hours_now(None, None))
+            if waiting and worth_a_look_texts_wanted(org_id, awake):
+                _post_worth_a_look(cur, conn, None, org_id, attention.TEXT_CHANNEL, waiting, awake)
             return
         _note_cleared(cur, conn, client, cleared)
         # A thread reply notifies nobody and went out above. A new post waits
         # for a weekday daytime; the failure is still a candidate then.
         if waiting and attention.working_hours_now(client, installer):
-            _post_worth_a_look(cur, conn, client, org_id, channel, waiting)
+            _post_worth_a_look(cur, conn, client, org_id, channel, waiting, _awake(True))
 
     _for_each_org(_spend, "spending attention")
+
+
+def _awake(organization_daytime: bool):
+    """The quiet-hours rule for a Dynamic alerting text: weekday daytime on the person's own clock.
+
+    Returns a function of a person's timezone. Someone who saved no timezone
+    follows *organization_daytime*, the clock the notice itself went by.
+    """
+    def awake(timezone_name) -> bool:
+        own = attention.daytime_in(timezone_name)
+        return organization_daytime if own is None else own
+    return awake
 
 
 def _note_cleared(cur, conn, client, cleared) -> None:
@@ -327,13 +342,14 @@ def _note_cleared(cur, conn, client, cleared) -> None:
             conn.commit()
 
 
-def _post_worth_a_look(cur, conn, client, org_id: str, channel: str, waiting) -> None:
+def _post_worth_a_look(cur, conn, client, org_id: str, channel: str, waiting, awake=None) -> None:
     """Tell people about the strongest waiting failures, as far as the budget goes.
 
     Slack and text are two channels for the same notice and neither waits on
     the other: an organization without Slack (*client* is None, and the budget
     is kept under attention.TEXT_CHANNEL) still gets the text, and a post Slack
-    refuses does not stop it.
+    refuses does not stop it. *awake* keeps the text to the people for whom it
+    is a weekday daytime (see _awake).
     """
     from utils.notifications.dispatcher import notify_worth_a_look
 
@@ -353,7 +369,7 @@ def _post_worth_a_look(cur, conn, client, org_id: str, channel: str, waiting) ->
                 blocks=attention.worth_a_look_blocks(candidate, budget),
             )
         # Between the two commits, so a slow text holds no transaction open.
-        texted = notify_worth_a_look(org_id, candidate)
+        texted = notify_worth_a_look(org_id, candidate, awake)
         if ts:
             attention.record_post(cur, candidate["fire_id"], ts)
         elif refused and not texted:

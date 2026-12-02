@@ -232,6 +232,22 @@ def test_the_worth_a_look_text_names_the_check_and_links_to_monitoring(monkeypat
                     "has been failing for about 2 hours. https://aurora.example.com/checks")
 
 
+@pytest.mark.parametrize("unset", [None, "", "   "])
+def test_without_a_site_address_a_text_carries_no_link(monkeypatch, unset):
+    """A bare path like /incidents/abc opens nothing from a phone, so it is left out."""
+    if unset is None:
+        monkeypatch.delenv("FRONTEND_URL", raising=False)
+    else:
+        monkeypatch.setenv("FRONTEND_URL", unset)
+    finished = ts.investigation_completed_text({
+        "incident_id": "abc", "severity": "low", "service": "db",
+        "alert_title": "Disk", "aurora_summary": "Disk was full.",
+    })
+    assert finished == "Aurora: LOW incident on db: Disk. Disk was full."
+    notice = ts.worth_a_look_text({"name": "pod-pending", "asset": "prod", "hours_failing": 2.4})
+    assert notice == "Aurora: worth a look. My check pod-pending on prod has been failing for about 2 hours."
+
+
 def test_sending_posts_one_text_part_to_linq(monkeypatch):
     sent = {}
 
