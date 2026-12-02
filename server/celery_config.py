@@ -139,6 +139,8 @@ celery_app.conf.update(
         "services.detection.runner.run_fire_drill": {"queue": "detection"},
         # Reading chat calls Slack and a model; it must not sit in front of an RCA either.
         "services.detection.chat_intake.read_chat_for_org": {"queue": "detection"},
+        # A model call that only words the Monitoring page: never ahead of an RCA.
+        "services.detection.runner.describe_checks": {"queue": "detection"},
     },
     # Explicitly include task modules from their new locations
     include=[
@@ -226,6 +228,12 @@ celery_app.conf.update(
         'run-due-detection-checks': {
             'task': 'services.detection.runner.run_due_checks',
             'schedule': 60.0,  # Check every minute; each check has its own interval
+        },
+        # Standing questions are answered by an investigation each time. Checked every
+        # five minutes; each question has its own interval, a day by default.
+        'run-due-detection-questions': {
+            'task': 'services.detection.runner.run_due_questions',
+            'schedule': 300.0,
         },
         'grade-detection-fires': {
             'task': 'services.detection.runner.grade_fires',

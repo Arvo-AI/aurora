@@ -65,9 +65,56 @@ def _get_users_with_integrations() -> List[Dict[str, Any]]:
 
 
 
+_CODE_SOURCES = ("github", "gitlab", "bitbucket")
+_DOC_SOURCES = ("confluence", "sharepoint", "notion")
+
+_PRODUCT_DELIVERABLE = """
+## SECOND DELIVERABLE: PRODUCT CONTEXT
+
+Infrastructure says what runs. It does not say what the product does for its customers, and an
+incident is often exactly that: every system is up and one customer is not getting what they
+pay for. From {sources}, write down what the product is, so that a later investigation knows
+what "working" means and where to look.
+
+Keep ONE entry: category='context', title='Product Context'. Read it first with
+read_memory(category='context', title='Product Context'). Create it with write_memory(), or bring it
+up to date with edit_memory() / append_to_memory(). Give it the description
+'product, features, what working means per customer, where outcomes are recorded'.
+Cover, only from what you actually read:
+- What the product does and for whom: who the customers (or tenants, accounts) are, and how one
+  is identified in the data and in the logs.
+- The main features. For each: what it does for a customer, which service or job runs it, and what
+  "working" means for ONE customer.
+- Where the outcome of each feature is recorded: the table and field, the log line, or the metric.
+  Say what each value means, including the ones that mean "skipped" or "nothing was done".
+- What can go wrong with no error at all: work a rule skips, events that stop arriving, a
+  customer that is switched off.
+Write what you traced. A feature you could not trace is listed as "not traced", never guessed.
+"""
+
+def _product_deliverable(integrations: Dict[str, bool]) -> str:
+    """The product deliverable, or '' when nothing connected could show the product.
+
+    The product is learned from its code and its documentation. An org with
+    only a cloud account connected has neither, and is not asked for something
+    it could only guess.
+    """
+    def has(names):
+        return any(integrations.get(name) for name in names)
+
+    sources = [label for names, label in (
+        (_CODE_SOURCES, "the connected repositories (read the code that implements each feature)"),
+        (_DOC_SOURCES, "the connected documentation"),
+    ) if has(names)]
+    if not sources:
+        return ""
+    return _PRODUCT_DELIVERABLE.format(sources=", ".join(sources))
+
+
 def build_prediscovery_prompt(user_id: str, providers: List[str], integrations: Dict[str, bool]) -> str:
     """Build the system prompt for the prediscovery agent."""
     connected = [name for name, is_connected in integrations.items() if is_connected]
+    product_deliverable = _product_deliverable(integrations)
     provider_list = ", ".join(providers) if providers else "none"
     integration_list = ", ".join(connected) if connected else "none"
 
@@ -100,7 +147,7 @@ BEFORE writing, read the existing 'Infrastructure Context' entry (if any) with r
 
 Write it so a coding agent can understand the full system topology in one read. If an org doesn't have all of these don't make up findings, only write about things actually there. Use markdown
 with clear sections. Be specific -- include names, regions, namespaces, ports, image tags.
-
+{product_deliverable}
 ## SIDE-EFFECT: INDIVIDUAL FINDINGS
 
 As you investigate, save each logical chain you discover to memory (category='infrastructure').

@@ -21,19 +21,22 @@ from services.detection import (
     ORIGIN_KINDS,
     checks_enabled,
 )
-from services.detection import replay, window
+from services.detection import deletions, replay, window
 from services.detection.execution import gated_form
 from services.detection.record import credit_replay
 from services.detection.store import (
     CheckRetired,
     TooManyChecks,
+    asked_for_by_a_person,
     list_checks,
     normalize_definition,
     normalize_origin,
     record_replay,
     retire_check,
     save_check,
+    stamp_request,
     start_active,
+    suggest_removal,
     take_checks_for_review,
 )
 from utils.auth.command_gate import gate_command
@@ -91,10 +94,14 @@ class SaveDetectionCheckArgs(BaseModel):
             "A read-only command, as you would pass to cloud_exec or on_prem_kubectl, that answers "
             "once and exits (no -w, --watch or --follow). Shape its output to one number or a "
             "short text, and prefer a form that always prints something: an expected number that "
-            "comes back empty is treated as a failure. Cloud providers may pipe into `grep -c`, `jq` "
-            "or `wc -l`. onprem_kubectl runs with no shell: no pipes; use -o jsonpath or "
-            "--no-headers with expect 'lines' or 'text'. A 'laptop' command is the whole command as "
-            "passed to laptop_exec, program and --profile or --context included, also with no shell."
+            "comes back empty is treated as a failure. A cloud provider's command runs with no "
+            "shell, so no pipes: shape the output with the CLI's own options (--query, --format, "
+            "--filter, --output text). onprem_kubectl may pipe into grep, wc, head, tail, sort or uniq "
+            "(Aurora applies them to kubectl's output), e.g. "
+            "`logs -n NS -l app=X --since-time={from} --tail=-1 | grep -c 'status=failed'`; "
+            "nothing else after a pipe. "
+            "A 'laptop' command is the whole command as passed to laptop_exec, program and "
+            "--profile or --context included, with no shell and no pipes."
         )
     )
     expect: str = Field(
@@ -196,19 +203,50 @@ def _may_write(user_id: str) -> bool:
 _NOT_ALLOWED = json.dumps({"error": "Saving or retiring checks needs the editor role."})
 
 
-def _asked_by_a_person(origin: dict) -> bool:
-    """Whether a person, present in this conversation, asked for the check.
+def _person_present() -> bool:
+    """Whether a person is in this conversation.
 
-    Only then does the check start out trusted. A background run (an
-    investigation, a scheduled action) has nobody in it, whatever origin the
-    model wrote, and an unknown context counts as background.
+    A background run (an investigation, a scheduled action) has nobody in it,
+    and an unknown context counts as background.
     """
-    if origin["kind"] != "person":
-        return False
     from utils.cloud.cloud_utils import get_state_context
 
     state = get_state_context()
     return state is not None and not getattr(state, "is_background", True)
+
+
+def _monitor_request() -> str:
+    """The id of the Monitoring page request this session was started for, or ''.
+
+    Create monitor on the page starts a background session with one person's
+    sentence in it (services/detection/requests.py). The flag is set by the
+    task from where the session came from, never by the model.
+    """
+    from utils.cloud.cloud_utils import get_state_context
+
+    state = get_state_context()
+    if state is None or not getattr(state, "is_monitor_request", False):
+        return ""
+    return str(getattr(state, "session_id", "") or "")
+
+
+def _action_run() -> Optional[str]:
+    """The action run this session is, when it is one (a scan, the Check Review)."""
+    from utils.cloud.cloud_utils import get_state_context
+
+    state = get_state_context()
+    if state is None or getattr(state, "trigger_source", None) != "action":
+        return None
+    run_id = (getattr(state, "trigger_metadata", None) or {}).get("run_id")
+    return str(run_id) if run_id else None
+
+
+def _asked_by_a_person(origin: dict) -> bool:
+    """Whether a person asked for the check: in this conversation, or from the page.
+
+    Only then does the check start out trusted, whatever origin the model wrote.
+    """
+    return origin["kind"] == "person" and (_person_present() or bool(_monitor_request()))
 
 
 _UNMONITORED_ORIGINS = frozenset(("graph", "explore"))
@@ -346,11 +384,16 @@ def _store_check(user_id: str, args, definition: dict, origin: dict, replayed,
     with _connection(user_id, "save") as (cursor, conn, org_id):
         # Caught inside the block: an expected refusal must not reach the
         # pool's handler, which logs any exception as a connection error.
+        request_id = _monitor_request()
+        if request_id:
+            # A person asked for it, whatever kind the model wrote down.
+            origin = {**origin, "kind": "person"}
         try:
             saved = save_check(
                 cursor, org_id, user_id, definition,
                 origin=origin, reason=args.reason, source="agent",
                 vouched_by=user_id if _asked_by_a_person(origin) else None,
+                run_id=_action_run(),
             )
         except CheckRetired as retired:
             conn.rollback()
@@ -363,6 +406,9 @@ def _store_check(user_id: str, args, definition: dict, origin: dict, replayed,
             return json.dumps({
                 "error": "This organization is at its limit of active checks. Retire one first.",
             })
+        if request_id:
+            # So the page can match this check to the request it was asked in.
+            stamp_request(cursor, saved[0], request_id)
         if replayed:
             _keep_replay(cursor, org_id, saved, definition, replayed)
         active = bool(saved[2] and activate and start_active(cursor, org_id, saved[0]))
@@ -520,8 +566,31 @@ def retire_detection_check(
         return _NOT_ALLOWED
     try:
         with _connection(user_id, "retire") as (cursor, conn, org_id):
-            retired = retire_check(cursor, org_id, name, reason)
+            present = _person_present()
+            if not present and asked_for_by_a_person(cursor, org_id, name):
+                # Nobody is here to decide, and this check is someone's. The
+                # reason is kept for them; the page shows it beside the trash can.
+                suggest_removal(cursor, org_id, name, reason, _action_run())
+                conn.commit()
+                return json.dumps({
+                    "error": "A person asked for this check, so it is theirs to remove. Your reason "
+                             "has been noted for them on the Monitoring page. Leave the check as it "
+                             "is; you may still fix its command.",
+                })
+            # Asked for by a person in this conversation: a delete, like the
+            # trash can on the page. Aurora's own clean-up is not.
+            retired = retire_check(
+                cursor, org_id, name, reason,
+                retired_by=user_id if present else None, run_id=_action_run(),
+            )
             conn.commit()
+        if retired and present:
+            # Not a ban: memory is told a person deleted it, and what to make
+            # of that is for whoever writes monitors next.
+            deletions.note(
+                user_id, "monitor", retired["title"] or retired["name"], name=retired["name"],
+                system=retired["asset"], watched=retired["prediction"], reason=reason,
+            )
     except ValueError:
         return _NO_ORG_CTX
     except Exception:

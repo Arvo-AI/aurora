@@ -324,7 +324,13 @@ def _ensure_llm_context_history(
 
 
 # RCA sources that use rca_context in system prompt
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'action', 'text'}
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'action', 'text',
+                # A monitor asked for on the Monitoring page: it investigates with
+                # everything an RCA has (services/detection/requests.py).
+                'monitor_request',
+                # A scheduled look into a standing question: the RCA's rules and the
+                # connected integrations' skills (services/detection/questions.py).
+                'monitor_question'}
 
 def _loggable_trigger(trigger_metadata: Optional[Dict[str, Any]]) -> Any:
     """trigger_metadata as it may appear in a log line: a texter's phone number is masked."""
@@ -1211,9 +1217,16 @@ def run_background_chat(
 _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 
 
+# A look for the Monitoring page is given an investigation's context to read
+# with. It is not an incident's investigation, so it has no findings to file.
+_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question'})
+
+
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
     """Whether the post-investigation Jira filing step should run."""
     if not (rca_context and rca_context.get('integrations', {}).get('jira')):
+        return False
+    if rca_context.get('source') in _MONITORING_SOURCES:
         return False
     # A question by text is read-only: nothing is filed for it.
     if rca_context.get('source') == 'text':
@@ -1615,7 +1628,7 @@ async def _execute_background_chat(
         # Slack/Google Chat messages are user-authored and should NOT be hidden.
         # Action prompts should also be visible to the user in the chat UI.
         source = trigger_metadata.get("source", "") if trigger_metadata else ""
-        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action', 'text')
+        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action', 'text', 'monitor_request', 'monitor_question')
         human_message = HumanMessage(
             content=initial_message,
             additional_kwargs={"is_rca_scaffold": is_scaffold},
@@ -1682,6 +1695,12 @@ async def _execute_background_chat(
             (trigger_metadata or {}).get("action_id"), "monitoring_coverage_scan", user_id
         )
 
+        # True only for a monitor a person asked for on the Monitoring page
+        # (services/detection/requests.py). A background run has nobody in it,
+        # but this one was started by a person's own request, so the check it
+        # saves is theirs (detection_check_tool._asked_by_a_person).
+        _is_monitor_request = _tm_source == "monitor_request"
+
         # Create state with is_background=True and rca_context for system prompt
         # Use centralized model configuration for RCA with provider mode awareness
         _is_pr_review = _tm_source == "change_gating"
@@ -1695,12 +1714,15 @@ async def _execute_background_chat(
             selected_project_id=None,
             messages=[human_message],
             question=rail_question,
-            model=ModelConfig.RCA_MODEL,
+            # A monitor a person asked for gets the strongest model; see monitor_model().
+            model=(ModelConfig.monitor_model()
+                   if _is_monitor_request or _tm_source == "monitor_question" else ModelConfig.RCA_MODEL),
             mode=mode,
             is_background=True,
             is_postmortem_action=_is_postmortem_action,
             is_hpa_vpa_action=_is_hpa_vpa_action,
             is_coverage_scan_action=_is_coverage_scan_action,
+            is_monitor_request=_is_monitor_request,
             is_pr_review=_is_pr_review,
             rca_context=rca_context,
             trigger_source=_tm_source or None,

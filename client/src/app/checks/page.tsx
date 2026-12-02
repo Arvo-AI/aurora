@@ -1,30 +1,35 @@
 'use client';
 
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, Radar } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Plus, Radar, RefreshCw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
-import { formatTimeAgo } from '@/lib/utils/time-format';
-import { FilterBar, PageHeader, PageShell } from '@/components/page/PageShell';
-import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader, SURFACE } from '@/components/ui/list';
+import { FilterBar, HeaderButton, PageHeader, PageShell } from '@/components/page/PageShell';
+import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
-import { Tag, type Tone } from '@/components/ui/tag';
+import { Tag } from '@/components/ui/tag';
+import { CreateMonitorDialog } from './create-monitor';
+import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
+import { CheckRow, COL, HEALTH_LABEL, HEALTH_RANK, healthOf, PRIORITY_LABEL, PRIORITY_RANK, type Health, type RunState } from './row';
+import { PRIORITIES, type Check, type ChecksResponse, type MonitorRequest, type Question } from './types';
 
+// The code and the API call a monitor a "check". The page says "monitor".
 const CHECKS_KEY = '/api/detection/checks';
 const ACTIONS_KEY = '/api/actions';
 
-interface ChecksResponse {
-  enabled: boolean;
-  checks: Check[];
-  can_edit: boolean;
-}
-
 async function checksFetcher(key: string, signal: AbortSignal): Promise<ChecksResponse> {
   const res = await fetch(key, { credentials: 'include', signal });
-  if (!res.ok) throw new Error(`Failed to load checks: ${res.status}`);
+  if (!res.ok) throw new Error(`Failed to load monitors: ${res.status}`);
   const data = await res.json();
-  return { enabled: data.enabled !== false, checks: data.checks || [], can_edit: Boolean(data.can_edit) };
+  return {
+    enabled: data.enabled !== false,
+    checks: data.checks || [],
+    questions: data.questions || [],
+    can_edit: Boolean(data.can_edit),
+    describing: Boolean(data.describing),
+    requests: data.requests || [],
+  };
 }
 
 // Stores the same shape the Actions page stores under this key (the cache is keyed by URL).
@@ -35,323 +40,278 @@ async function actionsFetcher(key: string, signal: AbortSignal): Promise<unknown
   return data.actions || [];
 }
 
-type CheckState = 'silent' | 'proven' | 'retired';
-
-interface Check {
-  id: string;
-  name: string;
-  state: CheckState;
-  revision: number;
-  origin: { kind?: string; ref?: string };
-  prediction: string;
-  asset: string;
-  pattern: string;
-  provider: string;
-  target: string;
-  command: string;
-  assertion: { expect: string; op: string; value: string | number | null };
-  interval_seconds: number;
-  run_count: number;
-  fail_count: number;
-  error_count: number;
-  consecutive_errors: number;
-  hit_count: number;
-  false_fire_count: number;
-  last_status: 'pass' | 'fail' | 'error' | null;
-  last_observed?: string | null;
-  last_run_at: string | null;
-  retired_reason: string | null;
-  person_vouched?: boolean;
-  paused_reason?: string | null;
-}
-
-const ORIGIN_WORDS: Record<string, string> = {
-  incident: 'Written after an incident',
-  miss: 'Written after a problem Aurora missed',
-  graph: 'Default check for this kind of asset',
-  explore: 'Aurora noticed something while exploring',
-  gap: 'Nothing else was monitoring this',
-  person: 'Someone asked Aurora to watch this',
-};
-
-// What the badge shows is the check's health, in the words any monitor uses.
-// Whether a firing check may open a case is said separately, in a sentence.
-type Health = 'ok' | 'firing' | 'error' | 'pending' | 'paused' | 'retired';
-
-const HEALTH_LABEL: Record<Health, string> = {
-  ok: 'OK', firing: 'Firing', error: 'Error', pending: 'Pending', paused: 'Paused', retired: 'Retired',
-};
-
-const HEALTH_TONES: Record<Health, Tone> = {
-  ok: 'green', firing: 'red', error: 'amber', pending: 'zinc', paused: 'sky', retired: 'zinc',
-};
-
-// The status filter: every state a listed check can be in.
-const STATUS_FILTERS = ['all', 'firing', 'error', 'ok', 'paused', 'pending'] as const;
+// The status filter: every state a listed monitor can be in.
+const STATUS_FILTERS = ['all', 'firing', 'error', 'stale', 'ok', 'paused', 'pending'] as const;
 type StatusFilter = typeof STATUS_FILTERS[number];
 
-// Sorted high to low, the checks that need a look come first.
-const HEALTH_RANK: Record<Health, number> = { firing: 5, error: 4, paused: 3, pending: 2, ok: 1, retired: 0 };
+const PRIORITY_FILTERS = ['any', ...PRIORITIES] as const;
+type PriorityFilter = typeof PRIORITY_FILTERS[number];
 
-/** Column widths: the header row and the rows use the same ones. */
-const COL = {
-  check: 'min-w-0 flex-1',
-  asset: 'hidden w-56 shrink-0 lg:block',
-  status: 'w-20 shrink-0',
-  checked: 'w-28 shrink-0 text-right',
-  end: 'flex w-7 shrink-0 justify-center',
-} as const;
+// A run someone asked for that has shown no result after this long is called late.
+// Long enough for Run all: the worker takes the monitors a few at a time.
+const RUN_LATE_MS = 180_000;
+const DISMISSED_KEY = 'aurora.monitoring.dismissedRequests';
 
-const HEALTH_HINTS: Record<Health, string> = {
-  ok: 'The last run was healthy',
-  firing: 'The last run found the problem this check looks for',
-  error: 'The check itself could not run or could not read its output',
-  pending: 'Not run yet',
-  paused: 'Not running until an editor resumes it',
-  retired: 'No longer runs',
-};
-
-function healthOf(check: Check): Health {
-  if (check.state === 'retired') return 'retired';
-  if (check.paused_reason) return 'paused';
-  if (check.last_status === 'fail') return 'firing';
-  if (check.last_status === 'error') return 'error';
-  return check.last_status === 'pass' ? 'ok' : 'pending';
-}
-
-function onFiring(check: Check): string {
-  if (check.state === 'proven' && check.person_vouched) return 'Opens an incident when it fires, because a person asked for that';
-  if (check.state === 'proven') return 'Opens an incident when it fires';
-  if (check.state === 'silent') return 'Records only for now: it has not caught enough real incidents to notify anyone';
-  return 'Stopped';
-}
-
-function every(seconds: number): string {
-  if (seconds % 3600 === 0) return `every ${seconds / 3600}h`;
-  return `every ${Math.round(seconds / 60)}m`;
-}
-
-const OP_WORDS: Record<string, string> = {
-  lt: 'is below', lte: 'is at most', gt: 'is above', gte: 'is at least', eq: 'is', ne: 'is not',
-  contains: 'contains', not_contains: 'does not contain', empty: 'is empty', not_empty: 'is not empty',
-};
-
-function healthyWhen(a: Check['assertion']): string {
-  const subject = a.expect === 'lines' ? 'number of output lines' : 'output';
-  const words = OP_WORDS[a.op] ?? a.op;
-  return a.value === null || a.value === undefined ? `${subject} ${words}` : `${subject} ${words} ${a.value}`;
-}
-
-function Field({ label, children }: { readonly label: string; readonly children: React.ReactNode }) {
-  return (
-    <div>
-      <p className="text-[11px] uppercase tracking-wide text-zinc-600 mb-1">{label}</p>
-      <div className="text-xs text-zinc-300">{children}</div>
-    </div>
-  );
-}
-
-function CheckRow({ check, canEdit, onChanged }: {
-  readonly check: Check;
+/** A monitor asked for with Create monitor, until it is in the list: being written, or not written and why. */
+function RequestRow({ request, canEdit, onRetry, onDismiss }: {
+  readonly request: MonitorRequest;
   readonly canEdit: boolean;
-  readonly onChanged: () => void;
+  readonly onRetry: () => void;
+  readonly onDismiss: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [stopError, setStopError] = useState('');
-  const [trusting, setTrusting] = useState(false);
-  const health = healthOf(check);
-
-  const act = async (what: 'vouch' | 'resume') => {
-    setTrusting(true);
-    setStopError('');
-    try {
-      const res = await fetch(`/api/detection/checks/${check.id}/${what}`, { method: 'POST', credentials: 'include' });
-      if (!res.ok) throw new Error(String(res.status));
-      onChanged();
-    } catch {
-      setStopError('Could not change this check.');
-    } finally {
-      setTrusting(false);
-    }
-  };
-
-  const stop = async () => {
-    setStopping(true);
-    setStopError('');
-    try {
-      const res = await fetch(`/api/detection/checks/${check.id}/retire`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Stopped from the Checks page.' }),
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      onChanged();
-    } catch {
-      setStopError('Could not stop this check.');
-    } finally {
-      setStopping(false);
-      setConfirming(false);
-    }
-  };
-  const origin = ORIGIN_WORDS[check.origin?.kind ?? ''] ?? 'Origin not recorded';
-  const Chevron = open ? ChevronDown : ChevronRight;
-
+  const writing = request.status === 'writing';
   return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className={`${LIST_ROW} ${LIST_ROW_HOVER} w-full text-left`}
-      >
-        <RowText className={COL.check} title={check.name} snippet={check.prediction} muted={health === 'retired'} />
-        <span className={`${COL.asset} truncate text-zinc-500`}>{check.asset}</span>
-        <span className={`${COL.status} ${health === 'retired' ? 'opacity-60' : ''}`}>
-          <Tag tone={HEALTH_TONES[health]} title={HEALTH_HINTS[health]}>{HEALTH_LABEL[health]}</Tag>
+    <div className={LIST_ROW} data-request={request.status}>
+      <RowText
+        className={COL.monitor}
+        title={request.text}
+        snippet={writing ? 'Aurora is writing this monitor...' : (request.reason ?? 'Aurora could not write this monitor.')}
+        muted
+      />
+      <span className="shrink-0">
+        {writing ? <Tag tone="blue" dot pulse>Writing</Tag> : <Tag tone="amber">Not created</Tag>}
+      </span>
+      {!writing && (
+        <span className="flex shrink-0 items-center gap-1">
+          {canEdit && (
+            <button type="button" onClick={onRetry} className="rounded-md px-1.5 py-1 text-xs text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200">
+              Try again
+            </button>
+          )}
+          <button type="button" onClick={onDismiss} aria-label="Dismiss" title="Dismiss" className="rounded-md p-1 text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-300">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </span>
-        <span className={`${COL.checked} text-xs tabular-nums text-zinc-500`}>
-          {check.last_run_at ? formatTimeAgo(check.last_run_at) : 'not run yet'}
-        </span>
-        <span className={COL.end}><Chevron className="h-4 w-4 text-zinc-600" /></span>
-      </button>
-
-      {open && (
-        <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
-          <Field label="What it watches">{check.prediction}</Field>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="When it fires">{onFiring(check)}</Field>
-            <Field label="Why it exists">
-              {origin}{check.origin?.ref ? ` (${check.origin.ref})` : ''}
-            </Field>
-            <Field label="Kind">{check.pattern} · {check.provider}{check.target ? ` (${check.target})` : ''} · {every(check.interval_seconds)}</Field>
-            <Field label="Healthy when">{healthyWhen(check.assertion)}</Field>
-            {check.last_observed !== undefined && (
-              <Field label="Last value seen">{check.last_observed || '—'}</Field>
-            )}
-            <Field label="Record">
-              {check.run_count} {check.run_count === 1 ? 'run' : 'runs'} · {check.fail_count} failing · {check.error_count} errors · revision {check.revision}
-            </Field>
-            <Field label="When it fired">{check.hit_count} real · {check.false_fire_count} false</Field>
-            {check.retired_reason && <Field label="Retired because">{check.retired_reason}</Field>}
-          </div>
-          <Field label="Command">
-            <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-zinc-400 bg-zinc-950/60 border border-zinc-800/80 rounded-lg p-3">{check.command}</pre>
-          </Field>
-          {canEdit && check.state !== 'retired' && (
-            <div className="flex items-center gap-2">
-              {confirming ? (
-                <>
-                  <span className="text-xs text-zinc-400">Stop this check? Its record is kept and Aurora will not recreate it.</span>
-                  <Button variant="destructive" size="sm" disabled={stopping} onClick={stop}>
-                    {stopping ? 'Stopping...' : 'Stop check'}
-                  </Button>
-                  <Button variant="outline" size="sm" disabled={stopping} onClick={() => setConfirming(false)}>
-                    Cancel
-                  </Button>
-                </>
-              ) : (
-                <>
-                  {check.paused_reason && (
-                    <Button
-                      variant="outline" size="sm" disabled={trusting} onClick={() => act('resume')}
-                      title="It runs again on its schedule, with your access."
-                    >
-                      {trusting ? 'Saving...' : 'Resume this check'}
-                    </Button>
-                  )}
-                  {check.state === 'silent' && !check.paused_reason && (
-                    <Button
-                      variant="outline" size="sm" disabled={trusting} onClick={() => act('vouch')}
-                      title="You vouch for this check: it opens an incident the next time it fires, without waiting to earn that from its record. Two fires in a row on nothing turn this back off."
-                    >
-                      {trusting ? 'Saving...' : 'Open incidents when it fires'}
-                    </Button>
-                  )}
-                  <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>Stop this check</Button>
-                </>
-              )}
-              {stopError && <span className="text-xs text-red-400">{stopError}</span>}
-            </div>
-          )}
-          {check.paused_reason && check.state !== 'retired' && (
-            <p className="text-xs text-sky-400">Paused. {check.paused_reason}</p>
-          )}
-          {check.consecutive_errors >= 3 && (
-            <p className="text-xs text-amber-400">
-              This check has not been able to run {check.consecutive_errors} times in a row. An error is never counted as healthy.
-            </p>
-          )}
-        </div>
       )}
     </div>
   );
 }
 
 export default function ChecksPage() {
+  // While something is in flight (titles being written, a monitor being written, a
+  // run someone asked for) the list is asked again every few seconds.
+  const [busy, setBusy] = useState(false);
   const { data, isLoading, error, mutate } = useQuery<ChecksResponse>(
-    // Retired checks (stopped by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
+    // Deleted monitors (by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
     CHECKS_KEY,
     checksFetcher,
     // No retries: the next poll is the retry. A retry sequence would be cancelled by
     // the poll and restarted, leaving a failing page on "Loading..." for good.
-    { staleTime: 10_000, refreshInterval: 30_000, retryCount: 0 },
+    { staleTime: busy ? 1_000 : 10_000, refreshInterval: busy ? 3_000 : 30_000, retryCount: 0 },
   );
   const checks = data?.checks ?? [];
+  const questions = data?.questions ?? [];
   const canEdit = data?.can_edit ?? false;
+  const describing = Boolean(data?.describing);
+
+  // Runs asked for with Run now: the run count each monitor had when asked, and when.
+  const [asked, setAsked] = useState<Record<string, { count: number; at: number }>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const runStateOf = (check: Check): RunState => {
+    const ask = asked[check.id];
+    if (!ask || check.run_count !== ask.count) return 'idle';
+    return now - ask.at > RUN_LATE_MS ? 'late' : 'running';
+  };
+  const waitingOnRuns = checks.some((c) => runStateOf(c) === 'running');
+
+  // A result came back: that run is no longer waited on.
+  useEffect(() => {
+    setNow(Date.now());
+    setAsked((current) => {
+      const left = Object.fromEntries(Object.entries(current).filter(([id, ask]) => {
+        const check = data?.checks.find((c) => c.id === id);
+        return check !== undefined && check.run_count === ask.count;
+      }));
+      return Object.keys(left).length === Object.keys(current).length ? current : left;
+    });
+  }, [data]);
+
+  // The cycle icon beside a monitor's last-checked time runs that monitor; the one beside
+  // the column's name runs every monitor in the list and asks every question in it. One
+  // request for each kind, with one id or many. A monitor that is paused or already
+  // running is left out, and so is a question that is being looked into.
+  const [runErrors, setRunErrors] = useState<Record<string, string>>({});
+  const runnable = (c: Check) => c.state !== 'retired' && !c.paused_reason && runStateOf(c) !== 'running';
+  const runThese = async (targets: readonly Check[]) => {
+    const wanted = targets.filter(runnable);
+    if (!wanted.length) return;
+    const failed = (message: string) => setRunErrors((current) => ({
+      ...current, ...Object.fromEntries(wanted.map((c) => [c.id, message])),
+    }));
+    setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !wanted.some((c) => c.id === id))));
+    try {
+      const res = await fetch('/api/detection/checks/run', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: wanted.map((c) => c.id) }),
+      });
+      if (!res.ok) {
+        failed('could not run');
+        return;
+      }
+      const queued: string[] = (await res.json()).queued ?? [];
+      const at = Date.now();
+      setAsked((current) => ({
+        ...current,
+        ...Object.fromEntries(wanted.filter((c) => queued.includes(c.id)).map((c) => [c.id, { count: c.run_count, at }])),
+      }));
+      setNow(at);
+      void mutate();
+    } catch {
+      failed('could not run');
+    }
+  };
+
+  // Asking is an investigation for each question, and only so many may start at once.
+  // A question that was not started says so on its own row.
+  const [askErrors, setAskErrors] = useState<Record<string, string>>({});
+  const askable = (q: Question) => q.state !== 'retired' && !q.running;
+  const askThese = async (targets: readonly Question[]) => {
+    const wanted = targets.filter(askable);
+    if (!wanted.length) return;
+    const tell = (message: string, rows: readonly Question[]) => setAskErrors(
+      Object.fromEntries(rows.map((q) => [q.id, message])),
+    );
+    tell('', []);
+    try {
+      const res = await fetch('/api/detection/questions/run', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: wanted.map((q) => q.id) }),
+      });
+      if (!res.ok) {
+        tell('could not ask', wanted);
+        return;
+      }
+      const queued: string[] = (await res.json()).queued ?? [];
+      tell(NOT_STARTED, wanted.filter((q) => !queued.includes(q.id)));
+      void mutate();
+    } catch {
+      tell('could not ask', wanted);
+    }
+  };
+  const forgetAskError = (id: string) => setAskErrors(
+    (current) => Object.fromEntries(Object.entries(current).filter(([asked]) => asked !== id)),
+  );
+
+  // Requests that produced nothing stay until dismissed; the choice is kept in this browser.
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      setDismissed(JSON.parse(window.localStorage.getItem(DISMISSED_KEY) ?? '[]'));
+    } catch {
+      setDismissed([]);
+    }
+  }, []);
+  const dismiss = (id: string) => {
+    const next = [...dismissed, id].slice(-50);
+    setDismissed(next);
+    try { window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* private mode: it comes back on reload */ }
+  };
+  const requests = (data?.requests ?? []).filter((r) => r.status === 'writing' || !dismissed.includes(r.id));
+  const writing = requests.some((r) => r.status === 'writing');
+
+  const inFlight = describing || writing || waitingOnRuns || questions.some((q) => q.running);
+  useEffect(() => { setBusy(inFlight); }, [inFlight]);
+
+  const [creating, setCreating] = useState<string | null>(null);  // the text the dialog opens with, or closed
 
   // Nothing here shows actions, but listing them is what gives an org its built-in
-  // ones, among them the Monitoring Coverage Scan that writes these checks. So the
+  // ones, among them the Monitoring Coverage Scan that writes these monitors. So the
   // list is still read from this page, in the background.
   useQuery<unknown[]>(data?.enabled ? ACTIONS_KEY : null, actionsFetcher, { staleTime: 60_000, retryCount: 2 });
 
   // The filters, kept in the URL like the incidents list's.
   const [statusParam, setStatus] = useUrlParam('status', 'all');
+  const [priorityParam, setPriority] = useUrlParam('priority', 'any');
   const [query, setQuery] = useUrlParam('q', '');
   const status = (STATUS_FILTERS as readonly string[]).includes(statusParam) ? (statusParam as StatusFilter) : 'all';
+  const priority = (PRIORITY_FILTERS as readonly string[]).includes(priorityParam) ? (priorityParam as PriorityFilter) : 'any';
+  const filtered = status !== 'all' || priority !== 'any' || query !== '';
+  const clearFilters = () => { setStatus('all'); setPriority('any'); setQuery(''); };
   const words = query.trim().toLowerCase();
-  // Search narrows the list; the status counts are counts of what is left.
-  const matching = checks.filter((c) => !words || `${c.name} ${c.prediction} ${c.asset}`.toLowerCase().includes(words));
-  const countOf = (health: Health) => matching.filter((c) => healthOf(c) === health).length;
+  // Search and priority narrow the list; the status counts are counts of what is left.
+  const matching = checks.filter((c) => (
+    (!words || `${c.title ?? ''} ${c.name} ${c.prediction} ${c.asset}`.toLowerCase().includes(words))
+    && (priority === 'any' || c.priority === priority)
+  ));
+  const matchingQuestions = questions.filter((q) => (
+    (!words || `${q.title} ${q.question} ${q.answer ?? ''}`.toLowerCase().includes(words))
+    && (priority === 'any' || q.priority === priority)
+  ));
+  const countOf = (health: Health) => (
+    matching.filter((c) => healthOf(c) === health).length
+    + matchingQuestions.filter((q) => questionHealth(q) === health).length
+  );
   const shown = matching.filter((c) => status === 'all' || healthOf(c) === status);
+  const shownQuestions = matchingQuestions.filter((q) => status === 'all' || questionHealth(q) === status);
 
   const { sort, toggle } = useTableSort();
-  // No sort chosen: the order the server sends.
-  const rows = sortRows(shown, sort, {
-    check: (c) => c.name,
-    asset: (c) => c.asset,
-    status: (c) => HEALTH_RANK[healthOf(c)],
-    checked: (c) => (c.last_run_at ? new Date(c.last_run_at).getTime() : 0),
+  // Monitors and questions are one list. With no sort chosen: questions first, the
+  // ones with a problem leading, then the monitors in the order the server sends.
+  // With a sort chosen, both kinds are ordered together by that column.
+  type Item = { readonly kind: 'question'; readonly question: Question } | { readonly kind: 'check'; readonly check: Check };
+  const questionItems: Item[] = (sort
+    ? shownQuestions
+    : [...shownQuestions].sort((a, b) => HEALTH_RANK[questionHealth(b)] - HEALTH_RANK[questionHealth(a)])
+  ).map((question) => ({ kind: 'question', question }));
+  const checkItems: Item[] = shown.map((check) => ({ kind: 'check', check }));
+  const pick = <T,>(item: Item, forQuestion: (q: Question) => T, forCheck: (c: Check) => T): T => (
+    item.kind === 'question' ? forQuestion(item.question) : forCheck(item.check)
+  );
+  const items = sortRows<Item>([...questionItems, ...checkItems], sort, {
+    monitor: (i) => pick(i, (q) => q.title, (c) => c.title ?? c.name),
+    system: (i) => pick(i, () => '', (c) => c.asset),
+    priority: (i) => pick(i, (q) => PRIORITY_RANK[q.priority ?? ''] ?? 0, (c) => PRIORITY_RANK[c.priority ?? ''] ?? 0),
+    status: (i) => pick(i, (q) => HEALTH_RANK[questionHealth(q)], (c) => HEALTH_RANK[healthOf(c)]),
+    checked: (i) => pick(
+      i,
+      (q) => (q.last_run_at ? new Date(q.last_run_at).getTime() : 0),
+      (c) => (c.last_run_at ? new Date(c.last_run_at).getTime() : 0),
+    ),
   });
+  // Each kind alone, in the order shown: what the header icon runs and asks.
+  const rows = items.flatMap((i) => (i.kind === 'check' ? [i.check] : []));
+  const questionRows = items.flatMap((i) => (i.kind === 'question' ? [i.question] : []));
+
+  const requestRows = requests.map((request) => (
+    <RequestRow
+      key={request.id} request={request} canEdit={canEdit}
+      onRetry={() => { dismiss(request.id); setCreating(request.text); }}
+      onDismiss={() => dismiss(request.id)}
+    />
+  ));
 
   const renderBody = () => {
     if (isLoading) return <div className="text-sm text-zinc-500 py-12 text-center">Loading...</div>;
-    if (error) return <div className="text-sm text-red-400 py-12 text-center">Could not load checks.</div>;
+    // One failed poll does not take the list away: what was last loaded stays until the next poll.
+    if (error && !data) return <div className="text-sm text-red-400 py-12 text-center">Could not load monitors.</div>;
     if (data && !data.enabled) {
       return (
         <div className="text-sm text-zinc-500 py-12 text-center">
-          Checks are turned off on this install (DETECTION_CHECKS_ENABLED).
+          Monitoring is turned off on this install (DETECTION_CHECKS_ENABLED).
         </div>
       );
     }
-    if (checks.length === 0) {
+    if (checks.length === 0 && questions.length === 0 && requests.length === 0) {
       return (
         <div className={`${SURFACE} flex flex-col items-center justify-center py-16 text-center`}>
           <Radar className="h-8 w-8 text-zinc-700 mb-3" />
-          <p className="text-sm text-zinc-500">Aurora is not running any checks yet</p>
+          <p className="text-sm text-zinc-500">Aurora is not running any monitors yet</p>
           <p className="text-xs text-zinc-600 mt-1 max-w-sm">
-            Aurora writes a check when an investigation shows what would have caught a problem earlier. You can also ask it to watch something.
+            Aurora writes a monitor when an investigation shows what would have caught a problem earlier.
+            {canEdit ? ' Create monitor asks it for one.' : ''}
           </p>
         </div>
       );
     }
-    if (rows.length === 0) {
+    if (rows.length === 0 && questionRows.length === 0 && requests.length === 0) {
       return (
         <div className="py-12 text-center">
-          <p className="text-sm text-zinc-400">No checks match these filters</p>
-          <Button variant="outline" size="sm" className="mt-3" onClick={() => { setStatus('all'); setQuery(''); }}>Clear filters</Button>
+          <p className="text-sm text-zinc-400">No monitors match these filters</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={clearFilters}>Clear filters</Button>
         </div>
       );
     }
@@ -359,43 +319,97 @@ export default function ChecksPage() {
       <List
         header={
           <ListHeader>
-            <span className={COL.check}><SortHeader label="Check" sortKey="check" sort={sort} onToggle={toggle} /></span>
-            <span className={COL.asset}><SortHeader label="Asset" sortKey="asset" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.monitor}><SortHeader label="Monitor" sortKey="monitor" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.system}><SortHeader label="System" sortKey="system" sort={sort} onToggle={toggle} /></span>
+            <span className={COL.priority}><SortHeader label="Priority" sortKey="priority" natural="desc" sort={sort} onToggle={toggle} /></span>
             <span className={COL.status}><SortHeader label="Status" sortKey="status" natural="desc" sort={sort} onToggle={toggle} /></span>
-            <span className={COL.checked}><SortHeader label="Last checked" sortKey="checked" natural="desc" align="right" sort={sort} onToggle={toggle} /></span>
+            {/* The name sits over the times, and the icon over the rows' icons: it runs every
+                monitor and asks every question in the list as it is filtered now. */}
+            <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
+              <SortHeader label="Last checked" sortKey="checked" natural="desc" align="right" sort={sort} onToggle={toggle} />
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => { void runThese(rows); void askThese(questionRows); }}
+                  disabled={!rows.some(runnable) && !questionRows.some(askable)}
+                  aria-label="Run every monitor and ask every question now"
+                  title="Run every monitor and ask every question in this list now"
+                  className="shrink-0 rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-zinc-500"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${rows.some((c) => runStateOf(c) === 'running') || questionRows.some((q) => q.running) ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+            </span>
             <span className={COL.end} />
           </ListHeader>
         }
       >
-        {rows.map((check) => (
-          <CheckRow key={check.id} check={check} canEdit={canEdit} onChanged={() => mutate()} />
-        ))}
+        {requestRows}
+        {items.map((item) => (item.kind === 'question' ? (
+          <QuestionRow
+            key={item.question.id} question={item.question} canEdit={canEdit}
+            askError={askErrors[item.question.id] ?? ''}
+            onChanged={() => { forgetAskError(item.question.id); void mutate(); }}
+          />
+        ) : (
+          <CheckRow
+            key={item.check.id} check={item.check} canEdit={canEdit}
+            runState={runStateOf(item.check)} runError={runErrors[item.check.id] ?? ''}
+            onRun={(c) => runThese([c])} onChanged={() => mutate()}
+          />
+        )))}
       </List>
     );
   };
 
   return (
     <PageShell>
-      <PageHeader title="Monitoring" />
-      {checks.length > 0 && (
+      <PageHeader
+        title="Monitoring"
+        // In the title row, which has a fixed height: the list does not move when these come and go.
+        actions={data?.enabled ? (
+          <>
+            {describing && checks.length > 0 && (
+              <span className="text-xs text-zinc-500">Aurora is writing plain titles for new monitors...</span>
+            )}
+            {canEdit && (
+              <HeaderButton onClick={() => setCreating('')} icon={Plus} primary>Create monitor</HeaderButton>
+            )}
+          </>
+        ) : undefined}
+      />
+      {(checks.length > 0 || questions.length > 0) && (
         <FilterBar
-          filtered={status !== 'all' || query !== ''} onClear={() => { setStatus('all'); setQuery(''); }}
-          end={<ListSearch value={query} onChange={setQuery} label="Search checks" />}
+          filtered={filtered} onClear={clearFilters}
+          end={<ListSearch value={query} onChange={setQuery} label="Search monitors" />}
         >
           <FilterPills
             label="Status"
             value={status}
             onChange={setStatus}
             options={STATUS_FILTERS.map((value) => {
-              const count = value === 'all' ? matching.length : countOf(value);
+              const count = value === 'all' ? matching.length + matchingQuestions.length : countOf(value);
               // A status with nothing in it is not a choice: it would only show an empty list.
               return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
             })}
+          />
+          <FilterPills
+            label="Priority"
+            value={priority}
+            onChange={setPriority}
+            options={PRIORITY_FILTERS.map((value) => ({ value, label: PRIORITY_LABEL[value] }))}
           />
         </FilterBar>
       )}
 
       {renderBody()}
+
+      <CreateMonitorDialog
+        open={creating !== null}
+        initialText={creating ?? ''}
+        onClose={() => setCreating(null)}
+        onRequested={() => mutate()}
+      />
     </PageShell>
   );
 }

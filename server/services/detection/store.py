@@ -7,6 +7,10 @@ the commit.
 A check is addressed by (org_id, name). Saving a changed definition adds a
 revision and sends the check back to ``silent``, so no version of a check can
 reach a person on an earlier version's record.
+
+One case keeps its standing: a fix to the command alone of a check a person
+vouched for (_repairs_a_vouched_check). That check reaches a person because a
+person asked for it, not on a record, and what they asked for has not changed.
 """
 
 import json
@@ -69,6 +73,13 @@ class CheckRetired(Exception):
 
 class TooManyChecks(Exception):
     """Raised when an org is at its ceiling of active checks."""
+
+
+# What a person can rank a check by. The same words as incident severity.
+PRIORITIES = ("critical", "high", "medium", "low")
+# A run that died holds its claim this long before the check is due again
+# (CLAIM_TTL_SECONDS), so one missed run plus that is still on time.
+STALE_AFTER_INTERVALS = 2
 
 
 # Every active check is a command run every few minutes on shared workers.
@@ -223,14 +234,20 @@ def has_shell_operators(command: str) -> bool:
 def _onprem_problem(definition: Dict[str, Any]) -> str:
     """Why *definition* cannot run on an on-prem cluster, or ''.
 
-    That executor starts kubectl directly with no shell, so a pipe would reach
-    kubectl as arguments and every run would error.
+    That executor starts kubectl directly with no shell. A pipe into grep, wc,
+    head, tail, sort or uniq is applied by Aurora to kubectl's output
+    (utils/kubectl/text_filters.py); anything else would reach kubectl as
+    arguments, so every run would error. It is refused here, where it can
+    still be fixed.
     """
     if not definition["target"]:
         return "target must be the cluster_id for an onprem_kubectl check"
-    if has_shell_operators(definition["command"]):
-        return ("an onprem_kubectl command runs without a shell: no pipes or chaining. "
-                "Shape the output with -o jsonpath / --no-headers and use expect 'lines' or 'text'")
+    from utils.kubectl.text_filters import FilterError, parse
+
+    try:
+        parse(window.render(definition["command"], definition["window_seconds"]))
+    except FilterError as refused:
+        return "onprem_kubectl command: %s" % refused
     return ""
 
 
@@ -255,22 +272,29 @@ def save_check(
     reason: str,
     source: str,
     vouched_by: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> Tuple[str, int, bool]:
     """Create a check, or revise the one with the same name.
 
     *vouched_by* is the person who asked for this check, when one did (see
     vouch_check). The version they asked for starts ``proven``.
 
+    *run_id* is the action run doing the saving, when one is (a Monitoring
+    Coverage Scan). It is kept on the revision, so the record says which run
+    added a check and which fixed it.
+
     Returns (check_id, revision, changed). An identical definition is a no-op:
     a model that re-saves the same check every run must not grow the history.
-    Raises CheckRetired when the name belongs to a retired check, so a check
-    someone asked Aurora to stop is not quietly brought back.
+    A name a person deleted is not blocked: saving it again brings that check
+    back, with its history (_bring_back). Raises CheckRetired when the name
+    belongs to a check Aurora itself retired (a duplicate, the weakest on a
+    crowded asset), so its own clean-up is not undone by its next scan.
     """
     row = _lock_by_name(cursor, org_id, definition["name"])
     if row is None:
         check_id = _insert_new(cursor, org_id, user_id, definition, origin)
         if check_id:
-            insert_revision(cursor, check_id, org_id, user_id, 1, definition, reason, source)
+            insert_revision(cursor, check_id, org_id, user_id, 1, definition, reason, source, run_id)
             revision, changed = 1, True
         else:
             # Another session created this name between the lookup and the
@@ -279,18 +303,34 @@ def save_check(
             if row is None:
                 raise RuntimeError("detection check vanished during save")
     if row is not None:
-        check_id, revision, changed = _revise(cursor, org_id, user_id, row, definition, reason, source)
+        check_id, revision, changed = _revise(cursor, org_id, user_id, row, definition, reason, source, run_id)
     if vouched_by:
         vouch_check(cursor, org_id, check_id, vouched_by)
     return check_id, revision, changed
 
 
+def _take_a_slot(cursor, org_id: str) -> None:
+    """Hold the org's lock on adding checks. Raises TooManyChecks at the ceiling.
+
+    Held to the end of the transaction: two saves under different names would
+    otherwise both count 199 and both add one.
+    """
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("detection-checks:%s" % org_id,))
+
+
+def _refuse_at_the_ceiling(cursor, org_id: str) -> None:
+    cursor.execute(
+        "SELECT COUNT(*) FROM detection_checks WHERE org_id = %s AND state <> %s",
+        (org_id, STATE_RETIRED),
+    )
+    if cursor.fetchone()[0] >= MAX_ACTIVE_CHECKS_PER_ORG:
+        raise TooManyChecks()
+
+
 def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
                 origin: Dict[str, str]) -> Optional[str]:
     """Insert a check under a new name. None when another session took the name first."""
-    # Held to the end of the transaction: two saves under different names
-    # would otherwise both count 199 and both insert.
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("detection-checks:%s" % org_id,))
+    _take_a_slot(cursor, org_id)
     # While waiting for the lock another save may have created this very name.
     # That is a revision of its row, not a new check, so it needs no free slot.
     cursor.execute(
@@ -298,12 +338,7 @@ def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
     )
     if cursor.fetchone() is not None:
         return None
-    cursor.execute(
-        "SELECT COUNT(*) FROM detection_checks WHERE org_id = %s AND state <> %s",
-        (org_id, STATE_RETIRED),
-    )
-    if cursor.fetchone()[0] >= MAX_ACTIVE_CHECKS_PER_ORG:
-        raise TooManyChecks()
+    _refuse_at_the_ceiling(cursor, org_id)
     values = [definition[f] for f in DEFINITION_FIELDS]
     values[DEFINITION_FIELDS.index("assertion")] = json.dumps(definition["assertion"])
     cursor.execute(
@@ -319,17 +354,75 @@ def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
 
 
 def _revise(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str, Any],
-            reason: str, source: str) -> Tuple[str, int, bool]:
+            reason: str, source: str, run_id: Optional[str] = None) -> Tuple[str, int, bool]:
     """Apply *definition* to the existing check in *row*: (check_id, revision, changed)."""
     check_id, revision, state = str(row[0]), row[1], row[2]
     if state == STATE_RETIRED:
-        raise CheckRetired(row[3] or "")
+        return _bring_back(cursor, org_id, user_id, row, definition, reason, source, run_id)
     current = _definition_of(row[4:])
     if all(current[f] == definition[f] for f in DEFINITION_FIELDS):
         return check_id, revision, False
     revision += 1
+    set_definition(cursor, check_id, definition, revision, owner=user_id,
+                   keep_standing=_repairs_a_vouched_check(cursor, check_id, current, definition))
+    insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
+    return check_id, revision, True
+
+
+def _repairs_a_vouched_check(cursor, check_id: str, current: Dict[str, Any],
+                             definition: Dict[str, Any]) -> bool:
+    """Whether this revision only fixes the command of a check a person vouched for.
+
+    Such a check keeps opening incidents. The person asked for a failure to be
+    watched on a system, with a healthy condition, and none of that has moved:
+    only how it is read has (a renamed resource, a flag). Without this, a fix
+    made with nobody present would quietly stop their monitor reaching anyone.
+
+    Decided here and not by whoever saves: any other field that differs is a
+    different check, and it starts over as every new version does. A check
+    that earned its standing from its record is not covered either, since that
+    record belongs to the command that earned it.
+    """
+    if any(current[f] != definition[f] for f in DEFINITION_FIELDS if f != "command"):
+        return False
+    cursor.execute("SELECT vouched_by IS NOT NULL FROM detection_checks WHERE id = %s", (check_id,))
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def _bring_back(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str, Any],
+                reason: str, source: str, run_id: Optional[str]) -> Tuple[str, int, bool]:
+    """Save over the name of a check a person deleted: that check runs again.
+
+    Deleting a check does not ban it. It is the same row, so its revisions,
+    runs and fires stay with it, and it starts over as a new revision does:
+    ``silent``, unless whoever asks for it now vouches for it (save_check).
+
+    A check Aurora retired itself keeps its name out of use (CheckRetired):
+    nothing a person decided, and its own clean-up would otherwise be undone
+    by the next scan that thinks of the same name.
+    """
+    check_id, revision = str(row[0]), row[1]
+    cursor.execute("SELECT retired_by IS NOT NULL FROM detection_checks WHERE id = %s", (check_id,))
+    deleted_by_a_person = cursor.fetchone()
+    if not deleted_by_a_person or not deleted_by_a_person[0]:
+        raise CheckRetired(row[3] or "")
+    # It takes a slot again, so it is counted like a new check.
+    _take_a_slot(cursor, org_id)
+    _refuse_at_the_ceiling(cursor, org_id)
+    revision += 1
     set_definition(cursor, check_id, definition, revision, owner=user_id)
-    insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source)
+    # set_definition made whoever saves it now its owner, so a pause left from
+    # an owner who lost access goes too (ownership.py).
+    cursor.execute(
+        """UPDATE detection_checks
+           SET retired_reason = NULL, retired_by = NULL, retired_run_id = NULL,
+               removal_suggested = NULL, removal_suggested_run_id = NULL,
+               paused_at = NULL, paused_reason = NULL
+           WHERE id = %s""",
+        (check_id,),
+    )
+    insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
     return check_id, revision, True
 
 
@@ -383,11 +476,13 @@ def complete_definition(definition: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def set_definition(cursor, check_id: str, definition: Dict[str, Any], revision: int,
-                   owner: Optional[str] = None) -> None:
+                   owner: Optional[str] = None, keep_standing: bool = False) -> None:
     """Write *definition* onto the check as *revision*.
 
     Every change of definition sends the check back to ``silent`` and clears the
-    per-revision counters: a new version earns its own record.
+    per-revision counters: a new version earns its own record. *keep_standing*
+    leaves its state and the person who vouched for it as they are, for the one
+    case in _repairs_a_vouched_check; the counters are cleared all the same.
 
     *owner* is who saved the revision. Scheduled runs execute as the check's
     owner, and the command was gated under whoever saved it, so the two have to
@@ -396,19 +491,24 @@ def set_definition(cursor, check_id: str, definition: Dict[str, Any], revision: 
 
     A fire still open from the previous version is closed here. Left open, it
     would stop the new version from ever starting a fire of its own.
+
+    The title and the unit describe the definition, so they go with it and are
+    written again for the new one (describe.py). The priority is about the
+    asset and stays.
     """
     values = [definition[f] for f in DEFINITION_FIELDS]
     values[DEFINITION_FIELDS.index("assertion")] = json.dumps(definition["assertion"])
     assignments = ", ".join("%s = %%s" % f for f in DEFINITION_FIELDS)
+    standing, standing_values = ("", ()) if keep_standing else ("state = %s, vouched_by = NULL,", (STATE_SILENT,))
     cursor.execute(
         "UPDATE detection_checks SET " + assignments + """,
-               revision = %s, state = %s, revision_false_fires = 0,
+               revision = %s, """ + standing + """ revision_false_fires = 0,
                consecutive_false_fires = 0, created_by = COALESCE(%s, created_by),
                error_streak = 0, review_due_at = NULL, review_reason = NULL, review_attempts = 0,
-               vouched_by = NULL,
+               title = NULL, unit = NULL, describe_attempts = 0,
                updated_at = NOW()
            WHERE id = %s""",
-        (*values, revision, STATE_SILENT, owner, check_id),
+        (*values, revision, *standing_values, owner, check_id),
     )
     cursor.execute(
         "UPDATE detection_check_fires SET cleared_at = NOW() "
@@ -417,37 +517,145 @@ def set_definition(cursor, check_id: str, definition: Dict[str, Any], revision: 
     )
 
 
-def insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source) -> None:
+def insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source,
+                    run_id: Optional[str] = None) -> None:
     cursor.execute(
         """INSERT INTO detection_check_revisions
-           (check_id, org_id, created_by, revision, definition, reason, source)
-           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+           (check_id, org_id, created_by, revision, definition, reason, source, action_run_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
         (
             check_id, org_id, user_id, revision,
             json.dumps({f: definition[f] for f in DEFINITION_FIELDS}),
-            _clean(reason)[:_DETAIL_MAX_CHARS], source,
+            _clean(reason)[:_DETAIL_MAX_CHARS], source, run_id,
         ),
     )
 
 
-def retire_check_by_id(cursor, org_id: str, check_id: str, reason: str) -> bool:
-    """Stop running the check with this id. Its record and revisions are kept."""
+_RETIRED_COLUMNS = ("name", "title", "asset", "prediction")
+
+
+def _retired(cursor) -> Optional[Dict[str, Any]]:
+    row = cursor.fetchone()
+    return dict(zip(_RETIRED_COLUMNS, row)) if row else None
+
+
+def retire_check_by_id(cursor, org_id: str, check_id: str, reason: str,
+                       retired_by: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Stop running the check with this id. Its record and revisions are kept.
+
+    Returns what was retired ({name, title, asset, prediction}), or None when
+    no active check has this id. *retired_by* is the person who deleted it,
+    when a person did: that is not a ban, and saving the name again brings the
+    check back (_bring_back).
+    """
     cursor.execute(
         """UPDATE detection_checks
-           SET state = %s, retired_reason = %s, updated_at = NOW()
-           WHERE org_id = %s AND id = %s AND state <> %s""",
-        (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], org_id, check_id, STATE_RETIRED),
+           SET state = %s, retired_reason = %s, retired_by = %s, updated_at = NOW()
+           WHERE org_id = %s AND id = %s AND state <> %s
+           RETURNING """ + ", ".join(_RETIRED_COLUMNS),
+        (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], retired_by, org_id, check_id, STATE_RETIRED),
+    )
+    return _retired(cursor)
+
+
+def retire_check(cursor, org_id: str, name: str, reason: str,
+                 retired_by: Optional[str] = None, run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Stop running a check. Its record and revisions are kept.
+
+    Returns what was retired, or None when no active check has this name.
+    *run_id* is the action run that removed it, when one did.
+    """
+    cursor.execute(
+        """UPDATE detection_checks
+           SET state = %s, retired_reason = %s, retired_by = %s, retired_run_id = %s, updated_at = NOW()
+           WHERE org_id = %s AND name = %s AND state <> %s
+           RETURNING """ + ", ".join(_RETIRED_COLUMNS),
+        (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], retired_by, run_id, org_id, _clean(name),
+         STATE_RETIRED),
+    )
+    return _retired(cursor)
+
+
+def asked_for_by_a_person(cursor, org_id: str, name: str) -> bool:
+    """Whether a live check is one a person asked for or vouched for.
+
+    Aurora may fix such a check. Removing it is that person's call: stopping a
+    check removes monitoring others may rely on.
+
+    The row is locked until the caller's transaction ends, so a page save that
+    vouches for the check cannot slip in between this read and the retire that
+    follows it. The only caller commits right after, on every path.
+    """
+    cursor.execute(
+        """SELECT vouched_by IS NOT NULL OR origin->>'kind' = 'person'
+           FROM detection_checks WHERE org_id = %s AND name = %s AND state <> %s
+           FOR UPDATE""",
+        (org_id, _clean(name), STATE_RETIRED),
+    )
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def suggest_removal(cursor, org_id: str, name: str, reason: str, run_id: Optional[str] = None) -> bool:
+    """Keep Aurora's reason for wanting a person's check gone, for the person to read."""
+    cursor.execute(
+        """UPDATE detection_checks SET removal_suggested = %s, removal_suggested_run_id = %s
+           WHERE org_id = %s AND name = %s AND state <> %s""",
+        (_clean(reason)[:_DETAIL_MAX_CHARS], run_id, org_id, _clean(name), STATE_RETIRED),
     )
     return cursor.rowcount > 0
 
 
-def retire_check(cursor, org_id: str, name: str, reason: str) -> bool:
-    """Stop running a check. Its record and revisions are kept."""
+RUN_NOT_FOUND = "not_found"
+RUN_PAUSED = "paused"
+RUN_ALREADY = "running"
+
+
+def claim_for_run_now(cursor, org_id: str, check_id: str):
+    """Claim one check for a run a person asked for, due or not.
+
+    Returns (created_by, claim), or one of RUN_NOT_FOUND, RUN_PAUSED,
+    RUN_ALREADY. The claim is the scheduler's own (claim_due_checks), so a
+    run asked for here and a scheduled one cannot both execute.
+    """
     cursor.execute(
-        """UPDATE detection_checks
-           SET state = %s, retired_reason = %s, updated_at = NOW()
-           WHERE org_id = %s AND name = %s AND state <> %s""",
-        (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], org_id, _clean(name), STATE_RETIRED),
+        """SELECT paused_at IS NOT NULL,
+                  claimed_at IS NOT NULL AND claimed_at > NOW() - %s * INTERVAL '1 second'
+           FROM detection_checks WHERE org_id = %s AND id = %s AND state <> %s FOR UPDATE""",
+        (CLAIM_TTL_SECONDS, org_id, check_id, STATE_RETIRED),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return RUN_NOT_FOUND
+    if row[0]:
+        return RUN_PAUSED
+    if row[1]:
+        return RUN_ALREADY
+    cursor.execute(
+        "UPDATE detection_checks SET claimed_at = NOW() WHERE id = %s RETURNING created_by, claimed_at",
+        (check_id,),
+    )
+    created_by, claimed_at = cursor.fetchone()
+    return created_by, claimed_at.isoformat()
+
+
+def stamp_request(cursor, check_id: str, session_id: str) -> None:
+    """Tie a check to the Monitoring page request it was written for (requests.py)."""
+    cursor.execute(
+        "UPDATE detection_checks SET origin = origin || %s::jsonb WHERE id = %s",
+        (json.dumps({"request": session_id}), check_id),
+    )
+
+
+def set_priority(cursor, org_id: str, check_id: str, priority: str, user_id: str) -> bool:
+    """A person ranks a check. Their choice is kept: describe.py does not overwrite it.
+
+    Not a change of definition, so no revision and the check keeps its state.
+    """
+    cursor.execute(
+        """UPDATE detection_checks SET priority = %s, priority_set_by = %s
+           WHERE org_id = %s AND id = %s AND state <> %s""",
+        (priority, user_id, org_id, check_id, STATE_RETIRED),
     )
     return cursor.rowcount > 0
 
@@ -456,11 +664,30 @@ _LIST_COLUMNS = (
     "id", "name", "state", "revision", "origin", "prediction", "asset", "pattern", "provider",
     "target", "command", "window_seconds", "lag_seconds", "assertion", "interval_seconds", "run_count", "fail_count", "error_count",
     "consecutive_errors", "hit_count", "false_fire_count", "last_status", "last_observed", "last_run_at", "retired_reason",
-    "vouched_by", "review_reason", "paused_reason",
+    "vouched_by", "review_reason", "paused_reason", "title", "unit", "priority", "priority_set_by",
+    "removal_suggested",
 )
 
+# Whether the last result is too old to stand for now. A check that has never
+# run is measured from when it was created. Decided here and not on the page,
+# so the page's counts and its filter agree and no browser clock is involved.
+_STALE_SQL = (
+    "(state <> 'retired' AND paused_at IS NULL AND COALESCE(last_run_at, created_at) "
+    "< NOW() - (%d * interval_seconds + %d) * INTERVAL '1 second') AS stale"
+    % (STALE_AFTER_INTERVALS, CLAIM_TTL_SECONDS)
+)
+# When the version now running was written by an action run (the Monitoring
+# Coverage Scan, the Check Review), with nobody there: when, and the reason it
+# gave. The page shows it on the row, so a check never changes under its
+# owner without saying so. Null for a first version and for one a person saved.
+_CHANGED_BY_AURORA_SQL = """(SELECT json_build_object('at', r.created_at, 'reason', COALESCE(r.reason, ''))
+     FROM detection_check_revisions r
+     WHERE r.check_id = detection_checks.id AND r.revision = detection_checks.revision
+       AND r.revision > 1 AND r.action_run_id IS NOT NULL)"""
 
-_SELECT_LISTED = "SELECT " + ", ".join(_LIST_COLUMNS)
+_LISTED_KEYS = _LIST_COLUMNS + ("stale", "changed_by_aurora")
+
+_SELECT_LISTED = "SELECT " + ", ".join(_LIST_COLUMNS) + ", " + _STALE_SQL + ", " + _CHANGED_BY_AURORA_SQL
 
 
 def list_checks(cursor, org_id: str, include_retired: bool = False) -> List[Dict[str, Any]]:
@@ -476,10 +703,12 @@ def list_checks(cursor, org_id: str, include_retired: bool = False) -> List[Dict
 
 
 def _listed(row: Tuple) -> Dict[str, Any]:
-    check = dict(zip(_LIST_COLUMNS, row))
+    check = dict(zip(_LISTED_KEYS, row))
     check["id"] = str(check["id"])
     # Whether a person vouched, not who: nothing that lists checks needs a user id.
     check["person_vouched"] = bool(check.pop("vouched_by"))
+    check["priority_by_person"] = bool(check.pop("priority_set_by"))
+    check["stale"] = bool(check["stale"])
     if check["last_run_at"] is not None:
         check["last_run_at"] = check["last_run_at"].isoformat()
     return check

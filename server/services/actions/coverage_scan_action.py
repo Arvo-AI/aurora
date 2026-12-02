@@ -6,6 +6,11 @@ and alarms, and Aurora's checks), and saves a read-only detection check for
 each real blind spot. An org with no monitoring at all gets its baseline this
 way, with no incident and no person involved.
 
+It also audits the checks Aurora already runs: one whose command stopped
+working is fixed, one whose asset is gone or that a working alert now covers is
+removed. A check a person asked for is never removed here (the tool refuses and
+keeps the reason for them).
+
 Runs weekly, and right after prediscovery when a new integration is connected
 (prediscovery has just refreshed the infrastructure map).
 
@@ -15,6 +20,8 @@ systems and closes gaps with checks Aurora runs itself.
 """
 
 import logging
+
+from services.detection.deletions import MEMORY_TITLE as DELETED_MEMORY_TITLE
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +61,37 @@ Read-only: change nothing in the customer's systems.
   (cloud_exec('azure', 'monitor metrics alert list ...')); Grafana, Dynatrace, New Relic and
   other connected tools where they can list their rules.
 - Aurora's own checks: list_detection_checks().
+- read_memory(category='infrastructure', title='%(deleted)s') when it exists: monitors people
+  deleted, with who and when. It is context, not a ban. Write one of them again only when you
+  judge the organization needs it, and say in its reason what makes it needed.
 - read_memory(category='infrastructure', title='%(memory)s') for what the last scan found.
 
 An alert covers a failure only if it can actually fire: it is not muted or disabled, it
 watches a metric or log that still exists, and it notifies someone. A muted, broken or
 unrouted alert is a blind spot.
 
-## STEP 3: DECIDE WHAT A BLIND SPOT IS
+## STEP 3: AUDIT THE CHECKS AURORA ALREADY RUNS
+Before adding anything, go through every check list_detection_checks() returned and decide
+whether it still earns its place. Its record is in the listing: last status, errors in a row,
+the last value seen, when it last ran.
+- Its record shows a problem (it errors, it has never passed, it has not run in a long time):
+  run its command yourself and look at what comes back.
+- The command no longer works (a renamed resource, output that changed shape, a wrong flag):
+  fix it and save it under the SAME name with save_detection_check. Keep its asset, pattern and
+  origin.
+- The asset it watches no longer exists, or a working alert you found in STEP 2 now covers the
+  same failure: retire it with retire_detection_check. Give the reason as one plain sentence
+  with no command in it; people read it on the Monitoring page.
+- It errors because Aurora lost access to that system: leave it. That is reported separately.
+- You are not sure: leave it.
+A check a person asked for is theirs. You may fix its command: change the command only and send
+every other field exactly as it was listed, and it keeps opening incidents. Change anything else
+and it goes back to recording only. Either way your reason is shown to them on the Monitoring
+page, so give it as one plain sentence. retire_detection_check will refuse to remove it and
+keeps your reason for them instead; do not try another way.
+Do not make a check quieter just to stop it firing.
+
+## STEP 4: DECIDE WHAT A BLIND SPOT IS
 For each asset, think about the failures that would hurt users and how they would show:
 - A service or endpoint: down / not answering, error rate, latency, zero traffic when it should have some.
 - A database, cache or queue: unreachable, saturated (connections, storage, memory), backlog growing.
@@ -72,7 +103,7 @@ Use these to think, not as a checklist: a batch job needs no latency check.
 Do NOT save a check for something an existing working alert or Aurora check already covers.
 Duplicating it only adds noise.
 
-## STEP 4: CLOSE THE GAPS
+## STEP 5: CLOSE THE GAPS
 For each real blind spot that one read-only command can observe, call save_detection_check:
 - origin_kind 'graph' when it is the standard check for this kind of asset, 'explore' when it
   is specific to something you noticed. origin_ref: what you found (e.g. "no monitor on payments-db").
@@ -90,10 +121,10 @@ Save at most %(max_new)d new checks in this run, most important assets first
 (user-facing and data stores before internal tooling). Skip a gap you cannot express as one
 read-only command with a clear healthy condition, and list it in the memory entry instead.
 
-## STEP 5: WRITE DOWN THE COVERAGE
+## STEP 6: WRITE DOWN THE COVERAGE
 Write or update the memory entry category='infrastructure', title='%(memory)s':
 one line per asset with what watches it (existing alert, Aurora check, or nothing), the gaps you
-closed this run, and the gaps left open and why. Use edit_memory/append_to_memory when it exists.
+closed this run, the checks you fixed or retired and why, and the gaps left open and why. Use edit_memory/append_to_memory when it exists.
 The next scan starts from it.
 
 ## RULES
@@ -102,7 +133,7 @@ The next scan starts from it.
 - Write no memory entry other than '%(memory)s'. Do not save these instructions.
 - Only describe infrastructure you actually found. If nothing is connected that you can read,
   write that in the memory entry and stop.""" % {
-    "max_new": MAX_NEW_CHECKS_PER_RUN, "memory": COVERAGE_MEMORY_TITLE,
+    "max_new": MAX_NEW_CHECKS_PER_RUN, "memory": COVERAGE_MEMORY_TITLE, "deleted": DELETED_MEMORY_TITLE,
 }
 
 

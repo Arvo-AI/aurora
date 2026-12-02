@@ -1102,6 +1102,11 @@ def get_cloud_tools():
     is_postmortem_action = getattr(state_context, 'is_postmortem_action', False) if state_context else False
     is_hpa_vpa_action = getattr(state_context, 'is_hpa_vpa_action', False) if state_context else False
     is_pr_review = getattr(state_context, 'is_pr_review', False) if state_context else False
+    # The two tools of a standing question are offered only where they can be used:
+    # to a person (a chat, or a Monitoring page request) and to the look started for
+    # a question. An RCA's tool list is the same with or without them.
+    is_monitor_request = getattr(state_context, 'is_monitor_request', False) if state_context else False
+    is_question_look = (getattr(state_context, 'trigger_source', None) == 'monitor_question') if state_context else False
     is_rca_context = _is_background_rca(state_context, is_background)
     _action_id = getattr(state_context, 'trigger_action_id', None) if state_context else None
     _incident_id = getattr(state_context, 'incident_id', None) if state_context else None
@@ -1138,7 +1143,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
     
     current_time = time.time()
     if (
@@ -1229,7 +1234,7 @@ def get_cloud_tools():
                     for call_id, call_info in calls_snapshot:
                         logging.info(f"TOOL CAPTURE: Call info: {call_info}")
                         logging.info(f"TOOL CAPTURE: Call signature right side: {tool_signature}")
-                        logging.info(f"TOOL CAPTURE: Call result: {result}")
+                        logging.info(f"TOOL CAPTURE: Call result size: {len(str(result))} characters")
                         if call_info.get('signature') == tool_signature:
                             matching_tool_call_id = call_id
                             logging.info(f"Found matching tool call for completion: {matching_tool_call_id}")
@@ -2267,6 +2272,21 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "Its record is kept and the name is not reused.",
                 ),
             )
+            # A standing question is saved only for a person: in a chat, or from a
+            # Monitoring page request. No other background run is offered the tool.
+            if not is_background or is_monitor_request:
+                from chat.backend.agent.tools.detection_question_tool import (
+                    save_monitor_question,
+                    SaveMonitorQuestionArgs,
+                )
+                detection_tools += ((
+                    save_monitor_question, "save_monitor_question", SaveMonitorQuestionArgs,
+                    "Save a standing question for a person who asked Aurora to keep an eye on something "
+                    "that no single command and number can show: whether a feature is working for every "
+                    "customer, whether what came in was acted on. Aurora then asks it again on a schedule "
+                    "by investigating, and opens an incident the first time the answer is a problem. "
+                    "Pass what you found just now as the first answer. Only when a person asked.",
+                ),)
             for func, tool_name, args_schema, description in detection_tools:
                 wrapped = with_completion_notification(with_user_context(func))
                 if tool_capture:
@@ -2276,6 +2296,29 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 ))
         except Exception as e:
             logging.warning(f"Failed to add detection check tools: {e}")
+
+    # The answer tool of a scheduled look into a standing question. Only that
+    # look gets it, and it only works inside the session started for that
+    # question (services/detection/questions.py).
+    try:
+        if is_question_look and _detection_checks_enabled():
+            from chat.backend.agent.tools.detection_question_tool import (
+                answer_monitor_question,
+                AnswerMonitorQuestionArgs,
+            )
+            _answer = with_completion_notification(with_user_context(answer_monitor_question))
+            tools.append(StructuredTool.from_function(
+                func=wrap_func_with_capture(_answer, "answer_monitor_question") if tool_capture else _answer,
+                name="answer_monitor_question",
+                description=(
+                    "Only for a look Aurora started into one of its standing questions: record the "
+                    "answer (ok, problem or unknown) with what shows it. A problem found for the "
+                    "first time opens an incident."
+                ),
+                args_schema=AnswerMonitorQuestionArgs,
+            ))
+    except Exception as e:
+        logging.warning(f"Failed to add the standing question tool: {e}")
 
     # The answer tool of a chat-report investigation. Only background sessions
     # get it, and it only works inside the session started for that report.

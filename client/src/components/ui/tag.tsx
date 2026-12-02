@@ -65,6 +65,20 @@ const SEVERITY_TONES: Record<string, Tone> = {
   low: 'blue',
 };
 
+/** A monitor's priority: the same four words and colours as an incident's severity. */
+export function PriorityTag({ priority, size, className }: {
+  readonly priority: string;
+  readonly size?: keyof typeof SIZES;
+  readonly className?: string;
+}) {
+  const value = priority.toLowerCase();
+  return (
+    <Tag tone={SEVERITY_TONES[value] ?? 'zinc'} size={size} className={className} title={`${value} priority`}>
+      {value.charAt(0).toUpperCase() + value.slice(1)}
+    </Tag>
+  );
+}
+
 /** Severity, said in one word: "Critical", not "critical severity". */
 export function SeverityTag({ severity, size, className }: {
   readonly severity: string | null | undefined;
