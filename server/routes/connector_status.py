@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, Optional
 
 import requests
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from routes.datadog.datadog_routes import account_label
 from utils.auth.rbac_decorators import require_permission
@@ -1000,6 +1000,11 @@ def all_connector_status(user_id):
     from flask import current_app
     app_runtime_ready = bool(current_app.config.get("GITHUB_APP_ENABLED"))
     results = _check_all_connectors(user_id, org_id, app_runtime_ready=app_runtime_ready)
+    from utils.auth import mcp_access
+    if mcp_access.is_mcp_call(request.headers):
+        results = mcp_access.hide_restricted(
+            user_id, results, mcp_access.is_read_only(request.headers)
+        )
     return jsonify({"connectors": results})
 
 

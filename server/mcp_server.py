@@ -257,7 +257,9 @@ async def _api(
         raise ValueError("Path contains parent-directory segments")
     token = _get_token()
     user_id, org_id, access = _resolve_token_access(token)
-    headers = {"X-User-ID": user_id, "X-Org-ID": org_id}
+    # X-Aurora-Client lets the API apply the owner's connector limits (role
+    # and team), the way chat and Slack already do.
+    headers = {"X-User-ID": user_id, "X-Org-ID": org_id, "X-Aurora-Client": "mcp"}
     if access != "full":
         # Anything but an explicit 'full' is treated as read-only.
         headers["X-Aurora-Access-Cap"] = "read_only"

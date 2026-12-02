@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is listed as expired.
 
 ### Fixed
+- MCP tokens: connector limits set on the Access tab now apply to calls made
+  with an MCP token, by the owner's role and team, as they already do in chat
+  and Slack. A connector the owner may not use is not listed to the MCP client
+  and a direct call to it is refused. Before, a token could query a connector
+  its owner had been closed out of.
 - MCP tokens: removing a member from an organization now revokes their MCP
   tokens, and a token whose owner is no longer in the organization does not
   resolve. Before, the token stayed active after its owner was removed.

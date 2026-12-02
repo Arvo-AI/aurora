@@ -126,6 +126,10 @@ When you generate a token you choose its access:
 
 Read-only is enforced by the Aurora API on every permission check, not by hiding tools from the client.
 
+### Connector limits
+
+Limits an admin sets in **Settings > Organization > Access** apply to MCP tokens the same way they apply in chat and in Slack. If the owner's role or team has no grant for a connector, the token cannot reach it: the connector's tools are not listed, and a direct call is refused. A read-only token is checked as a Viewer in the owner's teams, so a connector closed to viewers is closed to it even when its owner is an admin.
+
 ### Who can see and revoke tokens
 
 Members see and revoke their own tokens. Admins can switch the list to **Everyone** to see every token in the organization with its owner, the owner's role, its access, and when it was last used, and can revoke any of them. The secret itself is shown once, at creation, to its owner only. Creating and revoking a token are recorded in the audit log.
