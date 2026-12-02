@@ -53,31 +53,6 @@ export interface MonitorRequest {
   created_at: string;
 }
 
-/** One monitor a scan run touched, with the reason the run gave. */
-export interface Change {
-  id: string;
-  name: string;
-  title: string | null;
-  asset: string;
-  reason: string;
-}
-
-export interface RefreshState {
-  /** Refresh can start a scan (the org has not turned the scan off). */
-  available: boolean;
-  /** The latest scan, whoever started it: this page, the weekly schedule, a new connector. */
-  run: {
-    id: string;
-    status: string;
-    started_at: string | null;
-    completed_at: string | null;
-    error: string | null;
-    /** Started with Refresh on this page. Only then is "nothing changed" known to be true. */
-    by_page: boolean;
-  } | null;
-  changes: { added: Change[]; fixed: Change[]; removed: Change[]; worth_removing: Change[] } | null;
-}
-
 /** A standing question Aurora re-investigates on a schedule and answers OK or Problem. */
 export interface Question {
   id: string;
@@ -109,8 +84,4 @@ export interface ChecksResponse {
   /** Some monitors have no title yet and Aurora is writing them. */
   describing: boolean;
   requests: MonitorRequest[];
-  refresh: RefreshState;
 }
-
-export const refreshRunning = (refresh: RefreshState | undefined): boolean =>
-  refresh?.run?.status === 'pending' || refresh?.run?.status === 'running';

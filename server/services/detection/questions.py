@@ -203,16 +203,22 @@ def list_for_page(cursor, org_id: str) -> List[Dict[str, Any]]:
     return listed
 
 
-def retire(cursor, org_id: str, question_id: str, user_id: str, reason: str = "") -> bool:
-    """Stop asking. The record and its past answers are kept."""
+def retire(cursor, org_id: str, question_id: str, user_id: str, reason: str = "") -> Optional[Dict[str, Any]]:
+    """Stop asking. The record and its past answers are kept.
+
+    Returns what was retired ({title, question}), or None when no live
+    question has this id.
+    """
     cursor.execute(
         """UPDATE detection_questions
            SET state = %s, retired_by = %s, retired_reason = %s,
                running_session_id = NULL, running_since = NULL, updated_at = NOW()
-           WHERE org_id = %s AND id = %s AND state = %s""",
+           WHERE org_id = %s AND id = %s AND state = %s
+           RETURNING title, question""",
         (STATE_RETIRED, user_id, reason or _DELETED_FROM_PAGE, org_id, question_id, STATE_LIVE),
     )
-    return cursor.rowcount == 1
+    row = cursor.fetchone()
+    return {"title": row[0], "question": row[1]} if row else None
 
 
 def claim(cursor, org_id: str, question_id: str) -> Optional[Dict[str, Any]]:

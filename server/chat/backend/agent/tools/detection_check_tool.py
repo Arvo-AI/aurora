@@ -21,15 +21,13 @@ from services.detection import (
     ORIGIN_KINDS,
     checks_enabled,
 )
-from services.detection import replay, window
+from services.detection import deletions, replay, window
 from services.detection.execution import gated_form
 from services.detection.record import credit_replay
 from services.detection.store import (
     CheckRetired,
-    DeletedByPerson,
     TooManyChecks,
     asked_for_by_a_person,
-    deleted_by_people,
     list_checks,
     normalize_definition,
     normalize_origin,
@@ -405,12 +403,6 @@ def _store_check(user_id: str, args, definition: dict, origin: dict, replayed,
             return json.dumps({
                 "error": "This organization is at its limit of active checks. Retire one first.",
             })
-        except DeletedByPerson as deleted:
-            conn.rollback()
-            return json.dumps({
-                "error": "A person deleted this check (it was named '%s'). It is not brought "
-                         "back under another name. Do not save a variant of it either." % deleted,
-            })
         if request_id:
             # So the page can match this check to the request it was asked in.
             stamp_request(cursor, saved[0], request_id)
@@ -542,10 +534,8 @@ def list_detection_checks(
             if needs_review:
                 checks = take_checks_for_review(cursor, org_id)
                 conn.commit()
-                deleted = []
             else:
                 checks = list_checks(cursor, org_id, include_retired=include_retired)
-                deleted = deleted_by_people(cursor, org_id)
         if not _may_write(user_id):
             # What a command printed can be more than a viewer may see elsewhere.
             for check in checks:
@@ -555,13 +545,7 @@ def list_detection_checks(
     except Exception:
         logger.exception("[DetectionTool] Failed to list checks")
         return json.dumps({"error": "Failed to list checks."})
-    answer = {"count": len(checks), "checks": checks}
-    if deleted:
-        # Whoever lists the checks to decide what is missing has to know what
-        # people took away, or it reads their absence as a gap.
-        answer["deleted_by_people"] = deleted
-        answer["deleted_note"] = "People deleted these. Do not save a check for the same thing."
-    return json.dumps(answer)
+    return json.dumps({"count": len(checks), "checks": checks})
 
 
 def retire_detection_check(
@@ -590,13 +574,20 @@ def retire_detection_check(
                              "has been noted for them on the Monitoring page. Leave the check as it "
                              "is; you may still fix its command.",
                 })
-            # Asked for by a person in this conversation: theirs, like a delete
-            # on the page, and not written again. Aurora's own clean-up is not.
+            # Asked for by a person in this conversation: a delete, like the
+            # trash can on the page. Aurora's own clean-up is not.
             retired = retire_check(
                 cursor, org_id, name, reason,
                 retired_by=user_id if present else None, run_id=_action_run(),
             )
             conn.commit()
+        if retired and present:
+            # Not a ban: memory is told a person deleted it, and what to make
+            # of that is for whoever writes monitors next.
+            deletions.note(
+                user_id, "monitor", retired["title"] or retired["name"], name=retired["name"],
+                system=retired["asset"], watched=retired["prediction"], reason=reason,
+            )
     except ValueError:
         return _NO_ORG_CTX
     except Exception:

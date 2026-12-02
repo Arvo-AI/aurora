@@ -97,11 +97,15 @@ def _for_each_org(work, what: str) -> None:
 
 @celery_app.task(name="services.detection.runner.run_due_checks")
 def run_due_checks():
-    """Claim every due check and queue one run each; retry cases that did not open."""
+    """Claim every due check and queue one run each; retry cases that did not open.
+
+    Also asks for the title of any check that has none yet (describe.py), so
+    the Monitoring page only ever reads.
+    """
     if not checks_enabled():
         return
 
-    claimed, awaiting, handed_over = [], [], []
+    claimed, awaiting, handed_over, untitled = [], [], [], []
 
     def _claim(cur, conn, user_id, org_id):
         # Before claiming: a check claimed under a creator who has left would
@@ -118,8 +122,15 @@ def run_due_checks():
             for fire_id, check_id, observed, created_by
             in fires_awaiting_a_case(cur, org_id, MAX_CASE_RETRIES_PER_ORG_PER_TICK)
         )
+        if describe.pending(cur, org_id):
+            untitled.append((org_id, user_id))
 
     _for_each_org(_claim, "claiming due checks")
+
+    # One small model call per org that has a new or changed check, at most
+    # every describe.REQUEST_EVERY_SECONDS. An org with nothing new costs none.
+    for org_id, user_id in untitled:
+        describe.request(org_id, user_id)
 
     # After the hand-off is committed, and with no database connection held.
     for user_id, names in handed_over:
@@ -326,8 +337,8 @@ def consolidate_checks():
 def describe_checks(org_id: str, user_id: str):
     """Give this org's checks the title, unit and priority the Monitoring page shows.
 
-    Queued by the page's list route when it is about to show a check without
-    them (describe.request), so an org nobody is looking at costs no model call.
+    Queued by the scheduler for an org that has a check without them
+    (run_due_checks, describe.request). Not by the page: opening it only reads.
     """
     if not checks_enabled():
         return

@@ -1,8 +1,8 @@
 """What the Monitoring page says about a check, and what deleting one means.
 
 A title, a unit and a priority are written by a model about a check it did not
-write, so the cases here are the ways its answer could be wrong. A check a
-person deleted must not come back, under its name or another.
+write, so the cases here are the ways its answer could be wrong. Deleting a
+check is not a ban: Aurora's memory is told, and the check may be written again.
 """
 
 import json
@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from chat.backend.agent.tools import detection_check_tool as tool
-from services.detection import consolidation, describe, requests, store
+from services.detection import consolidation, deletions, describe, questions, requests, store
 
 
 def _check(check_id="chk-1", expect="number", **overrides):
@@ -162,37 +162,38 @@ def test_stale_is_two_missed_runs_plus_a_dead_runs_claim_and_counts_a_check_that
 
 # --- deleting ----------------------------------------------------------------
 
-def test_deleting_records_who_did_it():
+def test_deleting_records_who_did_it_and_says_what_was_deleted():
     cursor = MagicMock()
-    cursor.rowcount = 1
-    assert store.retire_check_by_id(cursor, "org-1", "chk-1", "Deleted from the Monitoring page.", retired_by="user-1")
+    cursor.fetchone.return_value = ("free-disk", "Free disk space", "staging-db", "The disk fills up.")
+    retired = store.retire_check_by_id(cursor, "org-1", "chk-1", "Deleted from the Monitoring page.", retired_by="user-1")
+    assert retired == {"name": "free-disk", "title": "Free disk space", "asset": "staging-db",
+                       "prediction": "The disk fills up."}
     sql, params = cursor.execute.call_args[0]
-    assert "retired_by = %s" in sql
+    assert "retired_by = %s" in sql and "RETURNING name, title, asset, prediction" in sql
     assert params[2] == "user-1"
 
 
-def test_a_check_a_person_deleted_is_not_saved_again_under_another_name():
+def test_deleting_a_check_that_is_not_there_says_so():
     cursor = MagicMock()
-    # No check has this name; the org has room; the same check was deleted as "old-name".
-    cursor.fetchone.side_effect = [None, (0,), ("old-name",)]
+    cursor.fetchone.return_value = None
+    assert store.retire_check_by_id(cursor, "org-1", "chk-1", "why", retired_by="user-1") is None
+    assert store.retire_check(cursor, "org-1", "free-disk", "why") is None
+
+
+def test_a_check_like_one_a_person_deleted_is_saved_under_another_name():
+    cursor = MagicMock()
+    # No check has this name; the org has room; the insert gives the new row's id.
+    cursor.fetchone.side_effect = [None, (0,), ("chk-new",)]
     definition = _check()
     definition.update(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
-    with pytest.raises(store.DeletedByPerson) as refused:
-        store._insert_new(cursor, "org-1", "user-1", definition, {"kind": "graph", "ref": ""})
-    assert str(refused.value) == "old-name"
-    twin_sql, twin_params = cursor.execute.call_args_list[-1][0]
-    # Only what a person deleted. Aurora's own clean-up may be written again.
-    assert "retired_by IS NOT NULL" in twin_sql
-    assert "INSERT" not in twin_sql
-    # The match is on the whole definition of the check being saved, in this org.
-    assert twin_params[:7] == (
-        "org-1", "retired", "aws", "", "staging-db", definition["command"], json.dumps(definition["assertion"]),
-    )
+    assert store._insert_new(cursor, "org-1", "user-1", definition, {"kind": "graph", "ref": ""}) == "chk-new"
+    # Nothing looks for a deleted check with the same definition: there is no ban.
+    assert not any("retired_by" in call[0][0] for call in cursor.execute.call_args_list)
 
 
-def _revision_cursor(deleted_twin):
+def _revision_cursor(*answers):
     cursor = MagicMock()
-    cursor.fetchone.return_value = deleted_twin
+    cursor.fetchone.side_effect = list(answers)
     return cursor
 
 
@@ -200,33 +201,70 @@ def _live_row(definition):
     return ("chk-live", 2, "silent", None, *[definition[f] for f in store.DEFINITION_FIELDS])
 
 
-def test_a_check_cannot_be_revised_into_one_a_person_deleted():
-    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
-    new = dict(old, command="aws cloudwatch get-metric-statistics --metric-name Other")
-    cursor = _revision_cursor(("old-name",))
-    with pytest.raises(store.DeletedByPerson) as refused:
-        store._revise(cursor, "org-1", "user-1", _live_row(old), new, "why", "model")
-    assert str(refused.value) == "old-name"
-    sql, params = cursor.execute.call_args[0]
-    # The check being revised is not its own twin, and nothing was written.
-    assert "id <> %s::uuid" in sql and params[-1] == "chk-live"
-    assert "UPDATE" not in sql and "INSERT" not in sql
+def _deleted_row(definition, reason="Deleted from the Monitoring page."):
+    return ("chk-gone", 2, "retired", reason, *[definition[f] for f in store.DEFINITION_FIELDS])
 
 
-def test_saving_the_same_definition_again_does_not_look_for_a_deleted_twin():
+def test_saving_the_name_of_a_check_a_person_deleted_brings_it_back(monkeypatch):
     old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
-    cursor = _revision_cursor(("old-name",))
+    written = {}
+    monkeypatch.setattr(store, "set_definition", lambda _c, check_id, _d, revision, owner=None: written.update(
+        check_id=check_id, revision=revision, owner=owner))
+    monkeypatch.setattr(store, "insert_revision", lambda _c, check_id, _org, _user, revision, *_rest: written.update(
+        history=(check_id, revision)))
+    # A person deleted it; the org has room.
+    cursor = _revision_cursor((True,), (3,))
+    result = store._revise(cursor, "org-1", "user-2", _deleted_row(old), dict(old), "needed again", "agent")
+    # The same row, one revision on, owned by whoever saves it now, with a line in its history.
+    assert result == ("chk-gone", 3, True)
+    assert written == {"check_id": "chk-gone", "revision": 3, "owner": "user-2", "history": ("chk-gone", 3)}
+    cleared = cursor.execute.call_args_list[-1][0][0]
+    assert "retired_by = NULL" in cleared and "retired_reason = NULL" in cleared and "paused_at = NULL" in cleared
+
+
+def test_a_name_aurora_retired_itself_stays_out_of_use():
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    # Nobody deleted it: the nightly clean-up took it as a duplicate.
+    cursor = _revision_cursor((False,))
+    with pytest.raises(store.CheckRetired) as refused:
+        store._revise(cursor, "org-1", "user-1", _deleted_row(old, "Duplicate of another check."), dict(old), "why", "agent")
+    assert str(refused.value) == "Duplicate of another check."
+    assert not any("UPDATE" in call[0][0] for call in cursor.execute.call_args_list)
+
+
+def test_a_check_is_not_brought_back_into_a_full_org():
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    cursor = _revision_cursor((True,), (store.MAX_ACTIVE_CHECKS_PER_ORG,))
+    with pytest.raises(store.TooManyChecks):
+        store._revise(cursor, "org-1", "user-1", _deleted_row(old), dict(old), "why", "agent")
+    assert not any("UPDATE" in call[0][0] for call in cursor.execute.call_args_list)
+
+
+def test_saving_the_same_definition_again_writes_nothing():
+    old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+    cursor = _revision_cursor()
     assert store._revise(cursor, "org-1", "user-1", _live_row(old), dict(old), "why", "model") == ("chk-live", 2, False)
     cursor.execute.assert_not_called()
 
 
-def test_a_revision_nobody_deleted_is_still_saved(monkeypatch):
+def test_a_changed_definition_is_a_new_revision(monkeypatch):
     old = _check(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
     new = dict(old, command="aws cloudwatch get-metric-statistics --metric-name Other")
     monkeypatch.setattr(store, "set_definition", lambda *_a, **_k: None)
     monkeypatch.setattr(store, "insert_revision", lambda *_a, **_k: None)
-    result = store._revise(_revision_cursor(None), "org-1", "user-1", _live_row(old), new, "why", "model")
+    result = store._revise(_revision_cursor(), "org-1", "user-1", _live_row(old), new, "why", "model")
     assert result == ("chk-live", 3, True)
+
+
+def test_deleting_a_question_says_what_was_deleted():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = ("Pull request review", "Is pull request review working for every customer?")
+    assert questions.retire(cursor, "org-1", "q-1", "user-1") == {
+        "title": "Pull request review", "question": "Is pull request review working for every customer?",
+    }
+    assert "RETURNING title, question" in cursor.execute.call_args[0][0]
+    cursor.fetchone.return_value = None
+    assert questions.retire(cursor, "org-1", "q-1", "user-1") is None
 
 
 def test_the_clean_up_never_retires_a_check_a_person_asked_for_or_vouched_for():
@@ -262,20 +300,7 @@ def _fake_connection(cursor, conn):
     yield cursor, conn, "org-1"
 
 
-def test_the_agent_is_told_a_person_deleted_the_check_it_tried_to_save(monkeypatch):
-    conn = MagicMock()
-    monkeypatch.setattr(tool, "_connection", lambda _user, _op: _fake_connection(MagicMock(), conn))
-
-    def _refuse(*_args, **_kwargs):
-        raise store.DeletedByPerson("old-name")
-
-    monkeypatch.setattr(tool, "save_check", _refuse)
-    monkeypatch.setattr(tool, "_asked_by_a_person", lambda _origin: False)
-    answer = json.loads(tool._store_check(
-        "user-1", SimpleNamespace(reason=""), {"name": "new-name"}, {"kind": "graph", "ref": ""}, None,
-    ))
-    assert "old-name" in answer["error"] and "not brought back" in answer["error"]
-    conn.rollback.assert_called_once()
+_RETIRED = {"name": "x", "title": "Free disk space", "asset": "staging-db", "prediction": "The disk fills up."}
 
 
 @pytest.mark.parametrize("state, retired_by", [
@@ -295,38 +320,107 @@ def test_only_a_person_in_the_conversation_makes_a_retire_a_delete(monkeypatch, 
 
     def _retire(_cursor, _org, _name, _reason, retired_by=None, run_id=None):
         seen["retired_by"] = retired_by
-        return True
+        return dict(_RETIRED)
 
+    noted = []
     monkeypatch.setattr(tool, "retire_check", _retire)
-    assert json.loads(tool.retire_detection_check("x", "why", user_id="user-1")) == {"status": "retired"}
+    monkeypatch.setattr(tool.deletions, "note", lambda *args, **kwargs: noted.append((args, kwargs)))
+    assert json.loads(tool.retire_detection_check("x", "too noisy", user_id="user-1")) == {"status": "retired"}
     assert seen["retired_by"] == retired_by
+    # Memory is told only when a person deleted it. Aurora's own clean-up is not a person's decision.
+    if retired_by:
+        assert noted == [(("user-1", "monitor", "Free disk space"),
+                          {"name": "x", "system": "staging-db", "watched": "The disk fills up.", "reason": "too noisy"})]
+    else:
+        assert noted == []
 
 
-def test_listing_the_checks_also_says_what_people_deleted(monkeypatch):
+def test_listing_the_checks_says_nothing_about_deleted_ones(monkeypatch):
     monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
     monkeypatch.setattr(tool, "_may_write", lambda _user: True)
     monkeypatch.setattr(tool, "_connection", lambda _user, _op: _fake_connection(MagicMock(), MagicMock()))
     monkeypatch.setattr(tool, "list_checks", lambda _cursor, _org, include_retired=False: [])
-    deleted = [{"name": "old-name", "asset": "orders-queue", "watched": "queue backlog", "reason": "noisy"}]
-    monkeypatch.setattr(tool, "deleted_by_people", lambda _cursor, _org: deleted)
-    answer = json.loads(tool.list_detection_checks(user_id="user-1"))
-    assert answer["deleted_by_people"] == deleted
-    assert "Do not save a check for the same thing" in answer["deleted_note"]
-
-
-def test_a_list_with_nothing_deleted_says_nothing_about_it(monkeypatch):
-    monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
-    monkeypatch.setattr(tool, "_may_write", lambda _user: True)
-    monkeypatch.setattr(tool, "_connection", lambda _user, _op: _fake_connection(MagicMock(), MagicMock()))
-    monkeypatch.setattr(tool, "list_checks", lambda _cursor, _org, include_retired=False: [])
-    monkeypatch.setattr(tool, "deleted_by_people", lambda _cursor, _org: [])
     assert json.loads(tool.list_detection_checks(user_id="user-1")) == {"count": 0, "checks": []}
 
 
-def test_the_scan_is_told_a_deleted_check_is_a_decision_and_not_a_gap():
+def test_the_scan_reads_what_people_deleted_as_context_and_not_as_a_ban():
     from services.actions import coverage_scan_action as scan
 
-    assert "deleted_by_people" in scan.DEFAULT_COVERAGE_SCAN_INSTRUCTIONS
+    text = scan.DEFAULT_COVERAGE_SCAN_INSTRUCTIONS
+    assert "title='%s'" % deletions.MEMORY_TITLE in text
+    assert "It is context, not a ban" in text
+    assert "deleted_by_people" not in text and "Do not save a check for the same" not in text
+    # The scan may write one memory entry, its own. It reads this one and cannot reword it.
+    assert "Write no memory entry other than '%s'" % scan.COVERAGE_MEMORY_TITLE in text
+
+
+# --- deleting: what memory is told ------------------------------------------
+
+def test_the_line_says_who_deleted_what_and_when():
+    from datetime import datetime, timezone
+
+    said = deletions.line(
+        "Sam Rivera", "monitor", "Free disk space", name="staging-db-free-disk", system="staging-db",
+        watched="The disk fills up", reason="too noisy", on=datetime(2026, 12, 1, tzinfo=timezone.utc),
+    )
+    assert said == (
+        '- 2026-12-01: Sam Rivera deleted the monitor "Free disk space" (name `staging-db-free-disk`, '
+        'on staging-db). It watched: The disk fills up. Reason given: too noisy.'
+    )
+
+
+def test_the_line_for_a_question_has_no_name_or_system():
+    from datetime import datetime, timezone
+
+    said = deletions.line(
+        "A person", "question", "Pull request review", watched="Is review working for every customer?",
+        on=datetime(2026, 12, 1, tzinfo=timezone.utc),
+    )
+    assert said == ('- 2026-12-01: A person deleted the question "Pull request review". '
+                    "It watched: Is review working for every customer?")
+
+
+def test_the_line_is_one_line_however_the_check_was_written():
+    said = deletions.line("Sam", "monitor", "Disk\nspace", watched="x" * 5000, reason="a\n\nb")
+    assert "\n" not in said
+    assert len(said) < 800
+
+
+def _memory(monkeypatch, answer):
+    from chat.backend.agent.tools import memory_tool
+
+    calls = []
+
+    def _append(**kwargs):
+        calls.append(kwargs)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(memory_tool, "append_to_memory", _append)
+    monkeypatch.setattr(deletions, "_who", lambda _user: "Sam Rivera")
+    return calls
+
+
+def test_a_deletion_is_appended_to_one_memory_entry_as_the_system(monkeypatch):
+    calls = _memory(monkeypatch, json.dumps({"status": "ok", "version": 2}))
+    assert deletions.note("user-1", "monitor", "Free disk space", name="free-disk", system="staging-db")
+    (call,) = calls
+    assert (call["category"], call["title"]) == ("infrastructure", "Deleted Monitors")
+    # Written by code for the person who deleted it, whatever they may edit in memory themselves.
+    assert call["system"] is True and call["user_id"] == "user-1"
+    assert 'Sam Rivera deleted the monitor "Free disk space"' in call["content"]
+    assert "not a ban" in call["description"]
+
+
+@pytest.mark.parametrize("answer", [
+    json.dumps({"error": "Resulting content would exceed 500KB limit."}),
+    "not json",
+    RuntimeError("database down"),
+])
+def test_a_note_that_cannot_be_written_never_undoes_the_delete(monkeypatch, answer):
+    _memory(monkeypatch, answer)
+    assert deletions.note("user-1", "monitor", "Free disk space") is False
 
 
 # --- Create monitor: a request in one sentence -------------------------------
@@ -415,7 +509,7 @@ def test_a_check_saved_for_a_request_is_the_requesters_and_carries_the_request(m
     assert stamped == [("chk-1", "sess-1")]
 
 
-# --- Refresh: what a scan run changed ----------------------------------------
+# --- a scan run stamps what it writes ----------------------------------------
 
 @pytest.mark.parametrize("state, run_id", [
     (SimpleNamespace(trigger_source="action", trigger_metadata={"run_id": "run-1"}), "run-1"),
@@ -434,21 +528,6 @@ def test_a_revision_remembers_the_run_that_wrote_it():
     store.insert_revision(cursor, "chk-1", "org-1", "user-1", 2, definition, "fixed the flag", "agent", "run-1")
     sql, params = cursor.execute.call_args[0]
     assert "action_run_id" in sql and params[-1] == "run-1"
-
-
-def test_what_a_run_changed_is_split_by_the_first_revision_it_wrote():
-    cursor = MagicMock()
-    cursor.fetchall.side_effect = [
-        [("a", "new-check", "New thing", "orders-db", "no monitor on it", 1),
-         ("b", "old-check", "Old thing", "checkout", "the flag was renamed", 4)],
-        [("c", "gone-check", None, "old-queue", "The queue no longer exists.")],
-        [("d", "theirs", "Their thing", "billing", "A CloudWatch alarm covers this now.")],
-    ]
-    changes = store.run_changes(cursor, "org-1", "run-1")
-    assert [c["name"] for c in changes["added"]] == ["new-check"]
-    assert [c["name"] for c in changes["fixed"]] == ["old-check"]
-    assert changes["removed"][0]["reason"] == "The queue no longer exists."
-    assert changes["worth_removing"][0]["name"] == "theirs"
 
 
 def test_a_scan_cannot_remove_a_check_a_person_asked_for_and_its_reason_is_kept(monkeypatch):
@@ -487,15 +566,6 @@ def test_a_scan_removing_its_own_check_stamps_the_run(monkeypatch):
     monkeypatch.setattr(tool, "retire_check", _retire)
     assert json.loads(tool.retire_detection_check("x", "gone", user_id="user-1")) == {"status": "retired"}
     assert seen == {"retired_by": None, "run_id": "run-1"}
-
-
-def test_the_clean_up_a_refresh_runs_is_shown_with_that_run():
-    cursor = MagicMock()
-    cursor.fetchall.return_value = [("chk-1",)]
-    cursor.rowcount = 1
-    consolidation.retire_duplicates(cursor, "org-1", "run-1")
-    sql, params = cursor.execute.call_args[0]
-    assert "retired_run_id = %s" in sql and params[2] == "run-1"
 
 
 def test_the_scan_audits_what_exists_before_it_adds():
@@ -589,3 +659,107 @@ def test_run_now_gives_back_the_claims_of_checks_it_could_not_send(monkeypatch):
     claimed = [("a", "o", "t1"), ("b", "o", "t2"), ("c", "o", "t3")]
     assert routes._dispatch_runs("org-1", "user-1", claimed) == ["a"]
     assert released == [("b", "t2"), ("c", "t3")]
+
+
+def test_a_stop_from_slack_is_noted_with_what_the_check_watched(monkeypatch):
+    import utils.auth.stateless_auth as stateless_auth
+    import utils.db.connection_pool as connection_pool
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = ("Free disk space", "staging-db", "The disk fills up.")
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(connection_pool, "db_pool", pool)
+    monkeypatch.setattr(stateless_auth, "set_rls_context", lambda *_a, **_k: "org-1")
+    noted = []
+    monkeypatch.setattr(deletions, "note", lambda *args, **kwargs: noted.append((args, kwargs)) or True)
+    assert deletions.note_check("user-9", "free-disk", reason="Stopped from a worth-a-look post in Slack.")
+    assert noted == [(("user-9", "monitor", "Free disk space"), {
+        "name": "free-disk", "system": "staging-db", "watched": "The disk fills up.",
+        "reason": "Stopped from a worth-a-look post in Slack.",
+    })]
+    # No such check: nothing to say, and nothing raised.
+    cursor.fetchone.return_value = None
+    assert deletions.note_check("user-9", "gone") is False
+
+
+# --- the page's routes -------------------------------------------------------
+
+def _routes(monkeypatch):
+    import routes.detection.detection_routes as routes
+
+    conn = MagicMock()
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value = conn
+    monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
+    monkeypatch.setattr(routes, "db_pool", pool)
+    monkeypatch.setattr(routes, "set_rls_context", lambda *_a, **_k: "org-1")
+    monkeypatch.setattr(routes, "get_org_id_from_request", lambda: "org-1")
+    return routes, conn
+
+
+def _call(route, path, *args, method="GET", body=None):
+    from flask import Flask
+
+    with Flask(__name__).test_request_context(path, method=method, json=body):
+        answer = route.__wrapped__("user-1", *args)
+    response, status = answer if isinstance(answer, tuple) else (answer, 200)
+    return response.get_json(), status
+
+
+def test_opening_the_page_writes_nothing_and_starts_nothing(monkeypatch):
+    routes, conn = _routes(monkeypatch)
+
+    def _never(*_args, **_kwargs):
+        raise AssertionError("listing the monitors did more than read")
+
+    monkeypatch.setattr(routes, "list_checks",
+                        lambda _cur, _org, include_retired=False: [{"id": "a", "title": None, "state": "silent"}])
+    monkeypatch.setattr(routes, "enforce_with_reload", lambda *_a: True)
+    monkeypatch.setattr(routes.describe, "pending", lambda _cur, _org: True)
+    monkeypatch.setattr(routes.describe, "request", _never)
+    monkeypatch.setattr(routes.monitor_questions, "settle", _never)
+    monkeypatch.setattr(routes.monitor_questions, "list_for_page", lambda _cur, _org: [])
+    monkeypatch.setattr(routes.monitor_requests, "recent", lambda _cur, _org: [])
+    answer, status = _call(routes.get_checks, "/api/detection/checks")
+    assert status == 200
+    # It still says a title is on its way: the scheduler asks for it (runner.run_due_checks).
+    assert answer["describing"] is True
+    assert set(answer) == {"enabled", "checks", "questions", "can_edit", "describing", "requests"}
+    conn.commit.assert_not_called()
+
+
+_CHECK_ID = "11111111-1111-4111-8111-111111111111"
+
+
+def test_deleting_a_monitor_on_the_page_tells_memory_once_the_delete_is_saved(monkeypatch):
+    routes, conn = _routes(monkeypatch)
+    order = []
+    conn.commit.side_effect = lambda: order.append("saved")
+    monkeypatch.setattr(routes, "retire_check_by_id", lambda _cur, _org, _id, _reason, retired_by=None: dict(_RETIRED))
+    monkeypatch.setattr(routes.deletions, "note", lambda *args, **kwargs: order.append((args, kwargs)))
+    answer, status = _call(routes.retire, "/x", _CHECK_ID, method="POST", body={})
+    assert (answer, status) == ({"status": "retired"}, 200)
+    assert order == ["saved", (("user-1", "monitor", "Free disk space"),
+                               {"name": "x", "system": "staging-db", "watched": "The disk fills up.", "reason": ""})]
+
+
+def test_deleting_a_monitor_that_is_not_there_tells_memory_nothing(monkeypatch):
+    routes, _conn = _routes(monkeypatch)
+    noted = []
+    monkeypatch.setattr(routes, "retire_check_by_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(routes.deletions, "note", lambda *args, **kwargs: noted.append(args))
+    _answer_, status = _call(routes.retire, "/x", _CHECK_ID, method="POST", body={})
+    assert status == 404 and noted == []
+
+
+def test_deleting_a_question_on_the_page_tells_memory_too(monkeypatch):
+    routes, _conn = _routes(monkeypatch)
+    noted = []
+    monkeypatch.setattr(routes.monitor_questions, "retire", lambda _cur, _org, _id, _user, _reason: {
+        "title": "Pull request review", "question": "Is review working for every customer?"})
+    monkeypatch.setattr(routes.deletions, "note", lambda *args, **kwargs: noted.append((args, kwargs)))
+    answer, status = _call(routes.retire_question, "/x", _CHECK_ID, method="POST", body={"reason": "answered elsewhere"})
+    assert (answer, status) == ({"status": "retired"}, 200)
+    assert noted == [(("user-1", "question", "Pull request review"),
+                      {"watched": "Is review working for every customer?", "reason": "answered elsewhere"})]

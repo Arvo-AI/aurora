@@ -71,13 +71,6 @@ class TooManyChecks(Exception):
     """Raised when an org is at its ceiling of active checks."""
 
 
-class DeletedByPerson(Exception):
-    """Raised when a save would bring back, under a new name, a check a person deleted.
-
-    The message is the deleted check's name.
-    """
-
-
 # What a person can rank a check by. The same words as incident severity.
 PRIORITIES = ("critical", "high", "medium", "low")
 # A run that died holds its claim this long before the check is due again
@@ -279,13 +272,15 @@ def save_check(
     vouch_check). The version they asked for starts ``proven``.
 
     *run_id* is the action run doing the saving, when one is (a Monitoring
-    Coverage Scan). It is kept on the revision so the page can say what a run
-    added and what it fixed (run_changes).
+    Coverage Scan). It is kept on the revision, so the record says which run
+    added a check and which fixed it.
 
     Returns (check_id, revision, changed). An identical definition is a no-op:
     a model that re-saves the same check every run must not grow the history.
-    Raises CheckRetired when the name belongs to a retired check, so a check
-    someone asked Aurora to stop is not quietly brought back.
+    A name a person deleted is not blocked: saving it again brings that check
+    back, with its history (_bring_back). Raises CheckRetired when the name
+    belongs to a check Aurora itself retired (a duplicate, the weakest on a
+    crowded asset), so its own clean-up is not undone by its next scan.
     """
     row = _lock_by_name(cursor, org_id, definition["name"])
     if row is None:
@@ -306,37 +301,28 @@ def save_check(
     return check_id, revision, changed
 
 
-def _refuse_if_a_person_deleted(cursor, org_id: str, definition: Dict[str, Any],
-                                own_id: Optional[str] = None) -> None:
-    """Raise DeletedByPerson when a person deleted a check with this definition.
+def _take_a_slot(cursor, org_id: str) -> None:
+    """Hold the org's lock on adding checks. Raises TooManyChecks at the ceiling.
 
-    A retired name is refused in _revise. That stops the same check coming
-    back only while it keeps its name, and a model picks a new one freely. So
-    the check itself is compared, on what makes two checks one check
-    (consolidation.retire_duplicates). *own_id* is the check being revised,
-    which is never its own twin.
+    Held to the end of the transaction: two saves under different names would
+    otherwise both count 199 and both add one.
     """
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("detection-checks:%s" % org_id,))
+
+
+def _refuse_at_the_ceiling(cursor, org_id: str) -> None:
     cursor.execute(
-        """SELECT name FROM detection_checks
-           WHERE org_id = %s AND state = %s AND retired_by IS NOT NULL
-             AND provider = %s AND target = %s AND lower(asset) = lower(%s)
-             AND command = %s AND assertion = %s::jsonb
-             AND (%s::uuid IS NULL OR id <> %s::uuid)
-           LIMIT 1""",
-        (org_id, STATE_RETIRED, definition["provider"], definition["target"], definition["asset"],
-         definition["command"], json.dumps(definition["assertion"]), own_id, own_id),
+        "SELECT COUNT(*) FROM detection_checks WHERE org_id = %s AND state <> %s",
+        (org_id, STATE_RETIRED),
     )
-    deleted = cursor.fetchone()
-    if deleted is not None:
-        raise DeletedByPerson(deleted[0])
+    if cursor.fetchone()[0] >= MAX_ACTIVE_CHECKS_PER_ORG:
+        raise TooManyChecks()
 
 
 def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
                 origin: Dict[str, str]) -> Optional[str]:
     """Insert a check under a new name. None when another session took the name first."""
-    # Held to the end of the transaction: two saves under different names
-    # would otherwise both count 199 and both insert.
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("detection-checks:%s" % org_id,))
+    _take_a_slot(cursor, org_id)
     # While waiting for the lock another save may have created this very name.
     # That is a revision of its row, not a new check, so it needs no free slot.
     cursor.execute(
@@ -344,13 +330,7 @@ def _insert_new(cursor, org_id: str, user_id: str, definition: Dict[str, Any],
     )
     if cursor.fetchone() is not None:
         return None
-    cursor.execute(
-        "SELECT COUNT(*) FROM detection_checks WHERE org_id = %s AND state <> %s",
-        (org_id, STATE_RETIRED),
-    )
-    if cursor.fetchone()[0] >= MAX_ACTIVE_CHECKS_PER_ORG:
-        raise TooManyChecks()
-    _refuse_if_a_person_deleted(cursor, org_id, definition)
+    _refuse_at_the_ceiling(cursor, org_id)
     values = [definition[f] for f in DEFINITION_FIELDS]
     values[DEFINITION_FIELDS.index("assertion")] = json.dumps(definition["assertion"])
     cursor.execute(
@@ -370,14 +350,48 @@ def _revise(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str,
     """Apply *definition* to the existing check in *row*: (check_id, revision, changed)."""
     check_id, revision, state = str(row[0]), row[1], row[2]
     if state == STATE_RETIRED:
-        raise CheckRetired(row[3] or "")
+        return _bring_back(cursor, org_id, user_id, row, definition, reason, source, run_id)
     current = _definition_of(row[4:])
     if all(current[f] == definition[f] for f in DEFINITION_FIELDS):
         return check_id, revision, False
-    # A revision may turn this check into one a person deleted under another name.
-    _refuse_if_a_person_deleted(cursor, org_id, definition, own_id=check_id)
     revision += 1
     set_definition(cursor, check_id, definition, revision, owner=user_id)
+    insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
+    return check_id, revision, True
+
+
+def _bring_back(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str, Any],
+                reason: str, source: str, run_id: Optional[str]) -> Tuple[str, int, bool]:
+    """Save over the name of a check a person deleted: that check runs again.
+
+    Deleting a check does not ban it. It is the same row, so its revisions,
+    runs and fires stay with it, and it starts over as a new revision does:
+    ``silent``, unless whoever asks for it now vouches for it (save_check).
+
+    A check Aurora retired itself keeps its name out of use (CheckRetired):
+    nothing a person decided, and its own clean-up would otherwise be undone
+    by the next scan that thinks of the same name.
+    """
+    check_id, revision = str(row[0]), row[1]
+    cursor.execute("SELECT retired_by IS NOT NULL FROM detection_checks WHERE id = %s", (check_id,))
+    deleted_by_a_person = cursor.fetchone()
+    if not deleted_by_a_person or not deleted_by_a_person[0]:
+        raise CheckRetired(row[3] or "")
+    # It takes a slot again, so it is counted like a new check.
+    _take_a_slot(cursor, org_id)
+    _refuse_at_the_ceiling(cursor, org_id)
+    revision += 1
+    set_definition(cursor, check_id, definition, revision, owner=user_id)
+    # set_definition made whoever saves it now its owner, so a pause left from
+    # an owner who lost access goes too (ownership.py).
+    cursor.execute(
+        """UPDATE detection_checks
+           SET retired_reason = NULL, retired_by = NULL, retired_run_id = NULL,
+               removal_suggested = NULL, removal_suggested_run_id = NULL,
+               paused_at = NULL, paused_reason = NULL
+           WHERE id = %s""",
+        (check_id,),
+    )
     insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
     return check_id, revision, True
 
@@ -485,36 +499,49 @@ def insert_revision(cursor, check_id, org_id, user_id, revision, definition, rea
     )
 
 
+_RETIRED_COLUMNS = ("name", "title", "asset", "prediction")
+
+
+def _retired(cursor) -> Optional[Dict[str, Any]]:
+    row = cursor.fetchone()
+    return dict(zip(_RETIRED_COLUMNS, row)) if row else None
+
+
 def retire_check_by_id(cursor, org_id: str, check_id: str, reason: str,
-                       retired_by: Optional[str] = None) -> bool:
+                       retired_by: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Stop running the check with this id. Its record and revisions are kept.
 
-    *retired_by* is the person who deleted it, when a person did. Aurora does
-    not write that check again under any name (_insert_new).
+    Returns what was retired ({name, title, asset, prediction}), or None when
+    no active check has this id. *retired_by* is the person who deleted it,
+    when a person did: that is not a ban, and saving the name again brings the
+    check back (_bring_back).
     """
     cursor.execute(
         """UPDATE detection_checks
            SET state = %s, retired_reason = %s, retired_by = %s, updated_at = NOW()
-           WHERE org_id = %s AND id = %s AND state <> %s""",
+           WHERE org_id = %s AND id = %s AND state <> %s
+           RETURNING """ + ", ".join(_RETIRED_COLUMNS),
         (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], retired_by, org_id, check_id, STATE_RETIRED),
     )
-    return cursor.rowcount > 0
+    return _retired(cursor)
 
 
 def retire_check(cursor, org_id: str, name: str, reason: str,
-                 retired_by: Optional[str] = None, run_id: Optional[str] = None) -> bool:
+                 retired_by: Optional[str] = None, run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Stop running a check. Its record and revisions are kept.
 
-    *run_id* is the action run that removed it, when one did (run_changes).
+    Returns what was retired, or None when no active check has this name.
+    *run_id* is the action run that removed it, when one did.
     """
     cursor.execute(
         """UPDATE detection_checks
            SET state = %s, retired_reason = %s, retired_by = %s, retired_run_id = %s, updated_at = NOW()
-           WHERE org_id = %s AND name = %s AND state <> %s""",
+           WHERE org_id = %s AND name = %s AND state <> %s
+           RETURNING """ + ", ".join(_RETIRED_COLUMNS),
         (STATE_RETIRED, _clean(reason)[:_DETAIL_MAX_CHARS], retired_by, run_id, org_id, _clean(name),
          STATE_RETIRED),
     )
-    return cursor.rowcount > 0
+    return _retired(cursor)
 
 
 def asked_for_by_a_person(cursor, org_id: str, name: str) -> bool:
@@ -588,44 +615,6 @@ def stamp_request(cursor, check_id: str, session_id: str) -> None:
     )
 
 
-def run_changes(cursor, org_id: str, run_id: str) -> Dict[str, List[Dict[str, Any]]]:
-    """What one action run did to the store: added, fixed, removed, and worth removing.
-
-    Read from what the run stamped as it worked, not from its time window: a
-    person deleting a check while a scan runs is not the scan's removal.
-    """
-    def _row(r: Tuple) -> Dict[str, Any]:
-        return {"id": str(r[0]), "name": r[1], "title": r[2], "asset": r[3], "reason": r[4] or ""}
-
-    # One row per check the run wrote to. Its first revision in the run says
-    # which it was: revision 1 is a check the run created, a later one a fix.
-    cursor.execute(
-        """SELECT c.id, c.name, c.title, c.asset,
-                  (ARRAY_AGG(r.reason ORDER BY r.revision DESC))[1], MIN(r.revision)
-           FROM detection_check_revisions r JOIN detection_checks c ON c.id = r.check_id
-           WHERE r.org_id = %s AND r.action_run_id = %s AND c.state <> %s
-           GROUP BY c.id, c.name, c.title, c.asset
-           ORDER BY c.asset, c.name""",
-        (org_id, run_id, STATE_RETIRED),
-    )
-    added, fixed = [], []
-    for r in cursor.fetchall():
-        (added if r[5] == 1 else fixed).append(_row(r))
-    cursor.execute(
-        """SELECT id, name, title, asset, retired_reason FROM detection_checks
-           WHERE org_id = %s AND retired_run_id = %s AND state = %s ORDER BY asset, name""",
-        (org_id, run_id, STATE_RETIRED),
-    )
-    removed = [_row(r) for r in cursor.fetchall()]
-    cursor.execute(
-        """SELECT id, name, title, asset, removal_suggested FROM detection_checks
-           WHERE org_id = %s AND removal_suggested_run_id = %s AND state <> %s ORDER BY asset, name""",
-        (org_id, run_id, STATE_RETIRED),
-    )
-    worth_removing = [_row(r) for r in cursor.fetchall()]
-    return {"added": added, "fixed": fixed, "removed": removed, "worth_removing": worth_removing}
-
-
 def set_priority(cursor, org_id: str, check_id: str, priority: str, user_id: str) -> bool:
     """A person ranks a check. Their choice is kept: describe.py does not overwrite it.
 
@@ -637,24 +626,6 @@ def set_priority(cursor, org_id: str, check_id: str, priority: str, user_id: str
         (priority, user_id, org_id, check_id, STATE_RETIRED),
     )
     return cursor.rowcount > 0
-
-
-_DELETED_LIMIT = 50
-
-
-def deleted_by_people(cursor, org_id: str) -> List[Dict[str, str]]:
-    """The checks people deleted, newest first, for whoever is about to write new ones."""
-    cursor.execute(
-        """SELECT name, asset, prediction, COALESCE(retired_reason, '')
-           FROM detection_checks
-           WHERE org_id = %s AND state = %s AND retired_by IS NOT NULL
-           ORDER BY updated_at DESC LIMIT %s""",
-        (org_id, STATE_RETIRED, _DELETED_LIMIT),
-    )
-    return [
-        {"name": r[0], "asset": r[1], "watched": r[2], "reason": r[3]}
-        for r in cursor.fetchall()
-    ]
 
 
 _LIST_COLUMNS = (

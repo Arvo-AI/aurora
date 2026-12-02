@@ -268,7 +268,8 @@ def answer(cursor, org_id: str, fire_id: str, action_id: str, may_stop: bool,
     (someone or something answered first), "not_allowed", "missing".
 
     *stopped_by* is the Aurora user who pressed Stop. It is kept as the person
-    who deleted the check, so Aurora does not write it again under another name.
+    who deleted the check. That is not a ban: the caller tells Aurora's memory
+    once this is committed (deletions.note_check).
     """
     from services.detection import record
     from services.detection.store import retire_check_by_id

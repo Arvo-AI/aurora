@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says what it watches, the last value in its unit with the healthy condition
   ("18.1 GB. Healthy above 2 GB."), the system, and when it last ran. Aurora
   writes the title, the unit and a priority once per monitor with one small
-  model call, asked for when the page is about to show a monitor without them.
+  model call, asked for by the scheduler when a monitor has none yet. Opening
+  the page only reads.
   The call is given the monitor's definition, never what its command printed.
 - Monitoring: a priority on every monitor (Critical, High, Medium, Low), shown
   as a tag, sortable, with a Priority filter kept in the URL. An editor can
@@ -27,11 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while it is being written, and if Aurora cannot write it the row says why.
   A monitor asked for this way is the requester's, like one asked for in a
   chat, so it opens an incident when it fires.
-- Monitoring: Rebuild, at the top right. It starts the Monitoring Coverage
-  Scan now and the page shows it running, then what it added, removed and
-  fixed, with the reason for each. A second click while one runs starts
-  nothing. The clean-up that needs no model (duplicates, the weakest past the
-  per-asset ceiling) runs with it instead of waiting for the night.
 - Monitoring Coverage Scan: it now audits the monitors Aurora already runs
   before adding new ones. One whose command stopped working is fixed; one
   whose asset is gone, or that a working alert now covers, is removed. This
@@ -75,11 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the run counts are under a closed Details, with the trash can on the
   same line. The page says "monitor" where it said "check".
 - Monitoring: a trash can in the open row replaces "Stop this check". The
-  monitor stops running and leaves the list, and its record is kept. Aurora no
-  longer writes a monitor a person deleted again under another name: saving
-  one with the same system, target, command and condition is refused, and a
-  session that lists the monitors is told what people deleted. A viewer still
-  does not see the last value and cannot delete or rank a monitor.
+  monitor stops running and leaves the list, and its record is kept. Deleting
+  is not a ban. Aurora's memory is told who deleted which monitor and when
+  (the entry "Deleted Monitors"), the Monitoring Coverage Scan reads it before
+  it writes anything, and Aurora may write that monitor again when it judges
+  it is needed. Saving the name of a monitor a person deleted brings it back
+  with its history. The same goes for a question, and for a monitor a person
+  asks Aurora to stop in a chat. A viewer still does not see the last value
+  and cannot delete or rank a monitor.
 
 ### Fixed
 - Monitoring: the instructions for writing a monitor said a cloud provider's

@@ -10,13 +10,13 @@ not lost with the check. Proven checks are never retired here, and neither is a 
 for or vouched for.
 """
 
-from typing import Dict, Optional
+from typing import Dict
 
 from services.detection import STATE_RETIRED, STATE_SILENT
 from services.detection.record import MAX_ACTIVE_CHECKS_PER_ASSET, RETIRE_AFTER_DAYS
 
 _RETIRE = """UPDATE detection_checks
-             SET state = %s, retired_reason = %s, retired_run_id = %s, updated_at = NOW()
+             SET state = %s, retired_reason = %s, updated_at = NOW()
              WHERE id = ANY(%s::uuid[]) AND state = %s
                AND vouched_by IS NULL AND origin->>'kind' IS DISTINCT FROM 'person'"""
 
@@ -24,17 +24,17 @@ _RETIRE = """UPDATE detection_checks
 _STRONGEST_FIRST = "hit_count DESC, false_fire_count ASC, created_at ASC"
 
 
-def _retire(cursor, check_ids, reason: str, run_id: Optional[str] = None) -> int:
+def _retire(cursor, check_ids, reason: str) -> int:
     if not check_ids:
         return 0
     # Guarded on silent: grading may have promoted a candidate since it was selected.
     # A check a person asked for or vouched for is theirs to remove (the same
     # rule as store.asked_for_by_a_person), so no pass here may take it.
-    cursor.execute(_RETIRE, (STATE_RETIRED, reason, run_id, [str(i) for i in check_ids], STATE_SILENT))
+    cursor.execute(_RETIRE, (STATE_RETIRED, reason, [str(i) for i in check_ids], STATE_SILENT))
     return cursor.rowcount
 
 
-def retire_duplicates(cursor, org_id: str, run_id: Optional[str] = None) -> int:
+def retire_duplicates(cursor, org_id: str) -> int:
     """Two checks that run the same command, against the same target, for the same
     asset, with the same assertion, are one check. The same command on two
     clusters is two checks."""
@@ -49,10 +49,10 @@ def retire_duplicates(cursor, org_id: str, run_id: Optional[str] = None) -> int:
         (org_id, STATE_RETIRED, STATE_SILENT),
     )
     return _retire(cursor, [r[0] for r in cursor.fetchall()],
-                   "Duplicate of another check with the same target, command and condition.", run_id)
+                   "Duplicate of another check with the same target, command and condition.")
 
 
-def retire_only_ever_wrong(cursor, org_id: str, run_id: Optional[str] = None) -> int:
+def retire_only_ever_wrong(cursor, org_id: str) -> int:
     """A silent check that has fired on nothing, never on something, for a long time.
 
     A check that has never fired is left alone: it costs one query per run and
@@ -65,10 +65,10 @@ def retire_only_ever_wrong(cursor, org_id: str, run_id: Optional[str] = None) ->
         (org_id, STATE_SILENT, RETIRE_AFTER_DAYS),
     )
     return _retire(cursor, [r[0] for r in cursor.fetchall()],
-                   "Fired only on nothing for %d days." % RETIRE_AFTER_DAYS, run_id)
+                   "Fired only on nothing for %d days." % RETIRE_AFTER_DAYS)
 
 
-def retire_over_ceiling(cursor, org_id: str, run_id: Optional[str] = None) -> int:
+def retire_over_ceiling(cursor, org_id: str) -> int:
     """Past the per-asset ceiling, the weakest silent checks leave."""
     cursor.execute(
         """SELECT id FROM (
@@ -82,17 +82,14 @@ def retire_over_ceiling(cursor, org_id: str, run_id: Optional[str] = None) -> in
     )
     return _retire(cursor, [r[0] for r in cursor.fetchall()],
                    "Asset had more than %d checks; this one had the weakest record."
-                   % MAX_ACTIVE_CHECKS_PER_ASSET, run_id)
+                   % MAX_ACTIVE_CHECKS_PER_ASSET)
 
 
-def consolidate(cursor, org_id: str, run_id: Optional[str] = None) -> Dict[str, int]:
+def consolidate(cursor, org_id: str) -> Dict[str, int]:
     """Run every pass for one org. Order matters: duplicates leave before the
-    ceiling is counted, so a copy does not push out a distinct check.
-
-    *run_id* is the scan run this pass belongs to, when a person started one
-    from the Monitoring page: what it retires is then shown with that run."""
+    ceiling is counted, so a copy does not push out a distinct check."""
     return {
-        "duplicates": retire_duplicates(cursor, org_id, run_id),
-        "only_ever_wrong": retire_only_ever_wrong(cursor, org_id, run_id),
-        "over_ceiling": retire_over_ceiling(cursor, org_id, run_id),
+        "duplicates": retire_duplicates(cursor, org_id),
+        "only_ever_wrong": retire_only_ever_wrong(cursor, org_id),
+        "over_ceiling": retire_over_ceiling(cursor, org_id),
     }

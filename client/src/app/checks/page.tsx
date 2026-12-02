@@ -10,15 +10,13 @@ import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { Tag } from '@/components/ui/tag';
 import { CreateMonitorDialog } from './create-monitor';
-import { Refresh } from './refresh';
 import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
 import { CheckRow, COL, HEALTH_LABEL, HEALTH_RANK, healthOf, PRIORITY_LABEL, PRIORITY_RANK, type Health, type RunState } from './row';
-import { PRIORITIES, refreshRunning, type Check, type ChecksResponse, type MonitorRequest, type Question } from './types';
+import { PRIORITIES, type Check, type ChecksResponse, type MonitorRequest, type Question } from './types';
 
 // The code and the API call a monitor a "check". The page says "monitor".
 const CHECKS_KEY = '/api/detection/checks';
 const ACTIONS_KEY = '/api/actions';
-const NO_REFRESH = { available: true, run: null, changes: null };
 
 async function checksFetcher(key: string, signal: AbortSignal): Promise<ChecksResponse> {
   const res = await fetch(key, { credentials: 'include', signal });
@@ -31,7 +29,6 @@ async function checksFetcher(key: string, signal: AbortSignal): Promise<ChecksRe
     can_edit: Boolean(data.can_edit),
     describing: Boolean(data.describing),
     requests: data.requests || [],
-    refresh: data.refresh || NO_REFRESH,
   };
 }
 
@@ -92,7 +89,7 @@ function RequestRow({ request, canEdit, onRetry, onDismiss }: {
 
 export default function ChecksPage() {
   // While something is in flight (titles being written, a monitor being written, a
-  // rebuild, a run someone asked for) the list is asked again every few seconds.
+  // run someone asked for) the list is asked again every few seconds.
   const [busy, setBusy] = useState(false);
   const { data, isLoading, error, mutate } = useQuery<ChecksResponse>(
     // Deleted monitors (by a person, or by Aurora as duplicates or as only ever wrong) are not listed.
@@ -216,10 +213,7 @@ export default function ChecksPage() {
   const requests = (data?.requests ?? []).filter((r) => r.status === 'writing' || !dismissed.includes(r.id));
   const writing = requests.some((r) => r.status === 'writing');
 
-  const refresh = data?.refresh;
-  const addedByRefresh = new Set((refresh?.changes?.added ?? []).map((c) => c.id));
-
-  const inFlight = describing || writing || refreshRunning(refresh) || waitingOnRuns || questions.some((q) => q.running);
+  const inFlight = describing || writing || waitingOnRuns || questions.some((q) => q.running);
   useEffect(() => { setBusy(inFlight); }, [inFlight]);
 
   const [creating, setCreating] = useState<string | null>(null);  // the text the dialog opens with, or closed
@@ -308,7 +302,7 @@ export default function ChecksPage() {
           <p className="text-sm text-zinc-500">Aurora is not running any monitors yet</p>
           <p className="text-xs text-zinc-600 mt-1 max-w-sm">
             Aurora writes a monitor when an investigation shows what would have caught a problem earlier.
-            {canEdit ? ' Create monitor asks it for one, and Rebuild has it look for what nothing watches.' : ''}
+            {canEdit ? ' Create monitor asks it for one.' : ''}
           </p>
         </div>
       );
@@ -359,7 +353,7 @@ export default function ChecksPage() {
           />
         ) : (
           <CheckRow
-            key={item.check.id} check={item.check} canEdit={canEdit} isNew={addedByRefresh.has(item.check.id)}
+            key={item.check.id} check={item.check} canEdit={canEdit}
             runState={runStateOf(item.check)} runError={runErrors[item.check.id] ?? ''}
             onRun={(c) => runThese([c])} onChanged={() => mutate()}
           />
@@ -378,7 +372,6 @@ export default function ChecksPage() {
             {describing && checks.length > 0 && (
               <span className="text-xs text-zinc-500">Aurora is writing plain titles for new monitors...</span>
             )}
-            <Refresh refresh={refresh} canEdit={canEdit} onStarted={() => mutate()} />
             {canEdit && (
               <HeaderButton onClick={() => setCreating('')} icon={Plus} primary>Create monitor</HeaderButton>
             )}

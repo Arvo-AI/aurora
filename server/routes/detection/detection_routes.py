@@ -4,16 +4,19 @@ Checks are created and revised only by Aurora
 (chat/backend/agent/tools/detection_check_tool.py), where the command is
 validated and gated; a second path for that here would have to repeat all of
 it. So creating one from the page is a request, in a sentence, that Aurora
-writes it (services/detection/requests.py), and Rebuild starts Aurora's own
-scan. Deleting a check, ranking it, trusting it or running it now needs none
-of that, so an editor can do those from the page.
+writes it (services/detection/requests.py). Deleting a check, ranking it,
+trusting it or running it now needs none of that, so an editor can do those
+from the page.
+
+The list only reads. What keeps it current runs on the scheduler
+(services/detection/runner.py): a new check gets its title there, and a look
+into a question that ended without an answer is closed there.
 """
 import logging
 
 from flask import jsonify, request
 
-from services.actions import coverage_scan_action
-from services.detection import chat_intake_enabled, chat_memory, chat_signals, checks_enabled, describe
+from services.detection import chat_intake_enabled, chat_memory, chat_signals, checks_enabled, deletions, describe
 from services.detection import questions as monitor_questions
 from services.detection import requests as monitor_requests
 from services.detection.ownership import resume_check
@@ -24,7 +27,6 @@ from services.detection.store import (
     claim_for_run_now,
     list_checks,
     retire_check_by_id,
-    run_changes,
     set_priority,
     vouch_check,
 )
@@ -62,8 +64,7 @@ def get_status(user_id):
 def get_checks(user_id):
     if not checks_enabled():
         return jsonify({"enabled": False, "checks": [], "questions": [], "can_edit": False,
-                        "describing": False, "requests": [],
-                        "refresh": {"available": False, "run": None, "changes": None}})
+                        "describing": False, "requests": []})
     include_retired = request.args.get("include_retired", "").lower() == "true"
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
@@ -75,26 +76,18 @@ def get_checks(user_id):
             if not org_id:
                 return jsonify({"error": _ERR_NO_ORG}), 403
             checks = list_checks(cur, org_id, include_retired=include_retired)
-            # A check with no title yet is shown with what it has, and its
-            # description is asked for now, while someone is looking at it.
+            # A check with no title yet is shown with what it has. The scheduler
+            # writes it (runner.run_due_checks); this only says one is on its way.
             describing = any(
                 c["title"] is None and c["state"] != "retired" for c in checks
             ) and describe.pending(cur, org_id)
-            # Standing questions Aurora answers by looking. A look that ended
-            # without an answer is closed here, while someone is watching it.
-            if monitor_questions.settle(cur, org_id):
-                conn.commit()
+            # Standing questions Aurora answers by looking.
             asking = monitor_questions.list_for_page(cur, org_id)
             # Monitors people asked for here that are still being written, or were not.
             asked = monitor_requests.recent(cur, org_id)
-            # The latest scan, whoever started it, and what it changed.
-            refresh = coverage_scan_action.latest_run(cur, org_id)
-            refresh["changes"] = run_changes(cur, org_id, refresh["run"]["id"]) if refresh["run"] else None
     except Exception:
         logger.exception("[Detection] Failed to list checks")
         return jsonify({"error": _ERR_INTERNAL}), 500
-    if describing:
-        describe.request(org_id, user_id)
     can_edit = enforce_with_reload(user_id, org_id, "detection_checks", "write")
     if not can_edit:
         # What a command printed can be more than a viewer may see elsewhere
@@ -106,7 +99,7 @@ def get_checks(user_id):
             question["evidence"] = None
     return jsonify({
         "enabled": True, "checks": checks, "questions": asking, "can_edit": can_edit,
-        "describing": describing, "requests": asked, "refresh": refresh,
+        "describing": describing, "requests": asked,
     })
 
 
@@ -136,42 +129,14 @@ def request_check(user_id):
     return jsonify({"status": "writing", "id": session_id}), 202
 
 
-@detection_bp.route("/refresh", methods=["POST"])
-@require_permission("detection_checks", "write")
-def refresh_checks(user_id):
-    """Start the Monitoring Coverage Scan now: audit the checks that exist, add what is missing."""
-    if not checks_enabled():
-        return jsonify({"error": _ERR_OFF}), 404
-    org_id = get_org_id_from_request()
-    if not org_id:
-        return jsonify({"error": _ERR_NO_ORG}), 403
-    try:
-        run_id, why_not = coverage_scan_action.start_from_page(user_id, org_id)
-    except ValueError as refused:
-        if "Rate limited" in str(refused):
-            return jsonify({"error": _ERR_RATE}), 429
-        logger.exception("[Detection] Could not start a rebuild")
-        return jsonify({"error": _ERR_INTERNAL}), 500
-    except Exception:
-        logger.exception("[Detection] Could not start a rebuild")
-        return jsonify({"error": _ERR_INTERNAL}), 500
-    if why_not == coverage_scan_action.REFRESH_RUNNING:
-        # Not an error: the run the person wanted is already going.
-        return jsonify({"status": "running", "run_id": run_id}), 200
-    if why_not == coverage_scan_action.REFRESH_OFF:
-        return jsonify({"error": "The Monitoring Coverage Scan is turned off for this organization"}), 409
-    if why_not:
-        return jsonify({"error": "No one in this organization can run the scan"}), 409
-    return jsonify({"status": "pending", "run_id": run_id}), 202
-
-
 @detection_bp.route("/checks/<check_id>/retire", methods=["POST"])
 @require_permission("detection_checks", "write")
 def retire(user_id, check_id):
     """Delete a check: it stops running and leaves the list.
 
-    Its record is kept underneath, which is what stops Aurora writing the same
-    check again, under this name or another (store._insert_new).
+    Its record is kept underneath. Deleting is not a ban: Aurora's memory is
+    told a person deleted it (deletions.note), and may write it again when it
+    judges it is needed.
     """
     if not is_valid_uuid(check_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
@@ -192,6 +157,10 @@ def retire(user_id, check_id):
         return jsonify({"error": _ERR_INTERNAL}), 500
     if not retired:
         return jsonify({"error": _ERR_NOT_FOUND}), 404
+    deletions.note(
+        user_id, "monitor", retired["title"] or retired["name"], name=retired["name"],
+        system=retired["asset"], watched=retired["prediction"], reason=reason,
+    )
     return jsonify({"status": "retired"})
 
 
@@ -320,6 +289,9 @@ def retire_question(user_id, question_id):
         return jsonify({"error": _ERR_INTERNAL}), 500
     if not retired:
         return jsonify({"error": _ERR_NOT_FOUND}), 404
+    deletions.note(
+        user_id, "question", retired["title"] or retired["question"], watched=retired["question"], reason=reason,
+    )
     return jsonify({"status": "retired"})
 
 

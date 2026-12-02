@@ -125,11 +125,9 @@ function PriorityPicker({ check, disabled, onPick }: {
 /** Where a run a person asked for stands: asked and waiting, or asked long ago with nothing back. */
 export type RunState = 'idle' | 'running' | 'late';
 
-export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onChanged }: {
+export function CheckRow({ check, canEdit, runState, runError, onRun, onChanged }: {
   readonly check: Check;
   readonly canEdit: boolean;
-  /** The last rebuild added it. */
-  readonly isNew: boolean;
   readonly runState: RunState;
   /** Why the run this person asked for could not start, or ''. */
   readonly runError: string;
@@ -165,7 +163,7 @@ export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onC
   };
 
   // Deleting stops the monitor and takes it off the list. Its record is kept
-  // underneath, which is what stops Aurora writing the same monitor again.
+  // underneath, and Aurora's memory is told a person deleted it. It is not a ban.
   const remove = async () => {
     setDeleting(true);
     setProblem('');
@@ -217,7 +215,7 @@ export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onC
       >
         <RowText
           className={COL.monitor}
-          title={isNew ? <>{title}<Tag tone="blue" className="ml-2 align-middle" title="Added by the last rebuild">New</Tag></> : title}
+          title={title}
           snippet={line}
           muted={health === 'retired'}
         />
@@ -310,7 +308,7 @@ export function CheckRow({ check, canEdit, isNew, runState, runError, onRun, onC
               <div className="flex items-center gap-2">
                 {confirming ? (
                   <>
-                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list. Aurora will not write this monitor again.</span>
+                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list.</span>
                     <Button variant="destructive" size="sm" disabled={deleting} onClick={remove}>
                       {deleting ? 'Deleting...' : 'Delete monitor'}
                     </Button>

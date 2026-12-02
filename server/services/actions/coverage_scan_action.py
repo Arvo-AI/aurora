@@ -11,9 +11,8 @@ working is fixed, one whose asset is gone or that a working alert now covers is
 removed. A check a person asked for is never removed here (the tool refuses and
 keeps the reason for them).
 
-Runs weekly, right after prediscovery when a new integration is connected
-(prediscovery has just refreshed the infrastructure map), and when someone
-clicks Rebuild on the Monitoring page (start_from_page).
+Runs weekly, and right after prediscovery when a new integration is connected
+(prediscovery has just refreshed the infrastructure map).
 
 Not the Alert Gap Audit (alert_gap_action.py): that one reads alert
 definitions in the org's repos and opens PRs. This scan looks at the live
@@ -21,6 +20,8 @@ systems and closes gaps with checks Aurora runs itself.
 """
 
 import logging
+
+from services.detection.deletions import MEMORY_TITLE as DELETED_MEMORY_TITLE
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +57,10 @@ Read-only: change nothing in the customer's systems.
   (cloud_exec('gcp', 'alpha monitoring policies list ...')); Azure metric alerts
   (cloud_exec('azure', 'monitor metrics alert list ...')); Grafana, Dynatrace, New Relic and
   other connected tools where they can list their rules.
-- Aurora's own checks: list_detection_checks(). Its answer may carry "deleted_by_people": checks
-  a person removed on purpose. That is a decision, not a gap. Do not save a check for the same
-  thing, with the same command or another one.
+- Aurora's own checks: list_detection_checks().
+- read_memory(category='infrastructure', title='%(deleted)s') when it exists: monitors people
+  deleted, with who and when. It is context, not a ban. Write one of them again only when you
+  judge the organization needs it, and say in its reason what makes it needed.
 - read_memory(category='infrastructure', title='%(memory)s') for what the last scan found.
 
 An alert covers a failure only if it can actually fire: it is not muted or disabled, it
@@ -125,7 +127,7 @@ The next scan starts from it.
 - Write no memory entry other than '%(memory)s'. Do not save these instructions.
 - Only describe infrastructure you actually found. If nothing is connected that you can read,
   write that in the memory entry and stop.""" % {
-    "max_new": MAX_NEW_CHECKS_PER_RUN, "memory": COVERAGE_MEMORY_TITLE,
+    "max_new": MAX_NEW_CHECKS_PER_RUN, "memory": COVERAGE_MEMORY_TITLE, "deleted": DELETED_MEMORY_TITLE,
 }
 
 
@@ -220,96 +222,3 @@ def start_after_prediscovery(user_id: str, trigger: str) -> bool:
                             trigger_context={"source": "prediscovery", "trigger": trigger})
         conn.commit()
     return bool(owner)
-
-
-# Why a Rebuild from the Monitoring page did not start a run.
-REFRESH_OFF = "off"
-REFRESH_RUNNING = "running"
-REFRESH_NO_OWNER = "no_owner"
-
-_PAGE_TRIGGER = {"source": "monitoring_page", "trigger_label": "Rebuild on the Monitoring page"}
-
-
-def start_from_page(user_id: str, org_id: str):
-    """Start the scan because someone clicked Rebuild. Returns (run_id, why_not).
-
-    *why_not* is '' when a run was started. REFRESH_RUNNING comes with the id
-    of the run already in flight: a second click, or a click during the weekly
-    run, never starts a second scan. Raises ValueError("Rate limited") from the
-    limit every background run shares.
-
-    The model-free clean-up (duplicates, the weakest past the per-asset
-    ceiling) runs here too, stamped with the run, instead of waiting for its
-    nightly pass: a person asked for the set to be put in order now.
-    """
-    from services.actions.executor import dispatch_action
-    from services.actions.system_actions import seed_system_actions
-    from services.detection import consolidation
-    from utils.auth.stateless_auth import set_rls_context
-    from utils.db.connection_pool import db_pool
-
-    # Orgs created before this action existed get it here.
-    seed_system_actions(org_id, user_id)
-    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
-        if set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CoverageScan]") != org_id:
-            return None, REFRESH_NO_OWNER
-        # The same lock as the start after prediscovery: one scan per org at a time.
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("coverage-scan:%s" % org_id,))
-        cur.execute(
-            """SELECT a.id, a.created_by, a.enabled,
-                      (SELECT r.id FROM action_runs r WHERE r.action_id = a.id
-                         AND r.status IN ('pending', 'running')
-                       ORDER BY r.started_at DESC LIMIT 1)
-               FROM actions a WHERE a.org_id = %s AND a.system_key = %s""",
-            (org_id, SYSTEM_KEY),
-        )
-        row = cur.fetchone()
-        if row is None or not row[2]:
-            return None, REFRESH_OFF
-        if row[3] is not None:
-            return str(row[3]), REFRESH_RUNNING
-        owner = owner_to_run_as(str(row[0]), org_id, row[1])
-        if not owner:
-            return None, REFRESH_NO_OWNER
-        # Dispatched under the lock: the run row it creates is what a second click then sees.
-        run_id = dispatch_action(action_id=str(row[0]), user_id=owner, trigger_context=dict(_PAGE_TRIGGER))
-        consolidation.consolidate(cur, org_id, run_id)
-        conn.commit()
-    return run_id, ""
-
-
-def latest_run(cursor, org_id: str) -> dict:
-    """The org's most recent scan run, whoever started it, for the Monitoring page.
-
-    {"available": whether Rebuild can start one, "run": the run or None}. A
-    scan that does not exist yet is available: the first click creates it.
-
-    "by_page" says the run was started with Rebuild. Such a run is known to
-    have stamped what it changed (store.run_changes), so "it changed nothing"
-    can be said of it. An older run that stamped nothing may simply predate
-    the stamps.
-    """
-    cursor.execute(
-        """SELECT a.enabled, r.id, r.status, r.started_at, r.completed_at, r.error, r.source
-           FROM actions a
-           LEFT JOIN LATERAL (SELECT id, status, started_at, completed_at, error,
-                                     trigger_context->>'source' AS source
-                              FROM action_runs
-                              WHERE action_id = a.id ORDER BY started_at DESC LIMIT 1) r ON TRUE
-           WHERE a.org_id = %s AND a.system_key = %s""",
-        (org_id, SYSTEM_KEY),
-    )
-    row = cursor.fetchone()
-    if row is None:
-        return {"available": True, "run": None}
-    run = None
-    if row[1] is not None:
-        # action_runs keeps UTC in timestamps without a time zone.
-        run = {
-            "id": str(row[1]), "status": row[2],
-            "started_at": row[3].isoformat() + "Z" if row[3] else None,
-            "completed_at": row[4].isoformat() + "Z" if row[4] else None,
-            "error": row[5],
-            "by_page": row[6] == _PAGE_TRIGGER["source"],
-        }
-    return {"available": bool(row[0]), "run": run}

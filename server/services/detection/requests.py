@@ -92,7 +92,7 @@ actually saw.
 
 ## 3. Do not duplicate
 Call list_detection_checks(). If a check already watches exactly this, save nothing and say \
-which one. A check a person deleted is not to be written again.
+which one.
 
 ## 4. Choose what to save
 - A check, when ONE read-only command gives ONE number or short text that is healthy or not: \
