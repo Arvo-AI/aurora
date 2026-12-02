@@ -51,6 +51,7 @@ class ModeAccessController:
         "send_hpa_vpa_recommendation",
         "post_slack_message",
         "post_teams_message",
+        "text_incident_report",
     })
 
     _POLICY = ReadOnlyPolicy(

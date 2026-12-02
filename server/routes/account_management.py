@@ -6,7 +6,7 @@ from utils.db.db_utils import connect_to_db_as_admin, connect_to_db_as_user
 from utils.auth.token_management import get_token_data
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.secrets.secret_ref_utils import delete_user_secret, SUPPORTED_SECRET_PROVIDERS
-from routes.connector_status import _check_kubectl, _check_onprem
+from routes.connector_status import _check_kubectl, _check_onprem, _check_text
 from routes.audit_routes import record_audit_event
 import requests
 import os
@@ -226,6 +226,10 @@ def get_connected_accounts(user_id, target_user_id):
             result = _check_onprem(user_id, org_id)
             if result.get("connected"):
                 accounts["onprem"] = {"isConnected": True, "name": "Instances SSH Access", "displayText": "VM SSH Access"}
+
+        # Text messages: in use once a member confirmed a phone number.
+        if "text" not in accounts and _check_text(org_id or "").get("connected"):
+            accounts["text"] = {"isConnected": True, "name": "Text Messages", "displayText": "Text Messages"}
 
         return jsonify({"accounts": accounts})
 
