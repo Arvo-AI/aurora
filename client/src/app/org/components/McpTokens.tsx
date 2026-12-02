@@ -16,13 +16,27 @@ interface McpToken {
   last_used_at: string | null;
   expires_at: string | null;
   status: string;
+  access: "full" | "read_only";
+  owner_email: string | null;
+  owner_name: string | null;
+  owner_role: string | null;
+  is_mine: boolean;
 }
 
-export default function McpTokens() {
+type Access = McpToken["access"];
+
+const ACCESS_OPTIONS: { value: Access; label: string; hint: string }[] = [
+  { value: "full", label: "Your role", hint: "Can do what you can do in Aurora. Follows your role if it changes." },
+  { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever your role." },
+];
+
+export default function McpTokens({ isAdmin = false }: { isAdmin?: boolean }) {
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
+  const [newTokenAccess, setNewTokenAccess] = useState<Access>("full");
+  const [showOrg, setShowOrg] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [revoking, setRevoking] = useState<number | null>(null);
@@ -31,7 +45,7 @@ export default function McpTokens() {
 
   const fetchTokens = useCallback(async () => {
     try {
-      const res = await fetch("/api/mcp/tokens");
+      const res = await fetch(showOrg ? "/api/mcp/tokens?scope=org" : "/api/mcp/tokens");
       if (res.ok) {
         const data = await res.json();
         setTokens(data.tokens || []);
@@ -41,7 +55,7 @@ export default function McpTokens() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showOrg]);
 
   useEffect(() => { fetchTokens(); }, [fetchTokens]);
 
@@ -52,7 +66,7 @@ export default function McpTokens() {
       const res = await fetch("/api/mcp/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newTokenName.trim() }),
+        body: JSON.stringify({ name: newTokenName.trim(), access: newTokenAccess }),
       });
       const data = await res.json();
       if (res.ok && data.token) {
@@ -117,6 +131,7 @@ export default function McpTokens() {
     setDialogOpen(open);
     if (!open) {
       setNewTokenName("");
+      setNewTokenAccess("full");
       setCreatedToken(null);
       setCopiedToken(false);
       setCopiedConfig(false);
@@ -143,9 +158,26 @@ export default function McpTokens() {
         <div>
           <h3 className="text-sm font-medium">MCP API Tokens</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora
+            Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora.
+            A token acts as the person who created it, with their role.
           </p>
         </div>
+        <div className="flex items-center gap-2">
+        {isAdmin && (
+          <div className="flex rounded-md border text-xs overflow-hidden">
+            {[{ org: false, label: "Mine" }, { org: true, label: "Everyone" }].map((o) => (
+              <button
+                key={o.label}
+                type="button"
+                onClick={() => setShowOrg(o.org)}
+                aria-pressed={showOrg === o.org}
+                className={`px-2.5 py-1.5 ${showOrg === o.org ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50"}`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
         <Dialog open={dialogOpen} onOpenChange={handleDialogClose}>
           <DialogTrigger asChild>
             <Button size="sm" className="gap-1.5">
@@ -207,6 +239,20 @@ export default function McpTokens() {
                   onKeyDown={(e) => { if (e.key === "Enter") createToken(); }}
                   autoFocus
                 />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {ACCESS_OPTIONS.map((o) => (
+                    <button
+                      key={o.value}
+                      type="button"
+                      onClick={() => setNewTokenAccess(o.value)}
+                      aria-pressed={newTokenAccess === o.value}
+                      className={`rounded-md border p-3 text-left ${newTokenAccess === o.value ? "border-foreground bg-muted" : "hover:bg-muted/50"}`}
+                    >
+                      <div className="text-sm font-medium">{o.label}</div>
+                      <div className="text-xs text-muted-foreground mt-0.5">{o.hint}</div>
+                    </button>
+                  ))}
+                </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => handleDialogClose(false)}>Cancel</Button>
                   <Button onClick={createToken} disabled={creating || !newTokenName.trim()}>
@@ -218,12 +264,13 @@ export default function McpTokens() {
             )}
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       {tokens.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
           <Key className="h-8 w-8 mb-2 opacity-40" />
-          <p className="text-sm">No API tokens yet</p>
+          <p className="text-sm">{showOrg ? "No API tokens in this organization yet" : "No API tokens yet"}</p>
           <p className="text-xs mt-1">Generate a token to connect MCP clients to Aurora</p>
         </div>
       ) : (
@@ -240,7 +287,17 @@ export default function McpTokens() {
                   }`}>
                     {t.status}
                   </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-muted text-muted-foreground">
+                    {t.access === "read_only" ? "Read-only" : `Acts as ${t.owner_role ?? "owner"}`}
+                  </span>
                 </div>
+                {showOrg && (
+                  <div className="text-xs text-muted-foreground truncate">
+                    {t.owner_email
+                      ? `${t.owner_name ? `${t.owner_name} · ` : ""}${t.owner_email}${t.is_mine ? " (you)" : ""}`
+                      : "Owner no longer in this organization"}
+                  </div>
+                )}
                 <div className="flex items-center gap-3 text-xs text-muted-foreground">
                   <span className="font-mono">{t.token_preview}</span>
                   <span>Created {formatDate(t.created_at)}</span>
@@ -253,6 +310,7 @@ export default function McpTokens() {
                   size="icon"
                   variant="ghost"
                   className="h-8 w-8 text-muted-foreground hover:text-red-600"
+                  title={t.is_mine ? "Revoke token" : `Revoke ${t.owner_email ?? "this member"}'s token`}
                   onClick={() => revokeToken(t.id)}
                   disabled={revoking === t.id}
                 >

@@ -1,0 +1,292 @@
+"""Who can see, revoke and use an MCP token.
+
+A token acts as the member who created it. These tests run the real routes
+and the real SQL against Postgres (skipped when it is not reachable) with a
+real Casbin enforcer when Casbin is installed (the shipped default policies
+either way).
+"""
+
+import importlib
+import os
+import sys
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import casbin
+import pytest
+
+os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
+
+from utils.auth import enforcer as enforcer_module
+
+ORG = "org-1"
+OTHER_ORG = "org-2"
+ADMIN, EDITOR, EDITOR_2, VIEWER, OUTSIDER = "u-admin", "u-editor", "u-editor-2", "u-viewer", "u-outsider"
+CAP = {"X-Aurora-Access-Cap": "read_only"}
+
+
+@pytest.fixture
+def web():
+    """Flask and the modules under test, imported together.
+
+    Other test files drop ``flask`` from ``sys.modules``; a route module kept
+    from an earlier import would then hold a ``request`` proxy that this
+    test's app never binds.
+    """
+    for name in [m for m in sys.modules if m in ("routes.mcp_token_routes", "utils.auth.rbac_decorators")]:
+        del sys.modules[name]
+    return SimpleNamespace(
+        flask=importlib.import_module("flask"),
+        rbac=importlib.import_module("utils.auth.rbac_decorators"),
+        tokens=importlib.import_module("routes.mcp_token_routes"),
+    )
+
+
+class _PolicyTable:
+    """The shipped default policies and role hierarchy, for a test env that
+    does not install Casbin. Answers ``enforce`` the way the shipped model does:
+    a subject holds a permission directly or through a role it is linked to."""
+
+    def __init__(self):
+        self._links = set()
+
+    def add_policy(self, *_policy):
+        """Policies are read from the shipped defaults."""
+
+    def add_grouping_policy(self, subject, role, domain):
+        self._links.add((subject, role, domain))
+
+    def _roles(self, subject, domain):
+        held, frontier = {subject}, [subject]
+        while frontier:
+            current = frontier.pop()
+            for child, parent, link_domain in self._links:
+                if child == current and link_domain in (domain, "*") and parent not in held:
+                    held.add(parent)
+                    frontier.append(parent)
+        return held
+
+    def enforce(self, subject, domain, resource, action):
+        held = self._roles(subject, domain)
+        return any(
+            role in held and policy_domain in (domain, "*")
+            and (obj, act) == (resource, action)
+            for role, policy_domain, obj, act in enforcer_module._DEFAULT_POLICIES
+        )
+
+
+def _shipped_enforcer():
+    if not hasattr(casbin, "__file__"):  # stubbed by conftest: not installed
+        return _PolicyTable()
+    enforcer = casbin.Enforcer(enforcer_module._model_path())
+    enforcer.add_named_domain_matching_func("g", lambda k1, k2: k1 == k2 or k2 == "*")
+    return enforcer
+
+
+@pytest.fixture
+def roles(monkeypatch):
+    """The shipped RBAC model and default policies, held in memory."""
+    enforcer = _shipped_enforcer()
+    for policy in enforcer_module._DEFAULT_POLICIES:
+        enforcer.add_policy(*policy)
+    for link in enforcer_module._DEFAULT_ROLE_HIERARCHY:
+        enforcer.add_grouping_policy(*link)
+    enforcer.add_grouping_policy(ADMIN, "admin", ORG)
+    enforcer.add_grouping_policy(EDITOR, "editor", ORG)
+    enforcer.add_grouping_policy(EDITOR_2, "editor", ORG)
+    enforcer.add_grouping_policy(VIEWER, "viewer", ORG)
+    enforcer.add_grouping_policy(OUTSIDER, "admin", OTHER_ORG)
+    monkeypatch.setattr(enforcer_module, "get_enforcer", lambda: enforcer)
+    monkeypatch.setattr(enforcer_module, "reload_if_stale", lambda: None)
+    return enforcer
+
+
+@pytest.fixture
+def db(db_session):
+    """Session-local stand-ins for the two tables the routes touch."""
+    with db_session.cursor() as cur:
+        cur.execute("""
+            CREATE TEMP TABLE users (
+                id VARCHAR(255) PRIMARY KEY, email TEXT, name TEXT,
+                org_id VARCHAR(255), role TEXT
+            );
+            CREATE TEMP TABLE mcp_tokens (
+                id SERIAL PRIMARY KEY, token VARCHAR(128) UNIQUE NOT NULL,
+                user_id TEXT NOT NULL, org_id VARCHAR(255), name TEXT,
+                created_at TIMESTAMP DEFAULT NOW(), last_used_at TIMESTAMP,
+                expires_at TIMESTAMP,
+                status TEXT DEFAULT 'active',
+                access TEXT NOT NULL DEFAULT 'full'
+            );
+        """)
+        cur.executemany(
+            "INSERT INTO users (id, email, name, org_id, role) VALUES (%s, %s, %s, %s, %s)",
+            [
+                (ADMIN, "admin@example.com", "Ada", ORG, "admin"),
+                (EDITOR, "editor@example.com", "Ed", ORG, "editor"),
+                (EDITOR_2, "editor2@example.com", "Eve", ORG, "editor"),
+                (VIEWER, "viewer@example.com", "Vic", ORG, "viewer"),
+                (OUTSIDER, "out@example.com", "Oz", OTHER_ORG, "admin"),
+            ],
+        )
+    db_session.commit()
+    return db_session
+
+
+@pytest.fixture
+def client(db, roles, web, monkeypatch):
+    token_routes, rbac_module = web.tokens, web.rbac
+
+    @contextmanager
+    def _connection():
+        yield db
+
+    monkeypatch.setattr(token_routes, "connect_to_db_as_user", _connection)
+    monkeypatch.setattr(token_routes, "set_rls_context", lambda *a, **k: None)
+    monkeypatch.setattr(token_routes, "record_audit_event", lambda *a, **k: None)
+    monkeypatch.setattr(rbac_module, "_audit_auth_failure", lambda *a, **k: None)
+    for module in (token_routes, rbac_module):
+        monkeypatch.setattr(
+            module, "get_org_id_from_request",
+            lambda: web.flask.request.headers.get("X-Org-ID"),
+        )
+    app = web.flask.Flask(__name__)
+    app.register_blueprint(token_routes.mcp_token_bp)
+    return app.test_client()
+
+
+def _as(user_id, org_id=ORG, **extra):
+    return {"X-User-ID": user_id, "X-Org-ID": org_id, **extra}
+
+
+def _create(client, user_id, name="t", **body):
+    resp = client.post("/api/mcp/tokens", json={"name": name, **body}, headers=_as(user_id))
+    assert resp.status_code == 201, resp.get_json()
+    return resp.get_json()
+
+
+def _status(db, token_id):
+    with db.cursor() as cur:
+        cur.execute("SELECT status FROM mcp_tokens WHERE id = %s", (token_id,))
+        return cur.fetchone()[0]
+
+
+def test_admin_sees_every_token_in_the_org_with_its_owner(client):
+    _create(client, ADMIN, "admin laptop")
+    created = _create(client, EDITOR, "editor cursor", access="read_only")
+
+    resp = client.get("/api/mcp/tokens?scope=org", headers=_as(ADMIN))
+
+    assert resp.status_code == 200
+    by_name = {t["name"]: t for t in resp.get_json()["tokens"]}
+    assert set(by_name) == {"admin laptop", "editor cursor"}
+    theirs = by_name["editor cursor"]
+    assert theirs["owner_email"] == "editor@example.com"
+    assert theirs["owner_role"] == "editor"
+    assert theirs["access"] == "read_only"
+    assert theirs["is_mine"] is False
+    assert by_name["admin laptop"]["is_mine"] is True
+    # The secret is shown once, at creation, to its owner only.
+    assert created["token"] not in resp.get_data(as_text=True)
+
+
+def test_a_non_admin_cannot_list_other_members_tokens(client):
+    _create(client, ADMIN, "admin laptop")
+    _create(client, EDITOR, "mine")
+
+    assert client.get("/api/mcp/tokens?scope=org", headers=_as(EDITOR)).status_code == 403
+    assert client.get("/api/mcp/tokens?scope=org", headers=_as(VIEWER)).status_code == 403
+
+    own = client.get("/api/mcp/tokens", headers=_as(EDITOR)).get_json()["tokens"]
+    assert [t["name"] for t in own] == ["mine"]
+
+
+def test_an_admin_of_another_org_sees_and_revokes_nothing_here(client, db):
+    token_id = _create(client, EDITOR, "editor cursor")["id"]
+
+    listed = client.get("/api/mcp/tokens?scope=org", headers=_as(OUTSIDER, OTHER_ORG))
+    assert listed.get_json()["tokens"] == []
+    revoked = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(OUTSIDER, OTHER_ORG))
+
+    assert revoked.status_code == 404
+    assert _status(db, token_id) == "active"
+
+
+def test_admin_can_revoke_another_members_token(client, db):
+    token_id = _create(client, EDITOR, "editor cursor")["id"]
+
+    resp = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(ADMIN))
+
+    assert resp.status_code == 200
+    assert _status(db, token_id) == "revoked"
+
+
+def test_an_editor_cannot_revoke_another_members_token(client, db):
+    token_id = _create(client, EDITOR, "editor cursor")["id"]
+
+    resp = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(EDITOR_2))
+
+    assert resp.status_code == 404
+    assert _status(db, token_id) == "active"
+
+
+def test_a_token_past_its_expiry_is_listed_as_expired(client, db):
+    token_id = _create(client, EDITOR, "old")["id"]
+    with db.cursor() as cur:
+        cur.execute("UPDATE mcp_tokens SET expires_at = NOW() - INTERVAL '1 day' WHERE id = %s", (token_id,))
+    db.commit()
+
+    tokens = client.get("/api/mcp/tokens", headers=_as(EDITOR)).get_json()["tokens"]
+
+    assert tokens[0]["status"] == "expired"
+
+
+def test_an_unknown_access_level_is_refused(client):
+    resp = client.post("/api/mcp/tokens", json={"name": "t", "access": "admin"}, headers=_as(EDITOR))
+
+    assert resp.status_code == 400
+
+
+def test_a_read_only_token_cannot_mint_or_revoke_tokens(client, db):
+    """The MCP proxy marks a read-only token's calls; they act as a viewer."""
+    token_id = _create(client, ADMIN, "admin laptop")["id"]
+
+    minted = client.post("/api/mcp/tokens", json={"name": "escalate"}, headers=_as(ADMIN, **CAP))
+    revoked = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(ADMIN, **CAP))
+    org_list = client.get("/api/mcp/tokens?scope=org", headers=_as(ADMIN, **CAP))
+
+    assert (minted.status_code, revoked.status_code, org_list.status_code) == (403, 403, 403)
+    assert _status(db, token_id) == "active"
+
+
+# ---------------------------------------------------------------------------
+# The read-only cap itself (no database needed)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("user_id", [ADMIN, EDITOR])
+def test_a_read_only_call_reads_but_does_not_write(roles, web, user_id):
+    with web.flask.Flask(__name__).test_request_context(headers=CAP):
+        assert enforcer_module.enforce_with_reload(user_id, ORG, "incidents", "read") is True
+        assert enforcer_module.enforce_with_reload(user_id, ORG, "incidents", "write") is False
+        assert enforcer_module.enforce_with_reload(user_id, ORG, "actions", "write") is False
+
+
+def test_a_read_only_call_loses_admin_rights(roles, web):
+    with web.flask.Flask(__name__).test_request_context(headers=CAP):
+        assert enforcer_module.enforce_with_reload(ADMIN, ORG, "users", "manage") is False
+        assert enforcer_module.enforce_with_reload(ADMIN, ORG, "llm_config", "read") is False
+
+
+def test_the_cap_never_grants_what_the_caller_lacks(roles, web):
+    with web.flask.Flask(__name__).test_request_context(headers=CAP):
+        assert enforcer_module.enforce_with_reload("u-nobody", ORG, "incidents", "read") is False
+        assert enforcer_module.enforce_with_reload(OUTSIDER, ORG, "incidents", "read") is False
+
+
+def test_calls_without_the_cap_keep_the_callers_role(roles, web):
+    with web.flask.Flask(__name__).test_request_context():
+        assert enforcer_module.enforce_with_reload(EDITOR, ORG, "incidents", "write") is True
+        assert enforcer_module.enforce_with_reload(ADMIN, ORG, "users", "manage") is True
+    # Background work has no request and is not capped.
+    assert enforcer_module.enforce_with_reload(EDITOR, ORG, "incidents", "write") is True

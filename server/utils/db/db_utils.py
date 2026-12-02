@@ -1225,8 +1225,12 @@ def initialize_tables():
                         created_at TIMESTAMP DEFAULT NOW(),
                         last_used_at TIMESTAMP,
                         expires_at TIMESTAMP,
-                        status TEXT DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'expired'))
+                        status TEXT DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'expired')),
+                        access TEXT NOT NULL DEFAULT 'full'
                     );
+
+                    -- 'full' acts with the owner's role; 'read_only' is capped at viewer.
+                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'full';
 
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);

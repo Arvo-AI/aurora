@@ -74,7 +74,7 @@ class BearerTokenMiddleware:
 _pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
 _last_used_cache: Dict[str, float] = {}
 
-# token → (resolved_at_monotonic, user_id, org_id). Avoids a Postgres SELECT
+# token → (resolved_at_monotonic, user_id, org_id, access). Avoids a Postgres SELECT
 # on every list_tools / call_tool request.
 _TOKEN_READ_TTL = 60.0
 _token_read_cache: Dict[str, tuple] = {}
@@ -92,7 +92,7 @@ def _prune_token_caches() -> None:
     pruning is amortized O(N/2) per insert rather than O(1) per insert.
     """
     if len(_token_read_cache) > _TOKEN_CACHE_MAX:
-        # _token_read_cache value tuple = (resolved_at_monotonic, user_id, org_id)
+        # _token_read_cache value tuple = (resolved_at_monotonic, user_id, org_id, access)
         cutoff = sorted(_token_read_cache.items(), key=lambda kv: kv[1][0])
         for tok, _ in cutoff[: len(cutoff) // 2]:
             _token_read_cache.pop(tok, None)
@@ -127,8 +127,13 @@ def _shutdown_pool() -> None:
 atexit.register(_shutdown_pool)
 
 
-def _resolve_token(token: str) -> Tuple[str, str]:
-    """Look up an MCP API token and return (user_id, org_id).
+def _resolve_token_access(token: str) -> Tuple[str, str, str]:
+    """Look up an MCP API token and return (user_id, org_id, access).
+
+    A token acts as the user who created it: every call is forwarded with that
+    user's identity, so the Flask API applies their current role. ``access`` is
+    'full' or 'read_only'; read-only is capped at the viewer role by the API.
+    A token whose owner has been removed from the org does not resolve.
 
     Result is cached for _TOKEN_READ_TTL seconds. Revocations therefore take
     up to that long to be observed by the MCP process — acceptable for a
@@ -137,7 +142,7 @@ def _resolve_token(token: str) -> Tuple[str, str]:
     now = time.monotonic()
     cached = _token_read_cache.get(token)
     if cached is not None and now - cached[0] < _TOKEN_READ_TTL:
-        return cached[1], cached[2]
+        return cached[1], cached[2], cached[3]
 
     pool = _get_pool()
     conn = pool.getconn()
@@ -146,9 +151,11 @@ def _resolve_token(token: str) -> Tuple[str, str]:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
             cur.execute(
-                "SELECT user_id, org_id FROM mcp_tokens "
-                "WHERE token = %s AND status = 'active' "
-                "AND (expires_at IS NULL OR expires_at > NOW())",
+                "SELECT t.user_id, t.org_id, t.access FROM mcp_tokens t "
+                "WHERE t.token = %s AND t.status = 'active' "
+                "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
+                "AND EXISTS (SELECT 1 FROM users u "
+                "WHERE u.id = t.user_id AND u.org_id = t.org_id)",
                 (token,),
             )
 
@@ -160,13 +167,20 @@ def _resolve_token(token: str) -> Tuple[str, str]:
                 _last_used_cache[token] = now
         conn.commit()
         ok = True
-        _token_read_cache[token] = (now, row[0], row[1])
+        access = row[2] or "full"
+        _token_read_cache[token] = (now, row[0], row[1], access)
         _prune_token_caches()
-        return row[0], row[1]
+        return row[0], row[1], access
     finally:
         if not ok:
             conn.rollback()
         pool.putconn(conn, close=not ok)
+
+
+def _resolve_token(token: str) -> Tuple[str, str]:
+    """Look up an MCP API token and return (user_id, org_id)."""
+    user_id, org_id, _access = _resolve_token_access(token)
+    return user_id, org_id
 
 
 def _get_token() -> str:
@@ -242,8 +256,11 @@ async def _api(
     if any(seg == ".." for seg in decoded.split("/")):
         raise ValueError("Path contains parent-directory segments")
     token = _get_token()
-    user_id, org_id = _resolve_token(token)
+    user_id, org_id, access = _resolve_token_access(token)
     headers = {"X-User-ID": user_id, "X-Org-ID": org_id}
+    if access != "full":
+        # Anything but an explicit 'full' is treated as read-only.
+        headers["X-Aurora-Access-Cap"] = "read_only"
     if _INTERNAL_SECRET:
         headers["X-Internal-Secret"] = _INTERNAL_SECRET
     client = _get_http_client()

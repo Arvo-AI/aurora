@@ -213,7 +213,7 @@ export function OrgSettings({ showAlerting = true }: Readonly<{ showAlerting?: b
           <OrgInvitations />
         </TabsContent>
         <TabsContent value="mcp">
-          <McpTokens />
+          <McpTokens isAdmin={isAdmin} />
         </TabsContent>
         {isAdmin && (
           <TabsContent value="access">

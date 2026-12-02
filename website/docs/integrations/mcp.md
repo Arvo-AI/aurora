@@ -102,11 +102,35 @@ MCP uses per-user Bearer tokens stored in the `mcp_tokens` table. Tokens are res
 Generate a token from the Aurora UI under **Settings > API Tokens > MCP**, or insert one directly:
 
 ```sql
-INSERT INTO mcp_tokens (user_id, org_id, token, status)
-VALUES ('<user-id>', '<org-id>', '<token>', 'active');
+INSERT INTO mcp_tokens (user_id, org_id, token, status, access)
+VALUES ('<user-id>', '<org-id>', '<token>', 'active', 'full');  -- or 'read_only'
 ```
 
 Tokens can have an optional `expires_at` timestamp. `last_used_at` is updated automatically.
+
+### What a token can do
+
+A token acts as the member who created it. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
+
+- Only editors and admins can create tokens. Viewers cannot.
+- If the member's role changes, their tokens follow the new role on the next call. Nothing has to be reissued.
+- If the member is removed from the organization, their tokens are revoked and stop resolving.
+- A token is tied to one organization and never reaches another one's data.
+
+When you generate a token you choose its access:
+
+| Access | What it can do |
+|---|---|
+| Your role (default) | Whatever its owner can do in Aurora |
+| Read-only | Only what a Viewer can do, whatever its owner's role: read incidents, findings, metrics and connected sources, but not trigger an RCA, run or edit actions, write to Jira or change memory |
+
+Read-only is enforced by the Aurora API on every permission check, not by hiding tools from the client.
+
+### Who can see and revoke tokens
+
+Members see and revoke their own tokens. Admins can switch the list to **Everyone** to see every token in the organization with its owner, the owner's role, its access, and when it was last used, and can revoke any of them. The secret itself is shown once, at creation, to its owner only. Creating and revoking a token are recorded in the audit log.
+
+Revoking a token, or removing its owner, takes up to 60 seconds to reach the MCP server, which caches token lookups for that long.
 
 ## Client Setup
 

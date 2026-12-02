@@ -3,6 +3,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
+from routes.audit_routes import record_audit_event
+from utils.auth.enforcer import enforce_with_reload
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.db_adapters import connect_to_db_as_user
@@ -12,6 +14,15 @@ from utils.web.limiter_ext import limiter
 logger = logging.getLogger(__name__)
 mcp_token_bp = Blueprint('mcp_token', __name__)
 _LOG_PREFIX = "[MCPToken]"
+
+ACCESS_FULL = "full"
+ACCESS_READ_ONLY = "read_only"
+_ACCESS_LEVELS = (ACCESS_FULL, ACCESS_READ_ONLY)
+
+
+def _may_manage_org_tokens(user_id, org_id):
+    """Admins see and revoke every token in their org; everyone else only their own."""
+    return bool(enforce_with_reload(user_id, org_id, "org", "manage"))
 
 
 def _generate_token():
@@ -34,7 +45,10 @@ def _to_iso(dt):
 def create_mcp_token(user_id):
     try:
         data = request.get_json() or {}
-        name = data.get('name', 'Unnamed Token')[:100]
+        name = str(data.get('name') or 'Unnamed Token')[:100]
+        access = data.get('access', ACCESS_FULL)
+        if access not in _ACCESS_LEVELS:
+            return jsonify({'error': "access must be 'full' or 'read_only'"}), 400
         expires_days = data.get('expires_days')
         token = _generate_token()
         if expires_days is not None:
@@ -53,21 +67,24 @@ def create_mcp_token(user_id):
 
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
-                set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
                 cursor.execute("""
-                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status)
-                    VALUES (%s, %s, %s, %s, %s, 'active')
-                    RETURNING id, token, name, created_at, expires_at
-                """, (token, user_id, org_id, name, expires_at))
+                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status, access)
+                    VALUES (%s, %s, %s, %s, %s, 'active', %s)
+                    RETURNING id, token, name, created_at, expires_at, access
+                """, (token, user_id, org_id, name, expires_at, access))
                 result = cursor.fetchone()
                 conn.commit()
 
         logger.info(f"Created MCP token for user {sanitize(user_id)}, name: {sanitize(name)}")
+        record_audit_event(org_id, user_id, "create_mcp_token", "mcp_token", str(result['id']),
+                           {"name": name, "access": access, "expires_at": _to_iso(expires_at)}, request)
         return jsonify({
             'success': True,
             'token': result['token'],
             'id': result['id'],
             'name': result['name'],
+            'access': result['access'],
             'created_at': _to_iso(result['created_at']),
             'expires_at': _to_iso(result['expires_at']),
             'message': 'Token created. Save this token - it will only be shown once!'
@@ -86,20 +103,37 @@ def list_mcp_tokens(user_id):
         if not org_id:
             return jsonify({'error': 'Organization context required'}), 400
 
+        # ?scope=org lists every token in the org with its owner. Admins only:
+        # a token acts as its owner, so the list shows who can reach Aurora
+        # from outside and with which role.
+        org_wide = request.args.get('scope') == 'org'
+        if org_wide and not _may_manage_org_tokens(user_id, org_id):
+            return jsonify({'error': 'Forbidden'}), 403
+
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
-                set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
                 cursor.execute("""
-                    SELECT id, name, created_at, last_used_at, expires_at, status,
-                           CONCAT(SUBSTRING(token, 1, 20), '...') as token_preview
-                    FROM mcp_tokens WHERE user_id = %s AND org_id = %s ORDER BY created_at DESC
-                """, (user_id, org_id))
+                    SELECT t.id, t.name, t.created_at, t.last_used_at, t.expires_at,
+                           CASE WHEN t.status = 'active' AND t.expires_at IS NOT NULL
+                                     AND t.expires_at <= NOW() THEN 'expired'
+                                ELSE t.status END AS status,
+                           t.access,
+                           CONCAT(SUBSTRING(t.token, 1, 20), '...') AS token_preview,
+                           t.user_id AS owner_id, u.email AS owner_email,
+                           u.name AS owner_name, u.role AS owner_role
+                    FROM mcp_tokens t
+                    LEFT JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
+                    WHERE t.org_id = %s AND (%s OR t.user_id = %s)
+                    ORDER BY t.created_at DESC
+                """, (org_id, org_wide, user_id))
                 tokens = cursor.fetchall()
 
         for t in tokens:
             t['created_at'] = _to_iso(t['created_at'])
             t['last_used_at'] = _to_iso(t['last_used_at'])
             t['expires_at'] = _to_iso(t['expires_at'])
+            t['is_mine'] = t['owner_id'] == user_id
 
         return jsonify({'tokens': tokens}), 200
     except Exception as e:
@@ -116,12 +150,17 @@ def revoke_mcp_token(user_id, token_id):
         if not org_id:
             return jsonify({'error': 'Organization context required'}), 400
 
+        # Owners revoke their own tokens; admins revoke any token in the org.
+        may_manage = _may_manage_org_tokens(user_id, org_id)
+
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
-                set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
                 cursor.execute(
-                    "UPDATE mcp_tokens SET status = 'revoked' WHERE id = %s AND user_id = %s AND org_id = %s RETURNING id",
-                    (token_id, user_id, org_id)
+                    "UPDATE mcp_tokens SET status = 'revoked' "
+                    "WHERE id = %s AND org_id = %s AND (%s OR user_id = %s) "
+                    "RETURNING id, user_id, name",
+                    (token_id, org_id, may_manage, user_id)
                 )
                 result = cursor.fetchone()
                 conn.commit()
@@ -130,6 +169,8 @@ def revoke_mcp_token(user_id, token_id):
             return jsonify({'error': 'Token not found or unauthorized'}), 404
 
         logger.info(f"Revoked MCP token {token_id} for user {sanitize(user_id)}")
+        record_audit_event(org_id, user_id, "revoke_mcp_token", "mcp_token", str(token_id),
+                           {"name": result['name'], "owner_user_id": result['user_id']}, request)
         return jsonify({'success': True, 'message': 'Token revoked'}), 200
     except Exception as e:
         logger.error(f"Error revoking MCP token: {e}", exc_info=True)

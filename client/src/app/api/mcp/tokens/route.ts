@@ -3,12 +3,14 @@ import { getAuthenticatedUser } from '@/lib/auth-helper';
 
 const API_BASE_URL = process.env.BACKEND_URL;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const authResult = await getAuthenticatedUser();
     if (authResult instanceof NextResponse) return authResult;
 
-    const response = await fetch(`${API_BASE_URL}/api/mcp/tokens`, {
+    // Admins pass ?scope=org to list every token in the org.
+    const query = req.nextUrl.searchParams.get('scope') === 'org' ? '?scope=org' : '';
+    const response = await fetch(`${API_BASE_URL}/api/mcp/tokens${query}`, {
       headers: { ...authResult.headers },
     });
 

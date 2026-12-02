@@ -48,7 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription for `message.received` pointing at `/text/inbound`. The card
   and the docs list these steps.
 
+- MCP tokens: admins can list every token in their organization with its
+  owner, the owner's role and when it was last used, and revoke any of them
+  (Settings, Organization, MCP, Everyone). A token can be created read-only:
+  it then does only what a Viewer can do, whatever its owner's role. Creating
+  and revoking a token are written to the audit log. A token past its expiry
+  is listed as expired.
+
 ### Fixed
+- MCP tokens: removing a member from an organization now revokes their MCP
+  tokens, and a token whose owner is no longer in the organization does not
+  resolve. Before, the token stayed active after its owner was removed.
 - Custom MCP servers: a tool result now passes through the same secret
   redaction as Aurora's built-in tools before the model or the chat sees it,
   whatever its size. A tool set to Confirm always asks first: organization tool
