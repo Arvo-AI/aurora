@@ -1,7 +1,9 @@
 """Finished investigations a laptop has not been told about yet.
 
 The CLI asks for these and shows each one once, inside the engineer's coding
-agent. Nothing is pushed: a finding waits here until a laptop of the org asks.
+agent. Nothing is pushed: a finding waits here until a laptop it is for asks.
+Who it is for is settled per incident (services/laptop/finding_routes.py): the
+people the incident concerns, or everyone when nobody was chosen.
 
 What counts as worth telling is decided upstream. An incident exists only
 because a check Aurora trusts failed, an alert arrived, or a person asked; this
@@ -12,6 +14,7 @@ import logging
 from typing import Any, Dict, List
 
 from services.laptop.accounts import frontend_url
+from services.laptop.finding_routes import HOLD_SECONDS
 from services.laptop.store import Install, org_cursor
 
 logger = logging.getLogger(__name__)
@@ -29,7 +32,7 @@ def _summary(text: Any) -> str:
 
 
 def pending(install: Install) -> List[Dict[str, Any]]:
-    """Completed investigations since this laptop was connected, oldest first."""
+    """Completed investigations for this laptop's owner since it was connected, oldest first."""
     with org_cursor(install.user_id, install.org_id) as cur:
         cur.execute(
             """SELECT i.id, i.alert_title, i.alert_service, i.severity, i.aurora_summary,
@@ -47,9 +50,26 @@ def pending(install: Install) -> List[Dict[str, Any]]:
                      SELECT 1 FROM laptop_deliveries d
                      WHERE d.install_id = %s AND d.incident_id = i.id
                  )
+                 AND (
+                     -- Settled: for everyone (no names), or this laptop's owner is named.
+                     EXISTS (
+                         SELECT 1 FROM laptop_finding_routes r
+                         WHERE r.incident_id = i.id AND r.decided_at IS NOT NULL
+                           AND (r.user_ids IS NULL OR %s = ANY(r.user_ids))
+                     )
+                     -- Not settled in time: for everyone, as before there was a choice.
+                     OR (
+                         NOT EXISTS (
+                             SELECT 1 FROM laptop_finding_routes r
+                             WHERE r.incident_id = i.id AND r.decided_at IS NOT NULL
+                         )
+                         AND GREATEST(COALESCE(i.analyzed_at, i.created_at), i.updated_at)
+                             <= (NOW() AT TIME ZONE 'UTC') - %s * INTERVAL '1 second'
+                     )
+                 )
                ORDER BY COALESCE(i.analyzed_at, i.created_at)
                LIMIT %s""",
-            (install.org_id, install.id, install.id, MAX_PER_FETCH),
+            (install.org_id, install.id, install.id, install.user_id, HOLD_SECONDS, MAX_PER_FETCH),
         )
         rows = cur.fetchall()
     base = frontend_url()

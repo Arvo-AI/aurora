@@ -1248,9 +1248,12 @@ def initialize_tables():
                         inventory_at TIMESTAMPTZ,
                         status VARCHAR(16) NOT NULL DEFAULT 'active'
                             CHECK (status IN ('active', 'revoked')),
+                        shared BOOLEAN NOT NULL DEFAULT FALSE,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         last_seen_at TIMESTAMPTZ
                     );
+                    -- A laptop runs commands for its owner only, unless the owner shares it.
+                    ALTER TABLE laptop_installs ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT FALSE;
                     CREATE INDEX IF NOT EXISTS idx_laptop_installs_org
                         ON laptop_installs(org_id) WHERE status = 'active';
                 """,
@@ -1266,6 +1269,20 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_laptop_deliveries_org
                         ON laptop_deliveries(org_id);
                 """,
+                # Whose laptops are told about a finished investigation
+                # (services/laptop/finding_routes.py). No decided_at: the choice
+                # is still open. No user_ids: every laptop of the org.
+                "laptop_finding_routes": """
+                    CREATE TABLE IF NOT EXISTS laptop_finding_routes (
+                        incident_id UUID PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_ids TEXT[],
+                        opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        decided_at TIMESTAMPTZ
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_laptop_finding_routes_org
+                        ON laptop_finding_routes(org_id);
+                """,
                 # An org the CLI created with no sign-up, and the code that lets a
                 # signed-in person take it over. Looked up before any org context
                 # exists, so it is not RLS-protected (like org_invitations).
@@ -1275,10 +1292,15 @@ def initialize_tables():
                         placeholder_user_id VARCHAR(255) NOT NULL,
                         code_hash VARCHAR(64) NOT NULL UNIQUE,
                         expires_at TIMESTAMPTZ NOT NULL,
+                        code_expires_at TIMESTAMPTZ,
                         claimed_at TIMESTAMPTZ,
                         claimed_by VARCHAR(255),
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
+                    -- expires_at: when the unclaimed org stops working.
+                    -- code_expires_at: when the claim link stops working; the
+                    -- laptop asks for a new one (aurora claim).
+                    ALTER TABLE laptop_claims ADD COLUMN IF NOT EXISTS code_expires_at TIMESTAMPTZ;
                 """,
                 "active_kubectl_connections": """
                     CREATE TABLE IF NOT EXISTS active_kubectl_connections (
@@ -2109,6 +2131,7 @@ def initialize_tables():
             rls_tables.append("detection_replay_attempts")
             rls_tables.append("laptop_installs")
             rls_tables.append("laptop_deliveries")
+            rls_tables.append("laptop_finding_routes")
 
 
             # Migration: columns added to the detection tables after they first

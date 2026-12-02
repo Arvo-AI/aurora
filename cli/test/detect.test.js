@@ -151,13 +151,20 @@ test('gcloud and az identities', async () => {
     bins: { gcloud: '/g', az: '/a' },
     runs: {
       'gcloud config list --format=json': ok(JSON.stringify({ core: { account: 'me@corp.com', project: 'proj-1' } })),
-      'az account show -o json': ok(JSON.stringify({ name: 'Prod Sub', id: 'sub-id-1', user: { name: 'me@corp.com' } })),
+      'az account list -o json': ok(JSON.stringify([
+        { name: 'Prod Sub', id: 'sub-id-1', isDefault: true, user: { name: 'me@corp.com' } },
+        { name: 'Sandbox', id: 'sub-id-2', isDefault: false },
+      ])),
     },
   });
   const result = await detect(options);
   assert.deepEqual(find(result, 'gcloud').accounts, [{ kind: 'account', name: 'me@corp.com', project: 'proj-1', active: true }]);
   assert.equal(find(result, 'gcloud').signed_in, true);
-  assert.deepEqual(find(result, 'az').accounts, [{ kind: 'subscription', name: 'Prod Sub', id: 'sub-id-1', active: true }]);
+  // Every subscription of the login, with the one az would use marked.
+  assert.deepEqual(find(result, 'az').accounts, [
+    { kind: 'subscription', name: 'Prod Sub', id: 'sub-id-1', active: true },
+    { kind: 'subscription', name: 'Sandbox', id: 'sub-id-2', active: false },
+  ]);
   assert.equal(find(result, 'az').signed_in, true);
 });
 

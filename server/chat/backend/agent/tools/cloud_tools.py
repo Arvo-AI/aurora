@@ -1129,8 +1129,16 @@ def get_cloud_tools():
     except Exception:
         logging.warning("Could not check for a held text; the text tools are left out", exc_info=True)
         _text_route_incident = None
+    # The same run, for the finding laptops are told about.
+    try:
+        from .laptop_routing_tool import routing_incident_id as laptop_routing_incident_id
+        _laptop_route_incident = laptop_routing_incident_id(state_context, user_id)
+    except Exception:
+        logging.warning("Could not check for a held finding; the laptop routing tools are left out",
+                        exc_info=True)
+        _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}"
     
     current_time = time.time()
     if (
@@ -1538,6 +1546,15 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         tool_functions.append((text_incident_report, "text_incident_report"))
         logging.info(f"Added text routing tools for user {user_id}")
 
+    # Whose laptop is told about a finished investigation: only in the routing
+    # run that incident's finding is held for (services.laptop.finding_routes).
+    if _laptop_route_incident:
+        from .laptop_routing_tool import list_laptop_recipients, send_laptop_finding
+        tool_functions.append((list_laptop_recipients, "list_laptop_recipients"))
+        # Write tool — filtered out of ask mode by ModeAccessController.
+        tool_functions.append((send_laptop_finding, "send_laptop_finding"))
+        logging.info(f"Added laptop routing tools for user {user_id}")
+
     if _safe_connected(is_jenkins_connected, "Jenkins") and _open("jenkins"):
         tool_functions.append((jenkins_rca, "jenkins_rca"))
         logging.info(f"Added Jenkins RCA tool for user {user_id}")
@@ -1648,7 +1665,9 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 name=name,
                 description=(
                     "List the engineers' laptops connected through the aurora CLI and what each can run: "
-                    "the programs (aws, kubectl, gh, ...), the profiles, clusters and accounts in scope, "
+                    "the programs (aws, kubectl, gh, gcloud, az), the profiles, clusters and accounts in scope, "
+                    "the tools it reads through their own API with a login found on the laptop "
+                    "(Datadog, Sentry, Splunk, PagerDuty, ...) and the requests it makes to each, "
                     "and whether the laptop is online. Call this first, before laptop_exec."
                 ),
                 args_schema=GetLaptopToolsArgs
@@ -1659,10 +1678,12 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 name=name,
                 description=(
                     "Run one read-only command on a connected engineer's laptop, with the login they "
-                    "already have, and get its output. This is how you reach AWS, Kubernetes and GitHub "
+                    "already have, and get its output. This is how you reach AWS, Google Cloud, Azure, "
+                    "Kubernetes, GitHub and the monitoring and incident tools the engineer has a login for, "
                     "for an organization that connected a laptop instead of connectors. "
                     "Write the whole command including the program: "
-                    "laptop_exec(command='aws ecs list-clusters --profile work'). "
+                    "laptop_exec(command='aws ecs list-clusters --profile work'), or for a tool read "
+                    "through its API, laptop_exec(command='api datadog GET /api/v1/monitor'). "
                     "Only reads run; anything that changes something is refused, and there is no shell "
                     "(no pipes). It works only while a laptop is online: when it is not, say so and "
                     "carry on with what you have. Call get_laptop_tools first."
@@ -2012,6 +2033,31 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "who gets it. Call it once. An empty list texts nobody and records that."
                 ),
                 args_schema=TextIncidentReportArgs,
+            )
+        elif name == 'list_laptop_recipients':
+            from .laptop_routing_tool import ListLaptopRecipientsArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "List the people whose laptop can be told about this finished investigation: "
+                    "id, name, email, role, GitHub login, and the Slack channels each one is "
+                    "in. Use it to choose who the incident concerns."
+                ),
+                args_schema=ListLaptopRecipientsArgs,
+            )
+        elif name == 'send_laptop_finding':
+            from .laptop_routing_tool import SendLaptopFindingArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "Tell the laptops of the people you chose about the finished investigation, "
+                    "by their id from list_laptop_recipients. The finding is already written: you "
+                    "only choose whose laptop shows it. Call it once. An empty list tells nobody's "
+                    "laptop and records that."
+                ),
+                args_schema=SendLaptopFindingArgs,
             )
         else:
             tool = StructuredTool.from_function(final_func)

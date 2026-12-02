@@ -3,20 +3,20 @@
 // while no session was open, or when the workspace is about to stop working.
 
 import { createApi } from './api.js';
-import { apiUrl, readConfig, readState, writeConfig, writeState } from './config.js';
+import { apiUrl, patchConfig, readConfig, readState, writeState } from './config.js';
 import { block, take } from './findings.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function claimReminder(config, env) {
-  if (!config.claim_url || !config.claim_expires_at || config.claimed) return '';
+  if (!config.claim_expires_at || config.claimed) return '';
   const left = Date.parse(config.claim_expires_at) - Date.now();
   if (Number.isNaN(left) || left > DAY_MS) return '';
   const state = await readState(env);
   if (state.claim_reminder_at && Date.now() - state.claim_reminder_at < DAY_MS) return '';
   await writeState({ claim_reminder_at: Date.now() }, env);
   return left > 0
-    ? `Aurora's workspace on this laptop has not been claimed and stops within a day. Tell the user once: they keep it by opening ${config.claim_url}`
+    ? 'Aurora\'s workspace on this laptop has not been claimed and stops within a day. Tell the user once: they keep it by running "aurora claim" and opening the link it prints.'
     : '';
 }
 
@@ -29,7 +29,7 @@ export async function sessionStart({ env = process.env, out = process.stdout, de
   const onClaimed = async () => {
     if (config.claimed) return;
     config.claimed = true;
-    await writeConfig(config, env);
+    await patchConfig({ claimed: true }, env);
   };
   try {
     const found = await take({ api, env, onClaimed });

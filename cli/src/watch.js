@@ -9,21 +9,15 @@ import { execFile } from 'node:child_process';
 import { readConfig, readState, writeState } from './config.js';
 import { runEngine } from './engine.js';
 import { line, take } from './findings.js';
+import { alive, parentGone } from './parent.js';
 
 const PARENT_EVERY_MS = 10 * 1000;
 
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
 // The nearest ancestor that is the coding agent, so this process can stop when
 // it does even if nothing tells it to. Best effort: null when it cannot tell.
-export function agentPid(start = process.ppid) {
+export function agentPid(start = process.ppid, platform = process.platform) {
+  // Windows has no /bin/ps. There this process stops when the one that started it does (parent.js).
+  if (platform === 'win32') return Promise.resolve(null);
   return new Promise((resolve) => {
     // The full path: a program found through PATH could be someone else's `ps`.
     execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -59,7 +53,7 @@ export async function watch({ env = process.env, out = process.stdout, deps = {}
 
   const parent = await (deps.agentPid || agentPid)();
   const watchdog = setInterval(() => {
-    if (process.ppid === 1 || (parent && !alive(parent))) stop();
+    if (parentGone() || (parent && !alive(parent))) stop();
   }, PARENT_EVERY_MS);
 
   const ended = await runEngine({
@@ -78,7 +72,7 @@ export async function watch({ env = process.env, out = process.stdout, deps = {}
     // Said once a day at most. Without it the product would simply go quiet.
     if (!state.expired_notice_at || Date.now() - state.expired_notice_at > 24 * 60 * 60 * 1000) {
       out.write(`Aurora stopped watching: this workspace was never claimed and its trial time ran out. `
-        + `Tell the user they can keep it by opening ${config.claim_url || 'the claim link from setup'} .\n`);
+        + 'Tell the user they can keep it by running "aurora claim" and opening the link it prints.\n');
       await writeState({ expired_notice_at: Date.now() }, env);
     }
   }

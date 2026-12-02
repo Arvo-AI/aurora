@@ -53,6 +53,8 @@ The two lists are separate on purpose. The laptop does not trust the server: a c
 | `LAPTOP_RUNNER_ENABLED` | `true` | `false` removes the CLI endpoints and the agent's laptop tools. |
 | `LAPTOP_ANONYMOUS_ACCOUNTS_ENABLED` | `false` | Lets `aurora setup` create a workspace with no sign-up, to be claimed later. It is a public endpoint that creates accounts. |
 | `LAPTOP_UNCLAIMED_TTL_HOURS` | `72` | How long an unclaimed workspace keeps working. |
+| `LAPTOP_MAX_NEW_ACCOUNTS_PER_HOUR` | `50` | How many workspaces the whole install creates with no sign-up in one hour. Past it, `aurora setup` is told to try again later or to use a token. |
+| `LAPTOP_MAX_DISPATCHES` | `16` | How many commands may be waiting on laptops at once, across the install. |
 
 With anonymous accounts off, a laptop joins an existing organization with a token: `POST /api/laptops` (needs `connectors:write`) returns the `aurora setup --token ...` command.
 

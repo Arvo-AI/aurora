@@ -27,7 +27,7 @@ import { execFile } from 'node:child_process';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { which } from './exec.js';
+import { launcherScript, which } from './exec.js';
 import { SERVER_NAME } from './mcp.js';
 import { ENTRY } from './plugin.js';
 
@@ -168,19 +168,35 @@ async function disconnectFile(harness, home) {
 // that was found.
 export async function connect({ env = process.env, home = os.homedir(), server = serverCommand(), deps = {} } = {}) {
   const find = deps.which || which;
+  const script = deps.launcherScript || launcherScript;
   const run = deps.run || defaultRun;
   const rows = [];
   for (const harness of HARNESSES) {
     try {
       // A harness with a `key` is connected by editing its config file.
       if (harness.key) {
-        const installed = harness.bin ? Boolean(await find(harness.bin, env)) : false;
+        // Only asked whether it is there, so a Windows launcher script counts.
+        const installed = harness.bin
+          ? Boolean(await find(harness.bin, env) || await script(harness.bin, env)) : false;
         const row = await connectFile(harness, server, home, installed);
         if (row) rows.push(row);
         continue;
       }
       const bin = await find(harness.bin, env);
-      if (!bin) continue;
+      if (!bin) {
+        // On Windows a harness installed by npm is a .cmd script, which is not
+        // run here (exec.js). Say so: the agent doing the install can add the entry.
+        const launcher = await script(harness.bin, env);
+        if (launcher) {
+          rows.push({
+            id: harness.id,
+            label: harness.label,
+            ok: false,
+            detail: `on Windows ${harness.bin} starts through a script (${path.basename(launcher)}), which Aurora does not run. Add the entry yourself: aurora mcp-config`,
+          });
+        }
+        continue;
+      }
       // Adding the same name twice is an error in some harnesses, so start clean.
       await run(bin, harness.remove(), env);
       const added = await run(bin, harness.add(server), env);

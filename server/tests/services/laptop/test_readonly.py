@@ -10,6 +10,8 @@ import pytest
 from services.laptop import readonly
 
 ALLOWED = [
+    "gcloud projects list",
+    "az vm list",
     "aws ecs describe-services --cluster c --services s --profile work",
     "aws s3 ls",
     "aws sts get-caller-identity",
@@ -17,7 +19,7 @@ ALLOWED = [
     "kubectl get pods -A --context prod",
     "kubectl describe pod x -n y",
     "kubectl logs deploy/x -n y --tail=100",
-    "kubectl config view",
+    "kubectl config current-context",
     "kubectl get --raw /healthz",
     "kubectl rollout history deployment/checkout -n shop --context prod",
     "gh pr list --repo o/r --limit 5",
@@ -65,8 +67,8 @@ REFUSED = [
     "gh pr view 12 --web",
     # programs the CLI has no rules for
     "curl http://x",
-    "gcloud projects list",
-    "az vm list",
+    "terraform plan",
+    "docker ps",
     "",
     "   ",
 ]

@@ -1,11 +1,14 @@
 // Inventory of incident-relevant tools on this machine.
-// Reports names and non-secret identity fields only. Never reads secret values.
+// Reports names and non-secret identity fields only. No secret value is put in
+// what this returns. For the tools read through their API, a login is read where
+// it lives to see that it is whole (apicall.js); what is reported is its place.
 
 import { execFile } from 'node:child_process';
 import { access, readFile as fsReadFile, readdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { findApis } from './apicall.js';
 import { TOOLS, ENV_HINTS, CONFIG_HINTS, MCP_HINTS, REPO_HINTS } from './catalog.js';
 
 // Every tool is probed at once, and a login check (`gh auth status`,
@@ -197,13 +200,13 @@ async function enrichGcloud({ run }) {
 }
 
 async function enrichAz({ run }) {
-  const r = await run('az', ['account', 'show', '-o', 'json']);
-  const ok = succeeded(r);
-  const sub = ok ? parseJson(r.stdout) : null;
-  const accounts = sub && sub.name
-    ? [{ kind: 'subscription', name: String(sub.name), id: sub.id ? String(sub.id) : null, active: true }]
-    : [];
-  return { signed_in: ok, accounts };
+  // Every subscription of the login, from az's own file: no network call.
+  const r = await run('az', ['account', 'list', '-o', 'json']);
+  const listed = succeeded(r) ? parseJson(r.stdout) : null;
+  const accounts = (Array.isArray(listed) ? listed : [])
+    .filter((sub) => sub && sub.name && sub.id)
+    .map((sub) => ({ kind: 'subscription', name: String(sub.name), id: String(sub.id), active: sub.isDefault === true }));
+  return { signed_in: accounts.length > 0, accounts };
 }
 
 const ENRICHERS = { aws: enrichAws, kubectl: enrichKubectl, gh: enrichGh, gcloud: enrichGcloud, az: enrichAz };
@@ -382,6 +385,9 @@ export async function detect(options = {}) {
     collected_at: null,
     host: { platform: os.platform(), arch: os.arch(), node: process.version },
     tools: [],
+    // Tools read through their own API with a login found here: names and
+    // where the login is, never its value (apicall.js).
+    apis: [],
     env_hints: [],
     config_hints: [],
     mcp_servers: [],
@@ -404,14 +410,22 @@ export async function detect(options = {}) {
     listDir: guard(options.listDir ?? defaultListDir, []),
   };
 
-  const [tools, configHints, mcpServers, repo] = await Promise.all([
+  const [tools, apis, configHints, mcpServers, repo] = await Promise.all([
     Promise.all(TOOLS.map((t) => probeTool(t, ctx).catch(() => null))),
+    (options.findApis ?? findApis)({
+      env,
+      home,
+      // A caller that supplies its own file reader or program runner is not
+      // asking about this machine, so the person's shell is not started for it.
+      deps: { readFile: options.readFile, noShell: Boolean(options.run || options.readFile) },
+    }).catch(() => []),
     collectConfigHints(home, ctx.exists).catch(() => []),
     collectMcpServers(ctx).catch(() => []),
     collectRepo(ctx).catch(() => null),
   ]);
 
   result.tools = tools.filter(Boolean).sort(byCategoryThenId);
+  result.apis = apis;
   result.config_hints = configHints;
   result.mcp_servers = mcpServers;
   result.repo = repo;

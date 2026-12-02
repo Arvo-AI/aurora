@@ -36,6 +36,20 @@ def anonymous_accounts_enabled() -> bool:
     )
 
 
+def max_new_accounts_per_hour() -> int:
+    """How many workspaces the whole install creates with no sign-up in one hour.
+
+    The per-caller limit on that route tells callers apart by a request header,
+    which a caller can set. This number does not depend on anything the caller
+    sends.
+    """
+    try:
+        limit = int(os.getenv("LAPTOP_MAX_NEW_ACCOUNTS_PER_HOUR") or 50)
+    except ValueError:
+        limit = 50
+    return max(1, limit)
+
+
 def unclaimed_ttl_hours() -> int:
     """How long an unclaimed org keeps working before it must be claimed."""
     try:

@@ -46,6 +46,8 @@ export function createApi({ url, token = '', fetchImpl = globalThis.fetch, timeo
     findings: () => call('GET', '/findings'),
     ackFindings: (ids) => call('POST', '/findings/ack', { ids }),
     status: () => call('GET', '/status'),
+    // A fresh link to claim a workspace made with no account. The one before it stops working.
+    claimLink: () => call('POST', '/claim-link'),
     disconnect: () => call('DELETE', '/install'),
   };
 }

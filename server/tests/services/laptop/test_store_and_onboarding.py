@@ -1,5 +1,7 @@
 """Tokens are stored hashed, and mapping starts only when a laptop gains reach."""
 
+import pytest
+
 from services.laptop import onboarding, store
 from services.laptop.store import Install
 
@@ -106,3 +108,118 @@ def test_asking_for_a_mapping_never_raises(monkeypatch):
     install = Install(id="l", org_id="o", user_id="u")
     assert onboarding.want_mapping("u", "o") is False
     assert onboarding.on_connected(install) is False
+
+
+# ---- a person who leaves an org takes their laptops with them ----
+
+
+class _RevokeCursor:
+    def __init__(self, hashes):
+        self.hashes = hashes
+        self.executed = []
+
+    def execute(self, sql, params=None):
+        self.executed.append((" ".join(sql.split()), params))
+
+    def fetchall(self):
+        return [(h,) for h in self.hashes]
+
+
+def test_every_laptop_of_a_person_who_leaves_is_revoked_and_forgotten(monkeypatch):
+    monkeypatch.setattr(store, "_resolve_cache", {"hash-1": (0.0, "cached"), "other": (0.0, "kept")})
+    cursor = _RevokeCursor(["hash-1", "hash-2"])
+    assert store.revoke_user_installs(cursor, "org-1", "user-1") == 2
+    sql, params = cursor.executed[0]
+    assert "SET status = 'revoked'" in sql
+    assert "org_id = %s AND user_id = %s AND status = 'active'" in sql
+    assert params == ("org-1", "user-1")
+    # A token already resolved in this process stops working at once, not when the cache expires.
+    assert store._resolve_cache == {"other": (0.0, "kept")}
+
+
+def test_a_person_with_no_laptop_revokes_nothing():
+    assert store.revoke_user_installs(_RevokeCursor([]), "org-1", "user-1") == 0
+
+
+@pytest.fixture
+def demotion(monkeypatch):
+    """revoke_if_demoted with the permission engine and the database replaced."""
+    import contextlib
+    import sys
+    import types
+
+    state = {"may_connect": False, "asked": [], "revoked": [], "fail": None}
+
+    def enforce(user_id, org_id, resource, action):
+        state["asked"].append((user_id, org_id, resource, action))
+        if state["fail"]:
+            raise state["fail"]
+        return state["may_connect"]
+
+    @contextlib.contextmanager
+    def org_cursor(user_id, org_id):
+        yield "cursor-for-%s" % org_id
+
+    def revoke(cursor, org_id, user_id):
+        state["revoked"].append((cursor, org_id, user_id))
+        return 2
+
+    monkeypatch.setitem(sys.modules, "utils.auth.enforcer", types.SimpleNamespace(enforce_with_reload=enforce))
+    monkeypatch.setattr(store, "org_cursor", org_cursor)
+    monkeypatch.setattr(store, "revoke_user_installs", revoke)
+    return state
+
+
+def test_a_member_whose_role_can_no_longer_connect_a_laptop_loses_theirs(demotion):
+    assert store.revoke_if_demoted("user-1", "org-1") == 2
+    # The question asked is the one connecting a laptop asks.
+    assert demotion["asked"] == [("user-1", "org-1", "connectors", "write")]
+    assert demotion["revoked"] == [("cursor-for-org-1", "org-1", "user-1")]
+
+
+def test_a_member_who_can_still_connect_a_laptop_keeps_theirs(demotion):
+    demotion["may_connect"] = True
+    assert store.revoke_if_demoted("user-1", "org-1") == 0
+    assert demotion["revoked"] == []
+
+
+def test_when_the_permission_cannot_be_read_nothing_is_revoked_and_nothing_is_raised(demotion):
+    demotion["fail"] = RuntimeError("policy store is away")
+    assert store.revoke_if_demoted("user-1", "org-1") == 0
+    assert demotion["revoked"] == []
+
+
+@pytest.mark.parametrize("user_id,org_id", [("", "org-1"), ("user-1", ""), ("user-1", None)])
+def test_with_no_member_or_no_org_nothing_is_asked(demotion, user_id, org_id):
+    assert store.revoke_if_demoted(user_id, org_id) == 0
+    assert demotion["asked"] == []
+
+
+def _body_of(path, function):
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[3] / path).read_text()
+    node = next(n for n in ast.walk(ast.parse(source))
+                if isinstance(n, ast.FunctionDef) and n.name == function)
+    return ast.get_source_segment(source, node)
+
+
+def test_both_ways_of_removing_a_member_revoke_their_laptops_before_the_user_goes():
+    for path, function in (("routes/org_routes.py", "remove_member"),
+                           ("routes/admin_routes.py", "delete_user")):
+        body = _body_of(path, function)
+        assert "laptop_store.revoke_user_installs(" in body, "%s:%s" % (path, function)
+        # While the user row is still there, in the same transaction.
+        assert body.index("laptop_store.revoke_user_installs(") < body.index("DELETE FROM users"), function
+
+
+def test_every_way_of_changing_a_role_checks_the_members_laptops_after_the_new_role_is_in_force():
+    for path, function, in_force in (
+        ("routes/admin_routes.py", "assign_role", "assign_role_to_user("),
+        ("routes/admin_routes.py", "revoke_role", "revoke_role_from_user("),
+        ("routes/org_routes.py", "add_member", "assign_role_to_user("),
+    ):
+        body = _body_of(path, function)
+        assert "laptop_store.revoke_if_demoted(" in body, "%s:%s" % (path, function)
+        assert body.index(in_force) < body.index("laptop_store.revoke_if_demoted("), function

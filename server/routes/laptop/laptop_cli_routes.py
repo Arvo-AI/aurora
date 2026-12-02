@@ -13,7 +13,7 @@ from functools import wraps
 
 from flask import Blueprint, g, jsonify, request
 
-from services.laptop import accounts, anonymous_accounts_enabled, channel, findings, runner_enabled, store
+from services.laptop import accounts, anonymous_accounts_enabled, channel, findings, max_new_accounts_per_hour, runner_enabled, store
 from services.laptop import onboarding
 from utils.web.limiter_ext import limiter
 
@@ -66,6 +66,12 @@ def require_install(view):
     return wrapper
 
 
+def _body() -> dict:
+    """The JSON body when it is an object. Anything else (a list, a string, not JSON) is empty."""
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
+
+
 def _text(value, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
@@ -79,11 +85,20 @@ def create_account():
     if not anonymous_accounts_enabled():
         return jsonify({
             "error": ("This Aurora does not create accounts from the CLI. Create a laptop token in "
-                      "Aurora (Connectors > Laptop) and run: aurora setup --token <token>"),
+                      "Aurora (Connectors > Laptops) and run: aurora setup --token <token>"),
             "code": "SIGNUP_REQUIRED",
         }), 403
-    body = request.get_json(silent=True) or {}
+    body = _body()
     try:
+        # The limit above counts per caller, by an address the caller can set.
+        # This one counts every workspace the install has made this hour.
+        if accounts.created_last_hour() >= max_new_accounts_per_hour():
+            return jsonify({
+                "error": ("Aurora has created as many workspaces from the CLI as it allows in one hour. "
+                          "Try again in an hour, or sign up in Aurora, create a laptop token "
+                          "(Connectors > Laptops) and run: aurora setup --token <token>"),
+                "code": "TRY_LATER",
+            }), 429
         created = accounts.create_unclaimed(
             name=_text(body.get("name"), 255), platform=_text(body.get("platform"), 64),
             cli_version=_text(body.get("cli_version"), 32), agent=_text(body.get("agent"), 64),
@@ -94,12 +109,36 @@ def create_account():
     return jsonify(created), 201
 
 
+@laptop_cli_bp.route("/claim-link", methods=["POST"])
+@limiter.limit("10 per hour", key_func=_install_key)
+def new_claim_link():
+    """A fresh claim link for this laptop's unclaimed workspace (`aurora claim`).
+
+    Not behind require_install: a workspace past its time answers nothing else,
+    and claiming it is how it starts answering again.
+    """
+    install = store.resolve_token(_bearer())
+    if install is None:
+        return jsonify({"error": "Unknown or revoked laptop token.", "code": "UNAUTHORIZED"}), 401
+    try:
+        link = accounts.new_claim_link(install.org_id)
+    except Exception:
+        logger.exception("[Laptop] could not make a claim link")
+        return jsonify({"error": "Could not make a claim link."}), 500
+    if link is None:
+        return jsonify({
+            "error": "This laptop's workspace already belongs to an account. There is nothing to claim.",
+            "code": "NOT_UNCLAIMED",
+        }), 409
+    return jsonify(link)
+
+
 @laptop_cli_bp.route("/poll", methods=["POST"])
 @limiter.limit("900 per minute", key_func=_install_key)
 @require_install
 def poll(install):
     """Take results in, hand the next commands out. This is the laptop's heartbeat."""
-    body = request.get_json(silent=True) or {}
+    body = _body()
     results = body.get("results")
     for result in results[:16] if isinstance(results, list) else []:
         if not channel.post_result(install.id, result):
@@ -151,7 +190,7 @@ def get_findings(install):
 @limiter.limit("240 per hour", key_func=_install_key)
 @require_install
 def ack_findings(install):
-    body = request.get_json(silent=True) or {}
+    body = _body()
     ids = body.get("ids")
     try:
         count = findings.acknowledge(install, ids if isinstance(ids, list) else [])
@@ -186,10 +225,19 @@ def status(install):
     except Exception:
         logger.debug("[Laptop] could not count checks for status", exc_info=True)
         checks = None
+    try:
+        # Whose it is, said to the laptop: a claim nobody at the laptop made must show here.
+        belongs = accounts.belongs_to(install)
+    except Exception:
+        logger.debug("[Laptop] could not read where a laptop belongs for status", exc_info=True)
+        belongs = {"org": "", "owner": ""}
     return jsonify({
         "install_id": install.id,
         "name": install.name,
         "claimed": not state.unclaimed,
+        "org": belongs["org"],
+        "owner": "" if state.unclaimed else belongs["owner"],
+        "shared": install.shared,
         "claim_expires_at": state.expires_at.isoformat() if state.unclaimed and state.expires_at else None,
         "checks": checks,
         "app_url": accounts.frontend_url(),

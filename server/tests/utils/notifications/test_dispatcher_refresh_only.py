@@ -130,7 +130,7 @@ def test_investigations_have_no_slack_status_cards(source, routing, wired, monke
         wired["reply"].assert_called_once_with("u1", "i1")
     else:
         wired["reply"].assert_not_called()
-    routing.assert_called_once_with("u1", incident, text_people=False)
+    routing.assert_called_once_with("u1", incident, text_people=False, laptop_people=False)
 
 
 @pytest.mark.parametrize("partial,refresh", [(True, False), (False, True)])
@@ -158,7 +158,7 @@ def routing(wired, monkeypatch):
 
 def test_routing_fires_once_per_completed_incident(routing):
     dispatcher.notify_investigation_completed("u1", "i1", session_id="s1")
-    routing.assert_called_once_with("u1", _incident(), text_people=False)
+    routing.assert_called_once_with("u1", _incident(), text_people=False, laptop_people=False)
 
 
 def test_routing_is_skipped_on_refresh_only(routing):
@@ -187,7 +187,7 @@ def test_connector_reply_opt_out_preserves_native_postback_and_routing(source, p
     dispatcher.notify_investigation_completed("u1", "i1")
     wired["reply"].assert_not_called()
     wired[postback].assert_called_once_with("u1", incident)
-    routing.assert_called_once_with("u1", incident, text_people=False)
+    routing.assert_called_once_with("u1", incident, text_people=False, laptop_people=False)
 
     incident["source_type"] = "sentry"
     dispatcher.notify_investigation_completed("u1", "i2")

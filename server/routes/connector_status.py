@@ -990,6 +990,21 @@ def _check_text(org_id: str) -> Dict[str, Any]:
     return {"connected": numbers > 0, "numbers": numbers}
 
 
+def _check_laptop(user_id: str, org_id: str) -> Dict[str, Any]:
+    """Laptops: connected once the organization has one, on an install where the runner is on.
+
+    Not token-based like the others either: a laptop joins with a token of its
+    own (services/laptop/store.py), not with a credential Aurora stores.
+    """
+    from services.laptop import runner_enabled
+    from services.laptop.store import org_installs
+
+    if not org_id or not runner_enabled():
+        return {"connected": False}
+    laptops = len(org_installs(user_id, org_id))
+    return {"connected": laptops > 0, "laptops": laptops}
+
+
 # ── Route + batch logic ─────────────────────────────────────────────
 
 
@@ -1063,6 +1078,8 @@ def _check_all_connectors(
             return provider, _check_github(user_id, app_runtime_ready, org_id)
         if provider == "text":
             return provider, _check_text(org_id)
+        if provider == "laptop":
+            return provider, _check_laptop(user_id, org_id)
         creds = get_token_data(token_owner_id, provider)
         if not creds:
             with db_pool.get_admin_connection() as fallback_conn:
@@ -1091,6 +1108,8 @@ def _check_all_connectors(
     providers.setdefault("github", user_id)
     # Text messages have no token row either: an org opts in by confirming a phone number.
     providers.setdefault("text", user_id)
+    # Nor do laptops: each joins with a token of its own.
+    providers.setdefault("laptop", user_id)
 
     with ThreadPoolExecutor(max_workers=12) as pool:
         futures = {

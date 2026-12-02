@@ -2,12 +2,17 @@
 // this laptop answers Aurora's read-only commands, and finished investigations
 // are fetched as they appear. `aurora watch` (a Claude Code monitor) and
 // `aurora mcp` (an MCP server any harness can start) are two ways in.
+//
+// Several sessions can be open at once. One engine talks to Aurora (lead.js);
+// the others stand by, show what the first one fetched, and take over when it
+// stops.
 
 import path from 'node:path';
 import { createApi } from './api.js';
-import { apiUrl, readState, writeConfig, writeState } from './config.js';
+import { apiUrl, patchConfig, readState, writeState } from './config.js';
 import { collect } from './inventory.js';
-import { loop } from './runner.js';
+import { BEAT_MS, STALE_MS, STAND_BY_MS, lead } from './lead.js';
+import { loop, sleep } from './runner.js';
 
 const FINDINGS_EVERY_MS = 30 * 1000;
 const FIRST_FINDINGS_MS = 4 * 1000;
@@ -56,21 +61,25 @@ async function refreshInventory(api, config, env) {
 
 // Runs until `signal` aborts or Aurora says this laptop is no longer welcome.
 // `collectFindings` fetches what is new (findings.take or findings.hold) and
-// `onFindings` is told about each batch. Resolves with why it stopped.
+// `onFindings` is told about each batch. It is given `api: null` while another
+// session's engine is the one talking to Aurora: then only what is already on
+// this laptop can be shown. Resolves with why it stopped.
 export async function runEngine({
   config, env = process.env, signal, collectFindings, onFindings, deps = {},
 }) {
   const api = deps.api || createApi({ url: apiUrl(config, env), token: config.token });
   const runEnv = withSetupEnv(env, config);
+  const pace = { beatMs: BEAT_MS, staleMs: STALE_MS, standByMs: STAND_BY_MS, ...(deps.lead || {}) };
+  let leading = false;
 
   const onClaimed = async () => {
     if (config.claimed) return;
     config.claimed = true;
-    await writeConfig(config, env);
+    await patchConfig({ claimed: true }, env);
   };
   const check = async () => {
     try {
-      const found = await collectFindings({ api, env, onClaimed });
+      const found = await collectFindings({ api: leading ? api : null, env, onClaimed });
       if (found.length) await onFindings(found);
     } catch {
       // Tried again on the next round; a finding stays pending until acknowledged.
@@ -78,16 +87,46 @@ export async function runEngine({
   };
   const timers = [setTimeout(check, FIRST_FINDINGS_MS), setInterval(check, FINDINGS_EVERY_MS)];
 
-  refreshInventory(api, config, runEnv).catch(() => {});
-  const ended = await loop({
-    api,
-    config,
-    env: runEnv,
-    signal,
-    deps: deps.runner || {},
-    onPoll: () => { writeState({ last_poll_at: Date.now(), watch_pid: process.pid }, env).catch(() => {}); },
-  });
-  clearTimeout(timers[0]);
-  clearInterval(timers[1]);
-  return ended;
+  try {
+    while (!signal?.aborted) {
+      const lease = await lead(env, pace);
+      if (!lease) {
+        await sleep(pace.standByMs, signal);
+        continue;
+      }
+      // This session's own stop, or losing the lock, ends the polling.
+      const mine = new AbortController();
+      const stop = () => mine.abort();
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted) stop();
+      const beat = setInterval(() => {
+        lease.renew().then((held) => { if (!held) stop(); }, () => {});
+      }, pace.beatMs);
+      leading = true;
+      let ended;
+      try {
+        refreshInventory(api, config, runEnv).catch(() => {});
+        ended = await loop({
+          api,
+          config,
+          env: runEnv,
+          signal: mine.signal,
+          deps: deps.runner || {},
+          onPoll: () => { writeState({ last_poll_at: Date.now(), watch_pid: process.pid }, env).catch(() => {}); },
+        });
+      } finally {
+        leading = false;
+        clearInterval(beat);
+        signal?.removeEventListener('abort', stop);
+        await lease.release().catch(() => {});
+      }
+      // Aurora said stop (token gone, workspace expired), or the session ended.
+      if (ended.stopped !== 'aborted' || signal?.aborted) return ended;
+      // Otherwise another engine took the lock: stand by again.
+    }
+    return { stopped: 'aborted' };
+  } finally {
+    clearTimeout(timers[0]);
+    clearInterval(timers[1]);
+  }
 }

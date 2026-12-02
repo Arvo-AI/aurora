@@ -187,3 +187,22 @@ def test_due_checks_of_an_unreachable_provider_are_not_claimed():
 
     store.claim_due_checks(cursor, "org-1", 20)
     assert cursor.params[2] == []
+
+
+def test_laptop_checks_are_claimed_only_for_the_people_whose_laptop_is_open():
+    from services.detection import store
+
+    class Cursor:
+        def execute(self, sql, params):
+            self.sql, self.params = " ".join(sql.split()), params
+        def fetchall(self):
+            return []
+
+    cursor = Cursor()
+    store.claim_due_checks(cursor, "org-1", 20, only_creators=("laptop", ["ana", "ben"]))
+    assert "AND (%s::text IS NULL OR provider <> %s OR created_by = ANY(%s))" in cursor.sql
+    assert cursor.params[2:6] == ([], "laptop", "laptop", ["ana", "ben"])
+
+    # Without it the clause lets every check through.
+    store.claim_due_checks(cursor, "org-1", 20)
+    assert cursor.params[2:6] == ([], None, None, [])

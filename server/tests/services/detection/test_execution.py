@@ -199,3 +199,60 @@ def test_a_laptop_command_is_gated_exactly_as_written():
     assert runner.read_only_rejection("laptop", "gh run list --repo acme/api") == ""
     assert runner.read_only_rejection("aws", "kubectl get pods | grep -c x") == ""
     assert runner.read_only_rejection("laptop", "kubectl get pods | grep -c x") != ""
+
+
+def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
+        "success": False, "code": "LAPTOP_BUSY", "error": "the laptop is busy", "return_code": 1,
+    }))
+    check = {
+        "provider": "laptop", "target": "",
+        "command": "aws ecs list-clusters --profile work --query 'length(clusterArns)'",
+        "assertion": {"expect": "number", "op": "gte", "value": 1},
+    }
+
+    verdict = runner.judge(check, "user-1", "check-1")
+
+    assert verdict.deferred is True and verdict.ran is False
+
+    # Any other refusal is a run that could not happen, and is recorded as one.
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
+        "success": False, "code": "LAPTOP_OFFLINE", "error": "no laptop is online", "return_code": 1,
+    }))
+    assert runner.judge(check, "user-1", "check-1").deferred is False
+
+
+def test_a_run_that_was_put_off_leaves_no_record_and_gives_its_claim_back(monkeypatch):
+    import contextlib
+
+    from services.detection import runner as tick
+    from services.detection.assertion import Verdict
+
+    class Connection:
+        commits = 0
+
+        def commit(self):
+            self.commits += 1
+
+    conn, calls = Connection(), []
+
+    @contextlib.contextmanager
+    def cursor(user_id, org_id):
+        yield object(), conn
+
+    check = {"provider": "laptop", "created_by": "user-1", "revision": 3}
+    monkeypatch.setattr(tick, "checks_enabled", lambda: True)
+    monkeypatch.setattr(tick, "_org_cursor", cursor)
+    monkeypatch.setattr(tick, "get_runnable_check", lambda cur, check_id: check)
+    monkeypatch.setattr(tick, "_org_of", lambda cur, user_id: "org-1")
+    monkeypatch.setattr(tick, "_laptop_online", lambda user_id, org_id: True)
+    monkeypatch.setattr(tick, "judge", lambda *args: Verdict(STATUS_ERROR, ran=False, deferred=True))
+    monkeypatch.setattr(tick, "put_off", lambda cur, check_id, claim: calls.append(("put_off", check_id, claim)))
+    monkeypatch.setattr(tick, "record_result", lambda *args, **kwargs: calls.append(("recorded",)))
+
+    tick.run_check.run("check-1", "org-1", "user-1", "claim-1")
+
+    assert calls == [("put_off", "check-1", "claim-1")]
+    assert conn.commits == 1

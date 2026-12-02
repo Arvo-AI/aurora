@@ -127,3 +127,57 @@ def test_no_redis_means_no_laptop(monkeypatch):
     assert channel.next_commands("a") == []
     with pytest.raises(channel.LaptopUnavailable):
         channel.dispatch("a", ["aws", "s3", "ls"], 5)
+
+
+# ---------------------------------------------------------------------------
+# How many commands may wait at once
+# ---------------------------------------------------------------------------
+
+
+def _waiting(redis, install_id, count, until=None):
+    """Stand in for *count* callers already waiting on a laptop."""
+    import time
+    until = until if until is not None else time.time() + 60
+    for n in range(count):
+        member = "waiting-%s-%d" % (install_id, n)
+        redis.zadd(channel._busy(install_id), {member: until})
+        redis.zadd(channel._BUSY_ALL, {member: until})
+
+
+def test_a_laptop_with_two_batches_waiting_takes_no_more_and_nothing_is_sent(redis):
+    _waiting(redis, "laptop-1", channel.MAX_IN_FLIGHT_PER_LAPTOP)
+    with pytest.raises(channel.LaptopBusy):
+        channel.dispatch("laptop-1", ["aws", "s3", "ls"], 30)
+    assert not redis.lists.get(channel._queue("laptop-1")), "the command was queued anyway"
+    assert redis.zcard(channel._busy("laptop-1")) == channel.MAX_IN_FLIGHT_PER_LAPTOP
+
+    # Another laptop is not affected by this one being full.
+    _laptop_answers(redis, "laptop-2", exit_code=0, stdout="ok", stderr="")
+    assert channel.dispatch("laptop-2", ["aws", "s3", "ls"], 30)["stdout"] == "ok"
+
+
+def test_the_whole_install_waits_on_a_limited_number_of_laptop_commands(redis, monkeypatch):
+    monkeypatch.setenv("LAPTOP_MAX_DISPATCHES", "3")
+    for n in range(3):
+        _waiting(redis, "laptop-%d" % n, 1)
+    with pytest.raises(channel.LaptopBusy):
+        channel.dispatch("laptop-9", ["aws", "s3", "ls"], 30)
+    assert redis.zcard(channel._BUSY_ALL) == 3 and redis.zcard(channel._busy("laptop-9")) == 0
+
+    monkeypatch.setenv("LAPTOP_MAX_DISPATCHES", "not a number")
+    assert channel.max_dispatches() == channel.DEFAULT_MAX_DISPATCHES
+
+
+def test_a_place_is_given_back_however_the_command_ends(redis):
+    _laptop_answers(redis, "laptop-1", exit_code=0, stdout="ok", stderr="")
+    channel.dispatch("laptop-1", ["aws", "s3", "ls"], 30)
+    with pytest.raises(channel.LaptopUnavailable):
+        channel.dispatch("laptop-1", ["aws", "s3", "ls"], 30)
+    assert redis.zcard(channel._busy("laptop-1")) == 0 and redis.zcard(channel._BUSY_ALL) == 0
+
+
+def test_a_caller_that_died_stops_counting_once_its_time_is_up(redis):
+    import time
+    _waiting(redis, "laptop-1", channel.MAX_IN_FLIGHT_PER_LAPTOP, until=time.time() - 1)
+    _laptop_answers(redis, "laptop-1", exit_code=0, stdout="ok", stderr="")
+    assert channel.dispatch("laptop-1", ["aws", "s3", "ls"], 30)["stdout"] == "ok"

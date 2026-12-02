@@ -30,6 +30,13 @@ POLL_IDLE_MS = 2500
 # How long a queued command may wait to be picked up before the caller gives up.
 PICKUP_SECONDS = 12
 MAX_COMMANDS_PER_POLL = 4
+# A caller waits for its command, and the caller is a worker that could be
+# running an investigation. So the number of commands waiting on a laptop is
+# limited: per laptop to the batch it is running and the batch it takes next,
+# and across the install to LAPTOP_MAX_DISPATCHES (default below). A command
+# over either limit is turned away at once instead of holding a worker.
+MAX_IN_FLIGHT_PER_LAPTOP = 2 * MAX_COMMANDS_PER_POLL
+DEFAULT_MAX_DISPATCHES = 16
 MAX_OUTPUT_BYTES = 512 * 1024
 MAX_TIMEOUT_SECONDS = 120
 
@@ -40,6 +47,10 @@ class LaptopUnavailable(Exception):
 
 class LaptopTimeout(Exception):
     """The laptop took the command and did not answer in time."""
+
+
+class LaptopBusy(Exception):
+    """As many commands as may wait on a laptop are waiting. Nothing was sent."""
 
 
 def _queue(install_id: str) -> str:
@@ -60,6 +71,58 @@ def _live(install_id: str) -> str:
 
 def _hot(install_id: str) -> str:
     return "laptop:hot:%s" % install_id
+
+
+def _busy(install_id: str) -> str:
+    return "laptop:busy:%s" % install_id
+
+
+_BUSY_ALL = "laptop:busy:all"
+
+
+def max_dispatches() -> int:
+    """How many laptop commands may be waiting across the whole install."""
+    import os
+    try:
+        return max(1, int(os.getenv("LAPTOP_MAX_DISPATCHES", "") or DEFAULT_MAX_DISPATCHES))
+    except ValueError:
+        return DEFAULT_MAX_DISPATCHES
+
+
+def _take_slot(client, install_id: str, command_id: str, timeout_seconds: int) -> None:
+    """Count this command as waiting, or raise LaptopBusy.
+
+    Each waiting command is a member of two sorted sets, scored with the time
+    by which its caller has certainly stopped waiting. A worker that dies
+    mid-command therefore frees its place by itself.
+    """
+    now = time.time()
+    until = now + PICKUP_SECONDS + timeout_seconds + 30
+    pipe = client.pipeline()
+    for key in (_busy(install_id), _BUSY_ALL):
+        pipe.zremrangebyscore(key, "-inf", now)
+        pipe.zadd(key, {command_id: until})
+        pipe.zcard(key)
+        pipe.expire(key, PICKUP_SECONDS + MAX_TIMEOUT_SECONDS + 60)
+    counts = pipe.execute()
+    on_laptop, everywhere = int(counts[2] or 0), int(counts[6] or 0)
+    if on_laptop > MAX_IN_FLIGHT_PER_LAPTOP or everywhere > max_dispatches():
+        _free_slot(client, install_id, command_id)
+        raise LaptopBusy(
+            "the laptop is already running as many commands as it takes at once"
+            if on_laptop > MAX_IN_FLIGHT_PER_LAPTOP else
+            "Aurora is already waiting on as many laptop commands as it runs at once")
+
+
+def _free_slot(client, install_id: str, command_id: str) -> None:
+    try:
+        pipe = client.pipeline()
+        pipe.zrem(_busy(install_id), command_id)
+        pipe.zrem(_BUSY_ALL, command_id)
+        pipe.execute()
+    except Exception:
+        # The place expires by itself; the caller's result matters more.
+        logger.debug("could not free a laptop dispatch slot", exc_info=True)
 
 
 def mark_live(install_id: str) -> bool:
@@ -96,7 +159,8 @@ def poll_interval_ms(install_id: str) -> int:
 def dispatch(install_id: str, argv: List[str], timeout_seconds: int) -> Dict[str, Any]:
     """Queue *argv* for the laptop and return its result dict.
 
-    Raises LaptopUnavailable when nothing picks the command up, and
+    Raises LaptopBusy when too many commands are already waiting (nothing is
+    sent), LaptopUnavailable when nothing picks the command up, and
     LaptopTimeout when it was picked up and no result came back.
     """
     client = get_redis_client()
@@ -104,6 +168,15 @@ def dispatch(install_id: str, argv: List[str], timeout_seconds: int) -> Dict[str
         raise LaptopUnavailable("the command queue is unavailable")
     timeout_seconds = max(1, min(int(timeout_seconds or 60), MAX_TIMEOUT_SECONDS))
     command_id = uuid.uuid4().hex
+    _take_slot(client, install_id, command_id, timeout_seconds)
+    try:
+        return _send(client, install_id, command_id, argv, timeout_seconds)
+    finally:
+        _free_slot(client, install_id, command_id)
+
+
+def _send(client, install_id: str, command_id: str, argv: List[str],
+          timeout_seconds: int) -> Dict[str, Any]:
     payload = json.dumps({
         "id": command_id,
         "argv": argv,

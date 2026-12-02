@@ -52,6 +52,7 @@ class ModeAccessController:
         "post_slack_message",
         "post_teams_message",
         "text_incident_report",
+        "send_laptop_finding",
     })
 
     _POLICY = ReadOnlyPolicy(

@@ -39,6 +39,10 @@ EXEMPT_FILES: Set[str] = {
     "runbook_utils.py",
     "root_project_service.py",
     "root_project_tasks.py",
+    # The API the aurora CLI calls from a laptop. There is no session: every
+    # route but account creation resolves the laptop's own bearer token
+    # (require_install), and identity headers are refused outright.
+    "laptop_cli_routes.py",
 }
 
 RBAC_DECORATORS = {"require_permission", "require_auth_only"}
@@ -72,6 +76,9 @@ EXEMPT_FUNCTIONS: Set[str] = {
     # signed state + nonce; available only reports whether it is configured.
     "slack_signin_start",
     "slack_signin_available",
+    # A laptop's claim link, opened by someone with no session: the link is the
+    # proof (single use, one hour) and the answer is a one-time sign-in token.
+    "laptop_enter",
     "bitbucket_callback",
     "slack_callback",
     "teams_callback",

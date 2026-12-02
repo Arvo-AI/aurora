@@ -5,7 +5,7 @@
 // removes it completely. Nothing is added to a shell startup file and no
 // service is registered with the operating system.
 
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,10 +21,40 @@ export function pluginDir(env = process.env) {
 
 const quote = (value) => `"${String(value).replace(/(["\\$`])/g, '\\$1')}"`;
 
+const manifest = async (folder) => {
+  try {
+    return JSON.parse(await readFile(path.join(folder, '.claude-plugin', 'plugin.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+// 'absent', 'ours' or 'theirs'. `~/.claude/skills/aurora` is a name a person
+// could have given a skill of their own, so the folder is only replaced or
+// deleted when its manifest is the one this package ships.
+export async function owner(target) {
+  try {
+    await stat(target);
+  } catch {
+    return 'absent';
+  }
+  const [theirs, ours] = await Promise.all([manifest(target), manifest(TEMPLATE)]);
+  return theirs && ours && theirs.name === ours.name && theirs.repository === ours.repository
+    ? 'ours' : 'theirs';
+}
+
+export class NotOurs extends Error {
+  constructor(target) {
+    super(`${target} already exists and was not put there by Aurora, so it was left alone. Move or rename it, then run: aurora setup`);
+    this.target = target;
+  }
+}
+
 // The shipped plugin calls `aurora`. An installed copy calls this exact Node
 // and this exact file, so it works whatever PATH the agent was started with.
 export async function install({ env = process.env, node = process.execPath, entry = ENTRY } = {}) {
   const target = pluginDir(env);
+  if (await owner(target) === 'theirs') throw new NotOurs(target);
   await rm(target, { recursive: true, force: true });
   await mkdir(path.dirname(target), { recursive: true });
   await cp(TEMPLATE, target, { recursive: true });
@@ -54,8 +84,10 @@ export async function install({ env = process.env, node = process.execPath, entr
   return target;
 }
 
+// Returns the folder that was removed, or null when there was none of ours.
 export async function uninstall({ env = process.env } = {}) {
   const target = pluginDir(env);
+  if (await owner(target) !== 'ours') return null;
   await rm(target, { recursive: true, force: true });
   return target;
 }

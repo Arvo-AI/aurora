@@ -43,3 +43,40 @@ jobs:
       - name: Run all tests
         working-directory: server
         run: python -m pytest tests/ -v
+
+      # The laptop CLI has no dependencies, so the runner's own Node runs its
+      # tests. They include the read-only cases the server's copy of the rules
+      # is held to as well (cli/test/vectors.json).
+      - name: Run the laptop CLI tests
+        working-directory: cli
+        run: |
+          node --version
+          node --test
+
+  # The laptop CLI on a real Windows machine. cli/test/windows.test.js holds
+  # what needs one: finding and starting programs, the parent watch, the config
+  # file, looking for tools. The rest of the CLI's tests are written for macOS
+  # and Linux and are not run here. bash, so the first failing line fails the step.
+  cli-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Run the laptop CLI's Windows tests
+        working-directory: cli
+        shell: bash
+        run: |
+          node --version
+          node --test test/windows.test.js
+
+      - name: Start the CLI itself
+        working-directory: cli
+        shell: bash
+        env:
+          AURORA_HOME: ${{ runner.temp }}/aurora-home
+          AURORA_NO_SHELL_ENV: "1"
+        run: |
+          node bin/aurora.js --version
+          node bin/aurora.js detect --json
+          node bin/aurora.js mcp-config --json

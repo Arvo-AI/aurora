@@ -10,6 +10,7 @@ from services.laptop import channel, routing
 from services.laptop.store import Install
 
 INSTALL = Install(id="laptop-1", org_id="org-1", user_id="user-1", name="work-laptop")
+RAN_ON = {"id": "laptop-1", "name": "work-laptop", "owner_id": "user-1", "owner": "Ana", "shared": False}
 
 
 @pytest.fixture
@@ -33,6 +34,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(laptop_tool, "_org_of", lambda user_id: "org-1")
     monkeypatch.setattr(routing, "pick", lambda user_id, org_id, argv: routing.Route(install=INSTALL))
     monkeypatch.setattr(channel, "dispatch", dispatch)
+    monkeypatch.setattr(laptop_tool, "_ran_on", lambda install: dict(RAN_ON))
     return calls
 
 
@@ -109,6 +111,61 @@ def test_a_laptop_that_stops_answering_is_offline_not_a_crash(wired, monkeypatch
     monkeypatch.setattr(channel, "dispatch", gone)
 
     assert _run("aws s3 ls")["code"] == routing.OFFLINE
+
+
+def test_every_command_a_laptop_was_handed_says_which_laptop_and_whose_login(wired, monkeypatch):
+    assert _run("aws s3 ls")["laptop"] == RAN_ON
+
+    monkeypatch.setattr(channel, "dispatch", lambda *args: {"exit_code": 1, "stdout": "", "stderr": "AccessDenied"})
+    failed = _run("aws s3 ls")
+    assert failed["success"] is False and failed["laptop"] == RAN_ON
+
+    monkeypatch.setattr(channel, "dispatch", lambda *args: {"refused": "not in scope"})
+    assert _run("aws s3 ls")["laptop"] == RAN_ON
+
+    def slow(*args):
+        raise channel.LaptopTimeout("the laptop did not answer within 60 seconds")
+    monkeypatch.setattr(channel, "dispatch", slow)
+    assert _run("aws s3 ls")["laptop"] == RAN_ON, "it was handed over, so it may have run"
+
+
+def test_the_laptop_is_named_before_the_output_so_a_cut_record_still_has_it(wired, monkeypatch):
+    monkeypatch.setattr(channel, "dispatch", lambda *args: {"exit_code": 0, "stdout": "x" * 30000, "stderr": ""})
+    raw = laptop_tool.laptop_exec("aws s3 ls", user_id="user-1", session_id="s")
+    # An investigation keeps the first 10,240 characters of a step's result.
+    assert '"owner_id": "user-1"' in raw[:10240] and '"id": "laptop-1"' in raw[:10240]
+
+
+def test_a_command_that_never_reached_a_laptop_names_none(wired, monkeypatch):
+    assert "laptop" not in _run("kubectl delete pod api-1")
+
+    def gone(*args):
+        raise channel.LaptopUnavailable("the laptop did not pick the command up")
+    monkeypatch.setattr(channel, "dispatch", gone)
+    assert "laptop" not in _run("aws s3 ls")
+
+
+def test_who_ran_it_is_read_from_the_laptop_and_its_owners_name(monkeypatch):
+    from services.laptop import store
+
+    monkeypatch.setattr(store, "owner_names", lambda ids: {"user-1": "Ana"})
+    shared = Install(id="laptop-1", org_id="org-1", user_id="user-1", name="", shared=True)
+    assert laptop_tool._ran_on(shared) == {
+        "id": "laptop-1", "name": "laptop", "owner_id": "user-1", "owner": "Ana", "shared": True,
+    }
+
+
+def test_a_full_laptop_says_busy_and_that_nothing_was_sent(wired, monkeypatch):
+    def full(*args):
+        raise channel.LaptopBusy("the laptop is already running as many commands as it takes at once")
+    monkeypatch.setattr(channel, "dispatch", full)
+
+    result = _run("aws s3 ls")
+
+    assert result["success"] is False and result["code"] == routing.BUSY
+    assert "run this command again" in result["error"]
+    # Not a run that reached the target and failed there.
+    assert "final_command" not in result
 
 
 def test_what_the_laptop_itself_refused_is_passed_on(wired, monkeypatch):

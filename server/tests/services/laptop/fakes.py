@@ -7,6 +7,7 @@ class FakeRedis:
     def __init__(self):
         self.lists = {}
         self.values = {}
+        self.sets = {}
         self.on_wait = None  # called when a blocking pop finds nothing
 
     # --- strings
@@ -47,6 +48,23 @@ class FakeRedis:
             return 1
         return 0
 
+    # --- sorted sets
+    def zadd(self, key, members):
+        self.sets.setdefault(key, {}).update(members)
+
+    def zrem(self, key, member):
+        return int(self.sets.get(key, {}).pop(member, None) is not None)
+
+    def zcard(self, key):
+        return len(self.sets.get(key, {}))
+
+    def zremrangebyscore(self, key, low, high):
+        members = self.sets.get(key, {})
+        gone = [m for m, score in members.items() if score <= float(high)]
+        for member in gone:
+            del members[member]
+        return len(gone)
+
     def blpop(self, key, timeout=0):
         if not self.lists.get(key) and self.on_wait:
             self.on_wait()
@@ -60,18 +78,20 @@ class FakeRedis:
 class _Pipeline:
     def __init__(self, client):
         self._client = client
+        self._results = []
 
     def __getattr__(self, name):
         method = getattr(self._client, name)
 
         def call(*args, **kwargs):
-            method(*args, **kwargs)
+            self._results.append(method(*args, **kwargs))
             return self
 
         return call
 
     def execute(self):
-        return []
+        results, self._results = self._results, []
+        return results
 
 
 def now():

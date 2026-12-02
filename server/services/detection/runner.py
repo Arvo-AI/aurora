@@ -29,6 +29,7 @@ from services.detection.store import (
     get_runnable_check,
     link_fire_to_case,
     orgs_review_is_due,
+    put_off,
     record_result,
     reserve_case,
 )
@@ -90,14 +91,34 @@ def _laptop_online(user_id: str, org_id: str) -> bool:
         return False
 
 
-def _unreachable_providers(user_id: str, org_id: str) -> tuple:
-    """Providers whose checks cannot run this tick, so they are not claimed.
+def _laptop_reach(user_id: str, org_id: str):
+    """Whose laptop checks can run this tick: None for anyone's, else those people's ids.
 
-    A laptop check has no executor while every laptop is closed. That is the
+    A laptop runs commands for its owner, or for the whole org when it is
+    shared. Empty when no laptop is open, and when that cannot be told.
+    """
+    try:
+        from services.laptop import routing
+        return routing.reach(user_id, org_id)
+    except Exception:
+        logger.exception("%s Could not tell which laptops are online for org %s",
+                         _LOG, sanitize(org_id))
+        return []
+
+
+def _claim_limits(user_id: str, org_id: str) -> dict:
+    """What claim_due_checks leaves alone this tick, so that it is not claimed.
+
+    A laptop check has no executor while its laptop is closed. That is the
     normal state outside working hours, not a failure: running it would record
     an error on every check and tell the org Aurora had lost access.
     """
-    return () if _laptop_online(user_id, org_id) else (PROVIDER_LAPTOP,)
+    reach = _laptop_reach(user_id, org_id)
+    if reach is None:
+        return {}
+    if not reach:
+        return {"skip_providers": (PROVIDER_LAPTOP,)}
+    return {"only_creators": (PROVIDER_LAPTOP, reach)}
 
 
 def _for_each_org(work, what: str) -> None:
@@ -132,8 +153,7 @@ def run_due_checks():
         if handed:
             handed_over.append((user_id, handed))
         due = claim_due_checks(
-            cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK,
-            skip_providers=_unreachable_providers(user_id, org_id),
+            cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK, **_claim_limits(user_id, org_id),
         )
         conn.commit()
         claimed.extend((check_id, org_id, created_by, claim) for check_id, created_by, claim in due)
@@ -240,6 +260,13 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
 
         with _org_cursor(user_id, org_id) as (cur, conn):
             if cur is None:
+                return
+            if verdict.deferred:
+                # The laptop had no room for one more command (every overdue
+                # check comes due at once when a laptop reopens). Nothing was
+                # sent and nothing is recorded: the check is due again.
+                put_off(cur, check_id, claim)
+                conn.commit()
                 return
             recorded = record_result(
                 cur, check_id, org_id, verdict, duration_ms,

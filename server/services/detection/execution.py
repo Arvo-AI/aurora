@@ -101,6 +101,11 @@ def _own_context(user_id: str, session_id: str, provider: str):
             cloud_utils._set_ctx(field, value)
 
 
+# What laptop_exec answers when as many commands as a laptop takes are already
+# waiting on it (services.laptop.routing.BUSY). Nothing was sent.
+_LAPTOP_BUSY = "LAPTOP_BUSY"
+
+
 def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = COMMAND_TIMEOUT_SECONDS) -> Verdict | str:
     """Run the check's command and return its output, or an error Verdict.
 
@@ -138,6 +143,9 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
         result = json.loads(raw)
     except (TypeError, ValueError):
         return Verdict(STATUS_ERROR, detail="command returned an unreadable result", ran=False)
+    if isinstance(result, dict) and result.get("code") == _LAPTOP_BUSY:
+        return Verdict(STATUS_ERROR, detail=str(result.get("error") or "the laptop is busy"),
+                       ran=False, deferred=True)
     if not isinstance(result, dict) or not result.get("success"):
         error = result.get("error") if isinstance(result, dict) else None
         return Verdict(STATUS_ERROR, detail=str(error or "command failed"),

@@ -24,6 +24,8 @@ const publicRoutes = [
   "/api/slack/signin-available", // Whether to show "Continue with Slack" (no account data)
   "/google-chat/events",  // Google Chat event POSTs (rewritten to backend)
   "/cli/v1",              // aurora CLI on a laptop (rewritten to backend, Bearer token)
+  "/laptop/claim",        // A laptop's claim link: signs a signed-out visitor in to its workspace
+  "/api/laptops/enter",   // The exchange behind that link (the link is the proof)
   "/api/ping",            // Connection health check
 ]
 

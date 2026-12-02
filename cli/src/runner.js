@@ -1,13 +1,16 @@
 // The loop that makes this laptop Aurora's hands: ask for commands, run the
 // ones that pass the laptop's own rules, send the output back.
 
+import path from 'node:path';
+import { call as callApi } from './apicall.js';
+import { PROGRAM as API, parse as parseApi } from './apirules.js';
 import { record } from './audit.js';
 import { paths } from './config.js';
-import { run as runProgram, which as findProgram } from './exec.js';
+import { launcherScript, run as runProgram, which as findProgram } from './exec.js';
 import { check } from './readonly.js';
 import { apply as applyScope } from './scope.js';
 
-const sleep = (ms, signal) => new Promise((resolve) => {
+export const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) { resolve(); return; }
   const wake = () => { clearTimeout(timer); signal?.removeEventListener('abort', wake); resolve(); };
   const timer = setTimeout(wake, ms);
@@ -34,13 +37,35 @@ export async function handle(command, { config, env = process.env, deps = {} }) 
     await audit({ id, argv, decision: 'refused', reason: scoped.reason }, env);
     return refusal(id, scoped.reason);
   }
+  const timeoutMs = Math.max(1, Math.min(Number(command.timeout_s) || 60, 120)) * 1000;
+  if (argv[0] === API) {
+    // Not a program: this laptop makes the one listed request itself, with the
+    // login it finds here. The audit line has the request and never the login.
+    const result = await (deps.callApi || callApi)(parseApi(argv.slice(1)), { env, home: deps.home, timeoutMs, deps });
+    if (result.refused) {
+      await audit({ id, argv, decision: 'refused', reason: result.refused }, env);
+      return refusal(id, result.refused);
+    }
+    await audit({
+      id,
+      argv,
+      decision: 'ran',
+      exit_code: result.exit_code,
+      timed_out: result.timed_out,
+      bytes: result.stdout.length + result.stderr.length,
+      duration_ms: result.duration_ms,
+    }, env);
+    return { id, ...result };
+  }
   const file = await which(argv[0], env);
   if (!file) {
-    const reason = `${argv[0]} is not installed on this laptop`;
+    const script = await (deps.launcherScript || launcherScript)(argv[0], env);
+    const reason = script
+      ? `${argv[0]} starts through a script on Windows (${path.basename(script)}). Aurora never runs a command through a shell, so it does not run ${argv[0]} on this laptop`
+      : `${argv[0]} is not installed on this laptop`;
     await audit({ id, argv, decision: 'refused', reason }, env);
     return refusal(id, reason);
   }
-  const timeoutMs = Math.max(1, Math.min(Number(command.timeout_s) || 60, 120)) * 1000;
   const result = await run(file, scoped.argv.slice(1), { env: scoped.env, cwd: paths(env).work, timeoutMs });
   await audit({
     id,

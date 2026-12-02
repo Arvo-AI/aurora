@@ -8,6 +8,7 @@ import AppLayout from "@/app/components/AppLayout";
 import GlobalProjectSelectionMonitor from "@/components/cloud-provider/GlobalProjectSelectionMonitor";
 import { WebViewWarning } from "@/components/WebViewWarning";
 import OnboardingConnectorBar from "@/components/OnboardingConnectorBar";
+import KeepWorkspaceNotice from "@/components/KeepWorkspaceNotice";
 import { useConnectionHealth } from "@/hooks/useConnectionHealth";
 
 // Chat context definition (moved from layout.tsx)
@@ -125,6 +126,7 @@ export default function ClientShell({ children }: ClientShellProps) {
           <Toaster />
           <WebViewWarning />
           <OnboardingConnectorBar />
+          <KeepWorkspaceNotice />
           <GlobalProjectSelectionMonitor />
         </ChatContext.Provider>
       </ProviderPreferenceProvider>

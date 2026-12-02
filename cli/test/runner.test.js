@@ -31,7 +31,8 @@ test('a read is run with no shell, with the login pinned, and logged', async () 
   assert.equal(result.stdout, 'ok');
   assert.equal(f.ran.length, 1);
   assert.equal(f.ran[0].file, '/usr/local/bin/aws');
-  assert.deepEqual(f.ran[0].args, ['ecs', 'list-clusters']);
+  // The profile is in the command itself: exported keys would win over AWS_PROFILE alone.
+  assert.deepEqual(f.ran[0].args, ['--profile', 'work', 'ecs', 'list-clusters']);
   assert.equal(f.ran[0].options.env.AWS_PROFILE, 'work');
   assert.equal(f.ran[0].options.timeoutMs, 30000);
   assert.equal(f.logged[0].decision, 'ran');

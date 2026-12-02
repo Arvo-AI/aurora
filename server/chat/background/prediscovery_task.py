@@ -130,7 +130,7 @@ Before writing, check if a relevant entry already exists (use list_memories or g
    - Trace images, services, ingresses the same way as cloud K8s
 
    **A connected laptop** (if get_laptop_tools is available):
-   - get_laptop_tools() lists the programs the engineer's laptop can run (aws, kubectl, gh) and the profiles and clusters in scope
+   - get_laptop_tools() lists the programs the engineer's laptop can run (aws, kubectl, gh, gcloud, az), the profiles, clusters, projects and subscriptions in scope, and the tools it reads through their own API
    - laptop_exec(command) runs one read-only command there, written in full: laptop_exec('aws ecs list-clusters --profile NAME'), laptop_exec('kubectl get deployments -A --context NAME'), laptop_exec('gh run list --repo ORG/REPO --limit 10')
    - Map what the laptop reaches the same way as above: clusters, services, databases, queues, load balancers, and the repository and CI it deploys from
    - If no laptop is online, record that and stop: do not guess what is there

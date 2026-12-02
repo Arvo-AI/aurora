@@ -21,6 +21,7 @@ export const paths = (env = process.env) => {
     work: path.join(root, 'work'),
     state: path.join(root, 'state.json'),
     lock: path.join(root, 'findings.lock'),
+    engine: path.join(root, 'engine.lock'),
   };
 };
 
@@ -72,6 +73,17 @@ export async function writeConfig(config, env = process.env, deps = {}) {
   await writeFile(temporary, `${JSON.stringify(onDisk, null, 2)}\n`, { mode: 0o600 });
   await chmod(temporary, 0o600);
   await rename(temporary, p.config);
+}
+
+// Change some fields of the config that is on disk now. A session holds the
+// config it read when it started, and setup may have changed the scope since:
+// writing that copy back would undo the change.
+export async function patchConfig(patch, env = process.env, deps = {}) {
+  const current = await readConfig(env, deps);
+  if (!current) return null; // uninstalled in the meantime: do not bring it back
+  const next = { ...current, ...patch };
+  await writeConfig(next, env, deps);
+  return next;
 }
 
 export async function removeHome(env = process.env, deps = {}) {

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
 from services.actions.ownership import reassign_actions_to_admin
 from services.connectors.ownership import reassign_connectors_to_admin
+from services.laptop import store as laptop_store
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
 from utils.auth import VALID_ROLES, normalize_email
@@ -429,6 +430,10 @@ def add_member(user_id):
                 except Exception as e:
                     logger.error("Failed to assign Casbin role: %s", e)
 
+                # Adding someone who is already a member changes their role.
+                # A role that cannot connect a laptop keeps none.
+                laptop_store.revoke_if_demoted(target_user_id, org_id)
+
                 record_audit_event(org_id, user_id, "add_member", "organization", org_id,
                                    {"target_user_id": target_user_id, "email": row[1], "role": role}, request)
 
@@ -495,6 +500,8 @@ def remove_member(user_id, target_user_id):
                 if rls_org:
                     reassign_actions_to_admin(cursor, rls_org, target_user_id)
                     reassign_connectors_to_admin(cursor, rls_org, target_user_id)
+                    # Their laptops are their own logins: they do not pass to an admin.
+                    laptop_store.revoke_user_installs(cursor, rls_org, target_user_id)
                 for tbl in (
                     "user_manual_vms",
                     "user_preferences", "rca_notification_emails", "rca_notification_phones",

@@ -40,6 +40,8 @@ class Install:
     last_seen_at: Any = None
     cli_version: str = ""
     platform: str = ""
+    # Whether the owner lets the rest of the org run commands through it.
+    shared: bool = False
 
 
 def new_token() -> str:
@@ -55,12 +57,12 @@ def _install(row) -> Install:
     return Install(
         id=str(row[0]), org_id=row[1], user_id=row[2], name=row[3] or "",
         inventory=inventory, created_at=row[5], last_seen_at=row[6],
-        cli_version=row[7] or "", platform=row[8] or "",
+        cli_version=row[7] or "", platform=row[8] or "", shared=bool(row[9]),
     )
 
 
 _COLUMNS = ("id, org_id, user_id, name, inventory, created_at, last_seen_at, "
-            "cli_version, platform")
+            "cli_version, platform, shared")
 
 
 @contextmanager
@@ -172,6 +174,47 @@ def org_installs(user_id: str, org_id: str) -> List[Install]:
         return []
 
 
+def owner_names(user_ids) -> Dict[str, str]:
+    """What to call each of these people: their name, else their email. {} on any failure."""
+    ids = sorted({user_id for user_id in user_ids if user_id})
+    if not ids:
+        return {}
+    try:
+        # `users` is not RLS-protected.
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, name, email FROM users WHERE id = ANY(%s)", (ids,))
+            return {row[0]: (row[1] or row[2] or "") for row in cur.fetchall()}
+    except Exception:
+        logger.warning("[Laptop] could not read who owns the laptops", exc_info=True)
+        return {}
+
+
+def owner_of(cursor, org_id: str, install_id: str) -> Optional[str]:
+    """The user an active laptop of *org_id* belongs to, or None when there is no such laptop."""
+    cursor.execute(
+        "SELECT user_id FROM laptop_installs WHERE id::text = %s AND org_id = %s AND status = 'active'",
+        (install_id, org_id),
+    )
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def set_shared(cursor, org_id: str, install_id: str, owner_id: str, shared: bool) -> bool:
+    """Share a laptop with its org, or stop. Only its owner can: it is their logins.
+
+    False when there is no such active laptop of *owner_id* in *org_id*.
+    """
+    cursor.execute(
+        "UPDATE laptop_installs SET shared = %s "
+        "WHERE id::text = %s AND org_id = %s AND user_id = %s AND status = 'active' RETURNING token_hash",
+        (bool(shared), install_id, org_id, owner_id),
+    )
+    row = cursor.fetchone()
+    if row:
+        forget_token(row[0])
+    return bool(row)
+
+
 def revoke_install(cursor, org_id: str, install_id: str) -> bool:
     cursor.execute(
         "UPDATE laptop_installs SET status = 'revoked' "
@@ -182,6 +225,50 @@ def revoke_install(cursor, org_id: str, install_id: str) -> bool:
     if row:
         forget_token(row[0])
     return bool(row)
+
+
+def revoke_user_installs(cursor, org_id: str, user_id: str) -> int:
+    """Revoke every laptop *user_id* connected to *org_id*. Returns how many.
+
+    For when a person stops being a member. A laptop is that person's own
+    logins: once they have left, the org's commands must not be sent to it and
+    its findings must not reach it. *cursor* is already scoped to the org, and
+    the caller commits.
+    """
+    cursor.execute(
+        "UPDATE laptop_installs SET status = 'revoked' "
+        "WHERE org_id = %s AND user_id = %s AND status = 'active' RETURNING token_hash",
+        (org_id, user_id),
+    )
+    rows = cursor.fetchall()
+    for (token_hash,) in rows:
+        forget_token(token_hash)
+    return len(rows)
+
+
+def revoke_if_demoted(user_id: str, org_id: str) -> int:
+    """Disconnect *user_id*'s laptops in *org_id* if their role can no longer connect one.
+
+    Connecting a laptop takes connectors:write. Someone whose role was lowered
+    below that keeps no laptop they could not connect today. Call it once the
+    new role is in force. Never raises: a role change must not fail over this,
+    and when the permission cannot be read, nothing is revoked.
+    """
+    if not user_id or not org_id:
+        return 0
+    try:
+        from utils.auth.enforcer import enforce_with_reload
+        if enforce_with_reload(user_id, org_id, "connectors", "write"):
+            return 0
+        with org_cursor(user_id, org_id) as cur:
+            count = revoke_user_installs(cur, org_id, user_id)
+    except Exception:
+        logger.exception("[Laptop] could not check a role change against the laptops of org %s", org_id)
+        return 0
+    if count:
+        logger.info("[Laptop] revoked %d laptop(s) in org %s: the owner's role can no longer connect one",
+                    count, org_id)
+    return count
 
 
 def revoke_self(install: Install) -> None:

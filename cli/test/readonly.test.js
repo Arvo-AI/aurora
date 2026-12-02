@@ -15,9 +15,9 @@ const expectAll = (text, expected) => {
 };
 
 test('only programs with a rule set here can run', () => {
-  assert.deepEqual(RUNNABLE, ['aws', 'kubectl', 'gh']);
-  for (const command of ['curl http://x', 'bash -c x', 'sh x', 'python3 -c x', 'gcloud projects list',
-    'az vm list', 'terraform plan', 'docker ps', 'constructor x', '__proto__ x', 'toString']) {
+  assert.deepEqual(RUNNABLE, ['aws', 'kubectl', 'gh', 'gcloud', 'az']);
+  for (const command of ['curl http://x', 'bash -c x', 'sh x', 'python3 -c x', 'glab api projects',
+    'scw instance server list', 'terraform plan', 'docker ps', 'constructor x', '__proto__ x', 'toString']) {
     assert.equal(allowed(command), false, command);
   }
 });
@@ -113,7 +113,7 @@ test('aws: a local file is never read into a command or written by one', () => {
 test('kubectl: reads run', () => {
   expectAll(`
     kubectl get pods -A --context prod
-    kubectl --context prod get pods -nkube-system -owide
+    kubectl --context prod get pods -n kube-system -o wide
     kubectl get deploy,sts,ds -A
     kubectl describe pod x -n y
     kubectl logs x -n y --tail=100 --since=1h
@@ -126,7 +126,7 @@ test('kubectl: reads run', () => {
     kubectl cluster-info
     kubectl auth can-i list pods
     kubectl rollout history deploy/x
-    kubectl config view
+    kubectl config current-context
     kubectl config get-contexts
     kubectl get --raw /healthz
     kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes
@@ -261,4 +261,48 @@ test('gh: writes, browsers, tokens and non-GET api calls are refused', () => {
     gh extension install x
     gh alias set x y
   `, false);
+});
+
+// ---- the cases from the review of the first version ----
+// Most of them live in vectors.json, which the server's copy of the rules
+// runs too. The ones here are about what the refusal says.
+
+test('the words that name the command come first', () => {
+  // kubectl reads this as `run`, gh as `pr merge`: a flag they do not know at
+  // that point takes the next word as its value.
+  assert.match(reason('kubectl --image get run x'), /put the command first/);
+  assert.match(reason('gh pr --body list merge 5'), /subcommand right after it/);
+  assert.match(reason('aws ec2 --region describe-instances terminate-instances'), /right after the service/);
+  // Flags kubectl and aws know before the command may still lead.
+  assert.equal(allowed('kubectl --context prod -n shop get pods'), true);
+  assert.equal(allowed('aws --profile work --region us-west-2 ecs list-clusters'), true);
+});
+
+test('a refusal says how to write the command instead', () => {
+  assert.match(reason('kubectl get pods -owide'), /by itself with its value as the next word/);
+  assert.match(reason('gh pr list -Ro/r'), /by itself with its value as the next word/);
+  assert.match(reason('kubectl get pods -o jsonpath-file=x'), /inline jsonpath=/);
+  assert.match(reason('kubectl get pods --template x'), /go-template=/);
+  assert.match(reason('aws ssm get-parameter --name x --with-decrypt'), /reads it as --with-decryption/);
+  assert.match(reason('gh api repos/o/r -H X-Evil:1'), /Accept or X-GitHub-Api-Version/);
+});
+
+test('aws: every read that writes its answer to a file is refused by name', () => {
+  // The three named in the review, which the first list missed.
+  expectAll(`
+    aws kinesis-video-archived-media get-media-for-fragment-list --stream-name s --fragments f
+    aws lakeformation get-work-unit-results --query-id q --work-unit-id 1 --work-unit-token t
+    aws sagemaker-geospatial get-tile --x 1 --y 1 --z 1 --image-assets a --target t --arn a
+    aws cloudfront get-function --name f
+    aws appsync get-introspection-schema --api-id a --format SDL
+    aws location get-map-tile --map-name m --z 1 --x 1 --y 1
+  `, false);
+  // Operations of the same name in a service where they return no file still run.
+  assert.equal(allowed('aws lambda get-function --function-name f'), true);
+  assert.equal(allowed('aws wellarchitected get-profile --profile-arn a'), true);
+});
+
+test('a negative number is a value, not a cluster of one-letter flags', () => {
+  assert.equal(allowed('kubectl logs x --tail -1'), true);
+  assert.equal(allowed('kubectl logs x --tail=-1'), true);
 });

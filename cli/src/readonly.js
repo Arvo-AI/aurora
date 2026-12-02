@@ -8,14 +8,261 @@
 //
 // Only programs with a list here can run. Every other tool the inventory finds
 // is reported to Aurora and left alone.
+//
+// The rules read a command the way the program itself will, and where the two
+// could disagree the command is refused instead of guessed at:
+//   - the words that name the command come first and next to each other, so a
+//     flag in front of them cannot swallow one (`kubectl --image get run x` is
+//     `run`, not `get`);
+//   - a one-letter flag stands by itself with its value as the next word, so
+//     letters cannot hide in a cluster (`gh api -iXDELETE`);
+//   - every flag is checked wherever it appears, including where these rules
+//     would have read it as another flag's value.
+//
+// server/services/laptop/readonly.py holds the same rules. Both run the cases
+// in cli/test/vectors.json.
 
-export const RUNNABLE = ['aws', 'kubectl', 'gh'];
+import { apiRejection } from './apirules.js';
+import { azRejection, gcloudRejection } from './cloudrules.js';
+
+// Programs with rules here. `api` is not one of them: it is the laptop itself
+// making one listed request to a tool's web API (apirules.js).
+export const RUNNABLE = ['aws', 'kubectl', 'gh', 'gcloud', 'az'];
 
 const ok = () => ({ allowed: true, reason: '' });
 const no = (reason) => ({ allowed: false, reason });
 
 const flagName = (token) => token.split('=', 1)[0];
 const isFlag = (token) => token.startsWith('-') && token !== '-';
+const short = (text, n = 40) => String(text).slice(0, n);
+
+// Every value given for one of `names`, in order: --flag value and --flag=value.
+export function flagValues(args, names) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    for (const name of names) {
+      if (token === name) out.push(i + 1 < args.length ? args[i + 1] : '');
+      else if (token.startsWith(`${name}=`)) out.push(token.slice(name.length + 1));
+    }
+  }
+  return out;
+}
+
+// The value of --flag value or --flag=value, or null.
+export function flagValue(args, names) {
+  const values = flagValues(args, names);
+  return values.length ? values[0] : null;
+}
+
+const CREDENTIAL_WORDS = new Set([
+  'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'password', 'passwords',
+  'token', 'tokens', 'login', 'sas',
+]);
+
+function readsLocalFile(args) {
+  return args.some((t) => /(^|=)fileb?:\/\//.test(t));
+}
+
+// `..` as a whole path segment, or a path under the home folder.
+const leavesFolder = (token) => /(^|[/=])\.\.(\/|$)/.test(token) || /(^|=)~/.test(token);
+
+// -Aw, -ojson, -iXDELETE, -RAcme/api. A negative number (-1) is a value.
+function joinedShortFlag(args) {
+  return args.find((t) => /^-[^-\d]/.test(t) && t.length > 2) || '';
+}
+
+const SEPARATE = 'write each one-letter flag by itself with its value as the next word';
+
+// ---------------------------------------------------------------- aws
+
+const AWS_GLOBAL_VALUE_FLAGS = new Set([
+  '--profile', '--region', '--output', '--query', '--color', '--cli-read-timeout',
+  '--cli-connect-timeout', '--cli-binary-format', '--cli-error-format', '--endpoint-url',
+  '--ca-bundle',
+]);
+const AWS_GLOBAL_SWITCHES = new Set([
+  '--debug', '--no-verify-ssl', '--no-paginate', '--no-sign-request', '--no-cli-pager',
+  '--cli-auto-prompt', '--no-cli-auto-prompt', '--version',
+]);
+// The aws CLI accepts a shortened flag (--endpoint for --endpoint-url,
+// --with-decrypt for --with-decryption). A shortened one would slip past every
+// check on the full name, so it is refused.
+export const AWS_GLOBAL_FLAGS = [...AWS_GLOBAL_VALUE_FLAGS, ...AWS_GLOBAL_SWITCHES];
+const AWS_REFUSED_FLAGS = new Map([
+  ['--endpoint-url', 'the endpoint is fixed by your own login'],
+  ['--no-verify-ssl', 'TLS checks stay on'],
+  ['--ca-bundle', 'TLS checks stay as configured'],
+  ['--debug', 'debug output includes request signing details'],
+  ['--cli-auto-prompt', 'it waits for input'],
+  ['--with-decryption', 'it returns a decrypted secret'],
+  ['--follow', 'it never finishes'],
+]);
+const AWS_READ_VERB = /^(describe|list|get|batch-get|batch-describe|lookup|search|filter|head|check|simulate)(-|$)/;
+// Reads of what a system stores, not of how it is doing.
+const AWS_DATA_READS = new Set([
+  'dynamodb get-item', 'dynamodb batch-get-item', 'dynamodb query', 'dynamodb scan',
+  's3api select-object-content', 'kinesis get-records', 'athena get-query-results',
+  'sqs receive-message', 'lightsail get-instance-access-details', 'gamelift get-instance-access',
+  'ec2 get-password-data', 'backupstorage get-chunk',
+]);
+// Reads whose answer the aws CLI writes to a file named by a bare last word.
+// This is every operation with a read verb and a blob body in the service
+// definitions of aws-cli 2.36.2 (the rule the CLI itself uses to add the file
+// argument). A release that adds one needs it added here; the bare-word and
+// path checks below are the backstop until then.
+const AWS_FILE_READS = new Set([
+  'agenttoolkit get-skill-file', 'apigateway get-export', 'apigateway get-sdk',
+  'appconfig get-configuration', 'appconfig get-hosted-configuration-version',
+  'appconfigdata get-latest-configuration', 'appsync get-introspection-schema',
+  'cloudfront get-connection-function', 'cloudfront get-function',
+  'codeartifact get-package-version-asset', 'codeguruprofiler get-profile',
+  'datazone get-lineage-event', 'ebs get-snapshot-block', 'geo-maps get-glyphs',
+  'geo-maps get-sprites', 'geo-maps get-static-map', 'geo-maps get-style-descriptor',
+  'geo-maps get-tile', 'glacier get-job-output', 'iot-data get-thing-shadow',
+  'iotwireless get-position-estimate', 'iotwireless get-resource-position',
+  'kinesis-video-archived-media get-clip',
+  'kinesis-video-archived-media get-media-for-fragment-list', 'kinesis-video-media get-media',
+  'lakeformation get-work-unit-results', 'location get-map-glyphs', 'location get-map-sprites',
+  'location get-map-style-descriptor', 'location get-map-tile',
+  'medialive describe-input-device-thumbnail', 'mediastore-data get-object',
+  'medical-imaging get-image-frame', 'medical-imaging get-image-set-metadata',
+  'omics get-read-set', 'omics get-reference', 's3api get-object',
+  's3api get-object-annotation', 's3api get-object-torrent',
+  'sagemaker-geospatial get-tile', 'schemas get-code-binding-source',
+  'tnb get-sol-function-package-content', 'tnb get-sol-function-package-descriptor',
+  'tnb get-sol-network-package-content', 'tnb get-sol-network-package-descriptor',
+  'workmailmessageflow get-raw-message-content',
+]);
+
+function awsFlagRejection(token) {
+  if (!token.startsWith('--')) return '';
+  const name = flagName(token);
+  if (name.length < 3) return '';
+  for (const [full, reason] of AWS_REFUSED_FLAGS) {
+    if (full === name) return `${name} is refused: ${reason}`;
+    if (full.startsWith(name)) return `${name} is refused: the aws CLI reads it as ${full}`;
+  }
+  const full = AWS_GLOBAL_FLAGS.find((f) => f !== name && f.startsWith(name));
+  return full ? `write ${full} in full: shortened flags are refused` : '';
+}
+
+// The service and operation, which follow only flags the aws CLI itself knows
+// and stand next to each other. Any other flag in front could take one of them
+// as its value.
+function awsCommand(args) {
+  let i = 0;
+  while (i < args.length && isFlag(args[i])) {
+    const name = flagName(args[i]);
+    if (AWS_GLOBAL_VALUE_FLAGS.has(name)) i += args[i].includes('=') ? 1 : 2;
+    else if (AWS_GLOBAL_SWITCHES.has(name)) i += 1;
+    else return { problem: `put the service and operation first: ${short(name)} cannot come before them` };
+  }
+  const service = args[i];
+  const operation = args[i + 1];
+  if (service === undefined || operation === undefined) {
+    return { problem: 'an aws command needs a service and an operation' };
+  }
+  if (isFlag(operation)) return { problem: 'name the operation right after the service' };
+  return { service, operation, rest: args.slice(i + 2) };
+}
+
+function awsRejection(args) {
+  for (const token of args) {
+    const reason = awsFlagRejection(token);
+    if (reason) return reason;
+  }
+  if (flagValues(args, ['--profile']).length > 1) return 'name --profile once';
+  if (readsLocalFile(args)) return 'reading a local file into the command is refused';
+  const command = awsCommand(args);
+  if (command.problem) return command.problem;
+  const { service, operation, rest } = command;
+  if (!/^[a-z0-9-]+$/.test(service) || !/^[a-z0-9-]+$/.test(operation)) {
+    return 'the service or operation name is not recognised';
+  }
+  if (rest.some(leavesFolder)) return 'a path that leaves the working folder is refused';
+  if (service === 's3') {
+    return operation === 'ls' ? '' : `'aws s3 ${operation}' is not a read this laptop runs`;
+  }
+  if (service === 'configure') {
+    return operation === 'list' || operation === 'list-profiles'
+      ? '' : `'aws configure ${operation}' is not allowed`;
+  }
+  if (service === 'logs' && operation === 'tail') return '';
+  if (!AWS_READ_VERB.test(operation)) return `'${operation}' is not a read operation`;
+  const named = `${service} ${operation}`;
+  if (AWS_DATA_READS.has(named) || AWS_FILE_READS.has(named)) {
+    return `'aws ${named}' returns stored data or access details, which Aurora does not read`;
+  }
+  if (operation.split('-').some((w) => CREDENTIAL_WORDS.has(w))) {
+    return 'it returns a credential, key, secret or token';
+  }
+  // Parameters are all --name value. A bare word that follows no flag is a
+  // file to write, and so is a path that follows another bare word.
+  for (let i = 0; i < rest.length; i += 1) {
+    if (isFlag(rest[i])) continue;
+    if (i === 0) return 'a bare word after the operation is refused: parameters are --name value';
+    if (!isFlag(rest[i - 1]) && /^(\/|~|\.)/.test(rest[i])) return 'a trailing file path is refused';
+  }
+  return '';
+}
+
+// ---------------------------------------------------------------- kubectl
+
+// Flags of kubectl itself, known to it before it knows the command. Only these
+// may come before the command.
+const KUBECTL_LEADING_FLAGS = new Set(['--context', '-n', '--namespace', '--request-timeout']);
+const KUBECTL_REFUSED_FLAGS = new Map([
+  ['--kubeconfig', 'this laptop uses its own kubeconfig'],
+  ['--kuberc', 'this laptop uses its own settings'],
+  ['--server', 'the cluster is fixed by your own kubeconfig'],
+  ['-s', 'the cluster is fixed by your own kubeconfig'],
+  ['--token', 'credentials come from your own login'],
+  ['--as', 'impersonation is not allowed'],
+  ['--as-group', 'impersonation is not allowed'],
+  ['--as-uid', 'impersonation is not allowed'],
+  ['--user', 'credentials come from your own login'],
+  ['--cluster', 'the cluster is chosen with --context'],
+  ['--client-certificate', 'credentials come from your own login'],
+  ['--client-key', 'credentials come from your own login'],
+  ['--certificate-authority', 'TLS checks stay as configured'],
+  ['--tls-server-name', 'TLS checks stay as configured'],
+  ['--insecure-skip-tls-verify', 'TLS checks stay on'],
+  ['--insecure-skip-tls-verify-backend', 'TLS checks stay on'],
+  ['--username', 'credentials come from your own login'],
+  ['--password', 'credentials come from your own login'],
+  ['--cache-dir', 'it writes files outside the scratch folder'],
+  ['--log-file', 'it writes a file'],
+  ['--log-dir', 'it writes files'],
+  ['--profile', 'it writes a file'],
+  ['--profile-output', 'it writes a file'],
+  ['--output-directory', 'it writes files'],
+  ['-f', 'reading local files, or following output, is refused'],
+  ['--filename', 'reading local files is refused'],
+  ['-k', 'reading local files is refused'],
+  ['--kustomize', 'reading local files is refused'],
+  ['--template', 'it reads a template from a file; write it inline with -o go-template=...'],
+  ['--flatten', 'it prints the credentials stored in the kubeconfig'],
+  ['--follow', 'it never finishes'],
+  ['-w', 'it never finishes'],
+  ['--watch', 'it never finishes'],
+  ['--watch-only', 'it never finishes'],
+]);
+const KUBECTL_READS = new Set([
+  'get', 'describe', 'logs', 'top', 'version', 'api-resources', 'api-versions', 'explain', 'events',
+]);
+// `config view` is left out: even with its redaction it prints what the
+// kubeconfig stores for each login, which can include a token or client secret.
+const KUBECTL_CONFIG_READS = new Set(['get-contexts', 'current-context', 'get-clusters', 'get-users']);
+const KUBECTL_RAW_PREFIXES = [
+  '/healthz', '/readyz', '/livez', '/version', '/apis/metrics.k8s.io',
+  '/apis/custom.metrics.k8s.io', '/apis/external.metrics.k8s.io',
+];
+// What -o may name. Every form that reads its template from a file
+// (jsonpath-file=, go-template-file=, custom-columns-file=, templatefile=)
+// prints that file, so only these are allowed.
+const KUBECTL_OUTPUTS = new Set(['json', 'yaml', 'wide', 'name', 'plaintext', 'plaintext-openapiv2']);
+const KUBECTL_INLINE_OUTPUTS = ['jsonpath=', 'jsonpath-as-json=', 'custom-columns=', 'go-template='];
 
 // Tokens that are not flags or a flag's value.
 function positionals(args, flagsWithValue) {
@@ -32,221 +279,94 @@ function positionals(args, flagsWithValue) {
   return out;
 }
 
-// The value of --flag value or --flag=value, or null.
-export function flagValue(args, names) {
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i];
-    for (const name of names) {
-      if (token === name) return i + 1 < args.length ? args[i + 1] : '';
-      if (token.startsWith(`${name}=`)) return token.slice(name.length + 1);
-    }
-  }
-  return null;
-}
-
-const CREDENTIAL_WORDS = new Set([
-  'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'password', 'passwords',
-  'token', 'tokens', 'login', 'sas',
-]);
-
-function readsLocalFile(args) {
-  return args.some((t) => /(^|=)fileb?:\/\//.test(t));
-}
-
-// ---------------------------------------------------------------- aws
-
-const AWS_GLOBAL_VALUE_FLAGS = new Set([
-  '--profile', '--region', '--output', '--query', '--color', '--cli-read-timeout',
-  '--cli-connect-timeout', '--cli-binary-format', '--endpoint-url', '--ca-bundle',
-]);
-const AWS_REFUSED_FLAGS = new Map([
-  ['--endpoint-url', 'the endpoint is fixed by your own login'],
-  ['--no-verify-ssl', 'TLS checks stay on'],
-  ['--ca-bundle', 'TLS checks stay as configured'],
-  ['--debug', 'debug output includes request signing details'],
-  ['--cli-auto-prompt', 'it waits for input'],
-  ['--with-decryption', 'it returns a decrypted secret'],
-  ['--follow', 'it never finishes'],
-]);
-const AWS_READ_VERB = /^(describe|list|get|batch-get|batch-describe|lookup|search|filter|head|check|simulate)(-|$)/;
-// Reads of what a system stores, not of how it is doing.
-const AWS_DATA_READS = new Set([
-  'dynamodb get-item', 'dynamodb batch-get-item', 'dynamodb query', 'dynamodb scan',
-  's3api get-object', 's3api get-object-torrent', 's3api select-object-content',
-  'kinesis get-records', 'athena get-query-results', 'sqs receive-message',
-  'glacier get-job-output', 'apigateway get-export', 'apigateway get-sdk',
-  'iot-data get-thing-shadow', 'appconfig get-configuration',
-  'appconfigdata get-latest-configuration', 'mediastore-data get-object',
-  'ebs get-snapshot-block', 'codeartifact get-package-version-asset',
-  'kinesis-video-media get-media', 'kinesis-video-archived-media get-clip',
-  'omics get-read-set', 'omics get-reference', 'workmailmessageflow get-raw-message-content',
-  'lightsail get-instance-access-details', 'gamelift get-instance-access',
-  'ec2 get-password-data', 'backupstorage get-chunk',
-]);
-
-// The aws CLI accepts a shortened global flag (--endpoint for --endpoint-url).
-// A shortened one would slip past every check on the full name, so it is refused.
-export const AWS_GLOBAL_FLAGS = [
-  '--profile', '--region', '--output', '--query', '--color', '--debug', '--endpoint-url',
-  '--no-verify-ssl', '--no-paginate', '--no-sign-request', '--ca-bundle', '--cli-read-timeout',
-  '--cli-connect-timeout', '--cli-binary-format', '--no-cli-pager', '--cli-auto-prompt',
-  '--no-cli-auto-prompt', '--version',
-];
-
-function awsAbbreviation(token) {
-  const name = flagName(token);
-  if (!name.startsWith('--') || name.length < 3) return '';
-  return AWS_GLOBAL_FLAGS.find((full) => full !== name && full.startsWith(name)) || '';
-}
-
-function awsRejection(args) {
-  for (const token of args) {
-    const reason = AWS_REFUSED_FLAGS.get(flagName(token));
-    if (reason) return `${flagName(token)} is refused: ${reason}`;
-    const full = awsAbbreviation(token);
-    if (full) return `write ${full} in full: shortened flags are refused`;
-  }
-  if (readsLocalFile(args)) return 'reading a local file into the command is refused';
-  const words = positionals(args, AWS_GLOBAL_VALUE_FLAGS);
-  if (words.length < 2) return 'an aws command needs a service and an operation';
-  const [service, operation] = words;
-  if (!/^[a-z0-9-]+$/.test(service) || !/^[a-z0-9-]+$/.test(operation)) {
-    return 'the service or operation name is not recognised';
-  }
-  if (service === 's3') {
-    return operation === 'ls' ? '' : `'aws s3 ${operation}' is not a read this laptop runs`;
-  }
-  if (service === 'configure') {
-    return operation === 'list' || operation === 'list-profiles'
-      ? '' : `'aws configure ${operation}' is not allowed`;
-  }
-  if (service === 'logs' && operation === 'tail') return '';
-  if (!AWS_READ_VERB.test(operation)) return `'${operation}' is not a read operation`;
-  if (AWS_DATA_READS.has(`${service} ${operation}`)) {
-    return `'aws ${service} ${operation}' returns stored data or access details, which Aurora does not read`;
-  }
-  if (operation.split('-').some((w) => CREDENTIAL_WORDS.has(w))) {
-    return 'it returns a credential, key, secret or token';
-  }
-  // The last word of a streaming read is a file to write. Parameters are all
-  // --name value, so a trailing bare path is refused rather than guessed at.
-  const last = args[args.length - 1];
-  const beforeLast = args[args.length - 2] || '';
-  if (!isFlag(last) && !isFlag(beforeLast) && /^(\/|~|\.)/.test(last)) {
-    return 'a trailing file path is refused';
-  }
-  return '';
-}
-
-// ---------------------------------------------------------------- kubectl
-
-const KUBECTL_VALUE_FLAGS = new Set([
-  '--context', '-n', '--namespace', '-o', '--output', '-l', '--selector', '--field-selector',
-  '--sort-by', '--tail', '--since', '--since-time', '-c', '--container', '--request-timeout',
-  '--chunk-size', '--limit-bytes', '--max-log-requests', '--template', '--raw', '--subresource',
-  '--kubeconfig', '--server', '-s', '--token', '--as', '--as-group', '--as-uid', '--user',
-  '--cluster', '--cache-dir', '--log-file', '--log-dir', '--profile', '--profile-output',
-  '--for', '--timeout', '-f', '--filename', '-k', '--kustomize', '--output-directory',
-  '--types', '--api-group', '--verbs', '--label-columns', '-L', '--pod-running-timeout',
-]);
-const KUBECTL_REFUSED_FLAGS = new Map([
-  ['--kubeconfig', 'this laptop uses its own kubeconfig'],
-  ['--server', 'the cluster is fixed by your own kubeconfig'],
-  ['-s', 'the cluster is fixed by your own kubeconfig'],
-  ['--token', 'credentials come from your own login'],
-  ['--as', 'impersonation is not allowed'],
-  ['--as-group', 'impersonation is not allowed'],
-  ['--as-uid', 'impersonation is not allowed'],
-  ['--user', 'credentials come from your own login'],
-  ['--cluster', 'the cluster is chosen with --context'],
-  ['--client-certificate', 'credentials come from your own login'],
-  ['--client-key', 'credentials come from your own login'],
-  ['--certificate-authority', 'TLS checks stay as configured'],
-  ['--insecure-skip-tls-verify', 'TLS checks stay on'],
-  ['--username', 'credentials come from your own login'],
-  ['--password', 'credentials come from your own login'],
-  ['--cache-dir', 'it writes files outside the scratch folder'],
-  ['--log-file', 'it writes a file'],
-  ['--log-dir', 'it writes files'],
-  ['--profile', 'it writes a file'],
-  ['--profile-output', 'it writes a file'],
-  ['--output-directory', 'it writes files'],
-  ['-f', 'reading local files, or following output, is refused'],
-  ['--filename', 'reading local files is refused'],
-  ['-k', 'reading local files is refused'],
-  ['--kustomize', 'reading local files is refused'],
-  ['--follow', 'it never finishes'],
-  ['-w', 'it never finishes'],
-  ['--watch', 'it never finishes'],
-  ['--watch-only', 'it never finishes'],
-]);
-const KUBECTL_READS = new Set([
-  'get', 'describe', 'logs', 'top', 'version', 'api-resources', 'api-versions', 'explain', 'events',
-]);
-const KUBECTL_CONFIG_READS = new Set([
-  'view', 'get-contexts', 'current-context', 'get-clusters', 'get-users',
-]);
-const KUBECTL_RAW_PREFIXES = [
-  '/healthz', '/readyz', '/livez', '/version', '/apis/metrics.k8s.io',
-  '/apis/custom.metrics.k8s.io', '/apis/external.metrics.k8s.io',
-];
-
 // `secret`, `secrets`, `secret/name`, `pods,secrets`, `secrets.v1`.
 function namesSecrets(word) {
   return word.split(',').some((part) => /^secrets?$/i.test(part.split('/')[0].split('.')[0]));
 }
 
-// Single-letter flags can be joined (-Aw) and can carry their value with no
-// space (-shttps://...). Each letter is read the way kubectl reads it.
-const KUBECTL_SHORT_WITH_VALUE = new Set(['n', 'o', 'l', 'c', 'L', 's', 'f', 'k']);
+function kubectlCommand(args) {
+  let i = 0;
+  while (i < args.length && isFlag(args[i])) {
+    const name = flagName(args[i]);
+    if (!KUBECTL_LEADING_FLAGS.has(name)) {
+      return { problem: `put the command first: only --context and -n may come before it, not ${short(name)}` };
+    }
+    i += args[i].includes('=') ? 1 : 2;
+  }
+  if (i >= args.length) return { problem: 'no kubectl command was given' };
+  return { verb: args[i], rest: args.slice(i + 1) };
+}
 
-function kubectlShortRejection(token) {
-  if (!/^-[^-]/.test(token)) return '';
-  const letters = token.split('=', 1)[0];
-  for (let i = 1; i < letters.length; i += 1) {
-    const flag = `-${letters[i]}`;
-    const reason = KUBECTL_REFUSED_FLAGS.get(flag);
-    if (reason) return `${flag} is refused: ${reason}`;
-    if (KUBECTL_SHORT_WITH_VALUE.has(letters[i])) break;
+function kubectlOutputRejection(args) {
+  for (const value of flagValues(args, ['-o', '--output'])) {
+    const inline = KUBECTL_INLINE_OUTPUTS.some((p) => value.startsWith(p) && value.length > p.length);
+    if (!KUBECTL_OUTPUTS.has(value) && !inline) {
+      return `-o ${short(value)} is refused: use json, yaml, wide, name, or an inline jsonpath=, custom-columns= or go-template=`;
+    }
   }
   return '';
 }
 
+function kubectlRawRejection(args, verb) {
+  const paths = flagValues(args, ['--raw']);
+  if (!paths.length) return null;
+  if (verb !== 'get') return '--raw is only allowed with get';
+  if (paths.length > 1) return 'name --raw once';
+  const path = paths[0].split('?')[0];
+  if (leavesFolder(path) || /[%\\]/.test(path) || path.includes('//')) {
+    return '--raw takes a plain path: no .., no encoded characters';
+  }
+  return KUBECTL_RAW_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
+    ? '' : '--raw is limited to health, version and metrics paths';
+}
+
 function kubectlRejection(args) {
+  const joined = joinedShortFlag(args);
+  if (joined) return `${short(joined, 12)} is refused: ${SEPARATE} (-n kube-system, -o json)`;
+  if (args.includes('--')) return 'a command after -- is refused';
   const turnedOff = (token) => /=(false|0)$/i.test(token);
   for (const token of args) {
     const name = flagName(token);
-    const reason = KUBECTL_REFUSED_FLAGS.get(name) ? `${name} is refused: ${KUBECTL_REFUSED_FLAGS.get(name)}`
-      : kubectlShortRejection(token);
-    if (reason && !(turnedOff(token) && /watch|follow|^-w/.test(name))) return reason;
+    const reason = KUBECTL_REFUSED_FLAGS.get(name);
+    if (reason && !(turnedOff(token) && /^--(watch|watch-only|follow)$/.test(name))) {
+      return `${name} is refused: ${reason}`;
+    }
   }
-  const words = positionals(args, KUBECTL_VALUE_FLAGS);
-  if (!words.length) return 'no kubectl command was given';
-  const [verb, ...rest] = words;
-  const raw = flagValue(args, ['--raw']);
-  if (raw !== null) {
-    if (verb !== 'get') return '--raw is only allowed with get';
-    const path = raw.split('?')[0];
-    return KUBECTL_RAW_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))
-      ? '' : '--raw is limited to health, version and metrics paths';
-  }
+  if (flagValues(args, ['--context']).length > 1) return 'name --context once';
+  const command = kubectlCommand(args);
+  if (command.problem) return command.problem;
+  const { verb, rest } = command;
+  const output = kubectlOutputRejection(args);
+  if (output) return output;
+  const raw = kubectlRawRejection(args, verb);
+  if (raw !== null) return raw;
+  const sub = rest[0] && !isFlag(rest[0]) ? rest[0] : '';
   if (verb === 'config') {
-    return KUBECTL_CONFIG_READS.has(rest[0])
-      ? '' : `'kubectl config ${rest[0] || ''}' is not a read`.replace("  '", "'");
+    return KUBECTL_CONFIG_READS.has(sub) ? '' : `'kubectl config ${short(sub, 24)}' is not a read this laptop runs`.replace(" '", "'");
   }
   if (verb === 'auth') {
-    return rest[0] === 'can-i' || rest[0] === 'whoami' ? '' : `'kubectl auth ${rest[0] || ''}' is not a read`;
+    return sub === 'can-i' || sub === 'whoami' ? '' : `'kubectl auth ${short(sub, 24)}' is not a read`;
   }
   if (verb === 'cluster-info') {
-    return rest.length ? `'kubectl cluster-info ${rest[0]}' is not allowed` : '';
+    // `cluster-info dump` is found by kubectl wherever the word stands.
+    const words = positionals(rest, KUBECTL_LEADING_FLAGS);
+    return words.length ? `'kubectl cluster-info ${short(words[0], 24)}' is not allowed` : '';
   }
   if (verb === 'rollout') {
     // `rollout status` waits for the rollout to finish, which a stuck one never does.
-    return rest[0] === 'history' ? '' : `'kubectl rollout ${rest[0] || ''}' is not a read that answers at once`;
+    return sub === 'history' ? '' : `'kubectl rollout ${short(sub, 24)}' is not a read that answers at once`;
   }
-  if (!KUBECTL_READS.has(verb)) return `'kubectl ${verb}' is not a read this laptop runs`;
-  if ((verb === 'get' || verb === 'describe') && rest.some(namesSecrets)) {
-    return 'it returns a credential, key, secret or token';
+  if (!KUBECTL_READS.has(verb)) return `'kubectl ${short(verb, 24)}' is not a read this laptop runs`;
+  if (verb === 'get' || verb === 'describe') {
+    // Every bare word is checked, not only the ones that look like a resource:
+    // which words are a flag's value is kubectl's call, not ours. A namespace is
+    // the one value that is skipped, since -n is known to kubectl everywhere.
+    for (let i = 0; i < rest.length; i += 1) {
+      const afterNamespace = i > 0 && (rest[i - 1] === '-n' || rest[i - 1] === '--namespace');
+      if (!isFlag(rest[i]) && !afterNamespace && namesSecrets(rest[i])) {
+        return 'it returns a credential, key, secret or token';
+      }
+    }
   }
   return '';
 }
@@ -267,6 +387,14 @@ const GH_READS = {
   auth: ['status'],
 };
 const GH_API_WRITE_FLAGS = new Set(['-X', '--method', '-f', '--raw-field', '-F', '--field', '--input']);
+// Every flag `gh api` may be given, and whether it takes a value. Anything
+// else is refused, so a flag gh adds later cannot turn a GET into a write.
+const GH_API_FLAGS = new Map([
+  ['-i', false], ['--include', false], ['--paginate', false], ['--slurp', false], ['--silent', false],
+  ['-q', true], ['--jq', true], ['-t', true], ['--template', true], ['--cache', true],
+  ['--hostname', true], ['-H', true], ['--header', true], ['-p', true], ['--preview', true],
+]);
+const GH_API_HEADERS = /^(accept|x-github-api-version)\s*:/i;
 export const GH_VALUE_FLAGS = new Set([
   '-R', '--repo', '-L', '--limit', '--json', '-q', '--jq', '-t', '--template', '-s', '--state',
   '-B', '--base', '-H', '--head', '-b', '--branch', '--workflow', '-e', '--event', '-u', '--user',
@@ -275,51 +403,90 @@ export const GH_VALUE_FLAGS = new Set([
   '--order', '--match', '--visibility', '--topic', '--milestone', '--app', '--mention', '--attempt',
 ]);
 
+const GH_STATUS_VALUE_FLAGS = new Set(['-o', '--org', '-e', '--exclude']);
+
 // `-w` is --web everywhere except `gh run list`, where it names a workflow.
+// The group and action are the first two words; check() refuses any other shape.
 export function ghWords(args) {
   const withValue = new Set(GH_VALUE_FLAGS);
-  const probe = positionals(args, new Set([...withValue, '-w']));
-  const workflowFlag = probe[0] === 'run' && probe[1] === 'list';
+  const workflowFlag = args[0] === 'run' && args[1] === 'list';
   if (workflowFlag) withValue.add('-w');
   return { words: positionals(args, withValue), workflowFlag };
 }
 
-function ghRejection(args) {
-  const { words, workflowFlag } = ghWords(args);
-  if (!words.length) return 'no gh command was given';
+// gh's jq reads the whole environment of the process through `env` and `$ENV`.
+const readsEnvironment = (expression) => /(^|[^.\w$])env\b|\$ENV\b|\$__/.test(expression);
+
+function ghApiRejection(args) {
   for (const token of args) {
     const name = flagName(token);
-    if (name === '--web' || (/^-w/.test(token) && !workflowFlag)) return 'it opens a browser';
+    if (GH_API_WRITE_FLAGS.has(name)) {
+      return `'gh api' with ${short(name, 12)} can change data; only a plain GET is allowed`;
+    }
+  }
+  const endpoint = args[1];
+  if (endpoint === undefined || isFlag(endpoint)) return "'gh api' needs an endpoint right after it";
+  if (endpoint.includes('://')) return "'gh api' takes a path, not a full URL";
+  const path = endpoint.split('?')[0];
+  if (leavesFolder(path) || /[%\\]/.test(path)) return "'gh api' takes a plain path: no .., no encoded characters";
+  if (path.replace(/^\/+/, '').toLowerCase().startsWith('graphql')) return "'gh api graphql' can run mutations";
+  for (let i = 2; i < args.length; i += 1) {
+    const token = args[i];
+    if (!isFlag(token)) return "'gh api' takes one endpoint and nothing else";
+    const name = flagName(token);
+    if (!GH_API_FLAGS.has(name)) return `'gh api' does not take ${short(name, 24)} here; only a plain GET is allowed`;
+    if (!GH_API_FLAGS.get(name)) continue;
+    const attached = token.includes('=');
+    const value = attached ? token.slice(name.length + 1) : args[i + 1];
+    if (value === undefined) return `${name} needs a value`;
+    if ((name === '-H' || name === '--header') && !GH_API_HEADERS.test(value)) {
+      return 'only an Accept or X-GitHub-Api-Version header may be set';
+    }
+    if (!attached) i += 1;
+  }
+  return '';
+}
+
+function ghRejection(args) {
+  const joined = joinedShortFlag(args);
+  if (joined) return `${short(joined, 12)} is refused: ${SEPARATE} (-R OWNER/REPO, -L 5)`;
+  if (args.includes('--')) return 'a command after -- is refused';
+  const [group, action] = args;
+  if (group === undefined) return 'no gh command was given';
+  if (isFlag(group)) return 'put the command first: gh pr list --repo OWNER/REPO';
+  const workflowFlag = group === 'run' && action === 'list';
+  for (const token of args) {
+    const name = flagName(token);
+    if (name === '--web' || (name === '-w' && !workflowFlag)) return 'it opens a browser';
     if (name === '--show-token') return 'it prints a token';
   }
-  const [group, action] = words;
-  if (group === 'api') {
-    for (const token of args) {
-      const name = flagName(token);
-      // -Xpost and -ftitle=x are the same flags with the value attached.
-      if (GH_API_WRITE_FLAGS.has(name) || /^-[XfF]/.test(token)) {
-        return `'gh api' with ${name.slice(0, 2) === '--' ? name.slice(0, 12) : name.slice(0, 2)} can change data; only a plain GET is allowed`;
-      }
-    }
-    if (!action) return "'gh api' needs an endpoint";
-    if (action.includes('://')) return "'gh api' takes a path, not a full URL";
-    if (action.replace(/^\/+/, '').toLowerCase().startsWith('graphql')) {
-      return "'gh api graphql' can run mutations";
-    }
-    return '';
+  for (const expression of flagValues(args, ['--jq', '-q'])) {
+    if (readsEnvironment(expression)) return 'a --jq expression may not read the environment';
   }
-  if (group === 'status' && words.length === 1) return '';
-  const allowed = GH_READS[group];
-  if (!allowed) return `'gh ${group.slice(0, 24)}' is not a read this laptop runs`;
-  if (!action) return `'gh ${group}' needs a subcommand`;
-  if (!allowed.includes(action)) return `'gh ${group} ${action.slice(0, 24)}' is not a read`;
-  if (group === 'auth' && args.some((t) => /^-t/.test(t))) return 'it prints a token';
+  if (group === 'api') return ghApiRejection(args);
+  if (group === 'status') {
+    return positionals(args.slice(1), GH_STATUS_VALUE_FLAGS).length
+      ? "'gh status' takes no subcommand" : '';
+  }
+  const allowed = Object.hasOwn(GH_READS, group) ? GH_READS[group] : null;
+  if (!allowed) return `'gh ${short(group, 24)}' is not a read this laptop runs`;
+  if (action === undefined || isFlag(action)) return `'gh ${group}' needs its subcommand right after it`;
+  if (!allowed.includes(action)) return `'gh ${group} ${short(action, 24)}' is not a read`;
+  if (group === 'auth' && args.includes('-t')) return 'it prints a token';
+  // gh takes a pull request, issue or repository as a URL, and then reads the
+  // host and owner from the URL, whatever --repo says.
+  if (args.some((t) => !isFlag(t) && (t.includes('://') || /^[\w.-]+@[\w.-]+:/.test(t)))) {
+    return 'name the repository with --repo OWNER/REPO, not a URL';
+  }
   return '';
 }
 
 // ---------------------------------------------------------------- entry
 
-const RULES = { aws: awsRejection, kubectl: kubectlRejection, gh: ghRejection };
+const RULES = {
+  aws: awsRejection, kubectl: kubectlRejection, gh: ghRejection,
+  gcloud: gcloudRejection, az: azRejection, api: apiRejection,
+};
 
 // argv is the argument list exactly as it will be started. Returns
 // { allowed, reason }.

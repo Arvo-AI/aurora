@@ -467,6 +467,10 @@ config:
   LAPTOP_ANONYMOUS_ACCOUNTS_ENABLED: "false"
   # Hours an unclaimed workspace keeps working.
   LAPTOP_UNCLAIMED_TTL_HOURS: "72"
+  # Workspaces the whole install creates with no sign-up in one hour.
+  LAPTOP_MAX_NEW_ACCOUNTS_PER_HOUR: "50"
+  # Commands that may be waiting on laptops at once, across the install.
+  LAPTOP_MAX_DISPATCHES: "16"
   # Wall-clock budget (seconds) for one recurrence check; keep well under the
   # summarization task's soft time limit (330s) minus summary work.
   RECURRENCE_AGENT_TIMEOUT_SECONDS: "120"
