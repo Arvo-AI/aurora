@@ -40,6 +40,8 @@ export interface Check {
   retired_reason: string | null;
   /** Aurora's reason for wanting a monitor a person asked for gone. Theirs to act on. */
   removal_suggested: string | null;
+  /** Set when the version now running was written by Aurora with nobody present: when, and its reason. */
+  changed_by_aurora?: { at: string; reason: string } | null;
   person_vouched?: boolean;
   paused_reason?: string | null;
 }

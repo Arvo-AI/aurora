@@ -252,8 +252,80 @@ def test_a_changed_definition_is_a_new_revision(monkeypatch):
     new = dict(old, command="aws cloudwatch get-metric-statistics --metric-name Other")
     monkeypatch.setattr(store, "set_definition", lambda *_a, **_k: None)
     monkeypatch.setattr(store, "insert_revision", lambda *_a, **_k: None)
-    result = store._revise(_revision_cursor(), "org-1", "user-1", _live_row(old), new, "why", "model")
+    result = store._revise(_revision_cursor((False,)), "org-1", "user-1", _live_row(old), new, "why", "model")
     assert result == ("chk-live", 3, True)
+
+
+# --- a fix made with nobody there --------------------------------------------
+
+def _standing_kept(monkeypatch, cursor, old, new):
+    seen = {}
+    monkeypatch.setattr(store, "set_definition",
+                        lambda _c, _id, _d, _rev, owner=None, keep_standing=False: seen.update(keep=keep_standing))
+    monkeypatch.setattr(store, "insert_revision", lambda *_a, **_k: None)
+    store._revise(cursor, "org-1", "scan-owner", _live_row(old), new, "the metric was renamed", "agent", "run-1")
+    return seen["keep"]
+
+
+_OLD = dict(target="", interval_seconds=900, window_seconds=0, lag_seconds=0)
+_NEW_COMMAND = "aws cloudwatch get-metric-statistics --metric-name Other"
+
+
+def test_a_fix_to_the_command_alone_keeps_a_vouched_check_opening_incidents(monkeypatch):
+    old = _check(**_OLD)
+    # A person vouched for it.
+    assert _standing_kept(monkeypatch, _revision_cursor((True,)), old, dict(old, command=_NEW_COMMAND)) is True
+
+
+def test_the_same_fix_to_a_check_nobody_vouched_for_starts_over(monkeypatch):
+    old = _check(**_OLD)
+    # Its standing, if it has one, came from the record of the command being replaced.
+    assert _standing_kept(monkeypatch, _revision_cursor((False,)), old, dict(old, command=_NEW_COMMAND)) is False
+
+
+@pytest.mark.parametrize("field, value", [
+    ("assertion", {"expect": "number", "op": "gt", "value": 1}),   # a looser healthy condition
+    ("asset", "another-db"),
+    ("target", "prod"),
+    ("window_seconds", 3600),
+    ("interval_seconds", 86400),
+    ("prediction", "Something else breaks."),
+])
+def test_a_change_to_anything_but_the_command_starts_over_whoever_vouched(monkeypatch, field, value):
+    old = _check(**_OLD)
+    assert old[field] != value
+    cursor = _revision_cursor()
+    assert _standing_kept(monkeypatch, cursor, old, dict(old, command=_NEW_COMMAND, **{field: value})) is False
+    # Decided from the two definitions alone: who vouched is not even read.
+    cursor.execute.assert_not_called()
+
+
+def test_keeping_its_standing_leaves_the_state_and_the_voucher_alone():
+    definition = {f: "x" for f in store.DEFINITION_FIELDS}
+    definition["assertion"] = {"expect": "number", "op": "gt", "value": 1}
+    cursor = MagicMock()
+    store.set_definition(cursor, "chk-1", definition, 2, owner="scan-owner", keep_standing=True)
+    sql, params = cursor.execute.call_args_list[0][0]
+    assert "state =" not in sql and "vouched_by" not in sql and store.STATE_SILENT not in params
+    # It is still a new version: described again, counted from zero, run as whoever saved it.
+    assert "title = NULL" in sql and "consecutive_false_fires = 0" in sql
+    assert params[-2:] == ("scan-owner", "chk-1")
+    cursor = MagicMock()
+    store.set_definition(cursor, "chk-1", definition, 3)
+    sql, params = cursor.execute.call_args_list[0][0]
+    assert "state = %s, vouched_by = NULL" in sql and params[-3:] == (store.STATE_SILENT, None, "chk-1")
+
+
+def test_the_list_says_when_aurora_changed_the_version_now_running():
+    sql = store._SELECT_LISTED
+    # The running version, never the first one, and only one an action run wrote.
+    assert "r.revision = detection_checks.revision" in sql
+    assert "r.revision > 1" in sql and "r.action_run_id IS NOT NULL" in sql
+    changed = {"at": "2026-12-01T10:00:00+00:00", "reason": "The queue was renamed."}
+    row = tuple({"id": "chk-1", "changed_by_aurora": changed}.get(key) for key in store._LISTED_KEYS)
+    assert store._listed(row)["changed_by_aurora"] == changed
+    row = tuple({"id": "chk-1"}.get(key) for key in store._LISTED_KEYS)
+    assert store._listed(row)["changed_by_aurora"] is None
 
 
 def test_deleting_a_question_says_what_was_deleted():
@@ -574,6 +646,8 @@ def test_the_scan_audits_what_exists_before_it_adds():
     text = scan.DEFAULT_COVERAGE_SCAN_INSTRUCTIONS
     assert text.index("AUDIT THE CHECKS AURORA ALREADY RUNS") < text.index("CLOSE THE GAPS")
     assert "retire_detection_check" in text and "A check a person asked for is theirs" in text
+    # A fix to a person's check: the command only, and its reason is for them to read.
+    assert "change the command only" in text and "your reason is shown to them" in text
 
 
 # --- Run now -----------------------------------------------------------------

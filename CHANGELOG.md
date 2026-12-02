@@ -64,7 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Monitoring: Aurora no longer removes a monitor a person asked for or vouched
   for when nobody is there to decide (a scan, the Check Review). It may still
   fix its command; its reason for wanting it gone is kept and shown in that
-  monitor's row for a person to act on.
+  monitor's row for a person to act on. A fix to the command alone no longer
+  stops a monitor a person asked for from opening incidents, and the row of
+  any monitor Aurora changed with nobody present says when and why.
 - Monitoring: the "Open incidents when it fires" button is gone. When a
   monitor opens incidents is Aurora's call, from its record.
 - Monitoring: the open row leads with the plain facts; the command, the kind

@@ -81,8 +81,11 @@ the last value seen, when it last ran.
   with no command in it; people read it on the Monitoring page.
 - It errors because Aurora lost access to that system: leave it. That is reported separately.
 - You are not sure: leave it.
-A check a person asked for is theirs. You may fix its command. retire_detection_check will
-refuse to remove it and keeps your reason for them instead; do not try another way.
+A check a person asked for is theirs. You may fix its command: change the command only and send
+every other field exactly as it was listed, and it keeps opening incidents. Change anything else
+and it goes back to recording only. Either way your reason is shown to them on the Monitoring
+page, so give it as one plain sentence. retire_detection_check will refuse to remove it and
+keeps your reason for them instead; do not try another way.
 Do not make a check quieter just to stop it firing.
 
 ## STEP 4: DECIDE WHAT A BLIND SPOT IS

@@ -266,6 +266,12 @@ export function CheckRow({ check, canEdit, runState, runError, onRun, onChanged 
       {open && (
         <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
           {health === 'stale' && <p className="text-xs text-orange-400">Stale. {staleWords(check)}</p>}
+          {check.changed_by_aurora && live && (
+            <p className="text-xs text-zinc-400">
+              Aurora changed this monitor {formatTimeAgo(check.changed_by_aurora.at)}
+              {check.changed_by_aurora.reason ? `: ${check.changed_by_aurora.reason}` : '.'}
+            </p>
+          )}
           {check.removal_suggested && live && (
             <p className="text-xs text-amber-400">Aurora suggests deleting this monitor: {check.removal_suggested}</p>
           )}

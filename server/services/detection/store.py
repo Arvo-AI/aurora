@@ -7,6 +7,10 @@ the commit.
 A check is addressed by (org_id, name). Saving a changed definition adds a
 revision and sends the check back to ``silent``, so no version of a check can
 reach a person on an earlier version's record.
+
+One case keeps its standing: a fix to the command alone of a check a person
+vouched for (_repairs_a_vouched_check). That check reaches a person because a
+person asked for it, not on a record, and what they asked for has not changed.
 """
 
 import json
@@ -355,9 +359,31 @@ def _revise(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str,
     if all(current[f] == definition[f] for f in DEFINITION_FIELDS):
         return check_id, revision, False
     revision += 1
-    set_definition(cursor, check_id, definition, revision, owner=user_id)
+    set_definition(cursor, check_id, definition, revision, owner=user_id,
+                   keep_standing=_repairs_a_vouched_check(cursor, check_id, current, definition))
     insert_revision(cursor, check_id, org_id, user_id, revision, definition, reason, source, run_id)
     return check_id, revision, True
+
+
+def _repairs_a_vouched_check(cursor, check_id: str, current: Dict[str, Any],
+                             definition: Dict[str, Any]) -> bool:
+    """Whether this revision only fixes the command of a check a person vouched for.
+
+    Such a check keeps opening incidents. The person asked for a failure to be
+    watched on a system, with a healthy condition, and none of that has moved:
+    only how it is read has (a renamed resource, a flag). Without this, a fix
+    made with nobody present would quietly stop their monitor reaching anyone.
+
+    Decided here and not by whoever saves: any other field that differs is a
+    different check, and it starts over as every new version does. A check
+    that earned its standing from its record is not covered either, since that
+    record belongs to the command that earned it.
+    """
+    if any(current[f] != definition[f] for f in DEFINITION_FIELDS if f != "command"):
+        return False
+    cursor.execute("SELECT vouched_by IS NOT NULL FROM detection_checks WHERE id = %s", (check_id,))
+    row = cursor.fetchone()
+    return bool(row and row[0])
 
 
 def _bring_back(cursor, org_id: str, user_id: str, row: Tuple, definition: Dict[str, Any],
@@ -446,11 +472,13 @@ def complete_definition(definition: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def set_definition(cursor, check_id: str, definition: Dict[str, Any], revision: int,
-                   owner: Optional[str] = None) -> None:
+                   owner: Optional[str] = None, keep_standing: bool = False) -> None:
     """Write *definition* onto the check as *revision*.
 
     Every change of definition sends the check back to ``silent`` and clears the
-    per-revision counters: a new version earns its own record.
+    per-revision counters: a new version earns its own record. *keep_standing*
+    leaves its state and the person who vouched for it as they are, for the one
+    case in _repairs_a_vouched_check; the counters are cleared all the same.
 
     *owner* is who saved the revision. Scheduled runs execute as the check's
     owner, and the command was gated under whoever saved it, so the two have to
@@ -467,16 +495,16 @@ def set_definition(cursor, check_id: str, definition: Dict[str, Any], revision: 
     values = [definition[f] for f in DEFINITION_FIELDS]
     values[DEFINITION_FIELDS.index("assertion")] = json.dumps(definition["assertion"])
     assignments = ", ".join("%s = %%s" % f for f in DEFINITION_FIELDS)
+    standing, standing_values = ("", ()) if keep_standing else ("state = %s, vouched_by = NULL,", (STATE_SILENT,))
     cursor.execute(
         "UPDATE detection_checks SET " + assignments + """,
-               revision = %s, state = %s, revision_false_fires = 0,
+               revision = %s, """ + standing + """ revision_false_fires = 0,
                consecutive_false_fires = 0, created_by = COALESCE(%s, created_by),
                error_streak = 0, review_due_at = NULL, review_reason = NULL, review_attempts = 0,
-               vouched_by = NULL,
                title = NULL, unit = NULL, describe_attempts = 0,
                updated_at = NOW()
            WHERE id = %s""",
-        (*values, revision, STATE_SILENT, owner, check_id),
+        (*values, revision, *standing_values, owner, check_id),
     )
     cursor.execute(
         "UPDATE detection_check_fires SET cleared_at = NOW() "
@@ -644,9 +672,18 @@ _STALE_SQL = (
     "< NOW() - (%d * interval_seconds + %d) * INTERVAL '1 second') AS stale"
     % (STALE_AFTER_INTERVALS, CLAIM_TTL_SECONDS)
 )
-_LISTED_KEYS = _LIST_COLUMNS + ("stale",)
+# When the version now running was written by an action run (the Monitoring
+# Coverage Scan, the Check Review), with nobody there: when, and the reason it
+# gave. The page shows it on the row, so a check never changes under its
+# owner without saying so. Null for a first version and for one a person saved.
+_CHANGED_BY_AURORA_SQL = """(SELECT json_build_object('at', r.created_at, 'reason', COALESCE(r.reason, ''))
+     FROM detection_check_revisions r
+     WHERE r.check_id = detection_checks.id AND r.revision = detection_checks.revision
+       AND r.revision > 1 AND r.action_run_id IS NOT NULL)"""
 
-_SELECT_LISTED = "SELECT " + ", ".join(_LIST_COLUMNS) + ", " + _STALE_SQL
+_LISTED_KEYS = _LIST_COLUMNS + ("stale", "changed_by_aurora")
+
+_SELECT_LISTED = "SELECT " + ", ".join(_LIST_COLUMNS) + ", " + _STALE_SQL + ", " + _CHANGED_BY_AURORA_SQL
 
 
 def list_checks(cursor, org_id: str, include_retired: bool = False) -> List[Dict[str, Any]]:
