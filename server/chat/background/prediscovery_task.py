@@ -65,7 +65,6 @@ def _get_users_with_integrations() -> List[Dict[str, Any]]:
 
 _CODE_SOURCES = ("github", "gitlab", "bitbucket")
 _DOC_SOURCES = ("confluence", "sharepoint", "notion")
-_DATABASE_SOURCES = ("postgres",)
 
 _PRODUCT_DELIVERABLE = """
 ## SECOND DELIVERABLE: PRODUCT CONTEXT
@@ -91,41 +90,29 @@ Cover, only from what you actually read:
 Write what you traced. A feature you could not trace is listed as "not traced", never guessed.
 """
 
-_PRODUCT_DATABASE_STEP = """
-8. **Product database** (PostgreSQL connected, read-only):
-   - query_postgres on information_schema.tables and information_schema.columns (table_schema = 'public')
-     to list what is recorded
-   - For the tables that record what was done for customers: the values a status-like column takes over
-     the last days (GROUP BY, with a time filter), and which column names the customer
-   - Learn the shape, not the contents: counts and distinct values, never rows of customer data
-"""
+def _product_deliverable(integrations: Dict[str, bool]) -> str:
+    """The product deliverable, or '' when nothing connected could show the product.
 
-
-def _product_sections(integrations: Dict[str, bool]) -> tuple:
-    """(deliverable, exploration step) for the product, or ('', '') when nothing connected could show it.
-
-    The product is learned from its code, its own data and its documentation.
-    An org with only a cloud account connected has none of these, and is not
-    asked for something it could only guess.
+    The product is learned from its code and its documentation. An org with
+    only a cloud account connected has neither, and is not asked for something
+    it could only guess.
     """
     def has(names):
         return any(integrations.get(name) for name in names)
 
     sources = [label for names, label in (
         (_CODE_SOURCES, "the connected repositories (read the code that implements each feature)"),
-        (_DATABASE_SOURCES, "the connected database (what the product itself records)"),
         (_DOC_SOURCES, "the connected documentation"),
     ) if has(names)]
     if not sources:
-        return "", ""
-    deliverable = _PRODUCT_DELIVERABLE.format(sources=", ".join(sources))
-    return deliverable, (_PRODUCT_DATABASE_STEP if has(_DATABASE_SOURCES) else "")
+        return ""
+    return _PRODUCT_DELIVERABLE.format(sources=", ".join(sources))
 
 
 def build_prediscovery_prompt(user_id: str, providers: List[str], integrations: Dict[str, bool]) -> str:
     """Build the system prompt for the prediscovery agent."""
     connected = [name for name, is_connected in integrations.items() if is_connected]
-    product_deliverable, product_step = _product_sections(integrations)
+    product_deliverable = _product_deliverable(integrations)
     provider_list = ", ".join(providers) if providers else "none"
     integration_list = ", ".join(connected) if connected else "none"
 
@@ -215,7 +202,7 @@ Before writing, check if a relevant entry already exists (use list_memories or g
 7. **Documentation** (if Confluence/SharePoint connected):
    - confluence_search_similar(keywords='architecture') or sharepoint_search(query='infrastructure')
    - Look for architecture diagrams, service catalogs, runbooks that describe topology
-{product_step}
+
 ## FINDING FORMAT
 
 Each finding must be a detailed, descriptive paragraph that a human or AI can read during

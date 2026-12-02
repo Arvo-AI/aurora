@@ -8,7 +8,6 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'cloudbees',
   'confluence',
   'coroot',
-  'postgres',
   'datadog',
   'dynatrace',
   'elastic',

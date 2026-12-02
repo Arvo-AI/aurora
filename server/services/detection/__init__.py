@@ -51,6 +51,3 @@ ORIGIN_KINDS = ("incident", "miss", "graph", "explore", "gap", "person")
 # A cluster connected by agent or kubeconfig, reached through on_prem_kubectl.
 # Every other provider value is a cloud_exec provider.
 PROVIDER_ONPREM_KUBECTL = "onprem_kubectl"
-# A check whose command is one read-only SQL query on the connected database
-# (connectors/postgres_connector). It is not a shell command: no CLI, no pipes.
-PROVIDER_POSTGRES = "postgres"

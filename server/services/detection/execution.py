@@ -9,7 +9,7 @@ import re
 import logging
 from contextlib import contextmanager
 
-from services.detection import PROVIDER_ONPREM_KUBECTL, PROVIDER_POSTGRES, STATUS_ERROR
+from services.detection import PROVIDER_ONPREM_KUBECTL, STATUS_ERROR
 from services.detection import window
 from services.detection.assertion import Verdict, evaluate
 from utils.log_sanitizer import sanitize
@@ -26,20 +26,6 @@ _READ_ONLY_MODE = "ask"
 
 def _is_onprem(provider: str) -> bool:
     return provider == PROVIDER_ONPREM_KUBECTL
-
-
-def is_query(provider: str) -> bool:
-    """Whether the check's command is a database query rather than a shell command."""
-    return provider == PROVIDER_POSTGRES
-
-
-def not_a_read(provider: str, command: str) -> str:
-    """Why *command* may not run as a check for *provider*, or ''."""
-    if is_query(provider):
-        from connectors.postgres_connector.client import statement_problem
-
-        return statement_problem(command)
-    return describe_rejection(command)
 
 
 def _kubectl_args(command: str) -> str:
@@ -109,12 +95,6 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
     # judge() fixed the end of a windowed check's span, so this is the command it classified.
     command = window.render(check["command"], check.get("window_seconds"), at)
     session_id = "detection-check-%s" % check_id
-    if is_query(provider):
-        # No shell and no CLI: the query runs in a read-only database session
-        # with its own limits, so the command gate has nothing to judge.
-        from chat.backend.agent.tools.postgres_tool import run_for_check
-
-        return _output_of(run_for_check(user_id, command, timeout))
     # The judge needs a conversation to compare the command with, and a scheduled
     # run has none: it judged this command when the check was saved
     # (detection_check_tool). The signature matcher and org policy still run.
@@ -136,11 +116,6 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
         result = json.loads(raw)
     except (TypeError, ValueError):
         return Verdict(STATUS_ERROR, detail="command returned an unreadable result", ran=False)
-    return _output_of(result)
-
-
-def _output_of(result) -> Verdict | str:
-    """What an executor's result printed, or an error Verdict."""
     if not isinstance(result, dict) or not result.get("success"):
         error = result.get("error") if isinstance(result, dict) else None
         return Verdict(STATUS_ERROR, detail=str(error or "command failed"),
@@ -193,8 +168,7 @@ def judge(check: dict, user_id: str, check_id: str, at=None, timeout=None) -> Ve
         # Fixed once: the command classified here and the one executed below
         # must be the same string, and "now" moves between the two.
         at = window.span_end(check.get("lag_seconds"))
-    rejection = not_a_read(
-        check["provider"], window.render(check["command"], check.get("window_seconds"), at))
+    rejection = describe_rejection(window.render(check["command"], check.get("window_seconds"), at))
     if rejection:
         return Verdict(STATUS_ERROR, detail="command is not read-only: " + rejection)
     try:

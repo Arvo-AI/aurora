@@ -187,11 +187,6 @@ from .sentry_tool import (
     is_sentry_connected,
     QuerySentryArgs,
 )
-from .postgres_tool import (
-    query_postgres,
-    is_postgres_connected,
-    QueryPostgresArgs,
-)
 from .thousandeyes_tool import (
     thousandeyes_list_tests,
     thousandeyes_get_test_detail,
@@ -1123,13 +1118,11 @@ def get_cloud_tools():
     # RabbitMQ connect/disconnect happens in the API process. The chatbot and
     # worker keep their own tool cache, so the credential bit has to be in the key.
     rabbitmq_connected = is_rabbitmq_connected(user_id)
-    # The same holds for the database connection: connected in the API process.
-    postgres_connected = is_postgres_connected(user_id)
     # Role grants change which connectors are offered, independent of credentials.
     from utils.auth.connector_access import access_for
     access = access_for(user_id)
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:postgres={int(postgres_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
     
     current_time = time.time()
     if (
@@ -2800,22 +2793,6 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             args_schema=QueryNewRelicArgs,
         ))
         logging.info(f"Added New Relic tool for user {user_id}")
-
-    # The connected PostgreSQL database, read-only (connectors/postgres_connector).
-    if postgres_connected and _open("postgres"):
-        _pg = with_completion_notification(with_user_context(query_postgres))
-        tools.append(StructuredTool.from_function(
-            func=wrap_func_with_capture(_pg, "query_postgres") if tool_capture else _pg,
-            name="query_postgres",
-            description=(
-                "Read the PostgreSQL database this organisation connected: one SELECT, read-only, "
-                "with a time limit and a cap on rows. Use it when the answer is in the product's own "
-                "data rather than in infrastructure: what happened for which customer, how many, "
-                "since when. Look at information_schema first to learn the tables."
-            ),
-            args_schema=QueryPostgresArgs,
-        ))
-        logging.info(f"Added PostgreSQL tool for user {user_id}")
 
     # Add Sentry tool if connected
     if is_sentry_connected(user_id) and _open("sentry"):

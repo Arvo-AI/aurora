@@ -1,8 +1,7 @@
-"""A check whose command is a database query, and a monitor that is a question.
+"""A monitor that is a question.
 
-The first is a new place a write could get in, so the same cases as for a
-shell command are held against it. The second has no command at all: what is
-tested here is what may be saved and what the look is told.
+It has no command at all: what is tested here is what may be saved and what
+the look is told.
 """
 
 from datetime import datetime, timezone
@@ -10,54 +9,6 @@ from datetime import datetime, timezone
 import pytest
 
 from services.detection import questions
-from services.detection.execution import is_query, not_a_read
-from services.detection.store import normalize_definition
-
-
-def _query_check(**overrides):
-    raw = {
-        "name": "reviews started per customer",
-        "prediction": "A customer opens pull requests and none is reviewed",
-        "asset": "pr-review",
-        "pattern": "no-reviews-started",
-        "provider": "Postgres",
-        "command": "SELECT count(*) FROM deliveries WHERE outcome = 'failed' AND received_at >= '{from}'",
-        "assertion": {"expect": "number", "op": "eq", "value": 0},
-        "interval_seconds": 900,
-        "window_seconds": 900,
-    }
-    raw.update(overrides)
-    return raw
-
-
-def test_a_query_check_is_accepted_without_a_target():
-    definition, problem = normalize_definition(_query_check())
-    assert problem == ""
-    assert definition["provider"] == "postgres"
-    assert definition["window_seconds"] == 900
-
-
-@pytest.mark.parametrize("command", [
-    "DELETE FROM deliveries WHERE received_at < now()",
-    "SELECT 1; DROP TABLE deliveries",
-    "WITH gone AS (DELETE FROM deliveries RETURNING *) SELECT count(*) FROM gone",
-    "SELECT pg_sleep(600)",
-    # A shell command is not a query.
-    "kubectl get pods -n checkout --no-headers",
-])
-def test_a_query_check_that_is_not_one_read_is_refused(command):
-    definition, problem = normalize_definition(_query_check(command=command, window_seconds=0))
-    assert definition is None
-    assert problem.startswith("command is not a read-only query")
-
-
-def test_a_query_is_not_held_to_the_shell_rules_and_a_shell_command_is_not_a_query():
-    # `SELECT ...` is not a program the shell classifier knows: it must be
-    # judged as a statement, and only for the database provider.
-    assert is_query("postgres") and not is_query("aws") and not is_query("onprem_kubectl")
-    assert not_a_read("postgres", "SELECT count(*) FROM deliveries") == ""
-    assert not_a_read("postgres", "UPDATE deliveries SET status = 'x'") != ""
-    assert not_a_read("aws", "SELECT count(*) FROM deliveries") != ""
 
 
 # ---- questions ------------------------------------------------------------------
@@ -119,7 +70,7 @@ def test_an_incident_is_described_from_the_question_and_what_was_found():
 
 # ---- an answer is held to what the look saw ---------------------------------------
 
-def _hold(monkeypatch, verdicts, seen=({"command": "query_postgres: select", "output": "7"},), status="problem"):
+def _hold(monkeypatch, verdicts, seen=({"command": "cloud_exec: aws logs filter-log-events", "output": "7"},), status="problem"):
     """Run the evidence hold with the proof check answering from *verdicts*, in turn."""
     from chat.backend.agent.tools import detection_question_tool as tool
 
@@ -179,7 +130,7 @@ def _checked(monkeypatch, status, person_present=False):
 
     def _evidence(*_a, **asked):
         handed["asked"] = asked
-        return [{"command": "query_postgres: " + "x" * 9000, "output": "7"}]
+        return [{"command": "cloud_exec: " + "x" * 9000, "output": "7"}]
 
     def _unsupported(stated, seen, *_a, **_k):
         handed["stated"], handed["seen"] = stated, seen
@@ -398,15 +349,3 @@ def test_the_incident_is_opened_after_the_answer_is_committed_and_a_failure_to_o
     # Both are said: how often it is asked, and that the incident is still to come.
     assert "asks this again every day" in said["note"]
     assert "could not be opened" in said["incident_note"]
-
-
-def test_a_monitor_is_not_judged_on_part_of_a_result(monkeypatch):
-    from chat.backend.agent.tools import postgres_tool
-
-    monkeypatch.setattr(postgres_tool, "_settings", lambda _u: {"host": "db", "password": "x"})
-    monkeypatch.setattr(postgres_tool, "run_query", lambda *_a, **_k: {
-        "columns": ["id"], "rows": [[1]] * 500, "truncated": True, "elapsed_ms": 3})
-    ran = postgres_tool.run_for_check("user", "SELECT id FROM deliveries")
-    assert ran["success"] is False and "only part of the result" in ran["error"]
-    # A failed query, not lost access: the monitor is not marked as unable to reach its system.
-    assert ran["return_code"] == 1 and ran["final_command"] == "SELECT id FROM deliveries"

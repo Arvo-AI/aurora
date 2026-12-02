@@ -101,7 +101,7 @@ def get_checks(user_id):
         # (a ConfigMap read by someone with connector access, for instance).
         for check in checks:
             check.pop("last_observed", None)
-        # The same goes for the figures a look read out of a database.
+        # The same goes for what a look read to answer a question.
         for question in asking:
             question["evidence"] = None
     return jsonify({

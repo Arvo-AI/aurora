@@ -42,15 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the same result when it fails. The same icon beside the column's name
   runs every monitor in the list as it is filtered. A paused monitor is left
   out.
-- PostgreSQL connector: connect one of your own databases for Aurora to read.
-  It runs one SELECT at a time in a read-only session, with a time limit and a
-  cap on rows, and refuses a superuser. The agent gets `query_postgres`, in
-  Ask mode and in background investigations too, since it cannot change
-  anything. Aurora does not connect to loopback or link-local addresses, and
-  to a private address only where the install allows private targets.
-- Monitoring: a monitor's command can be a database query (provider
-  `postgres`). It is held to the same rule as `query_postgres`, when it is
-  saved and again before every run.
 - Monitoring: a monitor can be a question. Some things have no single number
   that is healthy or not ("is pull request review working for every customer
   that opens pull requests?"). Aurora asks such a question again on a
@@ -67,8 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cycle icon. The icon in the header runs every monitor and asks every
   question in the list; one that could not be started says so on its row.
   Picking a sort orders monitors and questions together.
-- Infrastructure discovery also writes down the product, when code, a
-  database or documentation is connected: what each feature does for a
+- Infrastructure discovery also writes down the product, when code or
+  documentation is connected: what each feature does for a
   customer, what "working" means for one customer, and where the outcome is
   recorded. It is kept as the memory entry "Product Context", which
   investigations and questions read first.
@@ -96,8 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs with no shell, so such a monitor errored on every run. The text now
   says to shape the output with the CLI's own options.
 - What a tool returned is no longer written to the worker log. One line
-  logged every tool result in full, which with a connected database would
-  have included its rows. The log now records only how long the result was.
+  logged every tool result in full. The log now records only how long the
+  result was.
 ## [1.5.31] - 2026-12-01
 
 ### Fixed

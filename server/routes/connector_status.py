@@ -217,14 +217,6 @@ def _check_elastic(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"connected": False}
 
 
-def _check_postgres(creds: Dict[str, Any]) -> Dict[str, Any]:
-    # Stored only after a connection test passed (routes/postgres). Not probed
-    # again here: this runs for every connector each time the page loads.
-    if not creds.get("host") or not creds.get("password"):
-        return {"connected": False}
-    return {"connected": True, "name": creds.get("name"), "database": creds.get("database")}
-
-
 def _check_coroot(creds: Dict[str, Any]) -> Dict[str, Any]:
     url = creds.get("url")
     email = creds.get("email")
@@ -951,7 +943,6 @@ PROVIDER_CHECKERS = {
     "splunk": _check_splunk,
     "elastic": _check_elastic,
     "coroot": _check_coroot,
-    "postgres": _check_postgres,
     "rabbitmq": _check_rabbitmq,
     "confluence": _check_confluence,
     "jira": _check_jira,

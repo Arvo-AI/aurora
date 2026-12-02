@@ -22,7 +22,7 @@ from services.detection import (
     checks_enabled,
 )
 from services.detection import replay, window
-from services.detection.execution import gated_form, is_query
+from services.detection.execution import gated_form
 from services.detection.record import credit_replay
 from services.detection.store import (
     CheckRetired,
@@ -79,9 +79,8 @@ class SaveDetectionCheckArgs(BaseModel):
     )
     provider: str = Field(
         description=(
-            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), "
-            "'onprem_kubectl' for a cluster from get_connected_clusters, or 'postgres' for the "
-            "connected PostgreSQL database (the command is then one SELECT, as for query_postgres)."
+            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), or "
+            "'onprem_kubectl' for a cluster from get_connected_clusters."
         )
     )
     target: str = Field(
@@ -101,9 +100,7 @@ class SaveDetectionCheckArgs(BaseModel):
             "--filter, --output text). onprem_kubectl may pipe into grep, wc, head, tail, sort or uniq "
             "(Aurora applies them to kubectl's output), e.g. "
             "`logs -n NS -l app=X --since-time={from} --tail=-1 | grep -c 'status=failed'`; "
-            "nothing else after a pipe. For postgres the command is the query itself, one SELECT "
-            "that returns one number (expect 'number') or the rows that are wrong (expect 'lines'), "
-            "e.g. `SELECT count(*) FROM orders WHERE status = 'failed' AND created_at >= '{from}'`."
+            "nothing else after a pipe."
         )
     )
     expect: str = Field(
@@ -447,19 +444,15 @@ def save_detection_check(user_id: str | None = None, **fields) -> str:
     # The full gate, LLM judge included, runs here: this is the one moment a
     # conversation exists to judge the command against. Scheduled runs then skip
     # only the judge, and only for this exact command.
-    # A database query has no shell command for the gate to judge: what it may
-    # be was settled when the definition was parsed (one SELECT), and it only
-    # ever runs in a read-only session (connectors/postgres_connector).
-    if not is_query(definition["provider"]):
-        gate = gate_command(
-            user_id=user_id, tool_name="save_detection_check",
-            command=gated_form(
-                definition["provider"],
-                window.render(definition["command"], definition["window_seconds"]),
-            ),
-        )
-        if not gate.allowed:
-            return json.dumps({"error": gate.block_reason, "code": gate.code})
+    gate = gate_command(
+        user_id=user_id, tool_name="save_detection_check",
+        command=gated_form(
+            definition["provider"],
+            window.render(definition["command"], definition["window_seconds"]),
+        ),
+    )
+    if not gate.allowed:
+        return json.dumps({"error": gate.block_reason, "code": gate.code})
 
     replayed, refused = _try_replay(user_id, definition, origin)
     if refused:

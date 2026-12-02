@@ -51,7 +51,6 @@ _NAMES = {
     "onprem": "On-prem Kubernetes",
     "cloudflare": "Cloudflare",
     "coroot": "Coroot",
-    "postgres": "PostgreSQL",
     "thousandeyes": "ThousandEyes",
     "netdata": "Netdata",
     "tailscale": "Tailscale",

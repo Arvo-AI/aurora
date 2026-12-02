@@ -21,7 +21,6 @@ from services.detection import (
     MIN_INTERVAL_SECONDS,
     ORIGIN_KINDS,
     PROVIDER_ONPREM_KUBECTL,
-    PROVIDER_POSTGRES,
     STATE_PROVEN,
     STATE_RETIRED,
     STATE_SILENT,
@@ -170,13 +169,6 @@ def _command_problem(definition: Dict[str, Any], window_seconds: Any, lag_second
         return problem
     definition["window_seconds"] = window_seconds
     definition["lag_seconds"] = lag_seconds
-
-    if definition["provider"] == PROVIDER_POSTGRES:
-        # A query, not a shell command: it has its own rule for what is a read.
-        from connectors.postgres_connector.client import statement_problem
-
-        refused = statement_problem(window.render(definition["command"], window_seconds))
-        return "command is not a read-only query: " + refused if refused else ""
 
     # Classified with its span filled in: that is the command that will run.
     rejection = describe_rejection(window.render(definition["command"], window_seconds))

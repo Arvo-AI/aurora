@@ -75,13 +75,9 @@ or never arrived, fails the customer and raises no error.
 
 ## 2. Find where a failure shows, and read it live
 Investigate it the way you would an incident: a record of what was done, a log line, a status, \
-a count, a metric. Run the read now (query_postgres, cloud_exec, on_prem_kubectl or an \
+a count, a metric. Run the read now (cloud_exec, on_prem_kubectl or an \
 integration tool) and look at the real output. If a read fails or comes back empty, try another \
 way: another source, another resource, a wider span. Use what the code told you to look for.
-- When a database is connected (query_postgres), look there first for what was done for whom: \
-it records outcomes per customer and keeps history. Logs keep only the last hours and show \
-what errored, not what never happened. Compare what came in with what was done, per customer, \
-today against the days before.
 - A busy log is too long to read whole. Narrow it with a pipe: on_prem_kubectl accepts \
 `| grep`, `| wc -l`, `| head`, `| tail`, `| sort`, `| uniq -c` (cloud_exec runs no shell and \
 takes no pipe: shape its output with the CLI's own --query or --format). For example \
@@ -100,8 +96,7 @@ which one. A check a person deleted is not to be written again.
 
 ## 4. Choose what to save
 - A check, when ONE read-only command gives ONE number or short text that is healthy or not: \
-a count of failures, free space, a status. Code runs it every few minutes at no cost. With a \
-database connected the command can be a query (provider "postgres").
+a count of failures, free space, a status. Code runs it every few minutes at no cost.
 - A standing question, when telling whether it is working takes looking at several things and \
 judging: whether every customer is getting the result, whether what came in was acted on, \
 anything where no single number is healthy or unhealthy by itself. Aurora then asks it again \

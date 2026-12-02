@@ -400,9 +400,8 @@ Answer it as of now, from the systems themselves. Read-only: change nothing.
 or user should be getting. A service can run with no error and still do nothing for one \
 customer, because a rule skipped their work or their events stopped arriving. Look for the \
 outcome, not only for errors.
-- Start where outcomes are recorded. When a database is connected (query_postgres) it usually \
-holds what was done for whom. Logs hold only the last hours, and metrics hold no customers. \
-Check memory for where this is recorded before you explore: \
+- Start where outcomes are recorded. Logs hold only the last hours, and metrics hold no \
+customers. Check memory for where this is recorded before you explore: \
 read_memory(category='context', title='Product Context') says what each feature is and where its \
 outcome is recorded when it exists, and grep_memories finds the rest.
 - Compare, do not just read: today against the days before, what came in against what was \
