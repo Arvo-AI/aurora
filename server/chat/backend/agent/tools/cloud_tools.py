@@ -2870,9 +2870,12 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             func=final_gl_func,
             name="gitlab",
             description=(
-                "Interact with GitLab repositories. Actions: list_projects, deployment_check, "
+                "Interact with GitLab repositories and read their code. Actions: list_projects, "
+                "get_file_contents, find_in_file, get_directory_tree, search_code, deployment_check, "
                 "commits, diff, merge_requests, suggest_fix, apply_fix, commit_terraform, "
-                "create_branch, push_files, create_merge_request, delete_branch."
+                "create_branch, push_files, create_merge_request, delete_branch. "
+                "Large files come back in verbatim pages — follow the start_line continue hint "
+                "in the page header; use find_in_file to locate lines."
             ),
             args_schema=GitLabToolArgs,
         ))

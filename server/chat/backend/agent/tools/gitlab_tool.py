@@ -3,6 +3,10 @@ Unified GitLab Tool — single entry point for all GitLab operations.
 
 Actions:
   - list_projects: List connected GitLab projects
+  - get_file_contents: Read a file (large files come back in verbatim pages)
+  - find_in_file: Find the lines of a file that match a pattern
+  - get_directory_tree: List the files and folders under a path
+  - search_code: Search a project's code for a term
   - deployment_check: Check CI/CD pipelines for failures
   - commits: List recent commits with timeline correlation
   - diff: Show file changes for a specific commit
@@ -12,6 +16,7 @@ Actions:
   - commit_terraform: Push Terraform files to a project
 """
 
+import base64
 import json
 import logging
 import time
@@ -23,13 +28,14 @@ from urllib.parse import quote
 from pydantic import BaseModel, Field
 
 from .apply_fix_utils import update_suggestion_with_pr
+from .bitbucket.repos_tool import _InvalidFindQuery, _RegexSearchTimeout, _find_in_content
+from .bitbucket.utils import is_full_commit_sha, page_file_content
 
 from routes.gitlab.gitlab_api_utils import gitlab_api_request, build_error_response, build_success_response, is_gitlab_connected
 from utils.auth.command_gate import gate_action
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from .vcs_rca_utils import resolve_repository, calculate_time_windows, get_connected_repos_for_provider, generate_correlation_hints
-from .iac.iac_write_tool import get_terraform_directory
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +44,7 @@ class GitLabToolArgs(BaseModel):
     """Arguments for the unified gitlab tool."""
     action: Literal[
         "list_projects",
+        "get_file_contents", "find_in_file", "get_directory_tree", "search_code",
         "deployment_check", "commits", "diff", "merge_requests",
         "suggest_fix", "apply_fix", "commit_terraform",
         "create_branch", "push_files", "create_merge_request", "delete_branch",
@@ -45,6 +52,11 @@ class GitLabToolArgs(BaseModel):
         description=(
             "Action to perform: "
             "'list_projects' (list connected projects), "
+            "'get_file_contents' (read a file — requires file_path; large files come back in verbatim pages, "
+            "follow the continue hint in the page header), "
+            "'find_in_file' (lines of one file that match — requires file_path, query), "
+            "'get_directory_tree' (files and folders under file_path, or the project root; recursive=true for everything below), "
+            "'search_code' (search the project's code for a term — requires query; default branch unless branch is given), "
             "'deployment_check' (check CI/CD pipelines), "
             "'commits' (recent commits with timeline correlation), "
             "'diff' (file changes for a commit — requires commit_sha), "
@@ -59,12 +71,16 @@ class GitLabToolArgs(BaseModel):
         )
     )
     repo: Optional[str] = Field(default=None, description="Project path 'namespace/project'. Auto-resolves if only one connected.")
-    branch: Optional[str] = Field(default=None, description="Branch to target. Defaults to project's default branch.")
+    branch: Optional[str] = Field(default=None, description="Branch (or tag) to target. Defaults to project's default branch.")
     incident_time: Optional[str] = Field(default=None, description="ISO 8601 incident timestamp for time-window correlation.")
     time_window_hours: int = Field(default=24, description="Hours before incident_time to search (default: 24).")
-    commit_sha: Optional[str] = Field(default=None, description="For 'diff': specific commit SHA.")
+    commit_sha: Optional[str] = Field(default=None, description="For 'diff': specific commit SHA. For 'get_file_contents'/'find_in_file'/'get_directory_tree': read at this commit instead of a branch.")
     # suggest_fix / push_files params
-    file_path: Optional[str] = Field(default=None, description="For 'suggest_fix'/'push_files': path to the file in the project.")
+    file_path: Optional[str] = Field(default=None, description="Path to the file in the project (for 'get_file_contents'/'find_in_file'/'suggest_fix'/'push_files'), or the directory to list (for 'get_directory_tree'; empty = project root).")
+    query: Optional[str] = Field(default=None, description="For 'search_code': the term to search for. For 'find_in_file': the pattern, matched as a literal substring first, then as a regex.")
+    start_line: Optional[int] = Field(default=None, description="For 'get_file_contents': 1-based line to start reading from (copy it from the page header's continue hint, or from a find_in_file / search_code hit).")
+    start_char: Optional[int] = Field(default=None, description="For 'get_file_contents': character offset within start_line, used to continue an oversized single line (copy it from the page header's continue hint).")
+    recursive: bool = Field(default=False, description="For 'get_directory_tree': also list everything below the directory.")
     suggested_content: Optional[str] = Field(default=None, description="For 'suggest_fix'/'push_files': complete file content.")
     fix_description: Optional[str] = Field(default=None, description="For 'suggest_fix': what this fix does.")
     root_cause_summary: Optional[str] = Field(default=None, description="For 'suggest_fix': why this change is needed.")
@@ -267,6 +283,202 @@ def _action_merge_requests(
 
     results["summary"] = {"total_merged": len(results["merged_mrs"]), "recently_merged": len(results["recently_merged"])}
     return results
+
+
+# ---------------------------------------------------------------------------
+# Actions: reading code (get_file_contents, find_in_file, get_directory_tree, search_code)
+# ---------------------------------------------------------------------------
+
+_CODE_READ_ACTIONS = ("get_file_contents", "find_in_file", "get_directory_tree", "search_code")
+
+_TREE_PER_PAGE = 100
+_TREE_MAX_ENTRIES = 1000
+_SEARCH_PER_PAGE = 20
+_SEARCH_SNIPPET_LIMIT = 800
+
+
+def _not_found(resp: Any) -> bool:
+    return isinstance(resp, dict) and "(404)" in str(resp.get("error", ""))
+
+
+def _fetch_file(project_path: str, file_path: str, ref: str, user_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Read one file at ``ref``. Returns ``(file, None)`` or ``(None, error)``.
+
+    ``file`` carries the decoded text and ``commit``, the commit ``ref``
+    pointed at when the file was read, so later pages and searches of the
+    same file can be pinned to it.
+    """
+    clean_path = file_path.strip().lstrip("/")
+    if not clean_path:
+        return None, "file_path is required"
+    encoded_project = quote(project_path, safe="")
+    encoded_file = quote(clean_path, safe="")
+    resp = gitlab_api_request(
+        "GET", f"/projects/{encoded_project}/repository/files/{encoded_file}", user_id, params={"ref": ref},
+    )
+    if _not_found(resp):
+        return None, (
+            f"'{clean_path}' was not found at '{ref}' in {project_path}. The path may be wrong or a directory "
+            "(list paths with get_directory_tree), or the branch or commit may not exist."
+        )
+    if not isinstance(resp, dict):
+        return None, "Unexpected GitLab response"
+    if "error" in resp:
+        return None, str(resp["error"])
+
+    raw = resp.get("content")
+    if resp.get("encoding") == "base64":
+        try:
+            text = base64.b64decode(raw or "").decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None, f"'{clean_path}' is not a text file ({resp.get('size', '?')} bytes, binary or not UTF-8)."
+    else:
+        text = raw if isinstance(raw, str) else ""
+    return {"path": resp.get("file_path", clean_path), "text": text, "commit": resp.get("commit_id"), "size": resp.get("size")}, None
+
+
+def _action_get_file_contents(
+    project_path: str, file_path: Optional[str], ref: str, start_line: Optional[int], start_char: Optional[int], user_id: str,
+) -> Dict[str, Any]:
+    file, err = _fetch_file(project_path, file_path or "", ref, user_id)
+    if err or file is None:
+        return {"error": err or "Could not read the file"}
+    commit = file["commit"] if is_full_commit_sha(file["commit"]) else None
+    content = page_file_content(file["text"], start_line or 1, start_char or 0, ref=commit)
+    if commit:
+        # The shared pager names the pin "commit"; this tool's argument is commit_sha.
+        header, sep, body = content.partition("\n")
+        if header.startswith("["):
+            content = header.replace(f" commit={commit}", f" commit_sha={commit}") + sep + body
+    return {"path": file["path"], "ref": ref, "commit": file["commit"], "size": file["size"], "content": content}
+
+
+def _action_find_in_file(project_path: str, file_path: Optional[str], query: Optional[str], ref: str, user_id: str) -> Dict[str, Any]:
+    if not query:
+        return {"error": "query is required for find_in_file"}
+    file, err = _fetch_file(project_path, file_path or "", ref, user_id)
+    if err or file is None:
+        return {"error": err or "Could not read the file"}
+    try:
+        matches, total = _find_in_content(file["text"], query)
+    except (_RegexSearchTimeout, _InvalidFindQuery) as exc:
+        return {"error": str(exc)}
+    pin = f" commit_sha={file['commit']}" if is_full_commit_sha(file["commit"]) else ""
+    return {
+        "path": file["path"], "query": query, "commit": file["commit"],
+        "total_matches": total, "shown": len(matches), "matches": matches,
+        "hint": f"Jump to a match with get_file_contents start_line=<line number>{pin}.",
+    }
+
+
+def _action_get_directory_tree(project_path: str, path: Optional[str], ref: str, recursive: bool, user_id: str) -> Dict[str, Any]:
+    encoded_project = quote(project_path, safe="")
+    clean_path = (path or "").strip().strip("/")
+    params: Dict[str, Any] = {"ref": ref, "per_page": _TREE_PER_PAGE, "recursive": "true" if recursive else "false"}
+    if clean_path:
+        params["path"] = clean_path
+
+    entries: list = []
+    truncated = False
+    page = 1
+    while True:
+        resp = gitlab_api_request("GET", f"/projects/{encoded_project}/repository/tree", user_id, params={**params, "page": page})
+        if _not_found(resp):
+            return {"error": f"'{clean_path or '/'}' was not found at '{ref}' in {project_path}. The path, branch or commit may not exist."}
+        if isinstance(resp, dict) and "error" in resp:
+            return resp
+        batch = resp if isinstance(resp, list) else []
+        for item in batch:
+            kind = {"tree": "dir", "blob": "file", "commit": "submodule"}.get(item.get("type"), item.get("type"))
+            entries.append({"path": item.get("path", ""), "type": kind})
+        if len(batch) < _TREE_PER_PAGE:
+            break
+        if len(entries) >= _TREE_MAX_ENTRIES:
+            truncated = True
+            break
+        page += 1
+
+    results: Dict[str, Any] = {"path": clean_path or "/", "ref": ref, "recursive": recursive, "count": len(entries), "entries": entries}
+    if truncated:
+        results["truncated"] = True
+        results["hint"] = f"Showing the first {len(entries)} entries. List a subdirectory (file_path) to see the rest."
+    return results
+
+
+def _number_snippet(snippet: str, start_line: Any) -> str:
+    """Prefix each snippet line with its real line number (``L<n>: ``).
+
+    GitLab reports only the line a snippet STARTS at, and the match usually
+    sits a couple of lines below it; numbering every line stops the start
+    line being mistaken for the match line.
+    """
+    if not isinstance(start_line, int) or isinstance(start_line, bool):
+        return snippet
+    lines = snippet.split("\n")
+    if len(lines) > 1 and lines[-1] == "":
+        lines.pop()
+    return "\n".join(f"L{start_line + i}: {line}" for i, line in enumerate(lines))
+
+
+def _action_search_code(project_path: str, query: Optional[str], branch: Optional[str], user_id: str) -> Dict[str, Any]:
+    if not query:
+        return {"error": "query is required for search_code"}
+    encoded_project = quote(project_path, safe="")
+    params: Dict[str, Any] = {"scope": "blobs", "search": query, "per_page": _SEARCH_PER_PAGE}
+    if branch:
+        params["ref"] = branch
+    resp = gitlab_api_request("GET", f"/projects/{encoded_project}/search", user_id, params=params)
+    if isinstance(resp, dict) and "error" in resp:
+        return resp
+
+    hits = []
+    for item in (resp if isinstance(resp, list) else []):
+        snippet = _number_snippet(item.get("data") or "", item.get("startline"))
+        if len(snippet) > _SEARCH_SNIPPET_LIMIT:
+            snippet = snippet[:_SEARCH_SNIPPET_LIMIT] + "..."
+        hits.append({"path": item.get("path", ""), "start_line": item.get("startline"), "ref": item.get("ref", ""), "snippet": snippet})
+
+    results: Dict[str, Any] = {"query": query, "shown": len(hits), "hits": hits}
+    if len(hits) >= _SEARCH_PER_PAGE:
+        results["note"] = f"Showing the first {_SEARCH_PER_PAGE} hits; narrow the query to see others."
+    if hits:
+        results["hint"] = (
+            "Each snippet line carries its real line number (L<n>:). "
+            "Read on with get_file_contents file_path=<path> start_line=<line number>."
+        )
+    else:
+        results["hint"] = (
+            "No hits on the default branch (or on the branch passed, if it exists). "
+            "Try another term, or locate the file with get_directory_tree and use find_in_file."
+        )
+    return results
+
+
+def _run_code_read(
+    action: str, project_path: str, repo_source: str, user_id: str,
+    branch: Optional[str], commit_sha: Optional[str], file_path: Optional[str],
+    query: Optional[str], start_line: Optional[int], start_char: Optional[int], recursive: bool,
+) -> str:
+    ref = commit_sha or branch or "HEAD"
+    try:
+        if action == "get_file_contents":
+            results = _action_get_file_contents(project_path, file_path, ref, start_line, start_char, user_id)
+        elif action == "find_in_file":
+            results = _action_find_in_file(project_path, file_path, query, ref, user_id)
+        elif action == "get_directory_tree":
+            results = _action_get_directory_tree(project_path, file_path, ref, bool(recursive), user_id)
+        else:
+            results = _action_search_code(project_path, query, branch, user_id)
+    except Exception as e:
+        logger.error(f"Error in gitlab_tool: {e}", exc_info=True)
+        return json.dumps({"status": "error", "error": f"GitLab action failed: {str(e)}", "project": project_path})
+
+    if "error" in results:
+        return json.dumps({"status": "error", "action": action, "project": project_path, "error": results["error"]})
+    return json.dumps(
+        {"status": "success", "action": action, "project": project_path, "project_source": repo_source, "results": results},
+        indent=2, default=str,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -670,6 +882,9 @@ def _action_commit_terraform(
                     if session_dirs:
                         terraform_dir = str(max(session_dirs, key=lambda x: x.stat().st_mtime))
         else:
+            # Imported here: the IaC writer pulls in the storage and cloud SDK stack,
+            # which only this action needs.
+            from .iac.iac_write_tool import get_terraform_directory
             terraform_dir = get_terraform_directory(user_id, session_id)
 
         if not terraform_dir or terraform_dir == "terraform_workdir":
@@ -770,6 +985,10 @@ def gitlab_tool(
     target_branch: Optional[str] = None,
     mr_title: Optional[str] = None,
     mr_description: Optional[str] = None,
+    query: Optional[str] = None,
+    start_line: Optional[int] = None,
+    start_char: Optional[int] = None,
+    recursive: bool = False,
     user_id: Optional[str] = None,
     incident_id: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -808,9 +1027,9 @@ def gitlab_tool(
     if action == "delete_branch":
         return _action_delete_branch(user_id, repo, branch)
 
-    # RCA actions need repo resolution + time windows
+    # Code-read and RCA actions need repo resolution; RCA actions also need time windows
     valid_rca_actions = ["deployment_check", "commits", "diff", "merge_requests"]
-    if action not in valid_rca_actions:
+    if action not in valid_rca_actions and action not in _CODE_READ_ACTIONS:
         return json.dumps({"status": "error", "error": f"Invalid action '{action}'."})
 
     project_path, repo_source = _resolve_repository(user_id, repo)
@@ -819,6 +1038,12 @@ def gitlab_tool(
             "status": "error", "error": f"No project resolved: {repo_source}",
             "hint": "Pass repo='namespace/project' or connect GitLab in Settings > Connectors.",
         })
+
+    if action in _CODE_READ_ACTIONS:
+        return _run_code_read(
+            action, project_path, repo_source, user_id, branch, commit_sha, file_path,
+            query, start_line, start_char, recursive,
+        )
 
     start_time, end_time = _calculate_time_windows(incident_time, time_window_hours)
 
