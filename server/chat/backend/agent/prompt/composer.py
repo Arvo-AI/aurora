@@ -82,7 +82,8 @@ def build_prompt_segments(
     # Detect background type: actions get full invariant, RCA gets trimmed
     is_background = bool(state and getattr(state, 'is_background', False))
     rca_context = getattr(state, 'rca_context', None) or {}
-    is_action = rca_context.get('source') == 'action'
+    from chat.backend.agent.utils.state import JOB_SOURCES
+    is_action = rca_context.get('source') in JOB_SOURCES
 
     # Actions need tool_selection, cloud_access, ssh_access — use full invariant
     system_invariant = build_system_invariant(is_background=is_background and not is_action)

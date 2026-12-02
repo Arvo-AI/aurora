@@ -73,3 +73,15 @@ def test_filing_skips_without_jira(task, monkeypatch):
     )
     assert task._should_file_in_jira({"integrations": {}}, "sess-1", "uid-1") is False
     assert task._should_file_in_jira(None, "sess-1", "uid-1") is False
+
+
+@pytest.mark.parametrize("source", ["monitor_request", "monitor_question"])
+def test_a_look_for_the_monitoring_page_files_nothing(task, monkeypatch, source):
+    monkeypatch.setattr(
+        "routes.jira.jira_routes.jira_comment_back_enabled", lambda user_id: True,
+    )
+    monkeypatch.setattr(task, "_session_has_successful_jira_action", lambda *a, **k: False)
+    ctx = {"integrations": {"jira": True}, "source": source}
+    assert task._should_file_in_jira(ctx, "sess-1", "uid-1") is False
+    # An investigation that came from an alert still files.
+    assert task._should_file_in_jira({**ctx, "source": "datadog"}, "sess-1", "uid-1") is True

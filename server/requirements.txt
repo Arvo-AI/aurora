@@ -59,6 +59,9 @@ pydantic>=2.9.0  # Flexible for langchain compatibility
 pypdf>=4.0.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.2
+# Matching with a time limit, for the text filters Aurora applies to kubectl output
+# (utils/kubectl/text_filters.py). It used to arrive only as a dependency of another package.
+regex==2026.11.9
 requests==2.33.1
 rsa==4.9
 six==1.17.0

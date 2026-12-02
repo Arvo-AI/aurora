@@ -18,7 +18,7 @@ from contextlib import contextmanager
 
 from celery_config import celery_app
 from services.detection import STATE_PROVEN, STATUS_ERROR, checks_enabled
-from services.detection import access, attention, cases, consolidation, ownership, record, replay
+from services.detection import access, attention, cases, consolidation, describe, ownership, record, replay
 from services.detection.assertion import Verdict
 from services.detection.execution import judge
 from services.detection.store import (
@@ -97,11 +97,15 @@ def _for_each_org(work, what: str) -> None:
 
 @celery_app.task(name="services.detection.runner.run_due_checks")
 def run_due_checks():
-    """Claim every due check and queue one run each; retry cases that did not open."""
+    """Claim every due check and queue one run each; retry cases that did not open.
+
+    Also asks for the title of any check that has none yet (describe.py), so
+    the Monitoring page only ever reads.
+    """
     if not checks_enabled():
         return
 
-    claimed, awaiting, handed_over = [], [], []
+    claimed, awaiting, handed_over, untitled = [], [], [], []
 
     def _claim(cur, conn, user_id, org_id):
         # Before claiming: a check claimed under a creator who has left would
@@ -118,8 +122,15 @@ def run_due_checks():
             for fire_id, check_id, observed, created_by
             in fires_awaiting_a_case(cur, org_id, MAX_CASE_RETRIES_PER_ORG_PER_TICK)
         )
+        if describe.pending(cur, org_id):
+            untitled.append((org_id, user_id))
 
     _for_each_org(_claim, "claiming due checks")
+
+    # One small model call per org that has a new or changed check, at most
+    # every describe.REQUEST_EVERY_SECONDS. An org with nothing new costs none.
+    for org_id, user_id in untitled:
+        describe.request(org_id, user_id)
 
     # After the hand-off is committed, and with no database connection held.
     for user_id, names in handed_over:
@@ -226,6 +237,46 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
         _open_or_join_case(recorded.fire_id, check_id, org_id, user_id, verdict.observed)
 
 
+@celery_app.task(name="services.detection.runner.run_due_questions")
+def run_due_questions():
+    """Start a look into every standing question whose time has come (questions.py).
+
+    Also closes looks that ended without answering, and opens the incident a
+    problem is still waiting for.
+    """
+    if not checks_enabled():
+        return
+    from services.detection import questions
+
+    to_start, to_open = [], []
+
+    def _collect(cur, conn, user_id, org_id):
+        if questions.settle(cur, org_id):
+            conn.commit()
+        to_start.extend(
+            (org_id, question_id, user_id)
+            for question_id in questions.due(cur, org_id, questions.MAX_STARTED_PER_ORG_PER_TICK)
+        )
+        to_open.extend((org_id, user_id, waiting) for waiting in questions.awaiting_incident(cur, org_id))
+
+    _for_each_org(_collect, "collecting due questions")
+
+    # With no database connection held: each start creates a session and queues a task.
+    for org_id, question_id, user_id in to_start:
+        if not questions.start_run(org_id, question_id, user_id):
+            logger.info("%s Question %s was not started this tick", _LOG, sanitize(question_id))
+    for org_id, user_id, (question, run_id) in to_open:
+        incident_id = questions.open_incident(
+            question, question["created_by"], org_id, run_id,
+            question.get("last_answer") or "", question.get("last_evidence") or "", "", "",
+        )
+        if incident_id:
+            with _org_cursor(user_id, org_id) as (cur, conn):
+                if cur is not None:
+                    questions.set_incident(cur, question["id"], run_id, incident_id)
+                    conn.commit()
+
+
 @celery_app.task(name="services.detection.runner.grade_fires")
 def grade_fires():
     """Decide which fires were real, and move checks between silent and proven."""
@@ -280,6 +331,23 @@ def consolidate_checks():
             logger.info("%s Consolidated org %s: %s", _LOG, sanitize(org_id), retired)
 
     _for_each_org(_consolidate, "consolidating checks")
+
+
+@celery_app.task(name="services.detection.runner.describe_checks")
+def describe_checks(org_id: str, user_id: str):
+    """Give this org's checks the title, unit and priority the Monitoring page shows.
+
+    Queued by the scheduler for an org that has a check without them
+    (run_due_checks, describe.request). Not by the page: opening it only reads.
+    """
+    if not checks_enabled():
+        return
+    try:
+        written = describe.describe_org(user_id, org_id)
+        if written:
+            logger.info("%s Described %d check(s) for org %s", _LOG, written, sanitize(org_id))
+    except Exception:
+        logger.exception("%s Describing checks failed for org %s", _LOG, sanitize(org_id))
 
 
 @celery_app.task(name="services.detection.runner.spend_attention")

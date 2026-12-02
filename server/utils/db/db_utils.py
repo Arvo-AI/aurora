@@ -1707,6 +1707,15 @@ def initialize_tables():
                         review_reason TEXT,
                         review_attempts INTEGER NOT NULL DEFAULT 0,
                         vouched_by VARCHAR(255),
+                        title TEXT,
+                        unit VARCHAR(16),
+                        priority VARCHAR(16),
+                        priority_set_by VARCHAR(255),
+                        describe_attempts INTEGER NOT NULL DEFAULT 0,
+                        retired_by VARCHAR(255),
+                        retired_run_id UUID,
+                        removal_suggested TEXT,
+                        removal_suggested_run_id UUID,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
@@ -1727,6 +1736,7 @@ def initialize_tables():
                         reason TEXT,
                         replay JSONB,
                         source VARCHAR(50) NOT NULL DEFAULT 'agent',
+                        action_run_id UUID,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_detection_check_revisions_check
@@ -1879,6 +1889,57 @@ def initialize_tables():
                 # Runs worth reading later: failures, errors and changes of status.
                 # A passing run that follows a passing run only moves the counters
                 # on detection_checks.
+                # A standing question Aurora asks again on a schedule by investigating
+                # (services/detection/questions.py). Unlike a check it has no command and
+                # no number: its answer is ok, problem or unknown, in a few sentences.
+                # problem_since is what makes Aurora speak once per problem: it is set by
+                # the first "problem" answer and cleared by the next "ok".
+                "detection_questions": """
+                    CREATE TABLE IF NOT EXISTS detection_questions (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        org_id VARCHAR(255) NOT NULL,
+                        created_by VARCHAR(255) NOT NULL,
+                        title TEXT NOT NULL,
+                        question TEXT NOT NULL,
+                        priority VARCHAR(16),
+                        interval_seconds INTEGER NOT NULL DEFAULT 86400,
+                        state VARCHAR(16) NOT NULL DEFAULT 'live',
+                        origin JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        last_status VARCHAR(16),
+                        last_answer TEXT,
+                        last_evidence TEXT,
+                        last_run_at TIMESTAMPTZ,
+                        last_session_id VARCHAR(255),
+                        run_count INTEGER NOT NULL DEFAULT 0,
+                        problem_since TIMESTAMPTZ,
+                        incident_id UUID,
+                        running_session_id VARCHAR(255),
+                        running_since TIMESTAMPTZ,
+                        retired_by VARCHAR(255),
+                        retired_reason TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_detection_questions_live_title
+                        ON detection_questions(org_id, lower(title)) WHERE state = 'live';
+                    CREATE INDEX IF NOT EXISTS idx_detection_questions_org
+                        ON detection_questions(org_id, state);
+                """,
+                "detection_question_runs": """
+                    CREATE TABLE IF NOT EXISTS detection_question_runs (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        question_id UUID NOT NULL REFERENCES detection_questions(id) ON DELETE CASCADE,
+                        org_id VARCHAR(255) NOT NULL,
+                        session_id VARCHAR(255),
+                        status VARCHAR(16) NOT NULL,
+                        answer TEXT,
+                        evidence TEXT,
+                        incident_id UUID,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_detection_question_runs_question
+                        ON detection_question_runs(question_id, created_at DESC);
+                """,
                 "detection_check_runs": """
                     CREATE TABLE IF NOT EXISTS detection_check_runs (
                         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2058,6 +2119,8 @@ def initialize_tables():
             rls_tables.append("detection_chat_cursors")
             rls_tables.append("detection_chat_reads")
             rls_tables.append("detection_replay_attempts")
+            rls_tables.append("detection_questions")
+            rls_tables.append("detection_question_runs")
 
 
             # Migration: columns added to the detection tables after they first
@@ -2116,6 +2179,30 @@ def initialize_tables():
                 conn.commit()
             except Exception as e:
                 logging.warning(f"Error adding replay columns to detection tables: {e}")
+                conn.rollback()
+
+            # Migration: what the Monitoring page says about a check in plain
+            # words (services/detection/describe.py), who deleted one, and which
+            # scan run wrote, fixed or removed it (the page's Refresh shows what
+            # a run changed). Same note: on a new install CREATE TABLE has these.
+            try:
+                cursor.execute("""
+                    ALTER TABLE detection_checks
+                    ADD COLUMN IF NOT EXISTS title TEXT,
+                    ADD COLUMN IF NOT EXISTS unit VARCHAR(16),
+                    ADD COLUMN IF NOT EXISTS priority VARCHAR(16),
+                    ADD COLUMN IF NOT EXISTS priority_set_by VARCHAR(255),
+                    ADD COLUMN IF NOT EXISTS describe_attempts INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS retired_by VARCHAR(255),
+                    ADD COLUMN IF NOT EXISTS retired_run_id UUID,
+                    ADD COLUMN IF NOT EXISTS removal_suggested TEXT,
+                    ADD COLUMN IF NOT EXISTS removal_suggested_run_id UUID;
+                    ALTER TABLE detection_check_revisions
+                    ADD COLUMN IF NOT EXISTS action_run_id UUID;
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding description columns to detection_checks: {e}")
                 conn.rollback()
 
             # Migration: the chat tables as they are now (services/detection/

@@ -453,6 +453,7 @@ config:
   # Memory selector. Empty = a small model the active provider can serve.
   # The loader used to return only the newest 200 memories.
   MEMORY_SELECTOR_MODEL: ""
+  MONITOR_MODEL: ""
   # Root-cause recurrence detection (dedup layer 1): off | shadow | live.
   # Defaults to "live" (folding on). Set to "off" to disable, or "shadow" to
   # log verdicts without folding.

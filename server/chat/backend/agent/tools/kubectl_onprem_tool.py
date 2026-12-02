@@ -16,7 +16,12 @@ def on_prem_kubectl(
 ) -> str:
     """
     Execute kubectl command on an on-prem cluster via connected agent.
-    
+
+    The output can be narrowed with a pipe into grep, wc, head, tail, sort or
+    uniq, e.g. "logs -n prod -l app=worker --since=1h --tail=-1 | grep -c 'status=failed'".
+    Aurora applies those to what kubectl printed. Nothing else may follow a pipe,
+    and ;, &&, redirection and $( ) are refused: no shell runs the command.
+
     Args:
         command: kubectl command (with or without 'kubectl' prefix)
         cluster_id: Target cluster ID (unique identifier)
@@ -42,7 +47,23 @@ def on_prem_kubectl(
     if command.lower().startswith('kubectl '):
         command = command[8:].strip()
 
+    # kubectl gets the part before the first pipe; the filters after it are
+    # applied below to what it printed (utils/kubectl/text_filters.py).
+    from utils.kubectl.text_filters import FilterError, apply as apply_filters, parse as parse_filters
+    try:
+        kubectl_part, filters = parse_filters(command)
+    except FilterError as refused:
+        return json.dumps({
+            'success': False,
+            'error': str(refused),
+            'chat_output': f"$ kubectl {command}\n{refused}",
+            'command': f"kubectl {command}",
+            'return_code': 1,
+            'provider': 'onprem_kubectl',
+        })
+
     # Unified gate: signature + org policy + LLM judge + HITL (foreground).
+    # It judges the whole pipeline, the way it was asked for.
     full_command = f"kubectl {command}"
     from utils.auth.command_gate import gate_command
     gate = gate_command(user_id=user_id, tool_name="kubectl_onprem", command=full_command)
@@ -74,7 +95,7 @@ def on_prem_kubectl(
         
         response = requests.post(
             f'{chatbot_url}/internal/kubectl/execute',
-            json={'user_id': user_id, 'cluster_id': cluster_id, 'command': command, 'timeout': timeout},
+            json={'user_id': user_id, 'cluster_id': cluster_id, 'command': kubectl_part, 'timeout': timeout},
             headers={'X-Internal-Secret': os.getenv('INTERNAL_API_SECRET')},
             timeout=timeout
         )
@@ -128,6 +149,14 @@ def on_prem_kubectl(
         'provider': 'onprem_kubectl'
     }
     
+    if result.get('success') and filters:
+        try:
+            result['output'] = apply_filters(filters, result.get('output') or '')
+        except FilterError as refused:
+            result = {'success': False, 'error': str(refused)}
+            response_data['success'] = False
+            response_data['return_code'] = 1
+
     if result.get('success'):
         output = result.get('output', '').strip()
         response_data['output'] = output

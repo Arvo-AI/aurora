@@ -57,6 +57,34 @@ export function HeaderLink({ href, icon: Icon, primary = false, children }: {
   );
 }
 
+/** The same button as HeaderLink, for something that happens on this page. */
+export function HeaderButton({ onClick, icon: Icon, primary = false, disabled = false, spinning = false, title, children }: {
+  readonly onClick: () => void;
+  readonly icon?: ComponentType<{ className?: string }>;
+  readonly primary?: boolean;
+  readonly disabled?: boolean;
+  /** The icon turns: the thing the button starts is running. */
+  readonly spinning?: boolean;
+  readonly title?: string;
+  readonly children: ReactNode;
+}) {
+  const look = primary
+    ? 'border-transparent bg-zinc-100 text-zinc-900 hover:bg-zinc-200'
+    : 'border-zinc-700/50 bg-zinc-800 text-zinc-300 hover:bg-zinc-700/80 hover:text-zinc-100';
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${look}`}
+    >
+      {Icon && <Icon className={`h-3.5 w-3.5 ${spinning ? 'animate-spin' : ''}`} />}
+      {children}
+    </button>
+  );
+}
+
 /**
  * The bar right above a list: the filters on the left, and on the right Clear,
  * the search field and a page's main button if it has one.
