@@ -207,7 +207,8 @@ def test_the_inventory_must_be_an_object(client):
 def test_a_laptop_can_disconnect_itself(client, monkeypatch):
     revoked = []
     monkeypatch.setattr(store, "revoke_self", lambda install: revoked.append(install.id))
-    assert client.delete("/cli/v1/install", headers=AUTH).status_code == 200
+    response = client.delete("/cli/v1/install", headers=AUTH)
+    assert response.status_code == 200
     assert revoked == ["laptop-1"]
 
 

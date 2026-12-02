@@ -157,7 +157,7 @@ def test_a_database_that_is_away_changes_nothing(api):
 
 
 def _laptops(monkeypatch, enabled, count):
-    import services.laptop as laptop
+    from services import laptop
     from services.laptop import store
 
     monkeypatch.setattr(laptop, "runner_enabled", lambda: enabled)

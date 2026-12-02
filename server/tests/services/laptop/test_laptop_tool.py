@@ -208,7 +208,7 @@ def test_without_a_user_nothing_runs(wired):
 
 
 def test_the_inventory_the_agent_sees_names_what_runs_and_what_was_only_found(monkeypatch):
-    import services.laptop.store as store
+    from services.laptop import store
 
     install = Install(id="laptop-1", org_id="org-1", user_id="user-1", name="work-laptop", inventory={
         "tools": [

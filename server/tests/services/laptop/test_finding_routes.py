@@ -245,7 +245,7 @@ def completed(db, monkeypatch):
     """notify_investigation_completed with every other channel off and the routing run recorded."""
     from unittest.mock import MagicMock
 
-    import services.laptop as laptop
+    from services import laptop
     from utils.notifications import dispatcher, team_routing
 
     run = MagicMock(return_value=True)
@@ -288,7 +288,7 @@ def test_one_person_with_a_laptop_starts_no_run(completed, db):
 
 
 def test_nothing_is_held_with_the_runner_off_or_for_a_refresh_or_an_unfinished_report(completed, db, monkeypatch):
-    import services.laptop as laptop
+    from services import laptop
     from utils.notifications import dispatcher
 
     dispatcher.notify_investigation_completed("u1", "i1", refresh_only=True)
