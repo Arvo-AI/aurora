@@ -975,6 +975,43 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_rca_emails_verified ON rca_notification_emails(user_id, is_verified);
                     CREATE INDEX IF NOT EXISTS idx_rca_emails_enabled ON rca_notification_emails(user_id, is_verified, is_enabled);
                 """,
+                # Phone numbers that get incident texts and may text Aurora back.
+                # Not row-level-security protected, like users: an inbound text
+                # arrives with nothing but a phone number, so the lookup runs
+                # before any organization is known. Every other query filters
+                # on org_id explicitly.
+                # user_id is the member the number belongs to (a question texted
+                # from it runs as them); added_by is who typed it in, the owner
+                # or an admin. A number is confirmed for one person across the
+                # install, the last to text its code from that phone; rows still
+                # waiting for a code are not unique, so nobody can hold a number
+                # they have not proved is theirs.
+                "rca_notification_phones": """
+                    CREATE TABLE IF NOT EXISTS rca_notification_phones (
+                        id SERIAL PRIMARY KEY,
+                        user_id VARCHAR(1000) NOT NULL,
+                        org_id VARCHAR(255) NOT NULL,
+                        phone VARCHAR(20) NOT NULL,
+                        is_verified BOOLEAN DEFAULT FALSE,
+                        is_enabled BOOLEAN DEFAULT TRUE,
+                        verification_code VARCHAR(6),
+                        verification_code_expires_at TIMESTAMP,
+                        consented_at TIMESTAMP,
+                        added_by VARCHAR(1000),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        verified_at TIMESTAMP
+                    );
+
+                    -- A database that ran an earlier revision of this table has
+                    -- an install-wide UNIQUE(phone) and no added_by.
+                    ALTER TABLE rca_notification_phones ADD COLUMN IF NOT EXISTS added_by VARCHAR(1000);
+                    ALTER TABLE rca_notification_phones DROP CONSTRAINT IF EXISTS rca_notification_phones_phone_key;
+
+                    CREATE INDEX IF NOT EXISTS idx_rca_phones_org ON rca_notification_phones(org_id, is_verified, is_enabled);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_owner ON rca_notification_phones(user_id, phone);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_rca_phones_confirmed ON rca_notification_phones(phone) WHERE is_verified;
+                    CREATE INDEX IF NOT EXISTS idx_rca_phones_phone ON rca_notification_phones(phone);
+                """,
                 "splunk_alerts": """
                     CREATE TABLE IF NOT EXISTS splunk_alerts (
                         id SERIAL PRIMARY KEY,
@@ -3846,6 +3883,17 @@ def initialize_tables():
             except Exception as e:
                 logging.warning(f"Error adding Slack identity columns: {e}")
                 cursor.execute("ROLLBACK TO SAVEPOINT sp_slack_identity_cols")
+
+            # Migration: a person's timezone, like America/Los_Angeles. A
+            # Dynamic alerting text keeps to weekday daytime on the clock of
+            # the person being texted (Settings, Account).
+            try:
+                cursor.execute("SAVEPOINT sp_users_timezone")
+                cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone VARCHAR(64);")
+                cursor.execute("RELEASE SAVEPOINT sp_users_timezone")
+            except Exception as e:
+                logging.warning(f"Error adding the users timezone column: {e}")
+                cursor.execute("ROLLBACK TO SAVEPOINT sp_users_timezone")
 
             # Migration: SAML SSO identity. The IdP's subject is only unique
             # within that org's IdP, so the auto-login key is (org, subject).

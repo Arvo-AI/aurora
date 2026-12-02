@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Text messages: Aurora can text people about incidents and answer questions
+  they text back, through Linq. A phone number belongs to one person, like a
+  contact method on a profile: everyone, whatever their role, adds their own
+  under Settings, Account, and confirms it by texting a code to Aurora's
+  number. Incident texts go only to confirmed numbers, and Aurora never texts
+  a number that has not texted it first. An admin
+  sees every number in the organization, can switch one off or remove it, and
+  can put a number on a member's account; its code is then shown to that
+  member only. When an investigation finishes, the cause it found is texted,
+  cut to fit a text, with a link to the incident. With two or more people who
+  can be texted, it goes to the people the incident concerns, not to everyone:
+  the routing run that already chooses team channels also chooses them, from
+  a rule in memory about who is told, the author of the change the
+  investigation blames, and the members of the Slack channel that owns the
+  service. When nothing identifies anyone, or that run does not start or ends
+  without choosing, everyone is texted. A Dynamic alerting "worth a look"
+  notice is texted too (to everyone, it is not routed), whether or
+  not the organization has Slack, and only on a weekday daytime of the person
+  being texted: each person has a timezone under Settings, Account, which
+  starts as that of the browser their number was added from and is theirs to
+  change. A finished investigation is texted at any hour. A question by text
+  is answered read-only, as
+  the person the number belongs to and with their role: a viewer may ask only
+  while "Viewers can run chats" is on, as in Slack. A number asks at most 100
+  questions a day. Questions in one conversation are answered one at a time,
+  in the order they were sent: a text sent while Aurora is still answering
+  waits for that answer, so it is answered knowing it. Texting STOP switches
+  a number off and START switches it
+  back on. A number is confirmed for one person across the install, the last
+  to text its code from that phone; a number that is only waiting for its code
+  claims nothing, so nobody can keep a number from its owner by typing it in.
+  Each organization gets two switches (Texts, Dynamic alerting), both on once
+  a number is added. The numbers and switches are also managed from a Text
+  Messages card on the Connectors page and in Settings, and the switches show
+  under Activity, Features.
+  Texting stays off unless `LINQ_API_TOKEN` and `LINQ_PHONE_NUMBER` are set;
+  inbound texts also need `LINQ_WEBHOOK_SECRET` and a Linq webhook
+  subscription for `message.received` pointing at `/text/inbound`. The card
+  and the docs list these steps.
+
 ## [1.5.31] - 2026-12-01
 
 ### Fixed

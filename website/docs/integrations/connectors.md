@@ -1080,6 +1080,123 @@ make down && make prod-prebuilt # production (prebuilt images)
 
 ---
 
+### Text Messages
+
+Aurora texts people when it finishes investigating an incident, and answers
+questions they text back. Texts go through [Linq](https://linqapp.com). One
+Linq line serves the whole install and is configured with environment
+variables, the way SMTP is. Until it is set up, the Text Messages card shows
+"Text messaging is not set up on this Aurora install".
+
+#### 1. Get a Linq line and an API token
+
+Sign up at Linq, note the phone number of your line, and generate an API token
+in the Linq dashboard.
+
+#### 2. Set the line and the token
+
+```bash
+LINQ_API_TOKEN=your-linq-api-token
+LINQ_PHONE_NUMBER=+14155550123
+```
+
+#### 3. Send inbound texts to Aurora
+
+Create a Linq webhook subscription for `message.received` that points at
+`/text/inbound` on Aurora's API (the same public host that receives your other
+webhooks):
+
+```bash
+curl -X POST https://api.linqapp.com/api/partner/v3/webhook-subscriptions \
+  -H "Authorization: Bearer $LINQ_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"target_url": "<API_URL>/text/inbound", "subscribed_events": ["message.received"]}'
+```
+
+The response contains a `signing_secret`. Linq shows it once. Set it as:
+
+```bash
+LINQ_WEBHOOK_SECRET=whsec_...
+```
+
+Aurora refuses every inbound text until this is set: a text is trusted only
+when Linq's signature on it checks out.
+
+#### 4. Restart Aurora
+
+#### 5. Add phone numbers
+
+A phone number belongs to one person, like a contact method on a profile.
+
+- Everyone, whatever their role, adds their own number under **Settings →
+  Account** (or on the Text Messages card on the Connectors page). Aurora shows
+  a 6-digit code; texting that code to Aurora's number from the phone confirms
+  it. Aurora never texts a number until its owner has texted Aurora first.
+- An admin sees every number in the organization, can switch one off or remove
+  it, and can add a number for another member. The code is then shown only to
+  that member, under their own Settings → Account.
+- A question texted from a number is answered read-only, as the person the
+  number belongs to and with their role. A viewer can ask by text only while
+  the organization's **Viewers can run chats** switch is on, as in Slack.
+- A number can ask up to 100 questions a day.
+- Questions are answered one at a time, in the order they were sent. A text
+  sent while Aurora is still answering the one before it waits for that
+  answer, so a follow-up is answered with the earlier answer in mind.
+- Texting `STOP` switches texts to that number off, and texting `START` turns
+  them back on. The switch next to the number does the same from Aurora, with
+  one exception: after a `STOP`, Linq itself refuses texts to that number
+  until the phone texts Aurora again, so the switch alone does not bring them
+  back. Text `START`.
+
+An organization has two switches, under the Text Messages card and under
+Activity → Features: **Texts** (the text sent when an investigation finishes)
+and **Dynamic alerting** (the text sent when Aurora decides on its own that
+something is worth a look).
+
+#### Who gets the text about an incident
+
+With one person to text, they get every finished investigation. With two or
+more, Aurora texts the people the incident concerns instead of everyone. The
+same routing step that chooses which team channels hear about an incident
+chooses them, on this evidence, strongest first:
+
+1. A rule in memory. Write one under **Activity → Memory**, in plain words,
+   for example: "Database incidents (postgres, pgbouncer): text Priya and Sam
+   only."
+2. The author of the change the investigation holds responsible, matched to a
+   person by GitHub login, name or email.
+3. The people in the Slack channel that owns the service: the channel Aurora
+   routes that service to. This needs Slack connected, and matches a person by
+   their Slack sign-in or their email address.
+
+When nothing identifies anyone, everyone is texted. The same happens when the
+routing step cannot run or ends without choosing: a finished investigation is
+never left untexted because of it. Nobody is texted only when a rule in memory
+says so.
+
+Choosing takes a few seconds, so with two or more people the text arrives
+shortly after the investigation finishes rather than at the same instant.
+The Dynamic alerting text is not routed: it goes to everyone it may reach.
+
+#### Quiet hours and your timezone
+
+A finished investigation is texted at any hour. The Dynamic alerting text can
+wait, so it reaches a person only on weekdays between 8 AM and 8 PM on that
+person's own clock.
+
+Each person has a **Timezone** under **Settings → Account**, next to their
+numbers. It starts as the timezone of the browser the number was added from
+(the admin's browser, when an admin added the number for them), and they can
+change it there. Someone who has no timezone saved follows the organization's
+clock: the timezone of whoever connected Slack, or UTC when Slack is not
+connected.
+
+In Docker Compose, `LINQ_API_TOKEN` is passed to `aurora-server` and
+`celery_worker` only, and `LINQ_WEBHOOK_SECRET` to `aurora-server` only: they
+are the services that send texts and check inbound ones.
+
+---
+
 ## Documentation & Project Management
 
 ### Atlassian (Confluence + Jira)

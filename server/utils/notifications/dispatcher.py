@@ -15,8 +15,9 @@ of which channels are enabled.
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from utils.auth.stateless_auth import (
     get_credentials_from_db,
@@ -387,6 +388,147 @@ def _send_emails(org_id: str, user_id: str, send_fn_name: str, payload: Any) -> 
             logger.warning(f"[Dispatcher] Email dispatch failed: {e}")
 
 
+# Seconds one notification may spend texting. The other channels wait behind it.
+_TEXT_BATCH_SECONDS = 20
+# Numbers texted at the same time. One slow send then holds up nobody else.
+_TEXT_WORKERS = 16
+
+
+def _send_texts(org_id: str, body: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> int:
+    """Text *body* to the org's confirmed phone numbers.
+
+    With *awake*, only to the numbers whose owner it says may be texted now:
+    it is asked with each owner's timezone (None when they saved none).
+
+    Returns how many numbers were reached: sends Linq accepted, plus any still
+    in flight when the time ran out. Those may yet be accepted, so a caller
+    that sends again when nobody was reached must not take them for refused.
+
+    Nothing happens when texting is not set up on this install, or when nobody
+    in the organization added a number: adding one is how an organization
+    switches texts on.
+    """
+    try:
+        from utils.notifications import text_service
+
+        if not text_service.is_text_configured():
+            return 0
+        return send_text_to_numbers(_text_recipients(org_id, awake), body)
+    except Exception:
+        logger.exception("[Dispatcher] Text dispatch failed")
+        return 0
+
+
+def send_text_to_numbers(phones: List[str], body: str) -> int:
+    """Text *body* to these numbers. Returns how many were reached, counted as in ``_send_texts``."""
+    try:
+        from utils.notifications import text_service
+
+        if not phones or not text_service.is_text_configured():
+            return 0
+        # All at once: sent one after another, three slow sends used up the whole
+        # allowance and everyone after them got nothing.
+        pool = ThreadPoolExecutor(max_workers=min(len(phones), _TEXT_WORKERS), thread_name_prefix="text-send")
+        try:
+            sends = [pool.submit(text_service.send_text, phone, body) for phone in phones]
+            done, late = wait(sends, timeout=_TEXT_BATCH_SECONDS)
+        finally:
+            # Does not wait: a send still in flight finishes by itself, one not yet started is dropped.
+            pool.shutdown(wait=False, cancel_futures=True)
+        in_flight = sum(1 for send in late if not send.cancelled())
+        if late:
+            logger.warning(
+                "[Dispatcher] Text dispatch ran out of time: %d of %d numbers not done (%d still sending)",
+                len(late), len(phones), in_flight,
+            )
+        return sum(1 for send in done if send.exception() is None and send.result()) + in_flight
+    except Exception:
+        logger.exception("[Dispatcher] Text dispatch failed")
+        return 0
+
+
+def _text_recipients(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> List[str]:
+    """The org's confirmed numbers; with *awake*, those whose owner may be texted now."""
+    from utils.notifications.text_recipients import org_recipients_with_timezone
+
+    return [
+        phone for phone, timezone_name in org_recipients_with_timezone(org_id)
+        if awake is None or awake(timezone_name)
+    ]
+
+
+def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], choose: bool = False) -> bool:
+    """Text the org about an incident. Whatever goes wrong here stays here.
+
+    With *choose* and two or more people who can be texted, the text is not
+    sent here: it is held for the routing run, which texts the people the
+    incident concerns (``utils.notifications.text_routing``). True then, and
+    the caller must start that run or call ``text_routing.finish``.
+    """
+    try:
+        if not _texts_on(org_id):
+            return False
+        from utils.notifications import text_service
+        body = getattr(text_service, builder)(incident_data)
+        if choose and text_service.is_text_configured():
+            from utils.notifications import text_routing
+            if text_routing.park(org_id, incident_data.get('incident_id'), body):
+                return True
+        _send_texts(org_id, body)
+    except Exception:
+        logger.exception("[Dispatcher] Incident text failed")
+    return False
+
+
+def _texts_on(org_id: str, also: Optional[str] = None) -> bool:
+    """Whether the org's texts switch is on, and *also* its second switch when one is named.
+
+    A switch nobody has touched is on. A switch that cannot be read raises
+    (strict), and every caller then skips the text: an organization that turned
+    texts off must not get one because the lookup failed.
+    """
+    if not get_org_preference(org_id, 'rca_text_notifications', default=True, strict=True):
+        return False
+    return bool(get_org_preference(org_id, also, default=True, strict=True)) if also else True
+
+
+def worth_a_look_texts_wanted(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> bool:
+    """Whether a Dynamic alerting notice would reach anyone in *org_id* by text right now.
+
+    *awake* is the quiet-hours rule, as in notify_worth_a_look.
+    """
+    try:
+        from utils.notifications import text_service
+
+        return (
+            text_service.is_text_configured()
+            and _texts_on(org_id, 'rca_text_dynamic_alerting')
+            and bool(_text_recipients(org_id, awake))
+        )
+    except Exception:
+        logger.exception("[Dispatcher] Could not tell whether worth-a-look texts are wanted")
+        return False
+
+
+def notify_worth_a_look(org_id: str, candidate: Dict[str, Any],
+                        awake: Optional[Callable[[Optional[str]], bool]] = None) -> int:
+    """Dynamic alerting: text that something is worth a look. Returns how many numbers got it.
+
+    Its own channel: it goes out whether or not the organization has Slack.
+    This notice is not urgent, so it keeps to each person's own daytime:
+    *awake* is asked with the timezone of a number's owner and says whether
+    that person may be texted now. An incident text has no such rule.
+    """
+    try:
+        if not _texts_on(org_id, 'rca_text_dynamic_alerting'):
+            return 0
+        from utils.notifications.text_service import worth_a_look_text
+        return _send_texts(org_id, worth_a_look_text(candidate), awake)
+    except Exception:
+        logger.exception("[Dispatcher] Worth-a-look text failed")
+        return 0
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -444,6 +586,8 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     re-summarized the incident): no email, no Slack post; only the Google
     Chat card, which is edited in place, is refreshed to match the summary.
     """
+    # Whether the text is held for the routing run at the end (see _text_incident).
+    text_parked = False
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -466,6 +610,12 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         email_enabled = bool(get_org_preference(org_id, 'rca_email_notifications', default=False))
         if email_enabled and not refresh_only:
             _send_emails(org_id, user_id, 'send_investigation_completed_email', incident_data)
+
+        # --- Text messages --- (a partial report is not a conclusion: no text for it)
+        # With several people to choose between, the routing run at the end of
+        # this function sends it, to the people the incident concerns.
+        if concluded and not refresh_only:
+            text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):
@@ -543,16 +693,33 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             except Exception:
                 logger.exception("[Dispatcher] ServiceNow work note failed")
 
-        # --- Team-channel routing (once per incident, any connected chat platform) ---
-        if not refresh_only and concluded and (_has_slack_connected(user_id) or _has_teams_connected(user_id)):
+        # --- Team routing (once per incident: any connected chat platform, and
+        # who gets the text when it was held above) ---
+        if not refresh_only and concluded and (
+                text_parked or _has_slack_connected(user_id) or _has_teams_connected(user_id)):
+            routing = False
             try:
                 from utils.notifications.team_routing import trigger_team_routing_agent
-                trigger_team_routing_agent(user_id, incident_data)
+                routing = trigger_team_routing_agent(user_id, incident_data, text_people=text_parked)
             except Exception:
                 logger.exception("[Dispatcher] Team routing dispatch failed")
+            if text_parked and not routing:
+                _release_parked_text(incident_id)
 
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_completed")
+        # Whatever stopped this function, a text held for the routing run must still go out.
+        if text_parked:
+            _release_parked_text(incident_id)
+
+
+def _release_parked_text(incident_id: str) -> None:
+    """No routing run will choose who gets the held text: it goes to everyone."""
+    try:
+        from utils.notifications import text_routing
+        text_routing.finish(incident_id)
+    except Exception:
+        logger.exception("[Dispatcher] Could not release the held text")
 
 
 def _finish_continue_notice(user_id: str, incident_data: Dict[str, Any], failed: bool = False) -> None:

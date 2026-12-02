@@ -1,4 +1,4 @@
-import { Plug, Server } from "lucide-react";
+import { MessageSquare, Plug, Server } from "lucide-react";
 import { isOvhEnabled, isSharePointEnabled, isSpinnakerEnabled, isNotionEnabled, isCloudBeesEnabled } from "@/lib/feature-flags";
 import type { ConnectorConfig } from "./types";
 
@@ -338,6 +338,17 @@ class ConnectorRegistry {
         category: "Communication",
         storageKey: "isGoogleChatConnected",
         useCustomConnection: true,
+      });
+
+    this.register({
+        id: "text",
+        name: "Text Messages",
+        description: "Get a text when Aurora finishes investigating an incident, and text it questions back. Add your phone number and confirm it by texting a code to Aurora.",
+        icon: MessageSquare,
+        iconBgColor: "bg-muted",
+        category: "Communication",
+        path: "/text-messages",
+        storageKey: "isTextConnected",
       });
 
     // Cloud Providers (now under Infrastructure category)

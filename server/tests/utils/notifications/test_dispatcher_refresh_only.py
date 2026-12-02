@@ -18,7 +18,7 @@ def wired(monkeypatch):
         "email": MagicMock(), "pd": MagicMock(return_value=True), "incidentio": MagicMock(return_value=True),
     }
     monkeypatch.setattr(dispatcher, "get_org_id_for_user", lambda user_id: "org-1")
-    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org_id, key, default=None: True)
+    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org_id, key, default=None, **_kwargs: True)
     monkeypatch.setattr(dispatcher, "_has_slack_connected", lambda user_id: True)
     monkeypatch.setattr(dispatcher, "_has_teams_connected", lambda user_id: False)
     monkeypatch.setattr(dispatcher, "_has_google_chat_connected", lambda user_id: True)
@@ -130,7 +130,7 @@ def test_investigations_have_no_slack_status_cards(source, routing, wired, monke
         wired["reply"].assert_called_once_with("u1", "i1")
     else:
         wired["reply"].assert_not_called()
-    routing.assert_called_once_with("u1", incident)
+    routing.assert_called_once_with("u1", incident, text_people=False)
 
 
 @pytest.mark.parametrize("partial,refresh", [(True, False), (False, True)])
@@ -158,7 +158,7 @@ def routing(wired, monkeypatch):
 
 def test_routing_fires_once_per_completed_incident(routing):
     dispatcher.notify_investigation_completed("u1", "i1", session_id="s1")
-    routing.assert_called_once_with("u1", _incident())
+    routing.assert_called_once_with("u1", _incident(), text_people=False)
 
 
 def test_routing_is_skipped_on_refresh_only(routing):
@@ -187,7 +187,7 @@ def test_connector_reply_opt_out_preserves_native_postback_and_routing(source, p
     dispatcher.notify_investigation_completed("u1", "i1")
     wired["reply"].assert_not_called()
     wired[postback].assert_called_once_with("u1", incident)
-    routing.assert_called_once_with("u1", incident)
+    routing.assert_called_once_with("u1", incident, text_people=False)
 
     incident["source_type"] = "sentry"
     dispatcher.notify_investigation_completed("u1", "i2")

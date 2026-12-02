@@ -24,6 +24,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from services.detection import STATE_SILENT
 from services.detection.cases import healthy_condition, origin_sentence
@@ -47,6 +48,8 @@ MUTE_PATTERN_AFTER_FALSE = 2
 STALE_CLAIM_MINUTES = 30
 # Recorded as the post's ts when the send failed in transit and may have gone out.
 TS_UNKNOWN = "unknown"
+# The budget an organization without Slack spends its text notices from.
+TEXT_CHANNEL = "text"
 # Tries at the "this cleared" thread reply before giving up (archived channel, bot removed).
 MAX_CLEAR_ATTEMPTS = 3
 # Local hours, on weekdays, in which a post is made. Outside them it waits:
@@ -309,7 +312,25 @@ def working_hours_now(client, slack_user_id: Optional[str], now: Optional[dateti
                 offset = read
         except Exception:
             logger.warning("[DetectionAttention] Could not read the installer's timezone", exc_info=True)
-    local = (now or datetime.now(timezone.utc)) + timedelta(seconds=offset)
+    return _weekday_daytime((now or datetime.now(timezone.utc)) + timedelta(seconds=offset))
+
+
+def daytime_in(timezone_name: Optional[str], now: Optional[datetime] = None) -> Optional[bool]:
+    """Whether it is a weekday daytime in *timezone_name*, like America/Los_Angeles.
+
+    None when no timezone is given or the name is not one this server knows:
+    the caller then falls back to the organization's clock.
+    """
+    if not timezone_name:
+        return None
+    try:
+        zone = ZoneInfo(timezone_name)
+    except Exception:
+        return None
+    return _weekday_daytime((now or datetime.now(timezone.utc)).astimezone(zone))
+
+
+def _weekday_daytime(local: datetime) -> bool:
     return local.weekday() < 5 and POST_FROM_HOUR <= local.hour < POST_UNTIL_HOUR
 
 

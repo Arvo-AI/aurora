@@ -31,6 +31,9 @@ RLS_EXCLUSIONS: Set[str] = {
     "saml_requests",              # burned by the ACS callback, which has no session
     "laptop_claims",              # looked up by claim code (stored hashed) before the
                                   # claimer has any tie to the org it names
+    "rca_notification_phones",    # phone -> org lookup for an inbound text runs before any
+                                  # org is known (the webhook carries only a phone number);
+                                  # every other query filters on org_id explicitly
 }
 
 

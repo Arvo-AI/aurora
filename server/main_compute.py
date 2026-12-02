@@ -291,6 +291,8 @@ _OPEN_PREFIXES = (
     # The aurora CLI on an engineer's laptop: authenticated by its own Bearer
     # token (routes/laptop/laptop_cli_routes.py), never by a session.
     "/cli/v1/",
+    # Inbound texts from Linq — verified via the Standard Webhooks signature, not session.
+    "/text/inbound",
 )
 
 @app.before_request
@@ -682,6 +684,8 @@ from routes.health_routes import health_bp
 from routes.llm_usage_routes import llm_usage_bp
 from routes.aws import bp as aws_bp
 from routes.rca_emails import rca_emails_bp
+from routes.rca_phones import rca_phones_bp
+from routes.text_inbound import text_inbound_bp
 from routes.ssh_keys import bp as ssh_keys_bp
 from routes.vms import bp as vms_bp
 
@@ -690,6 +694,8 @@ app.register_blueprint(health_bp, url_prefix=_HEALTH_PATH) # NEW: Health check e
 app.register_blueprint(llm_usage_bp)
 app.register_blueprint(aws_bp)  # Primary AWS routes at root
 app.register_blueprint(rca_emails_bp)  # RCA email management routes
+app.register_blueprint(rca_phones_bp)  # Phone numbers for incident texts
+app.register_blueprint(text_inbound_bp)  # Inbound texts (Linq webhook, signature-verified)
 app.register_blueprint(ssh_keys_bp)  # SSH key management routes
 app.register_blueprint(vms_bp)  # VM management routes
 

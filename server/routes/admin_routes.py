@@ -400,7 +400,7 @@ def delete_user(user_id, target_user_id):
             cur.execute("UPDATE organizations SET created_by = NULL WHERE created_by = %s", (target_user_id,))
             for tbl in (
                 "user_manual_vms",
-                "user_preferences", "rca_notification_emails",
+                "user_preferences", "rca_notification_emails", "rca_notification_phones",
             ):
                 cur.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
 

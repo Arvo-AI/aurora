@@ -24,6 +24,8 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     'rca_email_start_notifications',
     'action_email_notifications',
     'action_email_start_notifications',
+    'rca_text_notifications',
+    'rca_text_dynamic_alerting',
     'slack_investigation_start_notifications',
     'slack_investigation_complete_notifications',
     'slack_action_start_notifications',

@@ -258,7 +258,7 @@ class AlertPipeline(unittest.TestCase):
             replace("tasks.slack_source_reply.get_credentials_from_db", return_value=slack_creds)
             replace("utils.auth.stateless_auth.get_credentials_from_db", side_effect=lambda u,p: slack_creds if p=="slack" else None)
             replace("utils.notifications.dispatcher.get_org_preference",
-                    side_effect=lambda org, key, default=None: default if key.startswith("slack_") else False)
+                    side_effect=lambda org, key, default=None, **_kwargs: default if key.startswith("slack_") else False)
             replace("connectors.slack_connector.client.SlackClient._make_request", new=slack_http)
             replace("utils.notifications.slack_notification_service._get_incidents_channel_id", return_value="C-configured")
             routing = replace("utils.notifications.team_routing.trigger_team_routing_agent")
