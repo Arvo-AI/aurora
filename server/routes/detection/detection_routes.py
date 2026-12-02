@@ -25,6 +25,7 @@ from services.detection.store import (
     PRIORITIES,
     _release_claim,
     claim_for_run_now,
+    history_for_page,
     list_checks,
     retire_check_by_id,
     set_priority,
@@ -101,6 +102,62 @@ def get_checks(user_id):
         "enabled": True, "checks": checks, "questions": asking, "can_edit": can_edit,
         "describing": describing, "requests": asked,
     })
+
+
+@detection_bp.route("/checks/<check_id>/history", methods=["GET"])
+@require_permission("detection_checks", "read")
+def check_history(user_id, check_id):
+    """A monitor's recent runs and fires, for its own page: what each run found, and why one failed."""
+    if not checks_enabled() or not is_valid_uuid(check_id):
+        return jsonify({"error": _ERR_NOT_FOUND}), 404
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            org_id = set_rls_context(
+                cur, conn, user_id, org_id=get_org_id_from_request(), log_prefix="[Detection:history]",
+            )
+            if not org_id:
+                return jsonify({"error": _ERR_NO_ORG}), 403
+            history = history_for_page(cur, org_id, check_id)
+    except Exception:
+        logger.exception("[Detection] Failed to read a check's history")
+        return jsonify({"error": _ERR_INTERNAL}), 500
+    if history is None:
+        return jsonify({"error": _ERR_NOT_FOUND}), 404
+    if not enforce_with_reload(user_id, org_id, "detection_checks", "write"):
+        # As in the list: what a command printed, and the error it gave, can be
+        # more than a viewer may see elsewhere.
+        for run in history["runs"]:
+            run.pop("observed", None)
+            run.pop("detail", None)
+        for fire in history["fires"]:
+            fire.pop("observed", None)
+    return jsonify(history)
+
+
+@detection_bp.route("/questions/<question_id>/history", methods=["GET"])
+@require_permission("detection_checks", "read")
+def question_history(user_id, question_id):
+    """A question's past answers, for its own page."""
+    if not checks_enabled() or not is_valid_uuid(question_id):
+        return jsonify({"error": _ERR_NOT_FOUND}), 404
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            org_id = set_rls_context(
+                cur, conn, user_id, org_id=get_org_id_from_request(), log_prefix="[Detection:history]",
+            )
+            if not org_id:
+                return jsonify({"error": _ERR_NO_ORG}), 403
+            runs = monitor_questions.history_for_page(cur, org_id, question_id)
+    except Exception:
+        logger.exception("[Detection] Failed to read a question's history")
+        return jsonify({"error": _ERR_INTERNAL}), 500
+    if runs is None:
+        return jsonify({"error": _ERR_NOT_FOUND}), 404
+    if not enforce_with_reload(user_id, org_id, "detection_checks", "write"):
+        # As in the list: what a look read to answer is not shown to a viewer.
+        for run in runs:
+            run["evidence"] = None
+    return jsonify({"runs": runs})
 
 
 @detection_bp.route("/checks/request", methods=["POST"])

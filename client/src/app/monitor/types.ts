@@ -77,6 +77,48 @@ export interface Question {
   created_at: string;
 }
 
+/** One run of a monitor. What it printed and why it failed are absent for a viewer. */
+export interface CheckRun {
+  status: 'pass' | 'fail' | 'error';
+  observed?: string;
+  /** Why a run failed or could not run. Empty for a healthy one. */
+  detail?: string;
+  duration_ms: number | null;
+  revision: number;
+  at: string;
+}
+
+/** One stretch of failing runs: from the first run that failed to the first that passed again. */
+export interface CheckFire {
+  fired_at: string;
+  cleared_at: string | null;
+  /** How Aurora graded it afterwards: a real problem, a false alarm, or not graded. */
+  outcome: 'hit' | 'false' | null;
+  observed?: string;
+  incident_id: string | null;
+  /** True when this opened the incident, false when it joined one already open. */
+  opened_incident: boolean;
+}
+
+export interface CheckHistory {
+  runs: CheckRun[];
+  fires: CheckFire[];
+}
+
+/** One past answer to a question. */
+export interface QuestionRun {
+  status: 'ok' | 'problem' | 'unknown';
+  answer: string;
+  /** Null for viewers. */
+  evidence: string | null;
+  incident_id: string | null;
+  at: string;
+}
+
+export interface QuestionHistory {
+  runs: QuestionRun[];
+}
+
 export interface ChecksResponse {
   enabled: boolean;
   checks: Check[];

@@ -130,6 +130,9 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/auth`,
         permanent: false, // Use false for temporary redirects (e.g. login)
       },
+      // The Monitoring page used to live at /checks. Links already sent and saved keep working.
+      { source: "/checks", destination: "/monitor", permanent: false },
+      { source: "/checks/:path*", destination: "/monitor/:path*", permanent: false },
     ];
   },
 };

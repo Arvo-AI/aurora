@@ -229,7 +229,7 @@ def test_the_worth_a_look_text_names_the_check_and_links_to_monitoring(monkeypat
     monkeypatch.setenv("FRONTEND_URL", "https://aurora.example.com")
     text = ts.worth_a_look_text({"name": "aurora-prod-aurora-pod-pending", "asset": "aurora-prod", "hours_failing": 2.4})
     assert text == ("Aurora: worth a look. My check aurora-prod-aurora-pod-pending on aurora-prod "
-                    "has been failing for about 2 hours. https://aurora.example.com/checks")
+                    "has been failing for about 2 hours. https://aurora.example.com/monitor")
 
 
 @pytest.mark.parametrize("unset", [None, "", "   "])

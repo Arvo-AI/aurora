@@ -162,10 +162,10 @@ export default function Navigation({
           {detection !== false && (
           <li>
             <Link
-              href="/checks"
+              href="/monitor"
               className={cn(
                 "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
-                pathname?.startsWith("/checks")
+                pathname?.startsWith("/monitor")
                   ? "bg-card rounded-lg border border-border shadow-sm"
                   : "text-muted-foreground"
               )}
@@ -181,10 +181,10 @@ export default function Navigation({
           {/* Activity Navigation Item (the /monitor route) */}
           <li>
             <Link
-              href="/monitor"
+              href="/activity"
               className={cn(
                 "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-primary/10 transition-colors text-sm border border-transparent hover:border-border/50",
-                pathname?.startsWith("/monitor")
+                pathname?.startsWith("/activity")
                   ? "bg-card rounded-lg border border-border shadow-sm"
                   : "text-muted-foreground"
               )}

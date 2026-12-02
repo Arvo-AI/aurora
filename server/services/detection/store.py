@@ -62,6 +62,9 @@ REVIEW_BATCH = 5
 REVIEW_ATTEMPTS = 2
 _REVIEW_RUNS = 8
 _REVIEW_FIRES = 5
+# How much of a check's history its own page shows.
+_PAGE_RUNS = 20
+_PAGE_FIRES = 10
 
 # A claim older than this belongs to a run that died; the check is due again.
 CLAIM_TTL_SECONDS = 600
@@ -708,6 +711,42 @@ def _listed(row: Tuple) -> Dict[str, Any]:
     if check["last_run_at"] is not None:
         check["last_run_at"] = check["last_run_at"].isoformat()
     return check
+
+
+def history_for_page(cursor, org_id: str, check_id: str) -> Optional[Dict[str, Any]]:
+    """A check's recent runs and fires, newest first, for its own page.
+
+    None when the org has no such check. A run says what happened: its result,
+    what the command printed, and for a run that failed or could not run, why
+    (detail). A fire says when the check started failing, when it passed again,
+    how it was graded, and the incident it opened or joined.
+    """
+    cursor.execute("SELECT 1 FROM detection_checks WHERE org_id = %s AND id = %s", (org_id, check_id))
+    if cursor.fetchone() is None:
+        return None
+    cursor.execute(
+        """SELECT status, COALESCE(observed, ''), COALESCE(detail, ''), duration_ms, revision, created_at
+           FROM detection_check_runs WHERE org_id = %s AND check_id = %s
+           ORDER BY created_at DESC LIMIT %s""",
+        (org_id, check_id, _PAGE_RUNS),
+    )
+    runs = [
+        {"status": r[0], "observed": r[1], "detail": r[2], "duration_ms": r[3], "revision": r[4],
+         "at": r[5].isoformat()}
+        for r in cursor.fetchall()
+    ]
+    cursor.execute(
+        """SELECT fired_at, cleared_at, outcome, COALESCE(observed, ''), incident_id, opened_incident
+           FROM detection_check_fires WHERE org_id = %s AND check_id = %s
+           ORDER BY fired_at DESC LIMIT %s""",
+        (org_id, check_id, _PAGE_FIRES),
+    )
+    fires = [
+        {"fired_at": r[0].isoformat(), "cleared_at": r[1].isoformat() if r[1] else None, "outcome": r[2],
+         "observed": r[3], "incident_id": str(r[4]) if r[4] else None, "opened_incident": bool(r[5])}
+        for r in cursor.fetchall()
+    ]
+    return {"runs": runs, "fires": fires}
 
 
 def request_review(cursor, check_id: str, reason: str) -> None:
