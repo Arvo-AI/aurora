@@ -548,19 +548,18 @@ def _fetch_reviewed_conclusion(user_id: str, incident_id: str) -> str:
     repeat claims the review corrected.
     """
     try:
-        with db_pool.get_admin_connection() as conn:
-            with conn.cursor() as cursor:
-                if not set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX):
-                    return ""
-                cursor.execute(
-                    """
-                    SELECT final_report FROM rca_routing_runs
-                    WHERE incident_id = %s AND final_report IS NOT NULL
-                    ORDER BY created_at DESC, id DESC LIMIT 1
-                    """,
-                    (incident_id,),
-                )
-                row = cursor.fetchone()
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX):
+                return ""
+            cursor.execute(
+                """
+                SELECT final_report FROM rca_routing_runs
+                WHERE incident_id = %s AND final_report IS NOT NULL
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """,
+                (incident_id,),
+            )
+            row = cursor.fetchone()
     except Exception as e:
         logger.warning(f"{_LOG_PREFIX} Failed to read reviewed conclusion for {incident_id}: {e}")
         return ""
