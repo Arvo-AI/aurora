@@ -47,7 +47,7 @@ All GitLab operations use the `gitlab` tool with an `action` parameter:
 Read the code itself; a commit list or a diff summary is not the code.
 
 - **Find where something lives:** `gitlab(action='search_code', repo='namespace/project', query='<error text, function, metric or config name>')`
-  returns matching files with the line each snippet starts at. It searches the default branch unless `branch` is given.
+  returns matching files with the line each snippet starts at. It searches the default branch unless `branch` or `commit_sha` is given.
 - **See what a project contains:** `gitlab(action='get_directory_tree', repo='namespace/project', file_path='<dir>', recursive=true)`
   (omit `file_path` for the project root).
 - **Read a file:** `gitlab(action='get_file_contents', repo='namespace/project', file_path='<path>')`

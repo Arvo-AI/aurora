@@ -56,7 +56,7 @@ class GitLabToolArgs(BaseModel):
             "follow the continue hint in the page header), "
             "'find_in_file' (lines of one file that match — requires file_path, query), "
             "'get_directory_tree' (files and folders under file_path, or the project root; recursive=true for everything below), "
-            "'search_code' (search the project's code for a term — requires query; default branch unless branch is given), "
+            "'search_code' (search the project's code for a term — requires query; default branch unless branch or commit_sha is given), "
             "'deployment_check' (check CI/CD pipelines), "
             "'commits' (recent commits with timeline correlation), "
             "'diff' (file changes for a commit — requires commit_sha), "
@@ -74,7 +74,7 @@ class GitLabToolArgs(BaseModel):
     branch: Optional[str] = Field(default=None, description="Branch (or tag) to target. Defaults to project's default branch.")
     incident_time: Optional[str] = Field(default=None, description="ISO 8601 incident timestamp for time-window correlation.")
     time_window_hours: int = Field(default=24, description="Hours before incident_time to search (default: 24).")
-    commit_sha: Optional[str] = Field(default=None, description="For 'diff': specific commit SHA. For 'get_file_contents'/'find_in_file'/'get_directory_tree': read at this commit instead of a branch.")
+    commit_sha: Optional[str] = Field(default=None, description="For 'diff': specific commit SHA. For 'get_file_contents'/'find_in_file'/'get_directory_tree'/'search_code': read at this commit instead of a branch.")
     # suggest_fix / push_files params
     file_path: Optional[str] = Field(default=None, description="Path to the file in the project (for 'get_file_contents'/'find_in_file'/'suggest_fix'/'push_files'), or the directory to list (for 'get_directory_tree'; empty = project root).")
     query: Optional[str] = Field(default=None, description="For 'search_code': the term to search for. For 'find_in_file': the pattern, matched as a literal substring first, then as a regex.")
@@ -308,8 +308,9 @@ def _fetch_file(project_path: str, file_path: str, ref: str, user_id: str) -> Tu
     pointed at when the file was read, so later pages and searches of the
     same file can be pinned to it.
     """
-    clean_path = file_path.strip().lstrip("/")
-    if not clean_path:
+    # Only the leading slash goes: a name may begin or end with a space.
+    clean_path = file_path.lstrip("/")
+    if not clean_path.strip():
         return None, "file_path is required"
     encoded_project = quote(project_path, safe="")
     encoded_file = quote(clean_path, safe="")
@@ -373,7 +374,9 @@ def _action_find_in_file(project_path: str, file_path: Optional[str], query: Opt
 
 def _action_get_directory_tree(project_path: str, path: Optional[str], ref: str, recursive: bool, user_id: str) -> Dict[str, Any]:
     encoded_project = quote(project_path, safe="")
-    clean_path = (path or "").strip().strip("/")
+    clean_path = (path or "").strip("/")
+    if not clean_path.strip():
+        clean_path = ""
     params: Dict[str, Any] = {"ref": ref, "per_page": _TREE_PER_PAGE, "recursive": "true" if recursive else "false"}
     if clean_path:
         params["path"] = clean_path
@@ -394,7 +397,12 @@ def _action_get_directory_tree(project_path: str, path: Optional[str], ref: str,
         if len(batch) < _TREE_PER_PAGE:
             break
         if len(entries) >= _TREE_MAX_ENTRIES:
-            truncated = True
+            # The cap is a cut only when something is left: ask for the one entry after it.
+            after = gitlab_api_request(
+                "GET", f"/projects/{encoded_project}/repository/tree", user_id,
+                params={**params, "per_page": 1, "page": len(entries) + 1},
+            )
+            truncated = not (isinstance(after, list) and not after)
             break
         page += 1
 
@@ -420,13 +428,14 @@ def _number_snippet(snippet: str, start_line: Any) -> str:
     return "\n".join(f"L{start_line + i}: {line}" for i, line in enumerate(lines))
 
 
-def _action_search_code(project_path: str, query: Optional[str], branch: Optional[str], user_id: str) -> Dict[str, Any]:
+def _action_search_code(project_path: str, query: Optional[str], ref: Optional[str], user_id: str) -> Dict[str, Any]:
+    """Search the project's code at ``ref`` (a branch, tag or commit), or on the default branch."""
     if not query:
         return {"error": "query is required for search_code"}
     encoded_project = quote(project_path, safe="")
     params: Dict[str, Any] = {"scope": "blobs", "search": query, "per_page": _SEARCH_PER_PAGE}
-    if branch:
-        params["ref"] = branch
+    if ref:
+        params["ref"] = ref
     resp = gitlab_api_request("GET", f"/projects/{encoded_project}/search", user_id, params=params)
     if isinstance(resp, dict) and "error" in resp:
         return resp
@@ -447,8 +456,10 @@ def _action_search_code(project_path: str, query: Optional[str], branch: Optiona
             "Read on with get_file_contents file_path=<path> start_line=<line number>."
         )
     else:
+        # GitLab answers a branch or commit it does not know with no hits, not with an error.
+        where = f"at '{ref}' (a branch, tag or commit GitLab does not know also gives no hits)" if ref else "on the default branch"
         results["hint"] = (
-            "No hits on the default branch (or on the branch passed, if it exists). "
+            f"No hits {where}. "
             "Try another term, or locate the file with get_directory_tree and use find_in_file."
         )
     return results
@@ -468,7 +479,7 @@ def _run_code_read(
         elif action == "get_directory_tree":
             results = _action_get_directory_tree(project_path, file_path, ref, bool(recursive), user_id)
         else:
-            results = _action_search_code(project_path, query, branch, user_id)
+            results = _action_search_code(project_path, query, commit_sha or branch, user_id)
     except Exception as e:
         logger.error(f"Error in gitlab_tool: {e}", exc_info=True)
         return json.dumps({"status": "error", "error": f"GitLab action failed: {str(e)}", "project": project_path})

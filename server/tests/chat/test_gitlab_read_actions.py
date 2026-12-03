@@ -61,8 +61,10 @@ class FakeGitLab:
             pages = self.tree_pages.get((params or {}).get("path", ""))
             if pages is None:
                 return {"error": "GitLab API error (404)"}
+            entries = [entry for batch in pages for entry in batch]
+            per_page = (params or {}).get("per_page", 20)
             page = (params or {}).get("page", 1)
-            return pages[page - 1] if page <= len(pages) else []
+            return entries[(page - 1) * per_page:page * per_page]
         if endpoint == prefix + "/search":
             return self.search_hits
         return {"error": "GitLab API error (404)"}
@@ -152,6 +154,16 @@ def test_a_missing_file_points_at_the_directory_listing(fake):
     assert "get_directory_tree" in out["error"] and "branch or commit may not exist" in out["error"]
 
 
+def test_a_name_that_ends_with_a_space_is_read_as_named(fake):
+    fake.file("conf/settings.py", "plain")
+    fake.file("conf/settings.py ", "trailing space")
+
+    out = _run(action="get_file_contents", file_path="/conf/settings.py ")
+
+    assert out["results"]["content"] == "trailing space"
+    assert fake.calls[-1]["endpoint"].endswith("/repository/files/conf%2Fsettings.py%20")
+
+
 def test_file_path_is_required(fake):
     out = _run(action="get_file_contents")
     assert out["status"] == "error" and "file_path is required" in out["error"]
@@ -224,7 +236,43 @@ def test_directory_tree_stops_at_the_cap_and_says_so(fake):
 
     r = out["results"]
     assert r["count"] == gl._TREE_MAX_ENTRIES and r["truncated"] is True and "subdirectory" in r["hint"]
-    assert len(fake.calls) == gl._TREE_MAX_ENTRIES // 100
+    # The pages up to the cap, then one request for the single entry after it.
+    assert len(fake.calls) == gl._TREE_MAX_ENTRIES // 100 + 1
+    assert fake.calls[-1]["params"] == {
+        "ref": "HEAD", "per_page": 1, "recursive": "true", "page": gl._TREE_MAX_ENTRIES + 1,
+    }
+
+
+def test_a_directory_of_exactly_the_cap_is_not_called_cut(fake):
+    full = [{"path": f"f{i}", "type": "blob"} for i in range(100)]
+    fake.tree_pages[""] = [full] * (gl._TREE_MAX_ENTRIES // 100)
+
+    out = _run(action="get_directory_tree", recursive=True)
+
+    r = out["results"]
+    assert r["count"] == gl._TREE_MAX_ENTRIES and "truncated" not in r and "hint" not in r
+
+
+def test_the_cap_is_called_a_cut_when_gitlab_will_not_say_what_is_left(fake, monkeypatch):
+    full = [{"path": f"f{i}", "type": "blob"} for i in range(100)]
+    fake.tree_pages[""] = [full] * (gl._TREE_MAX_ENTRIES // 100)
+
+    def flaky(method, endpoint, user_id, params=None, **kwargs):
+        if (params or {}).get("per_page") == 1:
+            return {"error": "GitLab API error (500)"}
+        return fake(method, endpoint, user_id, params=params, **kwargs)
+
+    monkeypatch.setattr(gl, "gitlab_api_request", flaky)
+    out = _run(action="get_directory_tree", recursive=True)
+
+    assert out["results"]["count"] == gl._TREE_MAX_ENTRIES and out["results"]["truncated"] is True
+
+
+def test_a_directory_name_keeps_its_spaces(fake):
+    fake.tree_pages["docs /img"] = [[{"path": "docs /img/a.png", "type": "blob"}]]
+    out = _run(action="get_directory_tree", file_path="/docs /img/")
+    assert out["results"]["path"] == "docs /img" and out["results"]["count"] == 1
+    assert fake.calls[-1]["params"]["path"] == "docs /img"
 
 
 def test_directory_tree_of_a_missing_path_is_an_error(fake):
@@ -264,15 +312,27 @@ def test_a_snippet_without_a_start_line_is_left_as_is(fake):
     assert out["results"]["hits"][0]["snippet"] == "one\ntwo\n"
 
 
-def test_search_code_on_a_branch_passes_the_ref(fake):
-    _run(action="search_code", query="x", branch="develop")
-    assert fake.calls[-1]["params"]["ref"] == "develop"
+@pytest.mark.parametrize("kwargs,expected_ref", [
+    ({"branch": "develop"}, "develop"),
+    ({"commit_sha": "b" * 40}, "b" * 40),
+    ({"branch": "develop", "commit_sha": "b" * 40}, "b" * 40),
+])
+def test_search_code_searches_the_branch_or_commit_asked_for(fake, kwargs, expected_ref):
+    _run(action="search_code", query="x", **kwargs)
+    assert fake.calls[-1]["params"] == {"scope": "blobs", "search": "x", "per_page": 20, "ref": expected_ref}
+
+
+def test_no_hits_at_a_commit_names_the_commit(fake):
+    # GitLab answers a commit or branch it does not know with no hits, not an error.
+    out = _run(action="search_code", query="x", commit_sha="c" * 40)
+    hint = out["results"]["hint"]
+    assert "c" * 40 in hint and "does not know" in hint and "default branch" not in hint
 
 
 def test_search_code_with_no_hits_says_what_to_try(fake):
     out = _run(action="search_code", query="nothing_here")
     assert out["status"] == "success" and out["results"]["shown"] == 0
-    assert "find_in_file" in out["results"]["hint"]
+    assert "find_in_file" in out["results"]["hint"] and "default branch" in out["results"]["hint"]
 
 
 def test_search_code_needs_a_query(fake):
