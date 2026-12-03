@@ -232,7 +232,7 @@ def completed(texts, monkeypatch):
 def test_with_people_to_choose_between_the_text_waits_for_the_routing_run(completed, texts):
     dispatcher.notify_investigation_completed("u1", "i1")
     assert texts["sent"] == []
-    completed.assert_called_once_with("u1", INCIDENT, text_people=True)
+    completed.assert_called_once_with("u1", INCIDENT, text_people=True, laptop_people=False)
 
     text_routing.text_people("i1", ["linus"])
     assert len(texts["sent"]) == 1

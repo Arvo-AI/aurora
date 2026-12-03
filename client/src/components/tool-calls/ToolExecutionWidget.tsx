@@ -385,6 +385,20 @@ const ToolExecutionWidget = ({ tool, className, sendMessage, sendRaw, onToolUpda
           <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300 min-w-0 flex-1 overflow-hidden">
             <CommandLogo command={command} toolName={tool.tool_name} provider={provider} />
             <code className="text-sm whitespace-pre-wrap break-all text-gray-700 dark:text-gray-300 flex-1 overflow-wrap-anywhere">{command}</code>
+            {tool.tool_name === "laptop_exec" && (() => {
+              // Which laptop ran it and whose login it used.
+              try {
+                const ranOn = (JSON.parse(tool.output as any) as any)?.laptop
+                if (!ranOn?.name) return null
+                return (
+                  <span className="text-xs text-muted-foreground ml-2 whitespace-nowrap">
+                    (on {String(ranOn.name)}{ranOn.owner ? `, ${String(ranOn.owner)}` : ''})
+                  </span>
+                )
+              } catch {
+                return null
+              }
+            })()}
             {tool.tool_name === "cloud_exec" && (() => {
               try {
                 const d = JSON.parse(tool.output as any)

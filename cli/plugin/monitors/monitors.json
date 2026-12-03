@@ -1,0 +1,7 @@
+[
+  {
+    "name": "aurora-watch",
+    "command": "aurora watch",
+    "description": "Aurora: finished root-cause analyses for production issues"
+  }
+]

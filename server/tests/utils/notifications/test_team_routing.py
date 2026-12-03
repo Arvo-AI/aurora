@@ -142,6 +142,37 @@ def test_the_text_section_is_added_only_when_the_text_is_held():
     assert "list_text_recipients" not in tr._build_prompt(standalone_incident(), "", [SLACK])
 
 
+def test_the_laptop_section_is_added_only_when_the_finding_is_held():
+    """With a finding held for the run, the same prompt also chooses whose laptop is told."""
+    prompt = tr._build_prompt(standalone_incident(), "", [SLACK], laptop_people=True)
+    assert prompt.startswith(golden.STANDALONE_NO_INDEX.split("whether to tell")[0])
+    assert "whether to tell any Slack team channel about it — and if so, how, and whose laptop is told about it." in prompt
+    assert tr._policy_section(SLACK, "datadog") + "\n\n" + tr._LAPTOP_SECTION in prompt
+    for token in ("list_laptop_recipients", "send_laptop_finding(people=[...ids...])",
+                  "send_laptop_finding(people=[])", "name everyone on the list"):
+        assert token in prompt, token
+    assert "list_laptop_recipients" not in tr._build_prompt(standalone_incident(), "", [SLACK])
+    assert "list_laptop_recipients" not in tr._build_prompt(standalone_incident(), "", [SLACK], text_people=True)
+
+    both = tr._build_prompt(standalone_incident(), "", [SLACK], text_people=True, laptop_people=True)
+    assert "how, and who gets the text about it and whose laptop is told about it." in both
+    assert both.endswith(tr._TEXT_SECTION + "\n\n" + tr._LAPTOP_SECTION)
+
+
+def test_the_run_starts_for_the_laptops_alone():
+    """No chat platform connected and no text: there is still the choice of whose laptop is told."""
+    result, run_mock, sess = _dispatch(
+        lambda user_id, incident: tr.trigger_team_routing_agent(user_id, incident, laptop_people=True),
+        slack_connected=False,
+    )
+    assert result is True
+    prompt = run_mock.delay.call_args.kwargs["initial_message"]
+    assert "Decide, like an on-call teammate, whose laptop is told about it.\n\n" in prompt
+    assert prompt.endswith(tr._LAPTOP_SECTION)
+    assert "post_slack_message" not in prompt
+    assert sess.call_args.kwargs["title"].startswith("Laptop routing: High CPU")
+
+
 def test_the_run_starts_for_the_text_alone():
     """No chat platform connected: there is still the choice of who is texted."""
     result, run_mock, sess = _dispatch(

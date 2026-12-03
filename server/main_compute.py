@@ -288,6 +288,9 @@ _OPEN_PREFIXES = (
     "/aws/setup-script-ps1",
     "/aws/setup-role-ps1",
     "/aws/cloudwatch/webhook/",
+    # The aurora CLI on an engineer's laptop: authenticated by its own Bearer
+    # token (routes/laptop/laptop_cli_routes.py), never by a session.
+    "/cli/v1/",
     # Inbound texts from Linq — verified via the Standard Webhooks signature, not session.
     "/text/inbound",
 )
@@ -476,6 +479,12 @@ app.register_blueprint(kubeconfig_bp)
 # --- MCP API Token Routes ---
 from routes.mcp_token_routes import mcp_token_bp
 app.register_blueprint(mcp_token_bp)
+
+# --- Laptop (aurora CLI) Routes ---
+from routes.laptop.laptop_cli_routes import laptop_cli_bp
+from routes.laptop.laptop_routes import laptop_bp
+app.register_blueprint(laptop_cli_bp)
+app.register_blueprint(laptop_bp)
 
 # --- Slack Integration Routes ---
 from routes.slack.slack_routes import slack_bp

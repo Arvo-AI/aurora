@@ -77,8 +77,9 @@ class SaveDetectionCheckArgs(BaseModel):
     )
     provider: str = Field(
         description=(
-            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), or "
-            "'onprem_kubectl' for a cluster from get_connected_clusters."
+            "Where the command runs: a cloud_exec provider (gcp, aws, azure, ...), "
+            "'onprem_kubectl' for a cluster from get_connected_clusters, or 'laptop' for a "
+            "command you ran with laptop_exec."
         )
     )
     target: str = Field(
@@ -98,7 +99,9 @@ class SaveDetectionCheckArgs(BaseModel):
             "--filter, --output text). onprem_kubectl may pipe into grep, wc, head, tail, sort or uniq "
             "(Aurora applies them to kubectl's output), e.g. "
             "`logs -n NS -l app=X --since-time={from} --tail=-1 | grep -c 'status=failed'`; "
-            "nothing else after a pipe."
+            "nothing else after a pipe. "
+            "A 'laptop' command is the whole command as passed to laptop_exec, program and "
+            "--profile or --context included, with no shell and no pipes."
         )
     )
     expect: str = Field(

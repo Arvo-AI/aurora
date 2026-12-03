@@ -241,7 +241,9 @@ class DatabaseConnectionPool:
                         cur.execute("SET myapp.current_user_id = %s", (user_id,))
                     if org_id:
                         cur.execute("SET myapp.current_org_id = %s", (org_id,))
-            elif not request.path.startswith("/health"):
+            # /cli/v1 requests carry a laptop's own token, never identity headers;
+            # the route sets the org itself once the token is resolved.
+            elif not request.path.startswith(("/health", "/cli/v1/")):
                 logger.warning(
                     "No user_id or org_id available in request context for %s %s ",
                     request.method, request.path,

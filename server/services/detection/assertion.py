@@ -53,6 +53,10 @@ class Verdict:
     # timed out). An error with ran=True reached the system and could not read
     # what came back, which says nothing about Aurora's access.
     ran: bool = True
+    # True when nothing was sent because the executor had no room for it. The
+    # run is put off to a later tick and leaves no record: it says nothing
+    # about the check or about Aurora's access.
+    deferred: bool = False
 
 
 def _as_number(value: Any) -> Optional[float]:

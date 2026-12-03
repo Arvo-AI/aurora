@@ -154,3 +154,61 @@ def test_only_flags_that_keep_a_command_open_are_refused():
     )
     assert all(streaming_flag(c) for c in never_finish)
     assert not any(streaming_flag(c) for c in answer_once)
+
+
+def test_a_laptop_check_must_be_one_program_with_no_shell():
+    from services.detection import store
+
+    base = dict(
+        name="orders-pods-crashloop", prediction="orders pods crash", asset="orders",
+        pattern="pod-crashloop", provider="laptop",
+        assertion={"expect": "lines", "op": "eq", "value": 0},
+    )
+    good = dict(base, command="kubectl get pods -n orders --context prod --field-selector=status.phase=Failed --no-headers")
+    piped = dict(base, command="kubectl get pods -n orders | grep -c CrashLoop")
+    write = dict(base, command="kubectl delete pod orders-1")
+    other = dict(base, command="curl https://example.com/health")
+
+    assert store.normalize_definition(good)[1] == ""
+    assert "no shell" in store.normalize_definition(piped)[1]
+    assert "not read-only" in store.normalize_definition(write)[1]
+    assert "not read-only" in store.normalize_definition(other)[1]
+
+
+def test_due_checks_of_an_unreachable_provider_are_not_claimed():
+    from services.detection import store
+
+    class Cursor:
+        def __init__(self):
+            self.params = None
+        def execute(self, sql, params):
+            self.sql, self.params = sql, params
+        def fetchall(self):
+            return []
+
+    cursor = Cursor()
+    store.claim_due_checks(cursor, "org-1", 20, skip_providers=("laptop",))
+    assert "NOT (provider = ANY(%s))" in cursor.sql
+    assert cursor.params[2] == ["laptop"]
+
+    store.claim_due_checks(cursor, "org-1", 20)
+    assert cursor.params[2] == []
+
+
+def test_laptop_checks_are_claimed_only_for_the_people_whose_laptop_is_open():
+    from services.detection import store
+
+    class Cursor:
+        def execute(self, sql, params):
+            self.sql, self.params = " ".join(sql.split()), params
+        def fetchall(self):
+            return []
+
+    cursor = Cursor()
+    store.claim_due_checks(cursor, "org-1", 20, only_creators=("laptop", ["ana", "ben"]))
+    assert "AND (%s::text IS NULL OR provider <> %s OR created_by = ANY(%s))" in cursor.sql
+    assert cursor.params[2:6] == ([], "laptop", "laptop", ["ana", "ben"])
+
+    # Without it the clause lets every check through.
+    store.claim_due_checks(cursor, "org-1", 20)
+    assert cursor.params[2:6] == ([], None, None, [])

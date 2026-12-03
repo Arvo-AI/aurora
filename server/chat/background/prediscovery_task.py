@@ -50,6 +50,8 @@ def _get_users_with_integrations() -> List[Dict[str, Any]]:
                             SELECT 1 FROM user_tokens ut WHERE ut.is_active = true
                             UNION
                             SELECT 1 FROM user_connections uc WHERE uc.status = 'active'
+                            UNION
+                            SELECT 1 FROM laptop_installs li WHERE li.status = 'active'
                         )
                     """)
                     row = cur.fetchone()
@@ -173,6 +175,12 @@ Before writing, check if a relevant entry already exists (use list_memories or g
    - on_prem_kubectl('get namespaces', cluster_id) to list what's running
    - on_prem_kubectl('get deployments -A', cluster_id) to list all deployments
    - Trace images, services, ingresses the same way as cloud K8s
+
+   **A connected laptop** (if get_laptop_tools is available):
+   - get_laptop_tools() lists the programs the engineer's laptop can run (aws, kubectl, gh, gcloud, az), the profiles, clusters, projects and subscriptions in scope, and the tools it reads through their own API
+   - laptop_exec(command) runs one read-only command there, written in full: laptop_exec('aws ecs list-clusters --profile NAME'), laptop_exec('kubectl get deployments -A --context NAME'), laptop_exec('gh run list --repo ORG/REPO --limit 10')
+   - Map what the laptop reaches the same way as above: clusters, services, databases, queues, load balancers, and the repository and CI it deploys from
+   - If no laptop is online, record that and stop: do not guess what is there
 
 3. **On-prem VMs** (if listed in MANUAL VMS above or Tailscale connected):
    - For manual VMs: use terminal_exec with the SSH command shown in MANUAL VMS section

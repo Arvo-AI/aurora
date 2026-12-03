@@ -49,5 +49,8 @@ MAX_INTERVAL_SECONDS = 7 * 24 * 3600
 ORIGIN_KINDS = ("incident", "miss", "graph", "explore", "gap", "person")
 
 # A cluster connected by agent or kubeconfig, reached through on_prem_kubectl.
-# Every other provider value is a cloud_exec provider.
 PROVIDER_ONPREM_KUBECTL = "onprem_kubectl"
+# A command run on a connected engineer's laptop, reached through laptop_exec.
+# It can only run while a laptop is online, and is skipped, not failed, otherwise.
+PROVIDER_LAPTOP = "laptop"
+# Every other provider value is a cloud_exec provider.

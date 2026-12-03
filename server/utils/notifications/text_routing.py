@@ -151,6 +151,11 @@ def _send(incident_id: Any, parked: Dict[str, Any], people: List[Dict[str, Any]]
     return send_text_to_numbers(phones, parked.get("body") or "")
 
 
+def slack_channels_of(user_id: str, people: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """The same evidence for another choice of people (whose laptops are told)."""
+    return _slack_channels(user_id, people)
+
+
 def _slack_channels(user_id: str, people: List[Dict[str, Any]]) -> Dict[str, List[str]]:
     """The active Slack channels each person is in, by user id.
 

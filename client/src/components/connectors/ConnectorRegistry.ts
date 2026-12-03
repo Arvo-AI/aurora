@@ -1,4 +1,4 @@
-import { MessageSquare, Plug, Server } from "lucide-react";
+import { Laptop, MessageSquare, Plug, Server } from "lucide-react";
 import { isOvhEnabled, isSharePointEnabled, isSpinnakerEnabled, isNotionEnabled, isCloudBeesEnabled } from "@/lib/feature-flags";
 import type { ConnectorConfig } from "./types";
 
@@ -260,6 +260,18 @@ class ConnectorRegistry {
       category: "Infrastructure",
       path: "/kubectl/manage",
       storageKey: "isKubectlConnected",
+    });
+
+    this.register({
+      id: "laptop",
+      name: "Laptops",
+      description: "Let Aurora run read-only commands with the logins already on an engineer's laptop. A laptop serves its owner only, unless the owner shares it with the organization.",
+      icon: Laptop,
+      iconBgColor: "bg-muted",
+      category: "Infrastructure",
+      path: "/laptop",
+      storageKey: "isLaptopConnected",
+      useCustomConnection: true,
     });
 
     this.register({

@@ -1,0 +1,35 @@
+{
+  "name": "aurora-sre",
+  "version": "0.1.0",
+  "description": "Aurora on your laptop: it watches production with the logins you already have, and tells you when something big breaks.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Arvo-AI/aurora/tree/main/cli",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Arvo-AI/aurora.git",
+    "directory": "cli"
+  },
+  "type": "module",
+  "bin": {
+    "aurora": "bin/aurora.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "plugin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "sre",
+    "incident",
+    "rca",
+    "claude-code",
+    "observability"
+  ]
+}

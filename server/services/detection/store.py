@@ -34,7 +34,7 @@ from services.detection import (
 )
 from services.detection import window
 from services.detection.assertion import Verdict, validation_error
-from utils.security.read_only_classifier import describe_rejection, split_segments
+from utils.security.read_only_classifier import split_segments
 
 # The fields that make up a check's definition. A change to any of them is a
 # new revision; nothing else is.
@@ -168,7 +168,11 @@ def _command_problem(definition: Dict[str, Any], window_seconds: Any, lag_second
     definition["lag_seconds"] = lag_seconds
 
     # Classified with its span filled in: that is the command that will run.
-    rejection = describe_rejection(window.render(definition["command"], window_seconds))
+    # Deferred: execution imports the executors, which this module must not load.
+    from services.detection.execution import read_only_rejection
+    rejection = read_only_rejection(
+        definition["provider"], window.render(definition["command"], window_seconds),
+    )
     if rejection:
         return "command is not read-only: " + rejection
     flag = streaming_flag(definition["command"])
@@ -786,8 +790,17 @@ def take_checks_for_review(cursor, org_id: str, limit: int = REVIEW_BATCH) -> Li
     return checks
 
 
-def claim_due_checks(cursor, org_id: str, limit: int) -> List[Tuple[str, str, str]]:
+def claim_due_checks(cursor, org_id: str, limit: int,
+                     skip_providers: Tuple[str, ...] = (),
+                     only_creators: Optional[Tuple[str, List[str]]] = None) -> List[Tuple[str, str, str]]:
     """Claim up to *limit* due checks and return [(check_id, created_by, claim)].
+
+    Checks whose provider is in *skip_providers* are left alone: they stay due
+    and are picked up on a later tick, with nothing recorded against them.
+    *only_creators* is (provider, user ids): of that provider's checks, only
+    the ones those people created are claimed, and the rest are left alone the
+    same way. A laptop runs commands for its owner, so a laptop check can run
+    only while its creator's laptop is open.
 
     *claim* identifies this claim. The run hands it back to record_result, which
     only releases the claim it was given: a run that sat in the queue past the
@@ -802,6 +815,8 @@ def claim_due_checks(cursor, org_id: str, limit: int) -> List[Tuple[str, str, st
            WHERE id IN (
                SELECT id FROM detection_checks
                WHERE org_id = %s AND state <> %s AND paused_at IS NULL
+                 AND NOT (provider = ANY(%s))
+                 AND (%s::text IS NULL OR provider <> %s OR created_by = ANY(%s))
                  AND (last_run_at IS NULL
                       OR last_run_at <= NOW() - interval_seconds * INTERVAL '1 second')
                  AND (claimed_at IS NULL
@@ -811,7 +826,11 @@ def claim_due_checks(cursor, org_id: str, limit: int) -> List[Tuple[str, str, st
                FOR UPDATE SKIP LOCKED
            )
            RETURNING id, created_by, claimed_at""",
-        (org_id, STATE_RETIRED, CLAIM_TTL_SECONDS, limit),
+        (org_id, STATE_RETIRED, list(skip_providers),
+         only_creators[0] if only_creators else None,
+         only_creators[0] if only_creators else None,
+         list(only_creators[1]) if only_creators else [],
+         CLAIM_TTL_SECONDS, limit),
     )
     return [(str(row[0]), row[1], row[2].isoformat()) for row in cursor.fetchall()]
 
@@ -970,6 +989,14 @@ def _release_claim(cursor, check_id: str, claim: Optional[str]) -> None:
         "WHERE id = %s AND claimed_at = %s::timestamptz",
         (check_id, claim),
     )
+
+
+def put_off(cursor, check_id: str, claim: Optional[str]) -> None:
+    """Give a claimed check back without recording a run, so the next tick takes it.
+
+    For a run that could not be sent at all because its executor was full.
+    """
+    _release_claim(cursor, check_id, claim)
 
 
 _CASE_COLUMNS = (

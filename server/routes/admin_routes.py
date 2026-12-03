@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from services.actions.ownership import reassign_actions_to_admin
 from services.connectors.ownership import reassign_connectors_to_admin
+from services.laptop import store as laptop_store
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.enforcer import (
     assign_role_to_user,
@@ -310,6 +311,9 @@ def assign_role(user_id, target_user_id):
     finally:
         conn.close()
 
+    # A role that cannot connect a laptop keeps none.
+    laptop_store.revoke_if_demoted(target_user_id, org_id)
+
     logger.info("User %s assigned role '%s' by admin %s", sanitize(target_user_id), sanitize(role), sanitize(user_id))
     record_audit_event(org_id or "", user_id, "assign_role", "user", target_user_id, {"role": role}, request)
     return jsonify({"user_id": target_user_id, "role": role}), 200
@@ -357,6 +361,9 @@ def revoke_role(user_id, target_user_id, role):
     finally:
         conn.close()
 
+    # A role that cannot connect a laptop keeps none.
+    laptop_store.revoke_if_demoted(target_user_id, org_id)
+
     logger.info("Role '%s' revoked from user %s by admin %s (now: %s)",
                 sanitize(role), sanitize(target_user_id), sanitize(user_id), sanitize(fallback_role))
     record_audit_event(org_id or "", user_id, "revoke_role", "user", target_user_id, {"revoked_role": role, "new_role": fallback_role}, request)
@@ -393,6 +400,8 @@ def delete_user(user_id, target_user_id):
             if org_id:
                 reassign_actions_to_admin(cur, org_id, target_user_id)
                 reassign_connectors_to_admin(cur, org_id, target_user_id)
+                # Their laptops are their own logins: they do not pass to an admin.
+                laptop_store.revoke_user_installs(cur, org_id, target_user_id)
 
             # Clear FK references and user-scoped data. Connector rows are
             # reassigned above — deleting them would drop the org's credentials.

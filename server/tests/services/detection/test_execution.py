@@ -148,3 +148,136 @@ def test_a_command_that_ran_and_failed_is_not_counted_as_lost_access():
     # Never executed: a setup or gate failure has no result of a command.
     assert not _ran_and_failed({"success": False, "error": "No cluster connected", "return_code": 1})
     assert not _ran_and_failed({"success": False, "error": "blocked", "final_command": "x"})
+
+
+def test_a_laptop_check_goes_to_the_laptop_with_its_whole_command(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    cloud_calls = _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+    laptop_calls = []
+
+    def fake_laptop(command, **kwargs):
+        laptop_calls.append((command, kwargs))
+        return json.dumps({"success": True, "output": "3"})
+
+    monkeypatch.setattr(laptop_tool, "laptop_exec", fake_laptop)
+    check = {
+        "provider": "laptop", "target": "",
+        "command": "aws ecs list-clusters --profile work --query 'length(clusterArns)'",
+        "assertion": {"expect": "number", "op": "gte", "value": 1},
+    }
+
+    verdict = runner.judge(check, "user-1", "check-1")
+
+    assert verdict.status == STATUS_PASS
+    assert laptop_calls[0][0] == check["command"]
+    assert [call for call in cloud_calls if call[0] != "context"] == []
+
+
+def test_a_laptop_check_is_held_to_the_laptop_rule_not_the_server_one(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    called = []
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda *a, **k: called.append(a) or "{}")
+    _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+    # A pipe is a read for the server's executors and is refused for a laptop.
+    piped = {
+        "provider": "laptop", "target": "",
+        "command": "kubectl get pods -A --no-headers | grep -c CrashLoopBackOff",
+        "assertion": {"expect": "number", "op": "eq", "value": 0},
+    }
+
+    verdict = runner.judge(piped, "user-1", "check-1")
+
+    assert verdict.status == STATUS_ERROR
+    assert "no shell" in verdict.detail
+    assert called == []
+
+
+def test_a_laptop_command_is_gated_exactly_as_written():
+    assert runner.gated_form("laptop", " gh run list --repo acme/api ") == "gh run list --repo acme/api"
+    assert runner.read_only_rejection("laptop", "gh run list --repo acme/api") == ""
+    assert runner.read_only_rejection("aws", "kubectl get pods | grep -c x") == ""
+    assert runner.read_only_rejection("laptop", "kubectl get pods | grep -c x") != ""
+
+
+def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatch):
+    import chat.backend.agent.tools.laptop_tool as laptop_tool
+
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
+        "success": False, "code": "LAPTOP_BUSY", "error": "the laptop is busy", "return_code": 1,
+    }))
+    check = {
+        "provider": "laptop", "target": "",
+        "command": "aws ecs list-clusters --profile work --query 'length(clusterArns)'",
+        "assertion": {"expect": "number", "op": "gte", "value": 1},
+    }
+
+    verdict = runner.judge(check, "user-1", "check-1")
+
+    assert verdict.deferred is True and verdict.ran is False
+
+    # Any other refusal is a run that could not happen, and is recorded as one.
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
+        "success": False, "code": "LAPTOP_OFFLINE", "error": "no laptop is online", "return_code": 1,
+    }))
+    assert runner.judge(check, "user-1", "check-1").deferred is False
+
+
+def _runner_with_task_bodies(monkeypatch):
+    """A copy of services.detection.runner whose tasks can be called.
+
+    Where Celery is not installed (CI) it is stubbed, and @celery_app.task
+    replaces run_check with a mock that does nothing when called. This copy is
+    loaded with a decorator that keeps the function.
+    """
+    import importlib
+    import importlib.util
+    from types import SimpleNamespace
+
+    import celery_config
+
+    def keep_body(*_args, **_kwargs):
+        return lambda function: SimpleNamespace(run=function)
+
+    monkeypatch.setattr(celery_config.celery_app, "task", keep_body)
+    source = importlib.import_module("services.detection.runner")
+    spec = importlib.util.spec_from_file_location("services.detection.runner_under_test", source.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_run_that_was_put_off_leaves_no_record_and_gives_its_claim_back(monkeypatch):
+    import contextlib
+
+    from services.detection.assertion import Verdict
+
+    tick = _runner_with_task_bodies(monkeypatch)
+
+    class Connection:
+        commits = 0
+
+        def commit(self):
+            self.commits += 1
+
+    conn, calls = Connection(), []
+
+    @contextlib.contextmanager
+    def cursor(user_id, org_id):
+        yield object(), conn
+
+    check = {"provider": "laptop", "created_by": "user-1", "revision": 3}
+    monkeypatch.setattr(tick, "checks_enabled", lambda: True)
+    monkeypatch.setattr(tick, "_org_cursor", cursor)
+    monkeypatch.setattr(tick, "get_runnable_check", lambda cur, check_id: check)
+    monkeypatch.setattr(tick, "_org_of", lambda cur, user_id: "org-1")
+    monkeypatch.setattr(tick, "_laptop_online", lambda user_id, org_id: True)
+    monkeypatch.setattr(tick, "judge", lambda *args: Verdict(STATUS_ERROR, ran=False, deferred=True))
+    monkeypatch.setattr(tick, "put_off", lambda cur, check_id, claim: calls.append(("put_off", check_id, claim)))
+    monkeypatch.setattr(tick, "record_result", lambda *args, **kwargs: calls.append(("recorded",)))
+
+    tick.run_check.run("check-1", "org-1", "user-1", "claim-1")
+
+    assert calls == [("put_off", "check-1", "claim-1")]
+    assert conn.commits == 1

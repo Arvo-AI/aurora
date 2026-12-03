@@ -993,6 +993,9 @@ def get_policy_templates() -> List[dict]:
                 # Network diagnostics
                 {"priority": 120, "pattern": r"^(ping|dig|nslookup|traceroute|tracepath|mtr|curl|wget|host|whois|nmap)\b",
                  "description": "Network diagnostics"},
+                # GitHub CLI read-only (run on an engineer's laptop through laptop_exec)
+                {"priority": 112, "pattern": r"^gh\s+((pr|issue|run|workflow|release|repo|label|ruleset|cache)\s+(list|view|status|diff|checks|check)|search\s+(code|commits|issues|prs|repos)|api\s|status\b|auth\s+status\b)",
+                 "description": "Read-only GitHub CLI operations"},
                 # Git read-only
                 {"priority": 110, "pattern": r"^git\s+(status|log|diff|show|branch|tag|remote|stash\s+list|rev-parse|config\s+--get|ls-files|ls-remote|blame|shortlog)\b",
                  "description": "Read-only git operations"},
@@ -1079,6 +1082,9 @@ def get_policy_templates() -> List[dict]:
                 # Network diagnostics
                 {"priority": 120, "pattern": r"^(ping|dig|nslookup|traceroute|tracepath|mtr|curl|wget|host|whois|nmap)\b",
                  "description": "Network diagnostics"},
+                # GitHub CLI read-only (run on an engineer's laptop through laptop_exec)
+                {"priority": 112, "pattern": r"^gh\s+((pr|issue|run|workflow|release|repo|label|ruleset|cache)\s+(list|view|status|diff|checks|check)|search\s+(code|commits|issues|prs|repos)|api\s|status\b|auth\s+status\b)",
+                 "description": "Read-only GitHub CLI operations"},
                 # Git read-only
                 {"priority": 110, "pattern": r"^git\s+(status|log|diff|show|branch|tag|remote|stash\s+list|rev-parse|config\s+--get|ls-files|ls-remote|blame|shortlog)\b",
                  "description": "Read-only git operations"},

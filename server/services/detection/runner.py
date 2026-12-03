@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 
 from celery_config import celery_app
-from services.detection import STATE_PROVEN, STATUS_ERROR, checks_enabled
+from services.detection import PROVIDER_LAPTOP, STATE_PROVEN, STATUS_ERROR, checks_enabled
 from services.detection import access, attention, cases, consolidation, describe, ownership, record, replay
 from services.detection.assertion import Verdict
 from services.detection.execution import judge
@@ -29,6 +29,7 @@ from services.detection.store import (
     get_runnable_check,
     link_fire_to_case,
     orgs_review_is_due,
+    put_off,
     record_result,
     reserve_case,
 )
@@ -79,6 +80,47 @@ def _org_of(cur, user_id: str):
     return row[0] if row else None
 
 
+def _laptop_online(user_id: str, org_id: str) -> bool:
+    """Whether a laptop of this org can take a command now. False when that cannot be told."""
+    try:
+        from services.laptop import routing
+        return routing.any_online(user_id, org_id)
+    except Exception:
+        logger.exception("%s Could not tell whether a laptop is online for org %s",
+                         _LOG, sanitize(org_id))
+        return False
+
+
+def _laptop_reach(user_id: str, org_id: str):
+    """Whose laptop checks can run this tick: None for anyone's, else those people's ids.
+
+    A laptop runs commands for its owner, or for the whole org when it is
+    shared. Empty when no laptop is open, and when that cannot be told.
+    """
+    try:
+        from services.laptop import routing
+        return routing.reach(user_id, org_id)
+    except Exception:
+        logger.exception("%s Could not tell which laptops are online for org %s",
+                         _LOG, sanitize(org_id))
+        return []
+
+
+def _claim_limits(user_id: str, org_id: str) -> dict:
+    """What claim_due_checks leaves alone this tick, so that it is not claimed.
+
+    A laptop check has no executor while its laptop is closed. That is the
+    normal state outside working hours, not a failure: running it would record
+    an error on every check and tell the org Aurora had lost access.
+    """
+    reach = _laptop_reach(user_id, org_id)
+    if reach is None:
+        return {}
+    if not reach:
+        return {"skip_providers": (PROVIDER_LAPTOP,)}
+    return {"only_creators": (PROVIDER_LAPTOP, reach)}
+
+
 def _for_each_org(work, what: str) -> None:
     """Run work(cursor, conn, user_id, org_id) per org; one org failing skips only itself."""
     try:
@@ -114,7 +156,9 @@ def run_due_checks():
         _admin, handed = ownership.reassign_orphaned_checks(cur, org_id)
         if handed:
             handed_over.append((user_id, handed))
-        due = claim_due_checks(cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK)
+        due = claim_due_checks(
+            cur, org_id, MAX_CHECKS_PER_ORG_PER_TICK, **_claim_limits(user_id, org_id),
+        )
         conn.commit()
         claimed.extend((check_id, org_id, created_by, claim) for check_id, created_by, claim in due)
         awaiting.extend(
@@ -206,6 +250,10 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
             owner_org = _org_of(cur, check["created_by"]) if check is not None else None
         if check is None:
             return
+        if check["provider"] == PROVIDER_LAPTOP and not _laptop_online(user_id, org_id):
+            # The laptop closed between the claim and this run. Nothing is
+            # recorded; the claim expires and the check is due again.
+            return
 
         # The owner as of this read, from the same row as the definition: a
         # revision saved while the run was queued changes both together.
@@ -223,6 +271,13 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
 
         with _org_cursor(user_id, org_id) as (cur, conn):
             if cur is None:
+                return
+            if verdict.deferred:
+                # The laptop had no room for one more command (every overdue
+                # check comes due at once when a laptop reopens). Nothing was
+                # sent and nothing is recorded: the check is due again.
+                put_off(cur, check_id, claim)
+                conn.commit()
                 return
             recorded = record_result(
                 cur, check_id, org_id, verdict, duration_ms,

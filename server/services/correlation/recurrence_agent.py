@@ -70,6 +70,7 @@ EXCLUDED_TOOL_NAMES = frozenset({
     "iac_tool",
     "tailscale_ssh",
     "on_prem_kubectl",
+    "laptop_exec",
     # VCS / fix writers (gitlab tool bundles apply_fix/push/delete actions)
     "github_commit",
     "github_fix",

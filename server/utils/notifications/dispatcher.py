@@ -586,8 +586,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     re-summarized the incident): no email, no Slack post; only the Google
     Chat card, which is edited in place, is refreshed to match the summary.
     """
-    # Whether the text is held for the routing run at the end (see _text_incident).
+    # Whether the text is held for the routing run at the end (see _text_incident),
+    # and whether the finding laptops are told about is (see _hold_laptop_finding).
     text_parked = False
+    laptop_parked = False
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -616,6 +618,7 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         # this function sends it, to the people the incident concerns.
         if concluded and not refresh_only:
             text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
+            laptop_parked = _hold_laptop_finding(user_id, org_id, incident_id)
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):
@@ -694,23 +697,53 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
                 logger.exception("[Dispatcher] ServiceNow work note failed")
 
         # --- Team routing (once per incident: any connected chat platform, and
-        # who gets the text when it was held above) ---
+        # who gets the text and whose laptop is told when those were held above) ---
         if not refresh_only and concluded and (
-                text_parked or _has_slack_connected(user_id) or _has_teams_connected(user_id)):
+                text_parked or laptop_parked
+                or _has_slack_connected(user_id) or _has_teams_connected(user_id)):
             routing = False
             try:
                 from utils.notifications.team_routing import trigger_team_routing_agent
-                routing = trigger_team_routing_agent(user_id, incident_data, text_people=text_parked)
+                routing = trigger_team_routing_agent(
+                    user_id, incident_data, text_people=text_parked, laptop_people=laptop_parked)
             except Exception:
                 logger.exception("[Dispatcher] Team routing dispatch failed")
             if text_parked and not routing:
                 _release_parked_text(incident_id)
+            if laptop_parked and not routing:
+                _release_laptop_finding(user_id, incident_id)
 
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_completed")
         # Whatever stopped this function, a text held for the routing run must still go out.
         if text_parked:
             _release_parked_text(incident_id)
+        if laptop_parked:
+            _release_laptop_finding(user_id, incident_id)
+
+
+def _hold_laptop_finding(user_id: str, org_id: str, incident_id: str) -> bool:
+    """Hold the finding laptops are told about for the routing run. Whatever goes wrong here stays here.
+
+    True when the org has two or more people with a laptop to choose between
+    (``services.laptop.finding_routes``): the caller must then start that run
+    or call ``_release_laptop_finding``.
+    """
+    try:
+        from services.laptop import finding_routes, runner_enabled
+        return runner_enabled() and finding_routes.open_choice(user_id, org_id, incident_id)
+    except Exception:
+        logger.exception("[Dispatcher] Could not hold the laptop finding")
+        return False
+
+
+def _release_laptop_finding(user_id: str, incident_id: str) -> None:
+    """No routing run will choose whose laptop is told: every laptop is."""
+    try:
+        from services.laptop import finding_routes
+        finding_routes.finish(user_id, incident_id)
+    except Exception:
+        logger.exception("[Dispatcher] Could not release the laptop finding")
 
 
 def _release_parked_text(incident_id: str) -> None:

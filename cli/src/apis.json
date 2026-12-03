@@ -1,0 +1,1022 @@
+{
+  "about": "Tools Aurora reads through their own web API, with a login found on the laptop. One entry per tool: where its login is found (names only; a value is read when a request is made and is never sent to Aurora), where requests go, how they are signed, and the only requests that are made. The laptop (cli/src/apirules.js) and Aurora's server (server/services/laptop/apirules.py) both read this file; server/services/laptop/apis.json is a copy that a test keeps identical. A request is written: api NAME METHOD PATH [--data JSON].",
+  "apis": {
+    "datadog": {
+      "label": "Datadog",
+      "needs": {
+        "api_key": {
+          "env": [
+            "DD_API_KEY",
+            "DD_CLIENT_API_KEY"
+          ],
+          "secret": true
+        },
+        "app_key": {
+          "env": [
+            "DD_APP_KEY",
+            "DD_CLIENT_APP_KEY"
+          ],
+          "secret": true
+        },
+        "site": {
+          "env": [
+            "DD_SITE"
+          ],
+          "default": "datadoghq.com",
+          "tell": true
+        }
+      },
+      "base": "https://api.{site}",
+      "hosts": [
+        "api.datadoghq.com",
+        "api.datadoghq.eu",
+        "api.us3.datadoghq.com",
+        "api.us5.datadoghq.com",
+        "api.ap1.datadoghq.com",
+        "api.ap2.datadoghq.com",
+        "api.ddog-gov.com"
+      ],
+      "headers": {
+        "DD-API-KEY": "{api_key}",
+        "DD-APPLICATION-KEY": "{app_key}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/api/v1/monitor",
+          "what": "monitors and their state (group_states, name, tags, monitor_tags, page, page_size)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/events",
+          "what": "events between start and end (unix seconds; priority, sources, tags)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/hosts",
+          "what": "hosts (filter, count, from)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/incidents",
+          "what": "Datadog incidents (page[size], page[offset])"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/logs/events/search",
+          "body": "json",
+          "what": "search logs: {\"filter\":{\"query\":\"service:api status:error\",\"from\":\"now-1h\",\"to\":\"now\"},\"page\":{\"limit\":50}}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/spans/events/search",
+          "body": "json",
+          "what": "search APM spans, same shape as the log search wrapped in {\"data\":{\"type\":\"search_request\",\"attributes\":{...}}}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/query/timeseries",
+          "body": "json",
+          "what": "metric timeseries query"
+        }
+      ]
+    },
+    "newrelic": {
+      "label": "New Relic",
+      "needs": {
+        "api_key": {
+          "env": [
+            "NEW_RELIC_API_KEY"
+          ],
+          "secret": true
+        },
+        "region": {
+          "env": [
+            "NEW_RELIC_REGION"
+          ],
+          "default": "US",
+          "tell": true
+        },
+        "account_id": {
+          "env": [
+            "NEW_RELIC_ACCOUNT_ID"
+          ],
+          "optional": true,
+          "tell": true
+        }
+      },
+      "base": {
+        "by": "region",
+        "map": {
+          "us": "https://api.newrelic.com",
+          "eu": "https://api.eu.newrelic.com"
+        }
+      },
+      "hosts": [
+        "api.newrelic.com",
+        "api.eu.newrelic.com"
+      ],
+      "headers": {
+        "API-Key": "{api_key}",
+        "nerd-graph-unsafe-experimental-opt-in": "AiIssues"
+      },
+      "reads": [
+        {
+          "method": "POST",
+          "path": "/graphql",
+          "body": "graphql-read",
+          "what": "NerdGraph queries (never mutations): NRQL with {\"query\":\"{ actor { account(id: ACCOUNT_ID) { nrql(query: \\\"SELECT count(*) FROM Transaction SINCE 1 hour ago\\\") { results } } } }\"}, entitySearch, aiIssues"
+        }
+      ]
+    },
+    "sentry": {
+      "label": "Sentry",
+      "needs": {
+        "token": {
+          "env": [
+            "SENTRY_AUTH_TOKEN"
+          ],
+          "file": {
+            "path": ".sentryclirc",
+            "format": "ini",
+            "section": "auth",
+            "key": "token"
+          },
+          "secret": true
+        },
+        "url": {
+          "env": [
+            "SENTRY_URL"
+          ],
+          "file": {
+            "path": ".sentryclirc",
+            "format": "ini",
+            "section": "defaults",
+            "key": "url"
+          },
+          "default": "https://sentry.io",
+          "tell": true
+        },
+        "org": {
+          "env": [
+            "SENTRY_ORG"
+          ],
+          "file": {
+            "path": ".sentryclirc",
+            "format": "ini",
+            "section": "defaults",
+            "key": "org"
+          },
+          "optional": true,
+          "tell": true
+        }
+      },
+      "base": "{url}",
+      "headers": {
+        "Authorization": "Bearer {token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/api/0/organizations/{org}/issues/",
+          "what": "issues (query, project, environment, statsPeriod, cursor)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/0/organizations/{org}/issues/{issue}/",
+          "what": "one issue"
+        },
+        {
+          "method": "GET",
+          "path": "/api/0/organizations/{org}/issues/{issue}/events/latest/",
+          "what": "latest event of an issue, with stack trace and breadcrumbs"
+        },
+        {
+          "method": "GET",
+          "path": "/api/0/organizations/{org}/projects/",
+          "what": "projects"
+        },
+        {
+          "method": "GET",
+          "path": "/api/0/organizations/{org}/events/",
+          "what": "Discover event search (field, query, project, statsPeriod)"
+        }
+      ]
+    },
+    "splunk": {
+      "label": "Splunk",
+      "needs": {
+        "url": {
+          "env": [
+            "SPLUNK_URL"
+          ],
+          "tell": true
+        },
+        "token": {
+          "env": [
+            "SPLUNK_AUTH_TOKEN"
+          ],
+          "secret": true
+        }
+      },
+      "base": "{url}",
+      "headers": {
+        "Authorization": "Bearer {token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/services/data/indexes",
+          "what": "indexes (add output_mode=json)"
+        },
+        {
+          "method": "POST",
+          "path": "/services/search/jobs/export",
+          "body": "spl",
+          "what": "run a search and get its results: {\"search\":\"search index=main error | stats count by host\",\"earliest_time\":\"-1h\",\"latest_time\":\"now\"}. Reading commands only: no outputlookup, collect, sendemail, delete, rest, map or macros"
+        }
+      ]
+    },
+    "elastic": {
+      "label": "Elasticsearch",
+      "needs": {
+        "url": {
+          "env": [
+            "ELASTICSEARCH_ENDPOINTS"
+          ],
+          "first_of_list": true,
+          "tell": true
+        },
+        "api_key": {
+          "env": [
+            "ELASTICSEARCH_API_KEY"
+          ],
+          "secret": true
+        }
+      },
+      "base": "{url}",
+      "headers": {
+        "Authorization": "ApiKey {api_key}"
+      },
+      "deny": [
+        "(^/|,)[-+]?\\.(?!alerts-)"
+      ],
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/_resolve/index/{pattern}",
+          "what": "indices, aliases and data streams matching a pattern"
+        },
+        {
+          "method": "GET",
+          "path": "/_cat/indices",
+          "what": "index list (format=json)"
+        },
+        {
+          "method": "GET",
+          "path": "/_cat/indices/{pattern}",
+          "what": "index stats for a pattern (format=json)"
+        },
+        {
+          "method": "GET",
+          "path": "/{index}/_field_caps",
+          "what": "fields of an index (fields=*)"
+        },
+        {
+          "method": "POST",
+          "path": "/{index}/_search",
+          "body": "json",
+          "what": "Query DSL search, for example {\"size\":50,\"query\":{\"match\":{\"message\":\"error\"}},\"sort\":[{\"@timestamp\":\"desc\"}]}. Kibana alerts are the index .alerts-*; no other index that starts with a dot is read"
+        },
+        {
+          "method": "POST",
+          "path": "/_query",
+          "body": "json",
+          "what": "ES|QL query: {\"query\":\"FROM logs-* | WHERE @timestamp > NOW() - 1 hour | LIMIT 50\"}"
+        }
+      ]
+    },
+    "dynatrace": {
+      "label": "Dynatrace",
+      "needs": {
+        "url": {
+          "env": [
+            "DYNATRACE_ENV_URL"
+          ],
+          "tell": true
+        },
+        "token": {
+          "env": [
+            "DYNATRACE_API_TOKEN"
+          ],
+          "secret": true
+        }
+      },
+      "base": "{url}",
+      "headers": {
+        "Authorization": "Api-Token {token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/api/v2/problems",
+          "what": "problems (from, to, problemSelector, pageSize)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/logs/search",
+          "what": "log search (query, from, to, limit)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/metrics/query",
+          "what": "metric series (metricSelector, from, to, resolution)"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/entities",
+          "what": "entities (entitySelector, from, to, pageSize)"
+        }
+      ]
+    },
+    "jenkins": {
+      "label": "Jenkins",
+      "needs": {
+        "url": {
+          "env": [
+            "JENKINS_URL"
+          ],
+          "tell": true
+        },
+        "user": {
+          "env": [
+            "JENKINS_USER_ID"
+          ]
+        },
+        "token": {
+          "env": [
+            "JENKINS_API_TOKEN"
+          ],
+          "secret": true
+        }
+      },
+      "base": "{url}",
+      "basic": [
+        "{user}",
+        "{token}"
+      ],
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/api/json",
+          "what": "top-level jobs (tree=jobs[name,url,color])"
+        },
+        {
+          "method": "GET",
+          "path": "/job/{job*}/api/json",
+          "what": "a job, or a build when the path ends in its number: /job/NAME/job/BRANCH/42/api/json (tree=...)"
+        },
+        {
+          "method": "GET",
+          "path": "/job/{job*}/consoleText",
+          "what": "console output of a build"
+        },
+        {
+          "method": "GET",
+          "path": "/job/{job*}/wfapi/describe",
+          "what": "pipeline stages of a build"
+        },
+        {
+          "method": "GET",
+          "path": "/job/{job*}/wfapi/log",
+          "what": "log of one pipeline stage: /job/NAME/42/execution/node/ID/wfapi/log"
+        },
+        {
+          "method": "GET",
+          "path": "/job/{job*}/testReport/api/json",
+          "what": "test results of a build"
+        }
+      ],
+      "deny": [
+        "/(injectedEnvVars|credentials|credential-store|config\\.xml|script|scriptText|descriptorByName|artifact)(/|$)"
+      ]
+    },
+    "pagerduty": {
+      "label": "PagerDuty",
+      "needs": {
+        "token": {
+          "env": [
+            "PAGERDUTY_TOKEN",
+            "PAGERDUTY_USER_TOKEN"
+          ],
+          "secret": true
+        },
+        "region": {
+          "env": [
+            "PAGERDUTY_SERVICE_REGION"
+          ],
+          "default": "us",
+          "tell": true
+        }
+      },
+      "base": {
+        "by": "region",
+        "map": {
+          "us": "https://api.pagerduty.com",
+          "eu": "https://api.eu.pagerduty.com"
+        }
+      },
+      "hosts": [
+        "api.pagerduty.com",
+        "api.eu.pagerduty.com"
+      ],
+      "headers": {
+        "Authorization": "Token token={token}",
+        "Accept": "application/vnd.pagerduty+json;version=2"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/incidents",
+          "what": "incidents (statuses[], since, until, service_ids[], urgencies[], limit, offset)"
+        },
+        {
+          "method": "GET",
+          "path": "/incidents/{id}",
+          "what": "one incident"
+        },
+        {
+          "method": "GET",
+          "path": "/incidents/{id}/alerts",
+          "what": "alerts of an incident"
+        },
+        {
+          "method": "GET",
+          "path": "/incidents/{id}/log_entries",
+          "what": "timeline of an incident"
+        },
+        {
+          "method": "GET",
+          "path": "/incidents/{id}/notes",
+          "what": "notes on an incident"
+        },
+        {
+          "method": "GET",
+          "path": "/services",
+          "what": "services (query, limit, offset)"
+        },
+        {
+          "method": "GET",
+          "path": "/services/{id}",
+          "what": "one service"
+        },
+        {
+          "method": "GET",
+          "path": "/oncalls",
+          "what": "who is on call (schedule_ids[], escalation_policy_ids[], since, until)"
+        },
+        {
+          "method": "GET",
+          "path": "/users/me",
+          "what": "whose token this is (user tokens only)"
+        }
+      ]
+    },
+    "opsgenie": {
+      "label": "Opsgenie",
+      "needs": {
+        "api_key": {
+          "env": [
+            "OPSGENIE_API_KEY"
+          ],
+          "secret": true
+        }
+      },
+      "base": "https://api.opsgenie.com",
+      "hosts": [
+        "api.opsgenie.com"
+      ],
+      "headers": {
+        "Authorization": "GenieKey {api_key}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/v2/alerts",
+          "what": "alerts (query, limit<=100, offset, sort=createdAt, order=desc)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/alerts/{id}",
+          "what": "one alert"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/alerts/{id}/logs",
+          "what": "log of an alert"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/alerts/{id}/notes",
+          "what": "notes on an alert"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/incidents",
+          "what": "incidents (query, limit<=100, offset, sort, order)"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/incidents/{id}",
+          "what": "one incident"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/incident-timelines/{id}/entries",
+          "what": "timeline of an incident"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/services",
+          "what": "services (limit<=100, offset)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/schedules",
+          "what": "on-call schedules"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/schedules/{id}/on-calls",
+          "what": "who is on call for a schedule"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/teams",
+          "what": "teams"
+        }
+      ]
+    },
+    "incidentio": {
+      "label": "incident.io",
+      "needs": {
+        "api_key": {
+          "env": [
+            "INCIDENT_API_KEY"
+          ],
+          "secret": true
+        }
+      },
+      "base": "https://api.incident.io",
+      "hosts": [
+        "api.incident.io"
+      ],
+      "headers": {
+        "Authorization": "Bearer {api_key}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/v2/incidents",
+          "what": "incidents (page_size<=100, status_category[one_of], after)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/incidents/{id}",
+          "what": "one incident"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/alerts",
+          "what": "alerts (page_size<=50, status[one_of]=firing|resolved, deduplication_key[is], after)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/alerts/{id}",
+          "what": "one alert (a 26-character id)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/incident_alerts",
+          "what": "incidents an alert is attached to (alert_id, page_size)"
+        },
+        {
+          "method": "GET",
+          "path": "/v2/incident_updates",
+          "what": "timeline updates of an incident (incident_id)"
+        }
+      ]
+    },
+    "gitlab": {
+      "label": "GitLab",
+      "needs": {
+        "token": {
+          "env": [
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN"
+          ],
+          "secret": true
+        },
+        "host": {
+          "env": [
+            "GITLAB_HOST",
+            "GITLAB_URI",
+            "GL_HOST"
+          ],
+          "default": "gitlab.com",
+          "tell": true
+        }
+      },
+      "base": "{host}/api/v4",
+      "encoded_slash": true,
+      "headers": {
+        "PRIVATE-TOKEN": "{token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/projects/{project}",
+          "what": "a project; write its path with %2F for each slash: /projects/group%2Fname"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/pipelines",
+          "what": "pipelines (updated_after, updated_before, ref, status, per_page)"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/repository/commits",
+          "what": "commits (since, until, ref_name, per_page)"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/repository/commits/{sha}",
+          "what": "one commit"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/repository/commits/{sha}/diff",
+          "what": "what a commit changed"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/merge_requests",
+          "what": "merge requests (state=merged, updated_after, updated_before, per_page)"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/repository/files/{file}",
+          "what": "a file with its metadata (ref=BRANCH; %2F for each slash in the file path)"
+        },
+        {
+          "method": "GET",
+          "path": "/projects/{project}/repository/files/{file}/raw",
+          "what": "the text of a file (ref=BRANCH)"
+        }
+      ]
+    },
+    "cloudflare": {
+      "label": "Cloudflare",
+      "needs": {
+        "token": {
+          "env": [
+            "CLOUDFLARE_API_TOKEN",
+            "CF_API_TOKEN"
+          ],
+          "secret": true
+        },
+        "account_id": {
+          "env": [
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CF_ACCOUNT_ID"
+          ],
+          "optional": true,
+          "tell": true
+        }
+      },
+      "base": "https://api.cloudflare.com/client/v4",
+      "hosts": [
+        "api.cloudflare.com"
+      ],
+      "headers": {
+        "Authorization": "Bearer {token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/zones",
+          "what": "zones (name, per_page, page)"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}",
+          "what": "one zone"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/dns_records",
+          "what": "DNS records (type, name, per_page, page)"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/rulesets",
+          "what": "rulesets of a zone"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/rulesets/{ruleset}",
+          "what": "one ruleset"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/rulesets/phases/{phase}/entrypoint",
+          "what": "the rules in a phase (http_request_firewall_custom, http_ratelimit, ...)"
+        },
+        {
+          "method": "GET",
+          "path": "/accounts/{account}/rulesets",
+          "what": "rulesets of an account"
+        },
+        {
+          "method": "GET",
+          "path": "/accounts/{account}/rulesets/{ruleset}",
+          "what": "one account ruleset"
+        },
+        {
+          "method": "GET",
+          "path": "/accounts/{account}/rulesets/phases/{phase}/entrypoint",
+          "what": "the account rules in a phase"
+        },
+        {
+          "method": "GET",
+          "path": "/accounts/{account}/workers/scripts",
+          "what": "Workers scripts"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/load_balancers",
+          "what": "load balancers"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/settings",
+          "what": "all zone settings"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/settings/ssl",
+          "what": "TLS mode"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/ssl/verification",
+          "what": "certificate verification"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/pagerules",
+          "what": "page rules (status=active)"
+        },
+        {
+          "method": "GET",
+          "path": "/zones/{zone}/healthchecks",
+          "what": "health checks"
+        },
+        {
+          "method": "POST",
+          "path": "/graphql",
+          "body": "graphql-read",
+          "what": "analytics and firewall events by GraphQL query (never mutations): {\"query\":\"query($zoneTag:string){viewer{zones(filter:{zoneTag:$zoneTag}){...}}}\",\"variables\":{...}}"
+        }
+      ]
+    },
+    "tailscale": {
+      "label": "Tailscale",
+      "needs": {
+        "token": {
+          "env": [
+            "TAILSCALE_API_KEY"
+          ],
+          "secret": true
+        },
+        "tailnet": {
+          "env": [
+            "TAILSCALE_TAILNET"
+          ],
+          "default": "-",
+          "tell": true
+        }
+      },
+      "base": "https://api.tailscale.com/api/v2",
+      "hosts": [
+        "api.tailscale.com"
+      ],
+      "headers": {
+        "Authorization": "Bearer {token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/devices",
+          "what": "devices; write - for the tailnet of the login"
+        },
+        {
+          "method": "GET",
+          "path": "/device/{id}",
+          "what": "one device"
+        },
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/acl",
+          "what": "the access rules"
+        },
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/dns/nameservers",
+          "what": "DNS nameservers"
+        },
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/dns/preferences",
+          "what": "DNS preferences"
+        },
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/dns/searchpaths",
+          "what": "DNS search paths"
+        },
+        {
+          "method": "GET",
+          "path": "/tailnet/{tailnet}/settings",
+          "what": "tailnet settings"
+        }
+      ]
+    },
+    "notion": {
+      "label": "Notion",
+      "needs": {
+        "token": {
+          "env": [
+            "NOTION_TOKEN"
+          ],
+          "secret": true
+        }
+      },
+      "base": "https://api.notion.com/v1",
+      "hosts": [
+        "api.notion.com"
+      ],
+      "headers": {
+        "Authorization": "Bearer {token}",
+        "Notion-Version": "2022-06-28"
+      },
+      "reads": [
+        {
+          "method": "POST",
+          "path": "/search",
+          "body": "json",
+          "what": "search pages and databases: {\"query\":\"runbook\",\"page_size\":20}"
+        },
+        {
+          "method": "GET",
+          "path": "/pages/{id}",
+          "what": "properties of a page"
+        },
+        {
+          "method": "GET",
+          "path": "/blocks/{id}",
+          "what": "one block"
+        },
+        {
+          "method": "GET",
+          "path": "/blocks/{id}/children",
+          "what": "the content of a page or block (page_size<=100, start_cursor)"
+        },
+        {
+          "method": "GET",
+          "path": "/databases/{id}",
+          "what": "the columns of a database"
+        },
+        {
+          "method": "POST",
+          "path": "/databases/{id}/query",
+          "body": "json",
+          "what": "rows of a database: {\"filter\":{...},\"sorts\":[...],\"page_size\":50}"
+        },
+        {
+          "method": "GET",
+          "path": "/users/me",
+          "what": "whose token this is"
+        }
+      ]
+    },
+    "scaleway": {
+      "label": "Scaleway",
+      "needs": {
+        "secret_key": {
+          "env": [
+            "SCW_SECRET_KEY"
+          ],
+          "file": {
+            "path": ".config/scw/config.yaml",
+            "format": "yaml-top",
+            "key": "secret_key"
+          },
+          "secret": true
+        },
+        "organization_id": {
+          "env": [
+            "SCW_DEFAULT_ORGANIZATION_ID"
+          ],
+          "file": {
+            "path": ".config/scw/config.yaml",
+            "format": "yaml-top",
+            "key": "default_organization_id"
+          },
+          "optional": true,
+          "tell": true
+        },
+        "zone": {
+          "env": [
+            "SCW_DEFAULT_ZONE"
+          ],
+          "file": {
+            "path": ".config/scw/config.yaml",
+            "format": "yaml-top",
+            "key": "default_zone"
+          },
+          "optional": true,
+          "tell": true
+        }
+      },
+      "base": "https://api.scaleway.com",
+      "hosts": [
+        "api.scaleway.com"
+      ],
+      "headers": {
+        "X-Auth-Token": "{secret_key}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/account/v3/projects",
+          "what": "projects (organization_id)"
+        },
+        {
+          "method": "GET",
+          "path": "/instance/v1/zones/{zone}/servers",
+          "what": "instances in a zone (fr-par-1, nl-ams-1, ...)"
+        },
+        {
+          "method": "GET",
+          "path": "/instance/v1/zones/{zone}/servers/{id}",
+          "what": "one instance"
+        }
+      ]
+    },
+    "flyio": {
+      "label": "Fly.io",
+      "needs": {
+        "token": {
+          "env": [
+            "FLY_ACCESS_TOKEN",
+            "FLY_API_TOKEN"
+          ],
+          "file": {
+            "path": ".fly/config.yml",
+            "format": "yaml-top",
+            "key": "access_token"
+          },
+          "secret": true,
+          "scheme": {
+            "add": "Bearer ",
+            "unless_starts": [
+              "FlyV1 "
+            ]
+          }
+        },
+        "org": {
+          "env": [
+            "FLY_ORG"
+          ],
+          "optional": true,
+          "tell": true
+        }
+      },
+      "base": "https://api.fly.io",
+      "hosts": [
+        "api.fly.io"
+      ],
+      "headers": {
+        "Authorization": "{token}"
+      },
+      "reads": [
+        {
+          "method": "GET",
+          "path": "/prometheus/{org}/api/v1/query",
+          "what": "metrics by PromQL for an organization (query, time)"
+        }
+      ]
+    }
+  }
+}

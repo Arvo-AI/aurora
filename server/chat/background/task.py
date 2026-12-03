@@ -1149,6 +1149,9 @@ def run_background_chat(
                 # decide to send to nobody, goes to everyone.
                 from utils.notifications import text_routing
                 text_routing.finish((trigger_metadata or {}).get("incident_id"))
+                # The same for the finding laptops are told about.
+                from services.laptop import finding_routes
+                finding_routes.finish(user_id, (trigger_metadata or {}).get("incident_id"))
         except Exception as _final_reply_err:
             logger.error("[BackgroundChat] Fallback chat reply failed for session %s: %s",
                          session_id, _final_reply_err, exc_info=True)
@@ -3165,6 +3168,8 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
         elif src == "team_routing":
             from utils.notifications import text_routing
             text_routing.finish(meta.get("incident_id"))
+            from services.laptop import finding_routes
+            finding_routes.finish(user_id, meta.get("incident_id"))
     except Exception:
         logger.exception(
             "[BackgroundChat:Cleanup] Failed to post the interrupted reply for session %s",
