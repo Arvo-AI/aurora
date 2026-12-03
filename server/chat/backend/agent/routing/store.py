@@ -15,7 +15,7 @@ _COLUMNS = (
     "session_id", "incident_id", "incident_class", "source", "severity",
     "plan_mode", "audit", "cheap_model", "strong_model", "baseline_model", "plan_reason",
     "handoff_reason", "gather_steps", "conclude_steps", "strong_tool_calls",
-    "concluded_by", "verdict", "verdict_note", "actual_cost", "baseline_cost",
+    "concluded_by", "verdict", "verdict_note", "final_report", "actual_cost", "baseline_cost",
 )
 
 
