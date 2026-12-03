@@ -495,6 +495,13 @@ def remove_member(user_id, target_user_id):
                 if rls_org:
                     reassign_actions_to_admin(cursor, rls_org, target_user_id)
                     reassign_connectors_to_admin(cursor, rls_org, target_user_id)
+                # A token acts as its owner. Leaving it active would keep the
+                # removed member's access to the org alive from outside.
+                cursor.execute(
+                    "UPDATE mcp_tokens SET status = 'revoked' "
+                    "WHERE user_id = %s AND org_id = %s AND status = 'active'",
+                    (target_user_id, org_id),
+                )
                 for tbl in (
                     "user_manual_vms",
                     "user_preferences", "rca_notification_emails", "rca_notification_phones",

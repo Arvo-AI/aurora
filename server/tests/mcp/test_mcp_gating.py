@@ -128,3 +128,19 @@ def test_each_tier2_tool_is_registered(monkeypatch):
     tools, _ = _wire(monkeypatch, connected=[])
     for spec in registry.TIER2_TOOLS:
         assert spec.name in tools, spec.name
+
+
+def test_a_read_only_token_does_not_share_connector_status_with_a_full_one(monkeypatch):
+    """Two tokens of one user see different connectors; one must not fill the other's cache."""
+    level = {"now": "full"}
+    monkeypatch.setattr(registry, "_connector_cache", {})
+    monkeypatch.setattr(registry, "_access_level", lambda: level["now"])
+    jira_only = registry.GatedToolSpec("jira_search", "Search Jira.", ("jira",))
+
+    registry.parse_and_cache_connector_status("user-1", {"connectors": {"jira": {"connected": True}}})
+    level["now"] = "read_only"
+    registry.parse_and_cache_connector_status("user-1", {"connectors": {"jira": {"connected": False}}})
+
+    assert registry.gated_tool_visible(jira_only, "user-1") is False
+    level["now"] = "full"
+    assert registry.gated_tool_visible(jira_only, "user-1") is True

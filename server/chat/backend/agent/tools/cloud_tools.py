@@ -10,8 +10,7 @@ import time
 
 from .output_sanitizer import truncate_json_fields
 from utils.security.config import config as _guardrails_config
-from utils.security.output_redaction import redact as _redact
-from utils.security.audit_events import emit_redaction_event as _emit_redaction
+from utils.security.tool_output_redaction import redact_tool_output as _redact_tool_output
 
 logger = logging.getLogger(__name__)
 
@@ -403,40 +402,10 @@ def _apply_output_redaction(
     """Output redaction (Hook 1): strip secrets from tool output.
 
     Invoked once per tool call from the ``with_completion_notification``
-    decorator before the result is fanned out. The redacted string then
-    flows to ``send_tool_completion`` (WebSocket) and to LangGraph as the
-    ``ToolMessage.content`` the next LLM turn will see, so both paths
-    carry the same redacted copy. Fail-open via the engine; gated by
-    ``GUARDRAILS_ENABLED``.
+    decorator before the result is fanned out. The implementation is shared
+    with the custom MCP dispatcher; see ``redact_tool_output``.
     """
-    if not text or not _guardrails_config.enabled:
-        return text
-    t0 = time.perf_counter()
-    redacted, findings = _redact(text)
-    if not findings:
-        return text
-    latency_ms = (time.perf_counter() - t0) * 1000.0
-    # Emit per-call scan latency only on the first finding in the batch;
-    # remaining events carry latency_ms=0 so a dashboard summing the field
-    # reflects actual scan cost rather than N*cost for N findings.
-    for idx, f in enumerate(findings):
-        try:
-            _emit_redaction(
-                user_id=user_id or "",
-                session_id=session_id or "",
-                rule_id=f.rule_id,
-                value_hash=f.value_hash,
-                location="tool_completion",
-                tool=tool_name,
-                latency_ms=latency_ms if idx == 0 else 0.0,
-            )
-        except Exception as audit_err:
-            logging.warning(
-                "output-redaction audit emit failed for %s tool_completion: %s",
-                tool_name,
-                audit_err,
-            )
-    return redacted
+    return _redact_tool_output(tool_name, text, user_id, session_id)
 
 
 def send_tool_completion(tool_name: str, output: str, status: str = "completed", tool_call_id: Optional[str] = None, tool_input: Optional[Dict] = None):
