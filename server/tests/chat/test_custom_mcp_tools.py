@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -221,8 +222,14 @@ def test_failed_call_is_reported_as_a_failure_not_an_empty_result(
 def test_slow_call_times_out_as_a_failure_without_waiting_for_the_server(
     remote, thread_runner, monkeypatch
 ):
+    stopped = threading.Event()
+
     async def never_answers():
-        await asyncio.sleep(3)
+        try:
+            await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
         return "late"
 
     monkeypatch.setattr(cmt, "CALL_TIMEOUT_SECONDS", 0.2)
@@ -233,6 +240,19 @@ def test_slow_call_times_out_as_a_failure_without_waiting_for_the_server(
 
     assert payload["kind"] == "timeout"
     assert time.monotonic() - started < 2
+    # The call is cancelled, not left running behind the reported failure.
+    assert stopped.is_set()
+    assert "unknown" in payload["note"]
+
+
+def test_a_short_stored_token_is_removed_from_failure_text(remote, thread_runner, caplog):
+    remote.servers = [{**_server(), "auth": {"type": "bearer", "token": "q7Z!2"}}]
+    remote.behaviour = MCPConnectionError("Rejected credential q7Z!2")
+
+    with caplog.at_level("DEBUG"):
+        returned = remote.run(runner=thread_runner)
+
+    assert "q7Z!2" not in returned + " ".join(remote.events.errors) + caplog.text
 
 
 def test_failure_text_carries_no_credential(remote, thread_runner, caplog):

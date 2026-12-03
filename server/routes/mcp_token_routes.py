@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 from routes.audit_routes import record_audit_event
-from utils.auth.enforcer import enforce_with_reload
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.db_adapters import connect_to_db_as_user
@@ -18,11 +17,6 @@ _LOG_PREFIX = "[MCPToken]"
 ACCESS_FULL = "full"
 ACCESS_READ_ONLY = "read_only"
 _ACCESS_LEVELS = (ACCESS_FULL, ACCESS_READ_ONLY)
-
-
-def _may_manage_org_tokens(user_id, org_id):
-    """Admins see and revoke every token in their org; everyone else only their own."""
-    return bool(enforce_with_reload(user_id, org_id, "org", "manage"))
 
 
 def _generate_token():
@@ -94,21 +88,11 @@ def create_mcp_token(user_id):
         return jsonify({'error': 'Failed to create token'}), 500
 
 
-@mcp_token_bp.route('/api/mcp/tokens', methods=['GET'])
-@require_permission("connectors", "read")
-@limiter.limit("30 per minute")
-def list_mcp_tokens(user_id):
+def _list_tokens(user_id, org_wide):
     try:
         org_id = get_org_id_from_request()
         if not org_id:
             return jsonify({'error': 'Organization context required'}), 400
-
-        # ?scope=org lists every token in the org with its owner. Admins only:
-        # a token acts as its owner, so the list shows who can reach Aurora
-        # from outside and with which role.
-        org_wide = request.args.get('scope') == 'org'
-        if org_wide and not _may_manage_org_tokens(user_id, org_id):
-            return jsonify({'error': 'Forbidden'}), 403
 
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -141,17 +125,11 @@ def list_mcp_tokens(user_id):
         return jsonify({'error': 'Failed to list tokens'}), 500
 
 
-@mcp_token_bp.route('/api/mcp/tokens/<int:token_id>', methods=['DELETE'])
-@require_permission("connectors", "write")
-@limiter.limit("10 per minute;30 per hour")
-def revoke_mcp_token(user_id, token_id):
+def _revoke_token(user_id, token_id, any_owner):
     try:
         org_id = get_org_id_from_request()
         if not org_id:
             return jsonify({'error': 'Organization context required'}), 400
-
-        # Owners revoke their own tokens; admins revoke any token in the org.
-        may_manage = _may_manage_org_tokens(user_id, org_id)
 
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -160,7 +138,7 @@ def revoke_mcp_token(user_id, token_id):
                     "UPDATE mcp_tokens SET status = 'revoked' "
                     "WHERE id = %s AND org_id = %s AND (%s OR user_id = %s) "
                     "RETURNING id, user_id, name",
-                    (token_id, org_id, may_manage, user_id)
+                    (token_id, org_id, any_owner, user_id)
                 )
                 result = cursor.fetchone()
                 conn.commit()
@@ -175,3 +153,36 @@ def revoke_mcp_token(user_id, token_id):
     except Exception as e:
         logger.error(f"Error revoking MCP token: {e}", exc_info=True)
         return jsonify({'error': 'Failed to revoke token'}), 500
+
+
+@mcp_token_bp.route('/api/mcp/tokens', methods=['GET'])
+@require_permission("connectors", "read")
+@limiter.limit("30 per minute")
+def list_mcp_tokens(user_id):
+    """The caller's own tokens."""
+    return _list_tokens(user_id, org_wide=False)
+
+
+# Every token in the org with its owner. Admins only: a token acts as its
+# owner, so the list shows who can reach Aurora from outside and with which role.
+@mcp_token_bp.route('/api/mcp/tokens/org', methods=['GET'])
+@require_permission("org", "manage")
+@limiter.limit("30 per minute")
+def list_org_mcp_tokens(user_id):
+    return _list_tokens(user_id, org_wide=True)
+
+
+@mcp_token_bp.route('/api/mcp/tokens/<int:token_id>', methods=['DELETE'])
+@require_permission("connectors", "write")
+@limiter.limit("10 per minute;30 per hour")
+def revoke_mcp_token(user_id, token_id):
+    """Owners revoke their own tokens."""
+    return _revoke_token(user_id, token_id, any_owner=False)
+
+
+@mcp_token_bp.route('/api/mcp/tokens/org/<int:token_id>', methods=['DELETE'])
+@require_permission("org", "manage")
+@limiter.limit("10 per minute;30 per hour")
+def revoke_org_mcp_token(user_id, token_id):
+    """Admins revoke any token in their org."""
+    return _revoke_token(user_id, token_id, any_owner=True)

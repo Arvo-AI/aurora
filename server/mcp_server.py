@@ -356,7 +356,20 @@ from aurora_mcp.registry import (  # noqa: E402
     _get_cached_connector_status,
     gated_tool_visible,
     parse_and_cache_connector_status,
+    set_access_level_resolver,
 )
+
+
+def _current_access_level() -> str:
+    """Access level of the token on this request, for the connector cache key."""
+    try:
+        return _resolve_token_access(_current_bearer_token.get())[2]
+    except Exception:
+        # No usable token: never share an entry with a full token.
+        return "read_only"
+
+
+set_access_level_resolver(_current_access_level)
 
 _GATED_NAMES = {spec.name: spec for spec in TIER2_TOOLS}
 _original_list_tools = mcp.list_tools  # bound method captured before re-register

@@ -99,7 +99,9 @@ Pre-built workflows your assistant can pick from a menu:
 
 MCP uses per-user Bearer tokens stored in the `mcp_tokens` table. Tokens are resolved directly against Postgres (not via the Flask API) to keep the auth path independent of the main server.
 
-Generate a token from the Aurora UI under **Settings > API Tokens > MCP**, or insert one directly:
+Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This is the audited path: creating or revoking a token there writes an entry to the audit log.
+
+On a self-hosted install with database access, a token can also be inserted directly. A direct insert is not audited:
 
 ```sql
 INSERT INTO mcp_tokens (user_id, org_id, token, status, access)

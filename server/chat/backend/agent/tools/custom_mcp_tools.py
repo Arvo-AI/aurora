@@ -56,11 +56,19 @@ LIST_DESCRIPTION_CHARS = 200
 
 # How long one remote call may take before the agent is told it timed out.
 CALL_TIMEOUT_SECONDS = 60
+# How long the worker thread is given to finish cancelling a timed-out call.
+CANCEL_GRACE_SECONDS = 5
+FAILURE_NOTE = "The call failed. This is not an empty result."
+TIMEOUT_NOTE = (
+    "The outcome is unknown. This is not an empty result. Before repeating a call "
+    "that changes something, check whether the first one took effect."
+)
 
 # A failed call reports one short line. Remote servers word their own errors,
 # so the cap also bounds how much unvetted text a failure can put in context.
 ERROR_DETAIL_CHARS = 300
 MIN_SCRUBBED_VALUE_CHARS = 6
+SECRET_AUTH_KEYS = frozenset({"token", "access_token", "refresh_token", "client_secret"})
 _URL_USERINFO = re.compile(r"(https?://)[^\s/@'\"]+@")
 _URL_QUERY = re.compile(r"(?<=[\w/.\-])\?[^\s'\"]+")
 
@@ -140,9 +148,12 @@ def _scrub_error_text(exc: BaseException, auth: Optional[Dict[str, Any]]) -> str
     applied, and the result is capped.
     """
     text = " ".join(str(exc).split()) or type(exc).__name__
+    # A secret is removed whatever its length. Other stored values (a header
+    # name, a client id) are removed only when long enough not to shred the text.
     stored = {
         value for key, value in (auth or {}).items()
-        if key != "type" and isinstance(value, str) and len(value) >= MIN_SCRUBBED_VALUE_CHARS
+        if key != "type" and isinstance(value, str) and value
+        and (key in SECRET_AUTH_KEYS or len(value) >= MIN_SCRUBBED_VALUE_CHARS)
     }
     for value in sorted(stored, key=len, reverse=True):
         text = text.replace(value, "[redacted]")
@@ -160,14 +171,17 @@ def _describe_failure(exc: BaseException, auth: Optional[Dict[str, Any]]) -> tup
     if isinstance(exc, MCPConnectionError):
         return "connection", f"The server could not be reached or the MCP handshake failed. {scrubbed}"
     if isinstance(exc, TimeoutError):
-        return "timeout", f"The server did not answer within {CALL_TIMEOUT_SECONDS} seconds."
+        return "timeout", (
+            f"The server did not answer within {CALL_TIMEOUT_SECONDS} seconds and the request "
+            "was cancelled. The server may still have completed the call."
+        )
     return "error", f"The call could not be made. {scrubbed}"
 
 
 def _redact_output(public_name: str, text: str, user_id: str) -> str:
     """Apply output redaction to a tool result, with the session for the audit event."""
     context = get_user_context()
-    session_id = context.get("session_id") if isinstance(context, dict) else None
+    session_id = context.get("session_id")
     return redact_tool_output(public_name, text, user_id, session_id)
 
 
@@ -206,22 +220,32 @@ def _make_wrapper(
         choose, so it must not be matched against the org's pre-approvals for
         built-in tools.
         """
-        context = get_user_context()
-        gate_user = context.get("user_id") if isinstance(context, dict) else context
         return gate_action(
-            user_id=gate_user,
+            user_id=get_user_context().get("user_id"),
             tool_name=public_name,
             summary=_summarize(label, tool_name, kwargs),
             allow_org_preapproval=False,
         ).allowed
 
     def _invoke(args: Dict[str, Any]) -> Any:
-        coro = call(url, auth, transport, tool_name, args, on_refresh=_persist_refresh)
+        async def _bounded() -> Any:
+            # The deadline is enforced inside the event loop so that a timeout
+            # cancels the call and closes its connection. Timing out only the
+            # thread would report a failure while the request was still open.
+            return await asyncio.wait_for(
+                call(url, auth, transport, tool_name, args, on_refresh=_persist_refresh),
+                timeout=CALL_TIMEOUT_SECONDS,
+            )
+
         if run_async_in_thread:
             # raise_errors: the helper otherwise reports every failure as an
             # empty list, which reads to the agent as "the tool found nothing".
-            return run_async_in_thread(coro, timeout=CALL_TIMEOUT_SECONDS, raise_errors=True)
-        return asyncio.run(coro)
+            # The thread's own timeout is only a backstop for a cancellation
+            # that does not finish.
+            return run_async_in_thread(
+                _bounded(), timeout=CALL_TIMEOUT_SECONDS + CANCEL_GRACE_SECONDS, raise_errors=True,
+            )
+        return asyncio.run(_bounded())
 
     def wrapper(**kwargs: Any) -> str:
         signature = f"{public_name}_{json.dumps(kwargs, sort_keys=True, default=str)}"
@@ -248,7 +272,7 @@ def _make_wrapper(
                 "server": label,
                 "tool": tool_name,
                 "detail": detail,
-                "note": "The call failed. This is not an empty result.",
+                "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
             })
 
         # Redact before capping, so the summariser and its truncating fallback

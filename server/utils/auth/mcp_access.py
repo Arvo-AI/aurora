@@ -9,6 +9,7 @@ before the route runs.
 from __future__ import annotations
 
 import logging
+import re
 
 from utils.auth import ROLE_VIEWER
 from utils.auth.connector_access import (
@@ -39,6 +40,8 @@ _PATH_CONNECTORS = {
     )
 }
 
+_POSTMORTEM_EXPORT = re.compile(r"api/incidents/[^/]+/postmortem/export/[^/]+")
+
 
 def is_mcp_call(headers) -> bool:
     return headers.get(MCP_CLIENT_HEADER) == MCP_CLIENT
@@ -49,21 +52,49 @@ def is_read_only(headers) -> bool:
 
 
 def connector_for_path(path: str) -> str | None:
-    segment = (path or "").lstrip("/").split("/", 1)[0].lower()
-    return _PATH_CONNECTORS.get(segment)
+    segments = (path or "").strip("/").lower().split("/")
+    # A postmortem export writes to the connector named last in its path.
+    if _POSTMORTEM_EXPORT.fullmatch("/".join(segments)):
+        return _PATH_CONNECTORS.get(segments[-1])
+    return _PATH_CONNECTORS.get(segments[0])
+
+
+class _ViewerCapped(Access):
+    """The owner's access, narrowed to what a viewer on the same teams may use.
+
+    A read-only token never reaches a connector, scope or credential that its
+    owner's full token cannot, so each answer is the overlap of the two.
+    """
+
+    def __init__(self, owner: Access, viewer: Access):
+        super().__init__(
+            viewer.grants, viewer.roles, viewer.team_rules, viewer.team_ids,
+            unavailable=owner.unavailable or viewer.unavailable,
+        )
+        self._owner = owner
+
+    def credentials(self, connector: str, scope_id: str = ""):
+        as_viewer = super().credentials(connector, scope_id)
+        as_owner = self._owner.credentials(connector, scope_id)
+        if as_viewer is None:
+            return as_owner
+        if as_owner is None:
+            return as_viewer
+        return as_viewer & as_owner
 
 
 def caller_access(user_id: str, read_only: bool) -> Access:
-    """The owner's access, or the owner's teams with the viewer role for a read-only token."""
+    """The owner's access. A read-only token is also held to the viewer role."""
+    owner = access_for(user_id)
     if not read_only:
-        return access_for(user_id)
+        return owner
     try:
         grants = load_grants(user_id)
         team_ids, team_rules = load_team_rules(user_id)
     except GrantLoadError:
         # Empty grants mean unlimited. A failed read has to deny instead.
         return Access([], [], unavailable=True)
-    return Access(grants, [ROLE_VIEWER], team_rules, team_ids)
+    return _ViewerCapped(owner, Access(grants, [ROLE_VIEWER], team_rules, team_ids))
 
 
 def denial_for(user_id: str, path: str, read_only: bool) -> str | None:

@@ -48,6 +48,22 @@ def test_a_read_only_token_is_checked_as_a_viewer_not_as_its_owner(org):
     assert mcp_access.denial_for(OWNER, "/jira/search", read_only=True) is None
 
 
+def test_a_read_only_token_never_reaches_what_its_owners_full_token_cannot(org):
+    org["roles"] = ["editor"]
+    org["grants"] = [Grant("jira", "", "", "viewer")]
+
+    assert mcp_access.denial_for(OWNER, "/jira/search", read_only=False) is not None
+    assert mcp_access.denial_for(OWNER, "/jira/search", read_only=True) is not None
+
+
+def test_a_postmortem_export_is_checked_against_the_connector_it_writes_to(org):
+    org["grants"] = [Grant("jira", "", "", "admin")]
+
+    assert mcp_access.denial_for(OWNER, "/api/incidents/42/postmortem/export/jira", read_only=False) is not None
+    assert mcp_access.denial_for(OWNER, "/api/incidents/42/postmortem/export/notion", read_only=False) is None
+    assert mcp_access.denial_for(OWNER, "/api/incidents/42/postmortem", read_only=False) is None
+
+
 def test_the_owners_team_rules_replace_the_org_wide_ones(org):
     org["grants"] = [Grant("sentry", "", "", "admin")]
     org["team_ids"] = ["team-db"]

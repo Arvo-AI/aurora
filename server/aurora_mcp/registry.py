@@ -18,7 +18,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -32,23 +32,44 @@ _ARTIFACTS_PATH = "/api/artifacts"
 # can fail due to missing Flask/RLS context in the standalone MCP process).
 # ---------------------------------------------------------------------------
 
-_connector_cache: Dict[str, Tuple[float, Dict[str, bool]]] = {}
+_connector_cache: Dict[Tuple[str, str], Tuple[float, Dict[str, bool]]] = {}
 _CONNECTOR_CACHE_TTL = 30.0  # seconds
+
+
+def _full_access() -> str:
+    return "full"
+
+
+# The status a token gets depends on its access level: a read-only token is
+# shown fewer connectors than its owner's full token. mcp_server supplies the
+# level of the token on the current request.
+_access_level: Callable[[], str] = _full_access
+
+
+def set_access_level_resolver(resolver: Callable[[], str]) -> None:
+    global _access_level
+    _access_level = resolver
+
+
+def _cache_key(user_id: str) -> Tuple[str, str]:
+    """One entry per user and access level, for every read and write."""
+    return user_id, _access_level()
 
 
 def set_connector_status(user_id: str, status: Dict[str, bool]) -> None:
     """Cache connector status for a user (called from mcp_server.py)."""
-    _connector_cache[user_id] = (time.monotonic(), status)
+    _connector_cache[_cache_key(user_id)] = (time.monotonic(), status)
 
 
 def _get_cached_connector_status(user_id: str) -> Optional[Dict[str, bool]]:
     """Return cached connector status if fresh, else None."""
-    entry = _connector_cache.get(user_id)
+    key = _cache_key(user_id)
+    entry = _connector_cache.get(key)
     if entry is None:
         return None
     ts, status = entry
     if time.monotonic() - ts > _CONNECTOR_CACHE_TTL:
-        _connector_cache.pop(user_id, None)
+        _connector_cache.pop(key, None)
         return None
     return status
 

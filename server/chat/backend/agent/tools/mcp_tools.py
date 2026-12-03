@@ -984,6 +984,9 @@ def run_async_in_thread(coro, timeout=60, raise_errors=False):
     exception (``TimeoutError`` on a timeout) reaches the caller instead, so a
     failed call cannot be mistaken for one that returned nothing, and the
     caller is not kept waiting for the worker once the timeout has passed.
+    The worker is not stopped by this timeout: a caller that needs the call
+    itself to end must bound the coroutine (``asyncio.wait_for``) and pass a
+    slightly longer ``timeout`` here.
     """
 
     def run_coro():
@@ -1012,8 +1015,8 @@ def run_async_in_thread(coro, timeout=60, raise_errors=False):
     finally:
         # Built-in callers share long-lived MCP sessions, so they keep waiting
         # for the worker to finish before the next call starts. A caller that
-        # asked for errors opens its own session per call and gets a real
-        # timeout instead.
+        # asked for errors opens its own session per call, bounds its own
+        # coroutine, and is not held here if that cancellation stalls.
         executor.shutdown(wait=not raise_errors)
 
 def _mcp_tools_allowed(user_id: str, tools: List) -> List:

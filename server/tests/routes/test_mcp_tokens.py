@@ -175,7 +175,7 @@ def test_admin_sees_every_token_in_the_org_with_its_owner(client):
     _create(client, ADMIN, "admin laptop")
     created = _create(client, EDITOR, "editor cursor", access="read_only")
 
-    resp = client.get("/api/mcp/tokens?scope=org", headers=_as(ADMIN))
+    resp = client.get("/api/mcp/tokens/org", headers=_as(ADMIN))
 
     assert resp.status_code == 200
     by_name = {t["name"]: t for t in resp.get_json()["tokens"]}
@@ -194,8 +194,8 @@ def test_a_non_admin_cannot_list_other_members_tokens(client):
     _create(client, ADMIN, "admin laptop")
     _create(client, EDITOR, "mine")
 
-    assert client.get("/api/mcp/tokens?scope=org", headers=_as(EDITOR)).status_code == 403
-    assert client.get("/api/mcp/tokens?scope=org", headers=_as(VIEWER)).status_code == 403
+    assert client.get("/api/mcp/tokens/org", headers=_as(EDITOR)).status_code == 403
+    assert client.get("/api/mcp/tokens/org", headers=_as(VIEWER)).status_code == 403
 
     own = client.get("/api/mcp/tokens", headers=_as(EDITOR)).get_json()["tokens"]
     assert [t["name"] for t in own] == ["mine"]
@@ -204,9 +204,9 @@ def test_a_non_admin_cannot_list_other_members_tokens(client):
 def test_an_admin_of_another_org_sees_and_revokes_nothing_here(client, db):
     token_id = _create(client, EDITOR, "editor cursor")["id"]
 
-    listed = client.get("/api/mcp/tokens?scope=org", headers=_as(OUTSIDER, OTHER_ORG))
+    listed = client.get("/api/mcp/tokens/org", headers=_as(OUTSIDER, OTHER_ORG))
     assert listed.get_json()["tokens"] == []
-    revoked = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(OUTSIDER, OTHER_ORG))
+    revoked = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(OUTSIDER, OTHER_ORG))
 
     assert revoked.status_code == 404
     assert _status(db, token_id) == "active"
@@ -215,7 +215,7 @@ def test_an_admin_of_another_org_sees_and_revokes_nothing_here(client, db):
 def test_admin_can_revoke_another_members_token(client, db):
     token_id = _create(client, EDITOR, "editor cursor")["id"]
 
-    resp = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(ADMIN))
+    resp = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(ADMIN))
 
     assert resp.status_code == 200
     assert _status(db, token_id) == "revoked"
@@ -224,9 +224,10 @@ def test_admin_can_revoke_another_members_token(client, db):
 def test_an_editor_cannot_revoke_another_members_token(client, db):
     token_id = _create(client, EDITOR, "editor cursor")["id"]
 
-    resp = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(EDITOR_2))
+    as_owner = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(EDITOR_2))
+    as_admin = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(EDITOR_2))
 
-    assert resp.status_code == 404
+    assert (as_owner.status_code, as_admin.status_code) == (404, 403)
     assert _status(db, token_id) == "active"
 
 
@@ -253,9 +254,11 @@ def test_a_read_only_token_cannot_mint_or_revoke_tokens(client, db):
 
     minted = client.post("/api/mcp/tokens", json={"name": "escalate"}, headers=_as(ADMIN, **CAP))
     revoked = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(ADMIN, **CAP))
-    org_list = client.get("/api/mcp/tokens?scope=org", headers=_as(ADMIN, **CAP))
+    org_revoked = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(ADMIN, **CAP))
+    org_list = client.get("/api/mcp/tokens/org", headers=_as(ADMIN, **CAP))
 
     assert (minted.status_code, revoked.status_code, org_list.status_code) == (403, 403, 403)
+    assert org_revoked.status_code == 403
     assert _status(db, token_id) == "active"
 
 
