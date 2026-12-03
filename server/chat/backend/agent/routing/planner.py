@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Background runs that are conversations or one-off actions, not alert
 # investigations. They keep the model they were given.
 _UNROUTED_SOURCES = frozenset(
-    {"slack", "teams", "google_chat", "chat", "action", "text", "monitor_request", "monitor_question"}
+    {"slack", "teams", "google_chat", "action", "text", "monitor_request", "monitor_question"}
 )
 _UNROUTED_FLAGS = (
     "is_postmortem_action",
@@ -30,7 +30,7 @@ _UNROUTED_FLAGS = (
 
 
 def is_alert_investigation(state: Any) -> bool:
-    """True for a background RCA started by an alert."""
+    """True for a background RCA of an incident, from an alert or triggered by hand."""
     if not getattr(state, "is_background", False):
         return False
     context = getattr(state, "rca_context", None)
@@ -38,6 +38,10 @@ def is_alert_investigation(state: Any) -> bool:
         return False
     source = str(context.get("source") or "").lower()
     if not source or source in _UNROUTED_SOURCES:
+        return False
+    # "chat" is also the source of an RCA a person triggers on an incident.
+    # Without an incident it is a conversation.
+    if source == "chat" and not getattr(state, "incident_id", None):
         return False
     return not any(getattr(state, flag, False) for flag in _UNROUTED_FLAGS)
 

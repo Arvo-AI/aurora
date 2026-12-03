@@ -19,7 +19,7 @@ FEEDBACK_RIGHT = "right"
 FEEDBACK_WRONG = "wrong"
 
 # The cheap model gave up or broke: it would not have concluded on its own.
-_FAILED_HANDOFFS = frozenset(
+FAILED_HANDOFFS = frozenset(
     {"repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer"}
 )
 
@@ -92,7 +92,7 @@ def run_score(row: Mapping[str, Any]) -> float | None:
         if feedback == FEEDBACK_WRONG:
             return 0.0
         return None
-    if row.get("handoff_reason") in _FAILED_HANDOFFS:
+    if row.get("handoff_reason") in FAILED_HANDOFFS:
         return 0.0
     verdict = row.get("verdict")
     # A person marked the final answer wrong, and the draft said the same

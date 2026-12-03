@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,9 @@ class RoutingSettings:
     max_gather_prompt_tokens: int = 90_000
     # Share of cheap-solo runs the strong model still reviews.
     audit_rate: float = 0.15
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    # Env settings are final: orgs cannot change them. For multi-tenant
+    # installs where the operator pays for every org's tokens.
+    locked: bool = False
 
     def to_public_dict(self) -> dict:
         return {
@@ -61,6 +63,7 @@ class RoutingSettings:
             "maxGatherSteps": self.max_gather_steps,
             "maxGatherPromptTokens": self.max_gather_prompt_tokens,
             "auditRate": self.audit_rate,
+            "locked": self.locked,
         }
 
 
@@ -78,6 +81,7 @@ def settings_from_env(env: Mapping[str, str] | None = None) -> RoutingSettings:
             env.get("MODEL_ROUTING_MAX_GATHER_PROMPT_TOKENS"), 90_000, 10_000, 2_000_000
         ),
         audit_rate=_float(env.get("MODEL_ROUTING_AUDIT_RATE"), 0.15, 0.0, 1.0),
+        locked=(env.get("MODEL_ROUTING_LOCKED") or "").strip().lower() in _TRUE,
     )
 
 
@@ -114,7 +118,7 @@ def apply_overrides(base: RoutingSettings, overrides: Mapping[str, Any] | None) 
 def load_settings(org_id: str | None) -> RoutingSettings:
     """Settings for one org. A failed read falls back to the env defaults."""
     base = settings_from_env()
-    if not org_id:
+    if not org_id or base.locked:
         return base
     try:
         from utils.auth.stateless_auth import get_org_preference

@@ -25,6 +25,7 @@ const sidebars: SidebarsConfig = {
         'configuration/vault',
         'configuration/storage',
         'configuration/command-safety',
+        'configuration/model-routing',
         'configuration/sso',
         {
           type: 'category',
