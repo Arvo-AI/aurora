@@ -89,7 +89,10 @@
       "aws ecs list-clusters --endpoint http://evil",
       "aws ecs list-clusters --no-verify",
       "aws ecs list-clusters --prof other",
-      "aws logs tail g --fol"
+      "aws logs tail g --fol",
+      "aws ssm get-parameter --cli-input-json {\"Name\":\"/prod/db\",\"WithDecryption\":true}",
+      "aws ssm get-parameter --cli-input-j {\"Name\":\"/prod/db\",\"WithDecryption\":true}",
+      "aws ssm get-parameters-by-path --cli-input-yaml {Path:/,WithDecryption:true}"
     ],
     "a file written by an aws read": [
       "aws kinesis-video-archived-media get-media-for-fragment-list --stream-name s --fragments f out.bin",
@@ -199,6 +202,15 @@
       "kubectl get secrets.v1",
       "kubectl get -l app=x secrets",
       "kubectl describe secret x",
+      "kubectl get -L -n secrets -o yaml",
+      "kubectl get --sort-by --namespace secrets",
+      "kubectl describe --show-events -n secret x",
+      "aws glue get-connection --name prod-db",
+      "aws glue get-connections",
+      "aws amplify get-app --app-id a",
+      "aws amplify get-branch --app-id a --branch-name main",
+      "aws amplify list-apps",
+      "aws amplify list-branches --app-id a",
       "aws secretsmanager get-secret-value --secret-id x",
       "aws sts get-session-token",
       "aws configure get aws_secret_access_key",
@@ -578,7 +590,10 @@
           "W",
           "--analytics-query",
           "@q.kql"
-        ]
+        ],
+        ["az", "vm", "list", "--query=@/etc/passwd"],
+        ["az", "group", "show", "--name=@.ssh/id_rsa"],
+        ["az", "group", "list", "--tag", "a=@notes.txt"]
       ]
     }
   }

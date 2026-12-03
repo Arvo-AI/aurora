@@ -96,6 +96,8 @@ const AWS_REFUSED_FLAGS = new Map([
   ['--debug', 'debug output includes request signing details'],
   ['--cli-auto-prompt', 'it waits for input'],
   ['--with-decryption', 'it returns a decrypted secret'],
+  ['--cli-input-json', 'it sets parameters these checks never see'],
+  ['--cli-input-yaml', 'it sets parameters these checks never see'],
   ['--follow', 'it never finishes'],
 ]);
 const AWS_READ_VERB = /^(describe|list|get|batch-get|batch-describe|lookup|search|filter|head|check|simulate)(-|$)/;
@@ -104,7 +106,9 @@ const AWS_DATA_READS = new Set([
   'dynamodb get-item', 'dynamodb batch-get-item', 'dynamodb query', 'dynamodb scan',
   's3api select-object-content', 'kinesis get-records', 'athena get-query-results',
   'sqs receive-message', 'lightsail get-instance-access-details', 'gamelift get-instance-access',
-  'ec2 get-password-data', 'backupstorage get-chunk',
+  'ec2 get-password-data', 'backupstorage get-chunk', 'glue get-connection',
+  'glue get-connections', 'amplify get-app', 'amplify get-branch', 'amplify list-apps',
+  'amplify list-branches',
 ]);
 // Reads whose answer the aws CLI writes to a file named by a bare last word.
 // This is every operation with a read verb and a blob body in the service
@@ -360,9 +364,11 @@ function kubectlRejection(args) {
   if (verb === 'get' || verb === 'describe') {
     // Every bare word is checked, not only the ones that look like a resource:
     // which words are a flag's value is kubectl's call, not ours. A namespace is
-    // the one value that is skipped, since -n is known to kubectl everywhere.
+    // the one value that is skipped, since -n is known to kubectl everywhere,
+    // unless -n is itself the value of the flag in front of it (-L -n secrets).
     for (let i = 0; i < rest.length; i += 1) {
-      const afterNamespace = i > 0 && (rest[i - 1] === '-n' || rest[i - 1] === '--namespace');
+      const afterNamespace = i > 0 && (rest[i - 1] === '-n' || rest[i - 1] === '--namespace')
+        && !(i > 1 && isFlag(rest[i - 2]) && !rest[i - 2].includes('='));
       if (!isFlag(rest[i]) && !afterNamespace && namesSecrets(rest[i])) {
         return 'it returns a credential, key, secret or token';
       }

@@ -119,7 +119,8 @@ export function azCommand(args) {
     if (unknown) return { problem: `'${short(unknown)}' is not an az group this laptop reads` };
   }
   for (const token of tokens) {
-    if (token.startsWith('@')) return { problem: 'a value read from a file (@file) is refused' };
+    // az loads a file for a word that starts with @, and for the part after its first =.
+    if (/^([^=]*=)?@/.test(token)) return { problem: 'a value read from a file (@file) is refused' };
     if (!token.startsWith('-') || /^-\d/.test(token)) continue;
     if (!token.startsWith('--')) {
       if (token.length !== 2) return { problem: `write ${short(token, 12)} as one letter, with its value as the next word` };

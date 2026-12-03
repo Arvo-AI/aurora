@@ -139,7 +139,8 @@ def az_command(args: List[str]) -> Dict[str, Any]:
         if unknown:
             return {"problem": "'%s' is not an az group a laptop reads" % unknown[:40]}
     for token in tokens:
-        if token.startswith("@"):
+        # az loads a file for a word that starts with @, and for the part after its first =.
+        if re.match(r"([^=]*=)?@", token):
             return {"problem": "a value read from a file (@file) is refused"}
         if not token.startswith("-") or _NEGATIVE_NUMBER.match(token):
             continue

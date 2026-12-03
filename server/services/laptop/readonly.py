@@ -120,6 +120,8 @@ _AWS_REFUSED_FLAGS = {
     "--debug": "debug output includes request signing details",
     "--cli-auto-prompt": "it waits for input",
     "--with-decryption": "it returns a decrypted secret",
+    "--cli-input-json": "it sets parameters these checks never see",
+    "--cli-input-yaml": "it sets parameters these checks never see",
     "--follow": "it never finishes",
 }
 _AWS_READ_VERB = re.compile(
@@ -130,7 +132,9 @@ _AWS_DATA_READS = {
     "dynamodb get-item", "dynamodb batch-get-item", "dynamodb query", "dynamodb scan",
     "s3api select-object-content", "kinesis get-records", "athena get-query-results",
     "sqs receive-message", "lightsail get-instance-access-details", "gamelift get-instance-access",
-    "ec2 get-password-data", "backupstorage get-chunk",
+    "ec2 get-password-data", "backupstorage get-chunk", "glue get-connection",
+    "glue get-connections", "amplify get-app", "amplify get-branch", "amplify list-apps",
+    "amplify list-branches",
 }
 # Reads whose answer the aws CLI writes to a file named by a bare last word:
 # every operation with a read verb and a blob body in the service definitions
@@ -387,8 +391,11 @@ def _kubectl_rejection(args: List[str]) -> str:
     if verb in ("get", "describe"):
         # Every bare word is checked, not only the ones that look like a
         # resource: which words are a flag's value is kubectl's call, not ours.
+        # A namespace is skipped, unless -n is itself the value of the flag in
+        # front of it (-L -n secrets).
         for index, token in enumerate(rest):
-            after_namespace = index > 0 and rest[index - 1] in ("-n", "--namespace")
+            after_namespace = index > 0 and rest[index - 1] in ("-n", "--namespace") and not (
+                index > 1 and _is_flag(rest[index - 2]) and "=" not in rest[index - 2])
             if not _is_flag(token) and not after_namespace and _names_secrets(token):
                 return "it returns a credential, key, secret or token"
     return ""
