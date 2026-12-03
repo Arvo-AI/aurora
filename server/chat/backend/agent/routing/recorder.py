@@ -1,0 +1,92 @@
+"""Close out a routed run: verdict on the draft, cost, one row in the record."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from . import store
+from .judge import judge_draft
+from .middleware import RoutingTrace
+from .plan import PlanMode
+from .savings import RunCost, run_cost
+
+logger = logging.getLogger(__name__)
+
+
+def _verdict(trace: RoutingTrace, user_id: str, session_id: str, provider_mode: str | None):
+    """Compare draft and final when the strong model reviewed a draft."""
+    if not (trace.draft and trace.final and trace.concluded_by == "strong"):
+        return None, ""
+    cheap = trace.plan.cheap_model
+
+    def invoke(prompt: str):
+        from chat.backend.agent.providers import create_chat_model
+        from chat.backend.agent.utils.llm_usage_tracker import tracked_invoke
+
+        llm = create_chat_model(cheap, temperature=0.0, streaming=False, provider_mode=provider_mode)
+        return tracked_invoke(
+            llm, prompt, user_id=user_id, session_id=session_id,
+            model_name=cheap, request_type="routing_verdict",
+        )
+
+    return judge_draft(trace.draft, trace.final, invoke=invoke)
+
+
+def finalize(
+    state: Any,
+    trace: RoutingTrace,
+    *,
+    usage_after_id: int,
+    provider_mode: str | None,
+    completed: bool,
+) -> dict[str, Any] | None:
+    """Record the run. Never raises: the investigation is already done."""
+    try:
+        plan = trace.plan
+        user_id, session_id = state.user_id, state.session_id
+        verdict, note = (None, "")
+        if completed and plan.routed:
+            verdict, note = _verdict(trace, user_id, session_id, provider_mode)
+
+        cost = RunCost(0.0, 0.0)
+        try:
+            calls = store.run_usage(user_id, session_id, usage_after_id)
+            if plan.routed:
+                cost = run_cost(calls, plan.strong_model)
+            else:
+                spent = round(sum(c["estimated_cost"] for c in calls), 6)
+                cost = RunCost(spent, spent)
+        except Exception as exc:
+            logger.warning("[ModelRouting] cost lookup failed: %s", exc)
+
+        row = {
+            "session_id": session_id,
+            "incident_id": getattr(state, "incident_id", None),
+            "incident_class": plan.incident_class,
+            "source": plan.source,
+            "severity": plan.severity,
+            "plan_mode": plan.mode.value,
+            "audit": plan.audit,
+            "cheap_model": plan.cheap_model if plan.mode is not PlanMode.STRONG_ONLY else None,
+            "strong_model": plan.strong_model,
+            "plan_reason": plan.reason,
+            "handoff_reason": trace.handoff_reason or None,
+            "gather_steps": trace.gather_steps,
+            "conclude_steps": trace.conclude_steps,
+            "strong_tool_calls": trace.strong_tool_calls,
+            "concluded_by": (trace.concluded_by or None) if completed else None,
+            "verdict": verdict,
+            "verdict_note": note or None,
+            "actual_cost": cost.actual,
+            "baseline_cost": cost.baseline,
+        }
+        store.insert_run(user_id, row)
+        logger.info(
+            "[ModelRouting] session=%s mode=%s handoff=%s verdict=%s cost=$%.4f baseline=$%.4f",
+            session_id, plan.mode.value, trace.handoff_reason or "-", verdict or "-", cost.actual, cost.baseline,
+        )
+        return row
+    except Exception as exc:
+        logger.warning("[ModelRouting] could not close out the run: %s", exc)
+        return None

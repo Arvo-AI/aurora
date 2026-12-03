@@ -26,6 +26,8 @@ class Plan:
     # One line a person can read on the incident: why this plan.
     reason: str = ""
     incident_class: str = ""
+    source: str = ""
+    severity: str = ""
 
     @property
     def routed(self) -> bool:

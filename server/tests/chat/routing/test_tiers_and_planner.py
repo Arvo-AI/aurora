@@ -87,6 +87,8 @@ def _state(**overrides):
 @pytest.fixture
 def routing_on(monkeypatch):
     monkeypatch.setattr(planner, "load_settings", lambda org_id: ON)
+    monkeypatch.setattr(planner.store, "incident_features", lambda user_id, incident_id: {})
+    monkeypatch.setattr(planner.store, "recent_runs", lambda user_id: [])
 
 
 def test_alert_investigation_is_routed(routing_on):

@@ -1,0 +1,63 @@
+"""What a routed run cost, and what it would have cost on the strong model alone."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Sequence
+
+Pricer = Callable[..., float]
+
+
+def _default_pricer(input_tokens, output_tokens, model, *, cached_input_tokens=0, cache_write_tokens=0) -> float:
+    from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker
+
+    return LLMUsageTracker.calculate_cost(
+        input_tokens, output_tokens, model,
+        cached_input_tokens=cached_input_tokens, cache_write_tokens=cache_write_tokens,
+    )
+
+
+@dataclass(frozen=True)
+class RunCost:
+    actual: float
+    baseline: float
+
+    @property
+    def saved(self) -> float:
+        return self.baseline - self.actual
+
+
+def run_cost(
+    calls: Sequence[Mapping[str, Any]],
+    strong_model: str,
+    *,
+    price: Pricer = _default_pricer,
+) -> RunCost:
+    """``calls`` are the run's usage rows, oldest first, each with
+    ``routing_phase``, token counts and ``estimated_cost``.
+
+    The baseline is an estimate and leans low:
+    - every gather call is repriced on the strong model with the same tokens
+      and the same cache hits;
+    - of the strong model's own calls only the last one is counted, as a fully
+      cached read. Its extra verification calls and the uncached read of the
+      hand-off are costs routing added, so they stay out of the baseline.
+    """
+    actual = sum(float(c.get("estimated_cost") or 0.0) for c in calls)
+    baseline = 0.0
+    conclude = [c for c in calls if c.get("routing_phase") == "conclude"]
+    for call in calls:
+        if call.get("routing_phase") != "gather":
+            continue
+        baseline += price(
+            int(call.get("input_tokens") or 0),
+            int(call.get("output_tokens") or 0),
+            strong_model,
+            cached_input_tokens=int(call.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(call.get("cache_write_tokens") or 0),
+        )
+    if conclude:
+        last = conclude[-1]
+        tokens = int(last.get("input_tokens") or 0)
+        baseline += price(tokens, int(last.get("output_tokens") or 0), strong_model, cached_input_tokens=tokens)
+    return RunCost(actual=round(actual, 6), baseline=round(baseline, 6))
