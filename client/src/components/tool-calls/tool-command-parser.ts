@@ -435,6 +435,14 @@ export function parseGitLabToolCommand(toolInput: string): string {
     switch(action) {
       case "list_projects":
         return "GitLab: List connected projects"
+      case "get_file_contents":
+        return `GitLab: Read ${args.file_path || "file"}${repo ? ` in ${repo}` : ""}`
+      case "find_in_file":
+        return `GitLab: Find "${args.query || ""}" in ${args.file_path || "file"}`
+      case "get_directory_tree":
+        return `GitLab: List ${args.file_path || "/"}${repo ? ` in ${repo}` : ""}`
+      case "search_code":
+        return `GitLab: Search code "${args.query || ""}"${repo ? ` in ${repo}` : ""}`
       case "deployment_check":
         return `GitLab: Check pipelines${repo ? ` in ${repo}` : ""}`
       case "commits":
