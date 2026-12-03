@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.32] - 2026-12-03
+
 ### Added
+- Aurora CLI (`aurora`, npm package `aurora-sre`): install it on an
+  engineer's laptop and Aurora runs read-only commands there (kubectl, aws,
+  gh, gcloud, az) through the logins the machine already has, pinned to the
+  profile, context and GitHub owner chosen at `aurora setup`. Every command is
+  checked as read-only twice, on the laptop and on the server, and recorded
+  with the laptop and the person whose login ran it. `aurora setup` also
+  connects the coding agents on the machine (Claude Code, Codex, Cursor and
+  others) as an MCP server, so findings reach the engineer there. Connected
+  laptops are listed on the Laptops page, where they can be disconnected.
+  `LAPTOP_RUNNER_ENABLED` (default on) turns the feature on;
+  `LAPTOP_ANONYMOUS_ACCOUNTS_ENABLED` (default off) lets `aurora setup`
+  start without an account and claim the laptop later with a link.
+- GitLab: the GitLab tool can now read a file, find text in a file, list a
+  directory tree and search code in a project, so an investigation can read
+  the code behind a failing service, not only its merge requests and
+  pipelines.
 - Text messages: Aurora can text people about incidents and answer questions
   they text back, through Linq. A phone number belongs to one person, like a
   contact method on a profile: everyone, whatever their role, adds their own
@@ -137,7 +155,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and revoking a token are written to the audit log. A token past its expiry
   is listed as expired.
 
-### Fixed
 - MCP tokens: connector limits set on the Access tab now apply to calls made
   with an MCP token, by the owner's role and team, as they already do in chat
   and Slack. A connector the owner may not use is not listed to the MCP client
