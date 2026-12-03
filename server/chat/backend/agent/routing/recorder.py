@@ -78,6 +78,10 @@ def finalize(
             "concluded_by": (trace.concluded_by or None) if completed else None,
             "verdict": verdict,
             "verdict_note": note or None,
+            # Kept for the incident summary, which must follow the strong
+            # model's report where the cheap model's notes disagree with it.
+            "final_report": (trace.final[:20000] or None)
+            if completed and trace.concluded_by == "strong" and trace.draft else None,
             "actual_cost": cost.actual,
             "baseline_cost": cost.baseline,
         }
