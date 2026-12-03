@@ -15,12 +15,14 @@ Routing applies to incident investigations started by an alert or by **Trigger R
 ## How a routed investigation runs
 
 1. The cheap model investigates with the same tools and prompt as before. When it has the evidence it writes a short draft instead of the report.
-2. The strong model receives the alert, every tool call with its output, and the draft, as one message. It checks the draft against the evidence, calls tools itself if something is missing, and writes the report.
-3. A small call compares draft and report: `confirmed`, `refined` or `overturned`. The result goes into the org's record.
+2. The strong model reviews. It receives the alert, every tool call with its output, and the draft, as one message, with no tools and a short prompt. If the evidence proves the draft, it writes the report.
+3. If the review finds a gap (a fact the conclusion depends on is not in the tool output, or another cause fits as well), it says what to check. The cheap model runs those checks and the review reads the additions.
+4. If the second review still finds a gap, the strong model takes over with the tools and writes the report.
+5. A small call compares the cheap model's first draft and the report: `confirmed`, `refined` or `overturned`. The result goes into the org's record.
 
-The switch happens once. Providers cache prompts per model, so switching back would pay for the whole context again.
+The review is one call on about half the tokens of a takeover, since the agent prompt and tool definitions are left out. Each model keeps its own prompt cache, so the one round trip back to the cheap model reads both caches instead of paying for the context again. After a takeover the run stays on the strong model.
 
-The strong model takes over early when the cheap model:
+The strong model skips the review and takes over when the cheap model:
 
 | Trigger | Default |
 |---|---|

@@ -420,6 +420,7 @@ def initialize_tables():
                         concluded_by VARCHAR(10),
                         verdict VARCHAR(12),
                         verdict_note TEXT,
+                        final_report TEXT,
                         actual_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
                         baseline_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
                         feedback VARCHAR(10),

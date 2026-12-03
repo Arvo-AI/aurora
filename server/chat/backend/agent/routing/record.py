@@ -19,8 +19,14 @@ FEEDBACK_RIGHT = "right"
 FEEDBACK_WRONG = "wrong"
 
 # The cheap model gave up or broke: it would not have concluded on its own.
+# Hand-offs where the cheap model did not get to a conclusion. Running out of
+# budget counts: the strong model then pays to read everything it collected,
+# and the run costs more than it would have on the strong model alone.
 FAILED_HANDOFFS = frozenset(
-    {"repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer"}
+    {
+        "repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer",
+        "gather_step_budget", "gather_prompt_budget",
+    }
 )
 
 # Only the most recent scored runs count, so a model update or a change in the
@@ -29,6 +35,8 @@ WINDOW = 30
 
 _HAS_DIGIT = re.compile(r"[a-z0-9]*\d[a-z0-9]*")
 _CHAIN = re.compile(r"#(?:[-_.:%]*#)+")
+# A severity or state tag in the title: the same alert escalating is the same kind of alert.
+_TAG = re.compile(r"\[(?:critical|warning|high|medium|low|info|firing|resolved|alerting|ok)(?::#)?\]")
 
 
 def incident_class(source: str | None, title: str | None) -> str:
@@ -40,7 +48,7 @@ def incident_class(source: str | None, title: str | None) -> str:
     """
     source = (source or "unknown").strip().lower()
     text = _HAS_DIGIT.sub("#", (title or "").lower())
-    text = _CHAIN.sub("#", text)
+    text = _TAG.sub(" ", _CHAIN.sub("#", text))
     text = re.sub(r"\s+", " ", text).strip()
     return f"{source}:{text[:120] or 'untitled'}"
 

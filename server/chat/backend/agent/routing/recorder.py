@@ -33,6 +33,13 @@ def _verdict(trace: RoutingTrace, user_id: str, session_id: str, provider_mode: 
     return judge_draft(trace.draft, trace.final, invoke=invoke)
 
 
+def _final_report(trace: RoutingTrace) -> str | None:
+    """The strong model's report, when it reviewed or replaced a cheap draft."""
+    if trace.concluded_by != "strong" or not trace.draft:
+        return None
+    return trace.final[:20000] or None
+
+
 def finalize(
     state: Any,
     trace: RoutingTrace,
@@ -78,13 +85,17 @@ def finalize(
             "concluded_by": (trace.concluded_by or None) if completed else None,
             "verdict": verdict,
             "verdict_note": note or None,
+            # Kept for the incident summary, which must follow the strong
+            # model's report where the cheap model's notes disagree with it.
+            "final_report": _final_report(trace) if completed else None,
             "actual_cost": cost.actual,
             "baseline_cost": cost.baseline,
         }
         store.insert_run(user_id, row)
         logger.info(
-            "[ModelRouting] session=%s mode=%s handoff=%s verdict=%s cost=$%.4f baseline=$%.4f",
-            session_id, plan.mode.value, trace.handoff_reason or "-", verdict or "-", cost.actual, cost.baseline,
+            "[ModelRouting] session=%s mode=%s handoff=%s review=%s verdict=%s cost=$%.4f baseline=$%.4f",
+            session_id, plan.mode.value, trace.handoff_reason or "-", trace.review or "-", verdict or "-",
+            cost.actual, cost.baseline,
         )
         return row
     except Exception as exc:
