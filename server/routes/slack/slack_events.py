@@ -127,6 +127,35 @@ def _note_channel_message(event: dict, team_id: str | None) -> None:
         logger.exception("Failed to note a channel message for the chat reader")
 
 
+def is_direct_message_to_aurora(event: dict) -> bool:
+    """A person's new message in a DM with Aurora (delivered with ``message.im``).
+
+    Edits, deletions, joins and every bot message (Aurora's own replies and its
+    "Thinking..." updates included) carry a ``subtype`` or a ``bot_id``, so they
+    never start a chat.
+    """
+    return (
+        event.get('type') == 'message'
+        and event.get('channel_type') == 'im'
+        and not event.get('subtype')
+        and not event.get('bot_id')
+        and bool(event.get('user'))
+        and bool((event.get('text') or '').strip())
+    )
+
+
+def _intro_text(direct: bool) -> str:
+    """What Aurora says to a message with no question in it."""
+    # In a DM nobody needs to @mention Aurora, so the examples don't either.
+    call = "" if direct else "@Aurora "
+    return (
+        "Hi! I'm Aurora, your AI SRE assistant.\n\n"
+        "You can ask me questions about your infrastructure, incidents, or anything else!\n"
+        f"For example: \"{call}my pods are failing in my production cluster. What's going on?\"\n"
+        f"New here? Try \"{call}demo\" to watch me work a sample incident."
+    )
+
+
 def process_event_callback(data: dict) -> None:
     """Process a Slack ``event_callback`` payload.
 
@@ -146,13 +175,15 @@ def process_event_callback(data: dict) -> None:
 
         # A message in a channel (only delivered when the app subscribes to
         # message.channels): nothing is read here, the channel is just moved
-        # to the front of the queue for the chat reader.
-        if event_type == 'message':
+        # to the front of the queue for the chat reader. A person's message in
+        # a DM with Aurora (message.im) goes on to be answered like an @mention.
+        direct = is_direct_message_to_aurora(event)
+        if event_type == 'message' and not direct:
             _note_channel_message(event, data.get('team_id'))
             return
 
-        # Handle app_mention events (when someone @mentions Aurora)
-        if event_type == 'app_mention':
+        # Handle app_mention events (when someone @mentions Aurora) and DMs
+        if event_type == 'app_mention' or direct:
             # Extract event details first
             channel = event.get('channel')
             ts = event.get('ts')  # Current message timestamp
@@ -231,12 +262,7 @@ def process_event_callback(data: dict) -> None:
 
                     # Bare @Aurora with no question — send the intro, don't start a chat.
                     if not clean_msg:
-                        response_text = (
-                            "Hi! I'm Aurora, your AI SRE assistant.\n\n"
-                            "You can ask me questions about your infrastructure, incidents, or anything else!\n"
-                            "For example: \"@Aurora my pods are failing in my production cluster. What's going on?\"\n"
-                            "New here? Try \"@Aurora demo\" to watch me work a sample incident."
-                        )
+                        response_text = _intro_text(direct)
                     elif is_demo_request(clean_msg):
                         # Canned sample incident, played in this thread. No chat, no data access.
                         run_demo_incident_task.delay(team_id, channel, thread_ts)
@@ -309,7 +335,11 @@ def process_event_callback(data: dict) -> None:
                             if trigger_background and sent_msg:
                                 thinking_ts = sent_msg.get('ts')
                                 
-                                logger.info("Processing @Aurora mention in channel %s, thread %s", channel, final_thread_ts)
+                                logger.info(
+                                    "Processing %s in channel %s, thread %s",
+                                    "Slack DM" if direct else "@Aurora mention",
+                                    sanitize(channel), sanitize(final_thread_ts),
+                                )
                                 
                                 send_message_to_aurora(
                                     user_id=user_id,

@@ -33,6 +33,7 @@ OAuth 2.0 authentication for Slack workspaces.
      running and reachable for the URL to verify.)
    - Under **Subscribe to bot events**, add:
      - `app_mention` — required so Aurora replies when @mentioned
+     - `message.im` — optional. Lets people DM Aurora: a DM is answered like an @mention, as the sender's own Aurora account, in a thread under the question. Also tick **App Home → Allow users to send Slash commands and messages from the messages tab**.
      - `message.channels` — optional. Used when an org has Dynamic alerting on (the slider in Settings): Aurora then reads a public channel as soon as someone posts, instead of on its next turn of polling. Without it, reading still works by polling, about a minute later.
      - `member_joined_channel` — enables *instant* activation of channels
        Aurora is added to (e.g. incident.io-created channels). Without it,
@@ -68,7 +69,7 @@ over plain HTTPS regardless.)
 1. In your Slack app, enable **Socket Mode** and generate an **App-Level Token**
    with the `connections:write` scope (it starts with `xapp-`).
 2. Keep **Event Subscriptions** on and subscribe to the same bot events
-   (`app_mention`, optionally `member_joined_channel`). No Request URL is needed
+   (`app_mention`, optionally `message.im` and `member_joined_channel`). No Request URL is needed
    while Socket Mode is on.
 3. Configure `.env` — setting the token is all that's needed to enable it:
 

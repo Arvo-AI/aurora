@@ -777,11 +777,16 @@ In **Event Subscriptions**, toggle **Enable Events** on.
 | Event | Purpose |
 |-------|---------|
 | `app_mention` | Aurora replies when @mentioned (required) |
+| `message.im` | Aurora answers direct messages, the same way it answers an @mention (optional) |
 | `member_joined_channel` | *Instant* activation of channels Aurora is added to, e.g. incident.io channels (optional — the connector page also reconciles membership on load) |
 | `app_home_opened` | Shows the setup checklist and demo button on Aurora's **Home** tab (optional) |
 
 For the Home tab and the welcome DM, also open **App Home** and turn on the
-**Home Tab** and the **Messages Tab**.
+**Home Tab** and the **Messages Tab**. To let people DM Aurora, also tick
+**Allow users to send Slash commands and messages from the messages tab** and
+subscribe to `message.im`. A DM runs as the sender's own Aurora account, with
+the same rules as an @mention, and Aurora replies in a thread under the
+question.
 
 Save changes. If the app is already installed, Slack will prompt you to
 **reinstall** so the new events and scopes take effect.
@@ -810,7 +815,7 @@ recommended path when a public webhook URL with valid TLS is not available.
 2. When prompted, generate an **App-Level Token** with the `connections:write`
    scope. Copy the token — it starts with `xapp-`.
 3. Keep **Event Subscriptions** enabled and subscribe to the same bot events as
-   above (`app_mention`, optionally `member_joined_channel`). With Socket Mode
+   above (`app_mention`, optionally `message.im` and `member_joined_channel`). With Socket Mode
    on, Slack ignores the Request URL, so you do **not** need a public one.
 4. If you use interactive buttons (Aurora's suggestion / right-sizing cards), go
    to **Interactivity & Shortcuts** and toggle it on. As with events, no Request
@@ -867,6 +872,7 @@ SLACK_APP_TOKEN=          # xapp-... app-level token
 | "bad_redirect_uri" | Redirect URL must match exactly in Slack App settings |
 | "Slack OAuth credentials not configured" | Set `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` in `.env` |
 | Aurora doesn't reply to @mentions | Enable **Event Subscriptions**, verify the `/slack/events` Request URL, and subscribe to the `app_mention` bot event, then reinstall the app |
+| "Sending messages to this app has been turned off", or DMs get no reply | In **App Home**, turn on the **Messages Tab** and tick **Allow users to send Slash commands and messages from the messages tab**; subscribe to the `message.im` bot event, then reinstall the app |
 | Channels Aurora is added to aren't auto-registered instantly | Subscribe to the `member_joined_channel` bot event for real-time pickup, then reinstall. Otherwise the connector page reconciles membership on load |
 | Deactivating a channel doesn't remove Aurora from it / a channel stays Active after Aurora is kicked | Membership is the source of truth: deactivating calls `conversations.leave`, and the connector page reconciles membership every time it loads, so a channel Aurora was removed from drops off the Active list automatically |
 | Aurora's backend has no public URL (private VPC/cluster, firewall, air-gapped inbound) | Use [Socket Mode](#socket-mode-private--self-hosted): set `SLACK_APP_TOKEN` (`xapp-...`) and enable Socket Mode in the Slack app |
