@@ -482,6 +482,8 @@ config:
   MODEL_ROUTING: ""
   MODEL_ROUTING_STRONG_MODEL: ""
   MODEL_ROUTING_CHEAP_MODELS: ""
+  # "true": orgs cannot change routing from Settings. For multi-tenant installs.
+  MODEL_ROUTING_LOCKED: ""
   # Yes/no model for Jira automatic RCA. Empty = falls back to the resolved RCA_MODEL.
   JIRA_RCA_JUDGE_MODEL: ""
 

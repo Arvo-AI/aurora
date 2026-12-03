@@ -77,6 +77,7 @@ def _state(**overrides):
     base = dict(
         is_background=True,
         rca_context={"source": "grafana"},
+        incident_id="11111111-1111-1111-1111-111111111111",
         org_id="org-1",
         user_id="u-1",
     )
@@ -106,6 +107,7 @@ def test_alert_investigation_is_routed(routing_on):
         {"is_background": False},
         {"rca_context": None},
         {"rca_context": {"source": "slack"}},
+        {"rca_context": {"source": "chat"}, "incident_id": None},
         {"rca_context": {"source": "monitor_request"}},
         {"is_pr_review": True},
         {"is_postmortem_action": True},
@@ -116,6 +118,13 @@ def test_conversations_and_one_off_actions_keep_their_model(routing_on, override
         _state(**overrides), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
     )
     assert plan is None
+
+
+def test_rca_triggered_by_hand_on_an_incident_is_routed(routing_on):
+    plan, _ = planner.plan_for_state(
+        _state(rca_context={"source": "chat"}), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
+    )
+    assert plan is not None and plan.routed
 
 
 def test_routing_is_off_unless_enabled(monkeypatch):

@@ -61,3 +61,46 @@ def run_cost(
         tokens = int(last.get("input_tokens") or 0)
         baseline += price(tokens, int(last.get("output_tokens") or 0), strong_model, cached_input_tokens=tokens)
     return RunCost(actual=round(actual, 6), baseline=round(baseline, 6))
+
+
+@dataclass(frozen=True)
+class Projection:
+    investigations: int
+    actual: float
+    routed: float
+
+
+def project_routing(
+    calls: Sequence[Mapping[str, Any]],
+    *,
+    strong_model: str,
+    cheap_model: str,
+    price: Pricer = _default_pricer,
+) -> Projection:
+    """What past unrouted investigations cost, and about what they would have cost routed.
+
+    Per investigation: every call but the last is repriced on the cheap model
+    with the same tokens and cache hits; the last call becomes the strong
+    model reading the whole context uncached and writing the same answer.
+    Extra verification calls by the strong model are not predicted, so the
+    routed figure is a floor.
+    """
+    sessions: dict[str, list[Mapping[str, Any]]] = {}
+    for call in calls:
+        sessions.setdefault(str(call.get("session_id")), []).append(call)
+
+    actual = routed = 0.0
+    for session_calls in sessions.values():
+        actual += sum(float(c.get("estimated_cost") or 0.0) for c in session_calls)
+        *gather, last = session_calls
+        if gather:
+            routed += price(
+                sum(int(c.get("input_tokens") or 0) for c in gather),
+                sum(int(c.get("output_tokens") or 0) for c in gather),
+                cheap_model,
+                cached_input_tokens=sum(int(c.get("cache_read_tokens") or 0) for c in gather),
+                cache_write_tokens=sum(int(c.get("cache_write_tokens") or 0) for c in gather),
+            )
+        tokens = int(last.get("input_tokens") or 0)
+        routed += price(tokens, int(last.get("output_tokens") or 0), strong_model, cache_write_tokens=tokens)
+    return Projection(len(sessions), round(actual, 4), round(routed, 4))
