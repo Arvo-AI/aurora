@@ -608,8 +608,30 @@ class Agent:
                     )
                 except Exception as e:
                     logging.warning(f"[ModelRouting] planning failed, running unrouted: {e}")
+            routing_trace = None
+            routing_usage_after = 0
             if routing_plan is not None:
                 model_name = routing_plan.strong_model
+                from chat.backend.agent.routing import store as routing_store
+                from chat.backend.agent.routing.middleware import RoutingTrace
+                routing_trace = RoutingTrace(plan=routing_plan)
+                routing_usage_after = routing_store.usage_watermark(state.user_id, state.session_id)
+
+            async def _record_routing(completed: bool):
+                """Write the routed run to the org's record. Never raises."""
+                if routing_trace is None:
+                    return
+                try:
+                    from chat.backend.agent.routing.recorder import finalize
+                    trace = routing_middleware.trace if routing_middleware is not None else routing_trace
+                    await asyncio.to_thread(
+                        finalize, state, trace,
+                        usage_after_id=routing_usage_after,
+                        provider_mode=provider_mode,
+                        completed=completed,
+                    )
+                except Exception as e:
+                    logging.warning(f"[ModelRouting] recording failed: {e}")
 
             def _build_streaming_llm(name: str, routing_phase: Optional[str] = None):
                 """Streaming chat model for ``name`` with its own usage callback."""
@@ -719,7 +741,7 @@ class Agent:
             # middleware picks between the two on every step.
             routing_middleware = None
             cheap_cache_bedrock = False
-            if routing_plan is not None:
+            if routing_plan is not None and routing_plan.routed:
                 try:
                     from chat.backend.agent.routing.middleware import (
                         GATHER_ADDENDUM, ModelRoutingMiddleware,
@@ -1057,6 +1079,8 @@ class Agent:
                             token_count = 0
                             event_types_seen = set()
                             
+                            if routing_middleware is not None:
+                                routing_middleware.reset()
                             async for event in agent_graph.astream_events(
                                 {"messages": agent_messages},
                                 config={"recursion_limit": max_iterations},
@@ -1195,6 +1219,7 @@ class Agent:
                     # Create error response message
                     error_msg = AIMessage(content=f"Error: {str(e)}\n\nTry a different approach.")
                     state.messages.append(error_msg)
+                    await _record_routing(completed=False)
                     return state
                 
                 # Process result from streaming API - result contains messages from final values event
@@ -1218,7 +1243,8 @@ class Agent:
                     state.messages.append(final_ai_message)
                 else:
                     logging.warning("No final result received from agent streaming - messages may have been streamed directly")
-                
+
+                await _record_routing(completed=True)
                 return state
                 
             finally:   
