@@ -56,6 +56,10 @@ def _mask(match: re.Match) -> str:
     return "#" if _has_digit(token) and token not in _NAMES else token
 
 
+# A severity or state tag in the title: the same alert escalating is the same kind of alert.
+_TAG = re.compile(r"\[(?:critical|warning|high|medium|low|info|firing|resolved|alerting|ok)(?::#)?\]")
+
+
 def incident_class(source: str | None, title: str | None) -> str:
     """Stable key for "alerts like this one".
 
@@ -73,7 +77,7 @@ def incident_class(source: str | None, title: str | None) -> str:
 
     text = _STATUS.sub(keep, text)
     text = _TOKEN.sub(_mask, text)
-    text = _CHAIN.sub("#", text)
+    text = _TAG.sub(" ", _CHAIN.sub("#", text))
     for code in kept:
         text = text.replace("\x00", code, 1)
     text = re.sub(r"\s+", " ", text).strip()

@@ -93,8 +93,9 @@ def finalize(
         if not store.insert_run(user_id, row):
             return None
         logger.info(
-            "[ModelRouting] session=%s mode=%s handoff=%s verdict=%s cost=$%.4f baseline=$%.4f",
-            session_id, plan.mode.value, trace.handoff_reason or "-", verdict or "-", cost.actual, cost.baseline,
+            "[ModelRouting] session=%s mode=%s handoff=%s review=%s verdict=%s cost=$%.4f baseline=$%.4f",
+            session_id, plan.mode.value, trace.handoff_reason or "-", trace.review or "-", verdict or "-",
+            cost.actual, cost.baseline,
         )
         return row
     except Exception as exc:

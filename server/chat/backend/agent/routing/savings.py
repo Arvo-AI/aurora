@@ -49,7 +49,7 @@ def run_cost(
     """
     actual = sum(float(c.get("estimated_cost") or 0.0) for c in calls)
     baseline = 0.0
-    conclude = [c for c in calls if c.get("routing_phase") == "conclude"]
+    conclude = [c for c in calls if c.get("routing_phase") in ("conclude", "review")]
     for call in calls:
         if call.get("routing_phase") != "gather":
             continue

@@ -2,8 +2,12 @@
 
 Phases, in order, never back:
 
-    gather    the cheap model calls tools
-    conclude  the strong model reads the evidence and writes the answer
+    gather    the cheap model calls tools and writes a draft
+    review    the strong model reads the evidence and the draft, with no tools
+              and a short prompt, and writes the report if the evidence proves
+              the draft
+    conclude  the strong model takes over the investigation with the tools,
+              when the review found a gap or the cheap model got stuck
 
 The switch happens once. Each provider caches a prompt per model, so every
 switch pays for the whole context again at the uncached rate; switching back
@@ -21,14 +25,37 @@ from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from .config import RoutingSettings
-from .handoff import build_handoff_messages
+from .handoff import REVIEW_DIRECTIVE, build_handoff_messages
 from .plan import Plan
 from .signals import message_text, stuck_reason
 
 logger = logging.getLogger(__name__)
 
 PHASE_GATHER = "gather"
+PHASE_REVIEW = "review"
 PHASE_CONCLUDE = "conclude"
+
+NEEDS_INVESTIGATION = "NEEDS_INVESTIGATION"
+
+# The review reads about half the tokens of a takeover (no tool schemas, no
+# agent prompt) and makes one call. Most of a routed run's cost is the strong
+# model reading the hand-off, so this is where the saving comes from.
+REVIEW_SYSTEM = (
+    "You are the senior engineer signing off the root cause analysis of a production "
+    "incident. Another assistant investigated with tools. You are given the alert, each "
+    "of its steps with the tool output, and its draft conclusion. You have no tools in "
+    "this step.\n\n"
+    "Decide whether the evidence shown proves the draft's root cause.\n\n"
+    "It does not if a fact the conclusion depends on is missing from the tool output, if "
+    "the output contradicts it, or if another cause fits the evidence as well. In that "
+    f"case reply with one line and nothing else: `{NEEDS_INVESTIGATION}: <what has to be "
+    "checked>`. You will then get the tools.\n\n"
+    "If it does, write the final report: the root cause, the evidence for it with the "
+    "commands and output that show it, the impact, and the remediation with exact "
+    "commands where the evidence supports them. Correct anything the draft got wrong. "
+    "State only what the evidence shows. Do not mention the draft, the review or the "
+    "other assistant."
+)
 
 # Added to the cheap model's system prompt when the strong model will conclude.
 GATHER_ADDENDUM = (
@@ -52,6 +79,9 @@ class RoutingTrace:
     # Tool calls the strong model made after taking over: evidence the cheap
     # model left out.
     strong_tool_calls: int = 0
+    # "accepted": the strong model signed off the draft from the evidence alone.
+    # "escalated": it found a gap and took over with the tools.
+    review: str = ""
     handoff_reason: str = ""
     draft: str = ""
     final: str = ""
@@ -179,7 +209,49 @@ class ModelRoutingMiddleware(AgentMiddleware):
             "[ModelRouting] hand-off to %s after %d gather steps (%s)",
             self.plan.strong_model, self.trace.gather_steps, reason,
         )
+        if draft and reason == "gather_complete" and PHASE_REVIEW in self._models:
+            reviewed = await self._review(request, handler, messages, draft)
+            if reviewed is not None:
+                return reviewed
         return await self._conclude(request, handler)
+
+    async def _review(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+        messages: list[Any],
+        draft: str,
+    ) -> ModelResponse | None:
+        """The strong model's sign-off, or None when it has to take over."""
+        review_request = request.override(
+            model=self._models[PHASE_REVIEW],
+            system_message=SystemMessage(content=REVIEW_SYSTEM),
+            messages=build_handoff_messages(messages, draft, "gather_complete", directive=REVIEW_DIRECTIVE),
+            tools=[],
+            tool_choice=None,
+        )
+        gap = "the review did not produce a report"
+        try:
+            response = await handler(review_request)
+        except Exception as exc:
+            logger.warning("[ModelRouting] review call failed, taking over: %s", exc)
+            response = None
+        ai = _first_ai(response) if response is not None else None
+        text = message_text(ai.content).strip() if ai is not None else ""
+        if text and not ai.tool_calls and NEEDS_INVESTIGATION not in text[:200]:
+            self.trace.review = "accepted"
+            self.trace.conclude_steps += 1
+            self.trace.final = text
+            self.trace.concluded_by = "strong"
+            self.trace.events.append("review:accepted")
+            return response
+        if NEEDS_INVESTIGATION in text[:200]:
+            gap = text.split(NEEDS_INVESTIGATION, 1)[1].lstrip(": ").strip()[:1000] or gap
+        self.trace.review = "escalated"
+        self.trace.events.append("review:escalated")
+        logger.info("[ModelRouting] review escalated: %s", gap[:200])
+        self._dossier_prefix = build_handoff_messages(messages, draft, "gather_complete", gap=gap)
+        return None
 
     async def _conclude(
         self,

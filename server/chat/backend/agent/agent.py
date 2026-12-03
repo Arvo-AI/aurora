@@ -763,7 +763,14 @@ class Agent:
                     routing_middleware = ModelRoutingMiddleware(
                         routing_plan,
                         routing_settings,
-                        models={"gather": cheap_llm, "conclude": streaming_llm},
+                        # The review client is kept out of the Bedrock cache
+                        # points below: it makes one call, so a cache write is
+                        # a 25% surcharge with nothing to read it back.
+                        models={
+                            "gather": cheap_llm,
+                            "review": _build_streaming_llm(model_name, "review")[0],
+                            "conclude": streaming_llm,
+                        },
                         system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
                     )
                     # Each model is trimmed to its own context window.
@@ -798,8 +805,11 @@ class Agent:
             strong_cache_bedrock = resolve_cache_style(serving_provider, model_name) == CACHE_STYLE_BEDROCK
             if strong_cache_bedrock or (routing_middleware is not None and cheap_cache_bedrock):
                 cache_models = None
-                if routing_middleware is not None and not (strong_cache_bedrock and cheap_cache_bedrock):
-                    cache_models = [streaming_llm] if strong_cache_bedrock else [cheap_llm]
+                if routing_middleware is not None:
+                    cache_models = [
+                        *([streaming_llm] if strong_cache_bedrock else []),
+                        *([cheap_llm] if cheap_cache_bedrock else []),
+                    ]
                 middlewares.append(BedrockPromptCacheMiddleware(only_for=cache_models))
 
             agent_graph = create_agent(
