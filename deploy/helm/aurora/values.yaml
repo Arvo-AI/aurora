@@ -477,6 +477,11 @@ config:
   RECURRENCE_AGENT_TIMEOUT_SECONDS: "120"
   # Model for the recurrence agent. Empty = falls back to MAIN_MODEL.
   RECURRENCE_AGENT_MODEL: ""
+  # Model routing for alert RCAs: a cheap model gathers evidence, the strong
+  # model concludes. Orgs can also turn it on from Settings.
+  MODEL_ROUTING: ""
+  MODEL_ROUTING_STRONG_MODEL: ""
+  MODEL_ROUTING_CHEAP_MODELS: ""
   # Yes/no model for Jira automatic RCA. Empty = falls back to the resolved RCA_MODEL.
   JIRA_RCA_JUDGE_MODEL: ""
 
