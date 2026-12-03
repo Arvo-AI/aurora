@@ -189,3 +189,26 @@ def set_feedback(cursor, org_id: str, run_id: int, feedback: str | None, user_id
         (feedback, user_id if feedback else None, run_id, org_id),
     )
     return cursor.rowcount == 1
+
+
+def unrouted_rca_usage(cursor, org_id: str, *, days: int, limit: int = 50_000) -> list[dict[str, Any]]:
+    """Agent calls of incident investigations that ran without routing, oldest first per session."""
+    cursor.execute(
+        """
+        SELECT u.session_id, u.model_name, u.input_tokens, u.output_tokens,
+               u.cache_read_tokens, u.cache_write_tokens, u.estimated_cost
+          FROM llm_usage_tracking u
+          JOIN incidents i
+            ON i.aurora_chat_session_id::text = u.session_id AND i.org_id = u.org_id
+         WHERE u.org_id = %s
+           AND u.timestamp > NOW() - make_interval(days => %s)
+           AND u.request_type = 'agent_workflow'
+           AND NOT (COALESCE(u.request_metadata, '{}'::jsonb) ? 'routing_phase')
+         ORDER BY u.session_id, u.id
+         LIMIT %s
+        """,
+        (org_id, days, limit),
+    )
+    keys = ("session_id", "model_name", "input_tokens", "output_tokens",
+            "cache_read_tokens", "cache_write_tokens", "estimated_cost")
+    return [dict(zip(keys, r)) for r in cursor.fetchall()]

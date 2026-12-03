@@ -35,7 +35,7 @@ export default function ModelRoutingPanel({ period }: Readonly<{ period: Period 
   if (!data) {
     return isLoading ? <ChartPanel title="Model routing" loading><div className="h-16" /></ChartPanel> : null;
   }
-  const { settings, tiers, summary, learned } = data;
+  const { settings, tiers, summary, learned, projection } = data;
   const cheap = tiers.cheap.map(shortModel).join(', ');
   const canRoute = tiers.available;
 
@@ -74,6 +74,14 @@ export default function ModelRoutingPanel({ period }: Readonly<{ period: Period 
         </div>
       </div>
       {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
+
+      {projection && projection.investigations > 0 && canRoute && (
+        <p className="mt-3 text-sm text-zinc-400">
+          {projection.investigations} investigation{projection.investigations === 1 ? '' : 's'} in the last {data.days} days
+          ran without routing and cost <span className="text-zinc-200">{formatCost(projection.actualCost)}</span>.
+          {' '}Routed, about <span className="text-zinc-200">{formatCost(projection.routedCost)}</span>.
+        </p>
+      )}
 
       {summary.runs > 0 && (
         <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
