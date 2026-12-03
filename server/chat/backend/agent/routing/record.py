@@ -19,8 +19,14 @@ FEEDBACK_RIGHT = "right"
 FEEDBACK_WRONG = "wrong"
 
 # The cheap model gave up or broke: it would not have concluded on its own.
+# Hand-offs where the cheap model did not get to a conclusion. Running out of
+# budget counts: the strong model then pays to read everything it collected,
+# and the run costs more than it would have on the strong model alone.
 FAILED_HANDOFFS = frozenset(
-    {"repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer"}
+    {
+        "repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer",
+        "gather_step_budget", "gather_prompt_budget",
+    }
 )
 
 # Only the most recent scored runs count, so a model update or a change in the

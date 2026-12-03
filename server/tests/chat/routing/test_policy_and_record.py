@@ -124,8 +124,8 @@ def test_only_the_newest_runs_count():
         (reviewed("refined"), 0.5),
         (reviewed("overturned"), 0.0),
         (reviewed(None, handoff_reason="cheap_model_error"), 0.0),
-        # Ran out of budget: says nothing about whether its conclusion would hold.
-        (reviewed(None, handoff_reason="gather_step_budget"), None),
+        # Ran out of budget: it never got to a conclusion, and the takeover cost more than no routing.
+        (reviewed(None, handoff_reason="gather_step_budget"), 0.0),
         # Concluded alone, nobody reviewed it.
         (reviewed(None, concluded_by="cheap"), None),
         (reviewed(None, concluded_by="cheap", feedback="right"), 1.0),
