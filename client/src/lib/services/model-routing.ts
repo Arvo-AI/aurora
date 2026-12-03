@@ -64,6 +64,8 @@ export interface RoutingOverview {
     soloRuns: number;
     rescues: number;
   };
+  /** Past investigations that ran without routing, repriced as if routed. */
+  projection: { investigations: number; actualCost: number; routedCost: number } | null;
   learned: LearnedLine[];
   recentRuns: RoutingRun[];
 }

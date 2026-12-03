@@ -107,6 +107,17 @@ def _overview(user_id: str, org_id: str, days: int) -> dict:
         cursor = conn.cursor()
         set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
         runs = store.org_runs(cursor, org_id, days=days)
+        unrouted = store.unrouted_rca_usage(cursor, org_id, days=days) if tiers.available else []
+    projection = None
+    if unrouted:
+        from chat.backend.agent.routing.savings import project_routing
+
+        estimate = project_routing(unrouted, strong_model=tiers.strong, cheap_model=tiers.cheap[0])
+        projection = {
+            "investigations": estimate.investigations,
+            "actualCost": estimate.actual,
+            "routedCost": estimate.routed,
+        }
     return {
         "settings": settings.to_public_dict(),
         "tiers": {
@@ -118,6 +129,8 @@ def _overview(user_id: str, org_id: str, days: int) -> dict:
         "selectableModels": selectable_models(),
         "days": days,
         "summary": report.summarize(runs),
+        # Past investigations that ran without routing, repriced as if routed.
+        "projection": projection,
         "learned": report.learned(runs, allow_solo=settings.allow_cheap_solo),
         "recentRuns": [report.public_run(r) for r in runs[:20]],
     }

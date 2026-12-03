@@ -13,7 +13,7 @@ from chat.backend.agent.routing.middleware import RoutingTrace
 from chat.backend.agent.routing.plan import Plan, PlanMode
 from chat.backend.agent.routing.policy import choose_plan
 from chat.backend.agent.routing.record import incident_class, run_score, tally
-from chat.backend.agent.routing.savings import run_cost
+from chat.backend.agent.routing.savings import project_routing, run_cost
 from chat.backend.agent.routing.tiers import Tiers
 
 HAIKU, FLASH, OPUS = "anthropic/claude-haiku-5.5", "google/gemini-3.5-flash-lite", "anthropic/claude-opus-5.5"
@@ -307,3 +307,25 @@ def test_the_verdict_is_written_by_the_strong_model(monkeypatch):
     row = _finalize(monkeypatch, trace)
     assert built == [OPUS]
     assert row["verdict"] == "confirmed"
+
+
+def two_model_price(input_tokens, output_tokens, model, *, cached_input_tokens=0, cache_write_tokens=0):
+    """Opus $4/$20/$0.20, Haiku $0.10/$0.50/$0.01 per million, writes at 1.25x."""
+    scale = 1.0 if model == OPUS else 0.025
+    plain = input_tokens - cached_input_tokens - cache_write_tokens
+    return scale * (plain * 4 + cached_input_tokens * 0.2 + cache_write_tokens * 5 + output_tokens * 20) / 1e6
+
+
+def test_projection_reprices_past_investigations_as_if_routed():
+    def past(session, cost):
+        return {"session_id": session, "model_name": OPUS, **call(None, cost)}
+
+    calls = [past("s1", 0.04)] * 20 + [past("s2", 0.04)] * 10
+    estimate = project_routing(calls, strong_model=OPUS, cheap_model=HAIKU, price=two_model_price)
+
+    step_on_opus = (48_000 * 0.2 + 2_000 * 5 + 1_000 * 20) / 1e6
+    conclusion = (50_000 * 5 + 1_000 * 20) / 1e6      # whole context written fresh on the strong model
+    assert estimate.investigations == 2
+    assert estimate.actual == pytest.approx(1.2)
+    assert estimate.routed == pytest.approx(28 * step_on_opus * 0.025 + 2 * conclusion, abs=1e-4)
+    assert estimate.routed < estimate.actual
