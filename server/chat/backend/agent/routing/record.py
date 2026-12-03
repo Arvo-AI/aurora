@@ -29,6 +29,8 @@ WINDOW = 30
 
 _HAS_DIGIT = re.compile(r"[a-z0-9]*\d[a-z0-9]*")
 _CHAIN = re.compile(r"#(?:[-_.:%]*#)+")
+# A severity or state tag in the title: the same alert escalating is the same kind of alert.
+_TAG = re.compile(r"\[(?:critical|warning|high|medium|low|info|firing|resolved|alerting|ok)(?::#)?\]")
 
 
 def incident_class(source: str | None, title: str | None) -> str:
@@ -40,7 +42,7 @@ def incident_class(source: str | None, title: str | None) -> str:
     """
     source = (source or "unknown").strip().lower()
     text = _HAS_DIGIT.sub("#", (title or "").lower())
-    text = _CHAIN.sub("#", text)
+    text = _TAG.sub(" ", _CHAIN.sub("#", text))
     text = re.sub(r"\s+", " ", text).strip()
     return f"{source}:{text[:120] or 'untitled'}"
 

@@ -41,6 +41,9 @@ def test_alerts_that_differ_only_in_ids_share_a_class():
     d = incident_class("datadog", "KubePodCrashLooping: pod worker-5c8d7f9b6-qw4rt in shop (14 restarts in 50m)")
     assert a == b
     assert len({a, c, d}) == 3
+    assert incident_class("grafana", "[FIRING:2] HighErrorRate [critical] service=api") == incident_class(
+        "grafana", "[FIRING:1] HighErrorRate [warning] service=api"
+    )
 
 
 def test_first_alert_of_a_kind_gets_a_strong_conclusion():

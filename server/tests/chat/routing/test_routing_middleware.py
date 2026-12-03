@@ -36,11 +36,11 @@ def kubectl(command: str) -> str:
     return f"output of {command}"
 
 
-def run(plan, cheap, strong, settings=None):
+def run(plan, cheap, strong, settings=None, reviewer=None):
     middleware = ModelRoutingMiddleware(
         plan,
         settings or RoutingSettings(enabled=True),
-        models={"gather": cheap, "conclude": strong},
+        models={"gather": cheap, "conclude": strong, **({"review": reviewer} if reviewer else {})},
         system_prompts={"gather": "SYSTEM gather", "conclude": SystemMessage(content="SYSTEM conclude")},
     )
     graph = create_agent(model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[middleware])
@@ -208,3 +208,56 @@ def test_strong_only_plan_changes_nothing():
     assert cheap.requests == []
     assert [type(m) for m in strong.requests[1]] == [SystemMessage, HumanMessage, AIMessage, ToolMessage]
     assert messages[-1].content == "Final."
+
+
+GATHERED = [call("kubectl", "c1", command="logs worker"), say("DRAFT: worker is OOMKilled at its 64Mi limit")]
+
+
+def test_review_signs_off_the_draft_without_tools_or_the_agent_prompt():
+    cheap = scripted("cheap", list(GATHERED))
+    reviewer = scripted("reviewer", [say("REPORT: worker exceeds its 64Mi memory limit")])
+    strong = scripted("strong", [])     # a takeover would fail the test: no reply queued
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT: worker exceeds its 64Mi memory limit"
+    assert (trace.review, trace.concluded_by, trace.strong_tool_calls) == ("accepted", "strong", 0)
+    shown = reviewer.requests[0]
+    assert "SYSTEM conclude" not in text_of(shown) and "signing off" in text_of(shown)
+    assert not any(isinstance(m, (AIMessage, ToolMessage)) for m in shown)
+    assert "OOMKilled: container worker exceeded memory limit 64Mi" in text_of(shown)
+    assert "DRAFT: worker is OOMKilled" in text_of(shown)
+
+
+def test_review_that_finds_a_gap_hands_the_tools_to_the_strong_model():
+    cheap = scripted("cheap", list(GATHERED))
+    reviewer = scripted("reviewer", [say("NEEDS_INVESTIGATION: the memory limit was never read from the deployment")])
+    strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), say("REPORT after checking")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT after checking"
+    assert (trace.review, trace.strong_tool_calls, trace.concluded_by) == ("escalated", 1, "strong")
+    # The strong model is told what the review found missing, and never sees the marker as an answer.
+    assert "the memory limit was never read from the deployment" in text_of(strong.requests[0])
+    assert not any("NEEDS_INVESTIGATION" in str(m.content) for m in messages)
+
+
+def test_failed_review_call_falls_back_to_a_takeover():
+    cheap = scripted("cheap", list(GATHERED))
+    reviewer = scripted("reviewer", [RuntimeError("provider down")])
+    strong = scripted("strong", [say("REPORT from takeover")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT from takeover" and trace.review == "escalated"
+
+
+def test_stuck_cheap_model_skips_the_review():
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", command="get pods") for i in range(3)])
+    reviewer = scripted("reviewer", [])
+    strong = scripted("strong", [say("REPORT")])
+
+    _, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert trace.review == "" and reviewer.requests == []
