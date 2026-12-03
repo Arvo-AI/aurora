@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import StructuredTool
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from chat.backend.agent.access.mode_access_controller import ModeAccessController
 from chat.backend.agent.utils.tool_output_cap import cap_tool_output
-from connectors.mcp_connector.client import MCPConnectionError, call
+from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, call
 from connectors.mcp_connector.store import (
     find_server,
     is_read_tool,
@@ -39,6 +40,8 @@ from utils.auth.connector_access import may_use
 from utils.auth.command_gate import gate_action
 from utils.cloud.cloud_utils import get_user_context
 from utils.log_sanitizer import sanitize
+from utils.security.output_redaction import redact
+from utils.security.tool_output_redaction import redact_tool_output
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,24 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIST_LIMIT = 25
 MAX_LIST_LIMIT = 100
 LIST_DESCRIPTION_CHARS = 200
+
+# How long one remote call may take before the agent is told it timed out.
+CALL_TIMEOUT_SECONDS = 60
+# How long the worker thread is given to finish cancelling a timed-out call.
+CANCEL_GRACE_SECONDS = 5
+FAILURE_NOTE = "The call failed. This is not an empty result."
+TIMEOUT_NOTE = (
+    "The outcome is unknown. This is not an empty result. Before repeating a call "
+    "that changes something, check whether the first one took effect."
+)
+
+# A failed call reports one short line. Remote servers word their own errors,
+# so the cap also bounds how much unvetted text a failure can put in context.
+ERROR_DETAIL_CHARS = 300
+MIN_SCRUBBED_VALUE_CHARS = 6
+SECRET_AUTH_KEYS = frozenset({"token", "access_token", "refresh_token", "client_secret"})
+_URL_USERINFO = re.compile(r"(https?://)[^\s/@'\"]+@")
+_URL_QUERY = re.compile(r"(?<=[\w/.\-])\?[^\s'\"]+")
 
 
 class McpListToolsArgs(BaseModel):
@@ -108,6 +129,62 @@ def _summarize(label: str, tool_name: str, kwargs: Dict[str, Any]) -> str:
     )
 
 
+def _notify(send: Optional[Callable], what: str, public_name: str, *args: Any) -> None:
+    """Send one UI notification. Best-effort: it must never fail the tool call."""
+    if not send:
+        return
+    try:
+        send(public_name, *args)
+    except Exception as exc:
+        logger.warning("Failed to send %s for %s: %s", what, public_name, exc)
+
+
+def _scrub_error_text(exc: BaseException, auth: Optional[Dict[str, Any]]) -> str:
+    """One short line of exception text that is safe to log and to show the agent.
+
+    Transport errors quote the request URL, and a remote server chooses its own
+    error wording, so the text is not trusted: stored credential values, URL
+    userinfo and query strings are removed, the output redaction rules are
+    applied, and the result is capped.
+    """
+    text = " ".join(str(exc).split()) or type(exc).__name__
+    # A secret is removed whatever its length. Other stored values (a header
+    # name, a client id) are removed only when long enough not to shred the text.
+    stored = {
+        value for key, value in (auth or {}).items()
+        if key != "type" and isinstance(value, str) and value
+        and (key in SECRET_AUTH_KEYS or len(value) >= MIN_SCRUBBED_VALUE_CHARS)
+    }
+    for value in sorted(stored, key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
+    text = _URL_USERINFO.sub(r"\1", text)
+    text = _URL_QUERY.sub("", text)
+    text, _findings = redact(text)
+    return text[:ERROR_DETAIL_CHARS]
+
+
+def _describe_failure(exc: BaseException, auth: Optional[Dict[str, Any]]) -> tuple:
+    """Classify a failed call as ``(kind, detail)`` for the agent."""
+    scrubbed = _scrub_error_text(exc, auth)
+    if isinstance(exc, MCPAuthError):
+        return "auth", f"The server did not accept the stored credentials. {scrubbed}"
+    if isinstance(exc, MCPConnectionError):
+        return "connection", f"The server could not be reached or the MCP handshake failed. {scrubbed}"
+    if isinstance(exc, TimeoutError):
+        return "timeout", (
+            f"The server did not answer within {CALL_TIMEOUT_SECONDS} seconds and the request "
+            "was cancelled. The server may still have completed the call."
+        )
+    return "error", f"The call could not be made. {scrubbed}"
+
+
+def _redact_output(public_name: str, text: str, user_id: str) -> str:
+    """Apply output redaction to a tool result, with the session for the audit event."""
+    context = get_user_context()
+    session_id = context.get("session_id")
+    return redact_tool_output(public_name, text, user_id, session_id)
+
+
 def _make_wrapper(
     server: Dict[str, Any],
     tool_name: str,
@@ -137,68 +214,72 @@ def _make_wrapper(
                 sanitize(label), sanitize(exc),
             )
 
+    def _approved(kwargs: Dict[str, Any]) -> bool:
+        """Ask the user. ``public_name`` is built from the server's label and
+        tool name, which the person registering the server and the server itself
+        choose, so it must not be matched against the org's pre-approvals for
+        built-in tools.
+        """
+        return gate_action(
+            user_id=get_user_context().get("user_id"),
+            tool_name=public_name,
+            summary=_summarize(label, tool_name, kwargs),
+            allow_org_preapproval=False,
+        ).allowed
+
+    def _invoke(args: Dict[str, Any]) -> Any:
+        async def _bounded() -> Any:
+            # The deadline is enforced inside the event loop so that a timeout
+            # cancels the call and closes its connection. Timing out only the
+            # thread would report a failure while the request was still open.
+            return await asyncio.wait_for(
+                call(url, auth, transport, tool_name, args, on_refresh=_persist_refresh),
+                timeout=CALL_TIMEOUT_SECONDS,
+            )
+
+        if run_async_in_thread:
+            # raise_errors: the helper otherwise reports every failure as an
+            # empty list, which reads to the agent as "the tool found nothing".
+            # The thread's own timeout is only a backstop for a cancellation
+            # that does not finish.
+            return run_async_in_thread(
+                _bounded(), timeout=CALL_TIMEOUT_SECONDS + CANCEL_GRACE_SECONDS, raise_errors=True,
+            )
+        return asyncio.run(_bounded())
+
     def wrapper(**kwargs: Any) -> str:
         signature = f"{public_name}_{json.dumps(kwargs, sort_keys=True, default=str)}"
         tool_call_id = f"{public_name}_{hashlib.sha256(signature.encode()).hexdigest()[:16]}"
-        if send_tool_start:
-            try:
-                send_tool_start(public_name, kwargs, tool_call_id)
-            except Exception as exc:
-                logger.warning("Failed to send start notification for %s: %s", public_name, exc)
+        _notify(send_tool_start, "start notification", public_name, kwargs, tool_call_id)
 
-        if needs_gate:
-            context = get_user_context()
-            gate_user = context.get("user_id") if isinstance(context, dict) else context
-            decision = gate_action(
-                user_id=gate_user,
-                tool_name=public_name,
-                summary=_summarize(label, tool_name, kwargs),
-            )
-            if not decision.allowed:
-                message = f"MCP tool {tool_name} was not approved."
-                if send_tool_completion:
-                    try:
-                        send_tool_completion(public_name, message, "cancelled", tool_call_id)
-                    except Exception as notify_exc:
-                        logger.warning(
-                            "Failed to send cancellation for %s: %s", public_name, notify_exc
-                        )
-                return message
-
-        args = {k: v for k, v in kwargs.items() if v is not None}
-        try:
-            coro = call(url, auth, transport, tool_name, args, on_refresh=_persist_refresh)
-            result = (
-                run_async_in_thread(coro) if run_async_in_thread else asyncio.run(coro)
-            )
-        except MCPConnectionError as exc:
-            message = f"MCP server '{label}' error: {exc}"
-            logger.warning("[MCP] %s", sanitize(message))
-            if send_tool_error:
-                try:
-                    send_tool_error(public_name, str(exc))
-                except Exception as notify_exc:
-                    logger.warning(
-                        "Failed to send error for %s: %s", public_name, notify_exc
-                    )
+        if needs_gate and not _approved(kwargs):
+            message = f"MCP tool {tool_name} was not approved."
+            _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
             return message
-        except Exception as exc:
-            logger.exception("[MCP] Unexpected failure calling %s", sanitize(public_name))
-            if send_tool_error:
-                try:
-                    send_tool_error(public_name, str(exc))
-                except Exception as notify_exc:
-                    logger.warning(
-                        "Failed to send error for %s: %s", public_name, notify_exc
-                    )
-            return f"Error calling {tool_name} on '{label}': {exc}"
 
-        text = cap_tool_output(result if isinstance(result, str) else str(result), public_name)
-        if send_tool_completion:
-            try:
-                send_tool_completion(public_name, text, "completed", tool_call_id)
-            except Exception as exc:
-                logger.warning("Failed to send completion for %s: %s", public_name, exc)
+        try:
+            result = _invoke({k: v for k, v in kwargs.items() if v is not None})
+        except Exception as exc:
+            kind, detail = _describe_failure(exc, auth)
+            logger.warning(
+                "[MCP] Call to %s failed (%s, %s): %s",
+                sanitize(public_name), kind, type(exc).__name__, sanitize(detail),
+            )
+            _notify(send_tool_error, "error", public_name, detail, tool_call_id)
+            return json.dumps({
+                "error": "mcp_call_failed",
+                "kind": kind,
+                "server": label,
+                "tool": tool_name,
+                "detail": detail,
+                "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
+            })
+
+        # Redact before capping, so the summariser and its truncating fallback
+        # only ever see the redacted copy, and a result of any size is covered.
+        text = _redact_output(public_name, result if isinstance(result, str) else str(result), user_id)
+        text = cap_tool_output(text, public_name)
+        _notify(send_tool_completion, "completion", public_name, text, "completed", tool_call_id)
         return text
 
     return wrapper

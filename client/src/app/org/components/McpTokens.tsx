@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Plus, Trash2, Copy, Loader2, Key, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,34 +16,70 @@ interface McpToken {
   last_used_at: string | null;
   expires_at: string | null;
   status: string;
+  access: "full" | "read_only";
+  owner_email: string | null;
+  owner_name: string | null;
+  owner_role: string | null;
+  is_mine: boolean;
 }
 
-export default function McpTokens() {
+type Access = McpToken["access"];
+
+const ACCESS_OPTIONS: { value: Access; label: string; hint: string }[] = [
+  { value: "full", label: "Your role", hint: "Can do what you can do in Aurora. Follows your role if it changes." },
+  { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever your role." },
+];
+
+function ownerLine(t: McpToken) {
+  if (!t.owner_email) return "Owner no longer in this organization";
+  const name = t.owner_name ? `${t.owner_name} · ` : "";
+  const you = t.is_mine ? " (you)" : "";
+  return name + t.owner_email + you;
+}
+
+export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: boolean }>) {
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
+  const [newTokenAccess, setNewTokenAccess] = useState<Access>("full");
+  const [showOrg, setShowOrg] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [revoking, setRevoking] = useState<number | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
 
+  const [loadError, setLoadError] = useState(false);
+  // Only the latest request may fill the list, so a slow answer for the
+  // other scope cannot replace the one on screen.
+  const latestRequest = useRef(0);
+
   const fetchTokens = useCallback(async () => {
+    const request = ++latestRequest.current;
+    let loaded: McpToken[] | null = null;
     try {
-      const res = await fetch("/api/mcp/tokens");
-      if (res.ok) {
-        const data = await res.json();
-        setTokens(data.tokens || []);
-      }
+      const res = await fetch(showOrg ? "/api/mcp/tokens?scope=org" : "/api/mcp/tokens");
+      if (res.ok) loaded = (await res.json()).tokens || [];
     } catch {
-      toast({ title: "Failed to load tokens", variant: "destructive" });
-    } finally {
-      setLoading(false);
+      // reported below
     }
-  }, []);
+    if (request !== latestRequest.current) return;
+    setTokens(loaded ?? []);
+    setLoadError(loaded === null);
+    setLoading(false);
+  }, [showOrg]);
 
   useEffect(() => { fetchTokens(); }, [fetchTokens]);
+
+  function selectScope(org: boolean) {
+    if (org === showOrg) return;
+    // Rows from the other scope are dropped before the new ones arrive.
+    setTokens([]);
+    setLoadError(false);
+    setLoading(true);
+    setShowOrg(org);
+  }
 
   async function createToken() {
     if (!newTokenName.trim()) return;
@@ -52,7 +88,7 @@ export default function McpTokens() {
       const res = await fetch("/api/mcp/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newTokenName.trim() }),
+        body: JSON.stringify({ name: newTokenName.trim(), access: newTokenAccess }),
       });
       const data = await res.json();
       if (res.ok && data.token) {
@@ -68,10 +104,10 @@ export default function McpTokens() {
     }
   }
 
-  async function revokeToken(id: number) {
+  async function revokeToken(id: number, mine: boolean) {
     setRevoking(id);
     try {
-      const res = await fetch(`/api/mcp/tokens/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/mcp/tokens/${id}${mine ? "" : "?scope=org"}`, { method: "DELETE" });
       if (res.ok) {
         toast({ title: "Token revoked" });
         fetchTokens();
@@ -117,6 +153,7 @@ export default function McpTokens() {
     setDialogOpen(open);
     if (!open) {
       setNewTokenName("");
+      setNewTokenAccess("full");
       setCreatedToken(null);
       setCopiedToken(false);
       setCopiedConfig(false);
@@ -128,12 +165,77 @@ export default function McpTokens() {
     return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   }
 
-  if (loading) {
+  function renderTokens() {
+    if (loading) {
+      return (
+        <div className="flex items-center justify-center py-12 text-muted-foreground gap-2">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading tokens...
+        </div>
+      );
+    }
+    if (loadError) {
+      return (
+        <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+          <p className="text-sm">{showOrg ? "Could not load this organization's tokens" : "Could not load your tokens"}</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={fetchTokens}>Try again</Button>
+        </div>
+      );
+    }
+    if (tokens.length === 0) {
+      return (
+        <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+          <Key className="h-8 w-8 mb-2 opacity-40" />
+          <p className="text-sm">{showOrg ? "No API tokens in this organization yet" : "No API tokens yet"}</p>
+          <p className="text-xs mt-1">Generate a token to connect MCP clients to Aurora</p>
+        </div>
+      );
+    }
     return (
-      <div className="flex items-center justify-center py-12 text-muted-foreground gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        Loading tokens...
-      </div>
+    <div className="border rounded-lg divide-y">
+      {tokens.map((t) => (
+        <div key={t.id} className="flex items-center justify-between px-4 py-3 text-sm">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-medium truncate">{t.name}</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
+                t.status === "active"
+                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "bg-red-500/10 text-red-600 dark:text-red-400"
+              }`}>
+                {t.status}
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-muted text-muted-foreground">
+                {t.access === "read_only" ? "Read-only" : `Acts as ${t.owner_role ?? "owner"}`}
+              </span>
+            </div>
+            {showOrg && (
+              <div className="text-xs text-muted-foreground truncate">
+                {ownerLine(t)}
+              </div>
+            )}
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="font-mono">{t.token_preview}</span>
+              <span>Created {formatDate(t.created_at)}</span>
+              {t.last_used_at && <span>Last used {formatDate(t.last_used_at)}</span>}
+              {t.expires_at && <span>Expires {formatDate(t.expires_at)}</span>}
+            </div>
+          </div>
+          {t.status === "active" && (
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-8 w-8 text-muted-foreground hover:text-red-600"
+              title={t.is_mine ? "Revoke token" : `Revoke ${t.owner_email ?? "this member"}'s token`}
+              onClick={() => revokeToken(t.id, t.is_mine)}
+              disabled={revoking === t.id}
+            >
+              {revoking === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+            </Button>
+          )}
+        </div>
+      ))}
+    </div>
     );
   }
 
@@ -143,9 +245,26 @@ export default function McpTokens() {
         <div>
           <h3 className="text-sm font-medium">MCP API Tokens</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora
+            Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora.
+            A token acts as the person who created it, with their role.
           </p>
         </div>
+        <div className="flex items-center gap-2">
+        {isAdmin && (
+          <div className="flex rounded-md border text-xs overflow-hidden">
+            {[{ org: false, label: "Mine" }, { org: true, label: "Everyone" }].map((o) => (
+              <button
+                key={o.label}
+                type="button"
+                onClick={() => selectScope(o.org)}
+                aria-pressed={showOrg === o.org}
+                className={`px-2.5 py-1.5 ${showOrg === o.org ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50"}`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
         <Dialog open={dialogOpen} onOpenChange={handleDialogClose}>
           <DialogTrigger asChild>
             <Button size="sm" className="gap-1.5">
@@ -207,6 +326,20 @@ export default function McpTokens() {
                   onKeyDown={(e) => { if (e.key === "Enter") createToken(); }}
                   autoFocus
                 />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {ACCESS_OPTIONS.map((o) => (
+                    <button
+                      key={o.value}
+                      type="button"
+                      onClick={() => setNewTokenAccess(o.value)}
+                      aria-pressed={newTokenAccess === o.value}
+                      className={`rounded-md border p-3 text-left ${newTokenAccess === o.value ? "border-foreground bg-muted" : "hover:bg-muted/50"}`}
+                    >
+                      <div className="text-sm font-medium">{o.label}</div>
+                      <div className="text-xs text-muted-foreground mt-0.5">{o.hint}</div>
+                    </button>
+                  ))}
+                </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => handleDialogClose(false)}>Cancel</Button>
                   <Button onClick={createToken} disabled={creating || !newTokenName.trim()}>
@@ -218,51 +351,10 @@ export default function McpTokens() {
             )}
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
-      {tokens.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-          <Key className="h-8 w-8 mb-2 opacity-40" />
-          <p className="text-sm">No API tokens yet</p>
-          <p className="text-xs mt-1">Generate a token to connect MCP clients to Aurora</p>
-        </div>
-      ) : (
-        <div className="border rounded-lg divide-y">
-          {tokens.map((t) => (
-            <div key={t.id} className="flex items-center justify-between px-4 py-3 text-sm">
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium truncate">{t.name}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
-                    t.status === "active"
-                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                      : "bg-red-500/10 text-red-600 dark:text-red-400"
-                  }`}>
-                    {t.status}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                  <span className="font-mono">{t.token_preview}</span>
-                  <span>Created {formatDate(t.created_at)}</span>
-                  {t.last_used_at && <span>Last used {formatDate(t.last_used_at)}</span>}
-                  {t.expires_at && <span>Expires {formatDate(t.expires_at)}</span>}
-                </div>
-              </div>
-              {t.status === "active" && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8 text-muted-foreground hover:text-red-600"
-                  onClick={() => revokeToken(t.id)}
-                  disabled={revoking === t.id}
-                >
-                  {revoking === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+      {renderTokens()}
     </div>
   );
 }

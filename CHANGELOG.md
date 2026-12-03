@@ -130,6 +130,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   logged every tool result in full. The log now records only how long the
   result was.
 
+- MCP tokens: admins can list every token in their organization with its
+  owner, the owner's role and when it was last used, and revoke any of them
+  (Settings, Organization, MCP, Everyone). A token can be created read-only:
+  it then does only what a Viewer can do, whatever its owner's role. Creating
+  and revoking a token are written to the audit log. A token past its expiry
+  is listed as expired.
+
+### Fixed
+- MCP tokens: connector limits set on the Access tab now apply to calls made
+  with an MCP token, by the owner's role and team, as they already do in chat
+  and Slack. A connector the owner may not use is not listed to the MCP client
+  and a direct call to it is refused. Before, a token could query a connector
+  its owner had been closed out of.
+- MCP tokens: removing a member from an organization now revokes their MCP
+  tokens, and a token whose owner is no longer in the organization does not
+  resolve. Before, the token stayed active after its owner was removed.
+- Custom MCP servers: a tool result now passes through the same secret
+  redaction as Aurora's built-in tools before the model or the chat sees it,
+  whatever its size. A tool set to Confirm always asks first: organization tool
+  permissions for built-in tools are never applied to a custom server's tools.
+  A call that fails (timeout, unreachable server, rejected credentials) is
+  reported to the agent as a short `mcp_call_failed` error with the kind of
+  failure, not as an empty result, and the error text carries no credential.
+  The docs no longer describe supplying an OAuth client ID by hand, which
+  Aurora has no field for, and state that loopback and link-local addresses
+  are refused whatever `MCP_ALLOW_PRIVATE_TARGETS` is set to.
+
 ## [1.5.31] - 2026-12-01
 
 ### Fixed

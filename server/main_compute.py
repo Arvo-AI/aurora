@@ -329,6 +329,24 @@ def verify_internal_api_secret():
 
     return None
 
+@app.before_request
+def enforce_mcp_connector_access():
+    """An MCP token reaches a connector only if its owner's role or team may."""
+    from utils.auth import mcp_access
+
+    if request.method == "OPTIONS" or not mcp_access.is_mcp_call(request.headers):
+        return None
+    user_id = request.headers.get("X-User-ID")
+    if not user_id:
+        return None
+    denial = mcp_access.denial_for(
+        user_id, request.path, mcp_access.is_read_only(request.headers)
+    )
+    if denial:
+        return jsonify({"error": denial}), 403
+    return None
+
+
 # ============================================================================
 # Tenant Isolation Middleware - Validates X-User-ID / X-Org-ID Pairing
 # ============================================================================
