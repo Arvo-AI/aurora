@@ -41,6 +41,13 @@ def _concluded_by(trace: RoutingTrace) -> str | None:
     return None if trace.plan.routed else "strong"
 
 
+def _final_report(trace: RoutingTrace) -> str | None:
+    """The strong model's report, when it reviewed or replaced a cheap draft."""
+    if trace.concluded_by != "strong" or not trace.draft:
+        return None
+    return trace.final[:20000] or None
+
+
 def finalize(
     state: Any,
     trace: RoutingTrace,
@@ -89,8 +96,7 @@ def finalize(
             "verdict_note": note or None,
             # Kept for the incident summary, which must follow the strong
             # model's report where the cheap model's notes disagree with it.
-            "final_report": (trace.final[:20000] or None)
-            if completed and trace.concluded_by == "strong" and trace.draft else None,
+            "final_report": _final_report(trace) if completed else None,
             "actual_cost": cost.actual,
             "baseline_cost": cost.baseline,
         }

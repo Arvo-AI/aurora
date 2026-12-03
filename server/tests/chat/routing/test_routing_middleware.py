@@ -310,7 +310,8 @@ def test_review_signs_off_the_draft_without_tools_or_the_agent_prompt():
     assert messages[-1].content == "REPORT: worker exceeds its 64Mi memory limit"
     assert (trace.review, trace.concluded_by, trace.strong_tool_calls) == ("accepted", "strong", 0)
     shown = reviewer.requests[0]
-    assert "SYSTEM conclude" not in text_of(shown) and "signing off" in text_of(shown)
+    assert "SYSTEM conclude" not in text_of(shown)
+    assert "signing off" in text_of(shown)
     assert not any(isinstance(m, (AIMessage, ToolMessage)) for m in shown)
     assert "OOMKilled: container worker exceeded memory limit 64Mi" in text_of(shown)
     assert "DRAFT: worker is OOMKilled" in text_of(shown)
@@ -367,7 +368,8 @@ def test_failed_review_call_falls_back_to_a_takeover():
 
     messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
 
-    assert messages[-1].content == "REPORT from takeover" and trace.review == "escalated"
+    assert messages[-1].content == "REPORT from takeover"
+    assert trace.review == "escalated"
 
 
 def test_stuck_cheap_model_skips_the_review():
@@ -377,4 +379,5 @@ def test_stuck_cheap_model_skips_the_review():
 
     _, trace = run(plan(), cheap, strong, reviewer=reviewer)
 
-    assert trace.review == "" and reviewer.requests == []
+    assert trace.review == ""
+    assert reviewer.requests == []
