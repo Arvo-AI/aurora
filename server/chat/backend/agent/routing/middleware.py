@@ -114,6 +114,12 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self._handoff_index: int | None = None
         self._dossier_prefix: list[Any] = []
 
+    def reset(self) -> None:
+        """Start over. The agent graph was restarted after a transport error."""
+        self.trace = RoutingTrace(plan=self.plan)
+        self._handoff_index = None
+        self._dossier_prefix = []
+
     # -- request shaping -------------------------------------------------
 
     def _for_phase(self, request: ModelRequest, phase: str, messages: list[Any] | None = None) -> ModelRequest:

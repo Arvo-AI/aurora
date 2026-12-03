@@ -226,6 +226,8 @@ def routing_on(monkeypatch):
     monkeypatch.setattr(
         planner, "resolve_tiers", lambda settings, **kw: resolve_tiers(settings, serving=_bedrock, **kw)
     )
+    monkeypatch.setattr(planner.store, "incident_features", lambda user_id, incident_id: {})
+    monkeypatch.setattr(planner.store, "recent_runs", lambda user_id: [])
 
 
 def test_alert_investigation_is_routed(routing_on):

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
+from . import store
 from .config import RoutingSettings, load_settings
-from .plan import Plan, PlanMode
+from .plan import Plan
+from .policy import choose_plan
+from .record import incident_class
 from .tiers import resolve_tiers
 
 logger = logging.getLogger(__name__)
@@ -69,11 +73,14 @@ def plan_for_state(
         logger.info("[ModelRouting] not routing: %s", tiers.unavailable_reason)
         return None, None
 
-    plan = Plan(
-        mode=PlanMode.GATHER_THEN_CONCLUDE,
-        strong_model=tiers.strong,
-        cheap_model=tiers.cheap[0],
-        reason="cheap model gathers evidence, strong model concludes",
-        baseline_model=configured_model,
+    features = store.incident_features(state.user_id, getattr(state, "incident_id", None))
+    source = str(features.get("source") or state.rca_context.get("source") or "").lower()
+    plan = choose_plan(
+        settings,
+        tiers,
+        incident_class_key=incident_class(source, features.get("title")),
+        source=source,
+        severity=features.get("severity"),
+        rows=store.recent_runs(state.user_id),
     )
-    return plan, settings
+    return replace(plan, baseline_model=configured_model), settings
