@@ -5,9 +5,10 @@ Phases, in order, never back:
     gather    the cheap model calls tools and writes a draft
     review    the strong model reads the evidence and the draft, with no tools
               and a short prompt, and writes the report if the evidence proves
-              the draft
+              the draft. If it finds a gap it says what to check, the cheap
+              model goes and checks it, and the review reads the additions
     conclude  the strong model takes over the investigation with the tools,
-              when the review found a gap or the cheap model got stuck
+              when a second review still finds a gap or the cheap model got stuck
 
 The switch happens once. Each provider caches a prompt per model, so every
 switch pays for the whole context again at the uncached rate; switching back
@@ -22,10 +23,10 @@ from typing import Any, Awaitable, Callable
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from .config import RoutingSettings
-from .handoff import REVIEW_DIRECTIVE, build_handoff_messages
+from .handoff import REVIEW_DIRECTIVE, build_handoff_messages, render_steps
 from .plan import Plan
 from .signals import message_text, stuck_reason
 
@@ -49,7 +50,8 @@ REVIEW_SYSTEM = (
     "It does not if a fact the conclusion depends on is missing from the tool output, if "
     "the output contradicts it, or if another cause fits the evidence as well. In that "
     f"case reply with one line and nothing else: `{NEEDS_INVESTIGATION}: <what has to be "
-    "checked>`. You will then get the tools.\n\n"
+    "checked, as concrete commands where you can>`. The assistant will run the checks "
+    "and you will see the output.\n\n"
     "If it does, write the final report: the root cause, the evidence for it with the "
     "commands and output that show it, the impact, and the remediation with exact "
     "commands where the evidence supports them. Correct anything the draft got wrong. "
@@ -67,6 +69,16 @@ GATHER_ADDENDUM = (
     "anything you could not verify."
 )
 
+# The reviewer's gap, sent back to the cheap model. Once per run: the cheap
+# model's cache is still warm and the review's own prompt is cached, so one
+# more round costs a fraction of a takeover. A second gap means the cheap
+# model is not getting there.
+MAX_FOLLOW_UPS = 1
+FOLLOW_UP = (
+    "A reviewer read your evidence and your note and is not convinced yet:\n\n{gap}\n\n"
+    "Run the checks that settle this, then reply with an updated hand-off note and no tool call."
+)
+
 
 @dataclass
 class RoutingTrace:
@@ -79,9 +91,11 @@ class RoutingTrace:
     # Tool calls the strong model made after taking over: evidence the cheap
     # model left out.
     strong_tool_calls: int = 0
-    # "accepted": the strong model signed off the draft from the evidence alone.
+    # "accepted": the strong model signed off from the evidence.
     # "escalated": it found a gap and took over with the tools.
     review: str = ""
+    # Times the review sent the cheap model back for more evidence.
+    follow_ups: int = 0
     handoff_reason: str = ""
     draft: str = ""
     final: str = ""
@@ -143,12 +157,22 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self.trace = RoutingTrace(plan=plan)
         self._handoff_index: int | None = None
         self._dossier_prefix: list[Any] = []
+        # After a follow-up: where the reviewer's request sits in the cheap
+        # model's conversation, and the review conversation so far.
+        self._follow_up_at: int | None = None
+        self._follow_up_messages: list[Any] = []
+        self._review_thread: list[Any] = []
+        self._gap = ""
 
     def reset(self) -> None:
         """Start over. The agent graph was restarted after a transport error."""
         self.trace = RoutingTrace(plan=self.plan)
         self._handoff_index = None
         self._dossier_prefix = []
+        self._follow_up_at = None
+        self._follow_up_messages = []
+        self._review_thread = []
+        self._gap = ""
 
     # -- request shaping -------------------------------------------------
 
@@ -159,6 +183,13 @@ class ModelRoutingMiddleware(AgentMiddleware):
         if messages is not None:
             overrides["messages"] = messages
         return request.override(**overrides)
+
+    def _gather_messages(self, messages: list[Any]) -> list[Any] | None:
+        """The cheap model's conversation, with the reviewer's request where it was made."""
+        if self._follow_up_at is None:
+            return None
+        at = self._follow_up_at
+        return [*messages[:at], *self._follow_up_messages, *messages[at:]]
 
     def _conclude_messages(self, messages: list[Any]) -> list[Any]:
         return [*self._dossier_prefix, *messages[self._handoff_index or 0:]]
@@ -200,7 +231,11 @@ class ModelRoutingMiddleware(AgentMiddleware):
         draft: str | None,
     ) -> ModelResponse:
         messages = list(request.messages)
-        self._dossier_prefix = build_handoff_messages(messages, draft, reason)
+        if draft and reason == "gather_complete" and PHASE_REVIEW in self._models:
+            reviewed = await self._review(request, handler, messages, draft)
+            if reviewed is not None:
+                return reviewed
+        self._dossier_prefix = build_handoff_messages(messages, draft, reason, gap=self._gap)
         self._handoff_index = len(messages)
         self.trace.phase = PHASE_CONCLUDE
         self.trace.handoff_reason = reason
@@ -209,11 +244,22 @@ class ModelRoutingMiddleware(AgentMiddleware):
             "[ModelRouting] hand-off to %s after %d gather steps (%s)",
             self.plan.strong_model, self.trace.gather_steps, reason,
         )
-        if draft and reason == "gather_complete" and PHASE_REVIEW in self._models:
-            reviewed = await self._review(request, handler, messages, draft)
-            if reviewed is not None:
-                return reviewed
         return await self._conclude(request, handler)
+
+    def _review_messages(self, messages: list[Any], draft: str) -> list[Any]:
+        if not self._review_thread:
+            return build_handoff_messages(messages, draft, "gather_complete", directive=REVIEW_DIRECTIVE)
+        # Second review: the first one's prompt is the cached prefix, and only
+        # what the cheap model added since is new.
+        added = render_steps(messages[self._follow_up_at or 0:]) or "(no tool calls were made)"
+        return [
+            *self._review_thread,
+            HumanMessage(content=(
+                "The assistant ran more checks.\n\n<additional_steps>\n"
+                f"{added}\n</additional_steps>\n\n<draft_conclusion>\n{draft}\n</draft_conclusion>\n\n"
+                f"{REVIEW_DIRECTIVE}"
+            )),
+        ]
 
     async def _review(
         self,
@@ -222,15 +268,15 @@ class ModelRoutingMiddleware(AgentMiddleware):
         messages: list[Any],
         draft: str,
     ) -> ModelResponse | None:
-        """The strong model's sign-off, or None when it has to take over."""
+        """The strong model's sign-off, a follow-up gather step, or None for a takeover."""
+        review_messages = self._review_messages(messages, draft)
         review_request = request.override(
             model=self._models[PHASE_REVIEW],
             system_message=SystemMessage(content=REVIEW_SYSTEM),
-            messages=build_handoff_messages(messages, draft, "gather_complete", directive=REVIEW_DIRECTIVE),
+            messages=review_messages,
             tools=[],
             tool_choice=None,
         )
-        gap = "the review did not produce a report"
         try:
             response = await handler(review_request)
         except Exception as exc:
@@ -238,19 +284,32 @@ class ModelRoutingMiddleware(AgentMiddleware):
             response = None
         ai = _first_ai(response) if response is not None else None
         text = message_text(ai.content).strip() if ai is not None else ""
-        if text and not ai.tool_calls and NEEDS_INVESTIGATION not in text[:200]:
+        asks = NEEDS_INVESTIGATION in text[:200]
+        if text and not ai.tool_calls and not asks:
             self.trace.review = "accepted"
+            self.trace.handoff_reason = "gather_complete"
             self.trace.conclude_steps += 1
             self.trace.final = text
             self.trace.concluded_by = "strong"
             self.trace.events.append("review:accepted")
             return response
-        if NEEDS_INVESTIGATION in text[:200]:
-            gap = text.split(NEEDS_INVESTIGATION, 1)[1].lstrip(": ").strip()[:1000] or gap
+
+        self._gap = text.split(NEEDS_INVESTIGATION, 1)[1].lstrip(": ").strip()[:2000] if asks else ""
+        if self._gap and self.trace.follow_ups < MAX_FOLLOW_UPS and not self._budget_reason():
+            self.trace.follow_ups += 1
+            self.trace.events.append("review:follow_up")
+            logger.info("[ModelRouting] review asks for more evidence: %s", self._gap[:200])
+            self._review_thread = [*review_messages, AIMessage(content=text)]
+            self._follow_up_at = len(messages)
+            self._follow_up_messages = [
+                AIMessage(content=draft), HumanMessage(content=FOLLOW_UP.format(gap=self._gap)),
+            ]
+            return await self._gather_step(request, handler)
+
+        self._gap = self._gap or "the review did not produce a report"
         self.trace.review = "escalated"
         self.trace.events.append("review:escalated")
-        logger.info("[ModelRouting] review escalated: %s", gap[:200])
-        self._dossier_prefix = build_handoff_messages(messages, draft, "gather_complete", gap=gap)
+        logger.info("[ModelRouting] review escalated: %s", self._gap[:200])
         return None
 
     async def _conclude(
@@ -284,9 +343,17 @@ class ModelRoutingMiddleware(AgentMiddleware):
         reason = self._budget_reason(list(request.messages)) or stuck_reason(request.messages)
         if reason:
             return await self._hand_off(request, handler, reason, None)
+        return await self._gather_step(request, handler)
 
+    async def _gather_step(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
         try:
-            response = await handler(self._for_phase(request, PHASE_GATHER))
+            response = await handler(
+                self._for_phase(request, PHASE_GATHER, self._gather_messages(list(request.messages)))
+            )
         except Exception as exc:
             # The cheap model failed after the provider's own retries. The run
             # is worth more than the saving: finish it on the strong model.
@@ -306,7 +373,8 @@ class ModelRoutingMiddleware(AgentMiddleware):
         if not text:
             return await self._hand_off(request, handler, "cheap_empty_answer", None)
 
-        self.trace.draft = text
+        # The record scores the cheap model on what it concluded unaided.
+        self.trace.draft = self.trace.draft or text
         if not self.plan.strong_concludes:
             self.trace.final = text
             self.trace.concluded_by = "cheap"

@@ -760,15 +760,13 @@ class Agent:
                         provider=cheap_provider,
                     )
                     cheap_cache_bedrock = resolve_cache_style(cheap_provider, cheap_name) == CACHE_STYLE_BEDROCK
+                    review_llm = _build_streaming_llm(model_name, "review")[0]
                     routing_middleware = ModelRoutingMiddleware(
                         routing_plan,
                         routing_settings,
-                        # The review client is kept out of the Bedrock cache
-                        # points below: it makes one call, so a cache write is
-                        # a 25% surcharge with nothing to read it back.
                         models={
                             "gather": cheap_llm,
-                            "review": _build_streaming_llm(model_name, "review")[0],
+                            "review": review_llm,
                             "conclude": streaming_llm,
                         },
                         system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
@@ -807,7 +805,9 @@ class Agent:
                 cache_models = None
                 if routing_middleware is not None:
                     cache_models = [
-                        *([streaming_llm] if strong_cache_bedrock else []),
+                        # The review prompt is cached too: a second review
+                        # after a follow-up reads the first one back.
+                        *([streaming_llm, review_llm] if strong_cache_bedrock else []),
                         *([cheap_llm] if cheap_cache_bedrock else []),
                     ]
                 middlewares.append(BedrockPromptCacheMiddleware(only_for=cache_models))

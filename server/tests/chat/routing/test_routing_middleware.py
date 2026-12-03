@@ -316,17 +316,47 @@ def test_review_signs_off_the_draft_without_tools_or_the_agent_prompt():
     assert "DRAFT: worker is OOMKilled" in text_of(shown)
 
 
-def test_review_that_finds_a_gap_hands_the_tools_to_the_strong_model():
-    cheap = scripted("cheap", list(GATHERED))
-    reviewer = scripted("reviewer", [say("NEEDS_INVESTIGATION: the memory limit was never read from the deployment")])
+def test_review_gap_goes_back_to_the_cheap_model_and_the_second_review_signs_off():
+    cheap = scripted("cheap", [
+        *GATHERED,
+        call("kubectl", "c2", command="get deploy worker"),
+        say("DRAFT 2: limit confirmed at 64Mi in the deployment"),
+    ])
+    reviewer = scripted("reviewer", [
+        say("NEEDS_INVESTIGATION: read the memory limit from the deployment"),
+        say("REPORT: worker exceeds the 64Mi limit set in its deployment"),
+    ])
+    strong = scripted("strong", [])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT: worker exceeds the 64Mi limit set in its deployment"
+    assert (trace.review, trace.follow_ups, trace.strong_tool_calls) == ("accepted", 1, 0)
+    # The record scores what the cheap model concluded before the reviewer helped.
+    assert trace.draft == "DRAFT: worker is OOMKilled at its 64Mi limit"
+    # The cheap model is told what to check, after its own draft.
+    assert "read the memory limit from the deployment" in text_of(cheap.requests[2])
+    assert "DRAFT: worker is OOMKilled" in text_of(cheap.requests[2])
+    # The second review starts with the first one's prompt, unchanged, and adds only the new step.
+    first, second = reviewer.requests
+    assert second[: len(first)] == first
+    assert "output of get deploy worker" in text_of(second[len(first):])
+    assert "OOMKilled: container worker" not in text_of(second[len(first):])
+
+
+def test_second_gap_hands_the_tools_to_the_strong_model():
+    cheap = scripted("cheap", [*GATHERED, say("DRAFT 2: still the memory limit")])
+    reviewer = scripted("reviewer", [
+        say("NEEDS_INVESTIGATION: read the memory limit from the deployment"),
+        say("NEEDS_INVESTIGATION: the limit is still not shown"),
+    ])
     strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), say("REPORT after checking")])
 
     messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
 
     assert messages[-1].content == "REPORT after checking"
-    assert (trace.review, trace.strong_tool_calls, trace.concluded_by) == ("escalated", 1, "strong")
-    # The strong model is told what the review found missing, and never sees the marker as an answer.
-    assert "the memory limit was never read from the deployment" in text_of(strong.requests[0])
+    assert (trace.review, trace.follow_ups, trace.strong_tool_calls) == ("escalated", 1, 1)
+    assert "the limit is still not shown" in text_of(strong.requests[0])
     assert not any("NEEDS_INVESTIGATION" in str(m.content) for m in messages)
 
 
