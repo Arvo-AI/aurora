@@ -205,7 +205,8 @@ def post_run_feedback(user_id, run_id):
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization"}), 400
-    feedback = (request.get_json(silent=True) or {}).get("feedback")
+    body = request.get_json(silent=True)
+    feedback = body.get("feedback") if isinstance(body, dict) else "invalid"
     if feedback not in (FEEDBACK_RIGHT, FEEDBACK_WRONG, None):
         return jsonify({"error": "feedback must be 'right', 'wrong' or null"}), 400
     try:
