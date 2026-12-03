@@ -700,6 +700,7 @@ from routes.user_connections import user_connections_bp
 from routes.account_management import account_management_bp
 from routes.health_routes import health_bp
 from routes.llm_usage_routes import llm_usage_bp
+from routes.model_routing_routes import model_routing_bp
 from routes.aws import bp as aws_bp
 from routes.rca_emails import rca_emails_bp
 from routes.rca_phones import rca_phones_bp
@@ -710,6 +711,7 @@ from routes.vms import bp as vms_bp
 app.register_blueprint(user_preferences_bp)
 app.register_blueprint(health_bp, url_prefix=_HEALTH_PATH) # NEW: Health check endpoint
 app.register_blueprint(llm_usage_bp)
+app.register_blueprint(model_routing_bp)
 app.register_blueprint(aws_bp)  # Primary AWS routes at root
 app.register_blueprint(rca_emails_bp)  # RCA email management routes
 app.register_blueprint(rca_phones_bp)  # Phone numbers for incident texts

@@ -142,3 +142,50 @@ def recent_runs(user_id: str) -> list[dict[str, Any]]:
     except Exception as exc:
         logger.warning("[ModelRouting] could not read the record, planning without it: %s", exc)
         return []
+
+
+_RUN_FIELDS = (
+    "id", "session_id", "incident_id", "created_at", "incident_class", "source", "severity",
+    "plan_mode", "audit", "cheap_model", "strong_model", "plan_reason", "handoff_reason",
+    "gather_steps", "conclude_steps", "strong_tool_calls", "concluded_by", "verdict",
+    "verdict_note", "actual_cost", "baseline_cost", "feedback",
+)
+
+
+def _run_dict(row) -> dict[str, Any]:
+    out = dict(zip(_RUN_FIELDS, row))
+    out["incident_id"] = str(out["incident_id"]) if out["incident_id"] else None
+    out["created_at"] = out["created_at"].isoformat() if out["created_at"] else None
+    out["actual_cost"] = float(out["actual_cost"] or 0)
+    out["baseline_cost"] = float(out["baseline_cost"] or 0)
+    return out
+
+
+def org_runs(cursor, org_id: str, *, days: int, limit: int = RECORD_LIMIT) -> list[dict[str, Any]]:
+    """An org's runs, newest first. The caller has set RLS; org_id is also filtered here."""
+    cursor.execute(
+        f"SELECT {', '.join(_RUN_FIELDS)} FROM rca_routing_runs "  # noqa: S608 - fixed column list
+        "WHERE org_id = %s AND created_at > NOW() - make_interval(days => %s) "
+        "ORDER BY created_at DESC, id DESC LIMIT %s",
+        (org_id, days, limit),
+    )
+    return [_run_dict(r) for r in cursor.fetchall()]
+
+
+def incident_run(cursor, org_id: str, incident_id: str) -> dict[str, Any] | None:
+    cursor.execute(
+        f"SELECT {', '.join(_RUN_FIELDS)} FROM rca_routing_runs "  # noqa: S608 - fixed column list
+        "WHERE org_id = %s AND incident_id = %s ORDER BY created_at DESC, id DESC LIMIT 1",
+        (org_id, incident_id),
+    )
+    row = cursor.fetchone()
+    return _run_dict(row) if row else None
+
+
+def set_feedback(cursor, org_id: str, run_id: int, feedback: str | None, user_id: str) -> bool:
+    cursor.execute(
+        "UPDATE rca_routing_runs SET feedback = %s, feedback_by = %s, feedback_at = NOW() "
+        "WHERE id = %s AND org_id = %s",
+        (feedback, user_id if feedback else None, run_id, org_id),
+    )
+    return cursor.rowcount == 1
