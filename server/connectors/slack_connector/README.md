@@ -33,7 +33,7 @@ OAuth 2.0 authentication for Slack workspaces.
      running and reachable for the URL to verify.)
    - Under **Subscribe to bot events**, add:
      - `app_mention` — required so Aurora replies when @mentioned
-     - `message.im` — optional. Lets people DM Aurora: a DM is answered like an @mention, as the sender's own Aurora account, in a thread under the question. Also tick **App Home → Allow users to send Slash commands and messages from the messages tab**.
+     - `message.im` — optional. Lets people DM Aurora: a DM is answered like an @mention, in a thread under the question. It runs as the sender's own Aurora account; a workspace member without one is refused, or answered as a general viewer when the org allows unregistered Slack users. Also tick **App Home → Allow users to send Slash commands and messages from the messages tab**.
      - `message.channels` — optional. Used when an org has Dynamic alerting on (the slider in Settings): Aurora then reads a public channel as soon as someone posts, instead of on its next turn of polling. Without it, reading still works by polling, about a minute later.
      - `member_joined_channel` — enables *instant* activation of channels
        Aurora is added to (e.g. incident.io-created channels). Without it,

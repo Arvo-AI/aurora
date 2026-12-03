@@ -784,9 +784,10 @@ In **Event Subscriptions**, toggle **Enable Events** on.
 For the Home tab and the welcome DM, also open **App Home** and turn on the
 **Home Tab** and the **Messages Tab**. To let people DM Aurora, also tick
 **Allow users to send Slash commands and messages from the messages tab** and
-subscribe to `message.im`. A DM runs as the sender's own Aurora account, with
-the same rules as an @mention, and Aurora replies in a thread under the
-question.
+subscribe to `message.im`. Aurora replies in a thread under the question. A DM
+follows the same rules as an @mention: it runs as the sender's own Aurora
+account, and a workspace member without one is refused, or answered as a general
+viewer when the org allows unregistered Slack users.
 
 Save changes. If the app is already installed, Slack will prompt you to
 **reinstall** so the new events and scopes take effect.

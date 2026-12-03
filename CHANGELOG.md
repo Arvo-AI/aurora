@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Slack: people can DM Aurora. A direct message is answered like an @mention:
-  it runs as the sender's own Aurora account under the same rules, and Aurora
-  replies in a thread under the question. Edits, deletions and bot messages
+  it runs as the sender's own Aurora account (a member without one is refused,
+  or answered as a general viewer when the org allows unregistered Slack
+  users), and Aurora replies in a thread under the question. Edits, deletions and bot messages
   in the DM start nothing. The Slack app needs the `message.im` bot event and
   App Home's "Allow users to send Slash commands and messages from the
   messages tab"; without them nothing changes.
