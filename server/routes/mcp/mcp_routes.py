@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
 
 from flask import Blueprint, jsonify, request
+from pydantic import ValidationError
 
 from connectors.mcp_connector.client import (
     AUTH_TYPES,
@@ -24,6 +25,7 @@ from connectors.mcp_connector.client import (
     MCPConnectionError,
     probe,
 )
+from connectors.mcp_connector.entra import EntraApp, EntraError, is_entra, user_tokens
 from connectors.mcp_connector.oauth import (
     AuthServer,
     OAuthDiscoveryError,
@@ -60,6 +62,7 @@ MAX_HEADER_NAME_CHARS = 64
 # Namespaces this connector's OAuth state so a state minted for Notion or Jira
 # cannot be redeemed here.
 _OAUTH_ENDPOINT = "mcp_server"
+_ENTRA_ENDPOINT = "mcp_entra"
 
 MAX_CLIENT_ERROR_CHARS = 300
 
@@ -93,6 +96,8 @@ def _redirect_uri() -> str:
 def _parse_auth(data: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     """Build the auth config from a request body. Returns (auth, error)."""
     auth_type = str(data.get("authType") or data.get("auth_type") or "none").lower()
+    if auth_type == "entra":
+        return {}, "Use the Entra sign-in flow to connect this server"
     if auth_type not in AUTH_TYPES:
         return {}, f"authType must be one of: {', '.join(AUTH_TYPES)}"
     if auth_type == "oauth":
@@ -168,8 +173,16 @@ def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]
         final_auth.clear()
         final_auth.update(new_auth)
 
+    # A per-user server is probed as the caller, with their own token.
+    probe_auth = auth
+    if is_entra(auth):
+        token = user_tokens.access_token(user_id, {"label": label, "auth": auth})
+        if not token:
+            return jsonify({"error": "Connect your account to this server first"}), 400
+        probe_auth = {"type": "bearer", "token": token}
+
     try:
-        tools, transport_used = _probe_sync(url, auth, transport, _capture)
+        tools, transport_used = _probe_sync(url, probe_auth, transport, _capture)
     except ValueError as exc:  # SSRF / malformed URL — message is user-facing
         logger.warning("[MCP] Rejected target for user %s: %s", sanitize(user_id), sanitize(exc))
         return jsonify({"error": _client_error(exc)}), 400
@@ -375,8 +388,12 @@ def oauth_complete(user_id):
 def get_servers(user_id):
     """List registered MCP servers, without credentials."""
     servers = list_servers(user_id)
+    summaries = [server_summary(s) for s in servers]
+    for summary, s in zip(summaries, servers):
+        if is_entra(s.get("auth")):
+            summary["linked"] = user_tokens.linked(user_id, s["label"])
     return jsonify({
-        "servers": [server_summary(s) for s in servers],
+        "servers": summaries,
         "maxServers": MAX_SERVERS,
     })
 
@@ -412,6 +429,93 @@ def refresh_server(user_id, label):
         # an OAuth blob cannot be rebuilt from form fields.
         "_auth": auth,
     }, existing["label"])
+
+
+@mcp_bp.route("/servers/entra/start", methods=["POST"])
+@require_permission("connectors", "write")
+def entra_start(user_id):
+    """Start registering a per-user Entra server. The registrar signs in first;
+    ``entra_complete`` stores the server once it lists tools for them."""
+    data = request.get_json(silent=True) or {}
+    label = slugify_label(data.get("label"))
+    if not label:
+        return jsonify({"error": "label is required (letters, digits and dashes)"}), 400
+    if find_server(user_id, label):
+        return jsonify({"error": f"A server labelled '{label}' already exists"}), 409
+    url = str(data.get("url") or "").strip()
+    if not url or len(url) > MAX_URL_CHARS:
+        return jsonify({"error": "url is required"}), 400
+    try:
+        app = EntraApp.model_validate(data)
+    except ValidationError as exc:
+        fields = ", ".join(str(e["loc"][0]) for e in exc.errors())
+        return jsonify({"error": f"Check the Entra settings: {fields}"}), 400
+    transport = str(data.get("transport") or "auto").lower()
+    return jsonify(_entra_sign_in(user_id, app, label, {"url": url, "transport": transport if transport in TRANSPORTS else "auto"}))
+
+
+@mcp_bp.route("/servers/<label>/entra/link", methods=["POST"])
+@require_permission("connectors", "read")
+def entra_link(user_id, label):
+    """Start linking the caller's own Microsoft account to a per-user server."""
+    server = find_server(user_id, label)
+    if not server or not is_entra(server.get("auth")):
+        return jsonify({"error": "Unknown per-user MCP server"}), 404
+    return jsonify(_entra_sign_in(user_id, EntraApp.model_validate(server["auth"]), server["label"]))
+
+
+def _entra_sign_in(user_id: str, app: EntraApp, label: str, register: Dict[str, str] | None = None) -> Dict[str, str]:
+    state = secrets.token_urlsafe(32)
+    authorize_url, verifier = app.authorize_url(_redirect_uri(), state)
+    # The client secret stays in the state cache with the verifier, never in the browser.
+    flow = {"label": label, "auth": app.model_dump(), "register": register}
+    store_oauth2_state(state, user_id, _ENTRA_ENDPOINT, project_id=json.dumps(flow), code_verifier=verifier)
+    return {"authorizeUrl": authorize_url, "state": state}
+
+
+@mcp_bp.route("/servers/entra/complete", methods=["POST"])
+@require_permission("connectors", "read")
+def entra_complete(user_id):
+    """Redeem the caller's code and keep their refresh token. A registration
+    (started with ``connectors:write``, state bound to that caller) then stores
+    the server; a link is done."""
+    data = request.get_json(silent=True) or {}
+    code, state = data.get("code"), data.get("state")
+    if not code or not state:
+        return jsonify({"error": "code and state are required"}), 400
+    flow = retrieve_oauth2_state(state)
+    if not flow:
+        return jsonify({"error": "Invalid or expired sign-in state"}), 400
+    if flow.get("user_id") != user_id or flow.get("endpoint") != _ENTRA_ENDPOINT:
+        logger.warning("[MCP] Entra state mismatch for user %s", sanitize(user_id))
+        return jsonify({"error": "Sign-in state mismatch"}), 400
+    # Written by _entra_sign_in and bound to this user above, so it is trusted.
+    sign_in = json.loads(flow["project_id"])
+    label, app = sign_in["label"], EntraApp.model_validate(sign_in["auth"])
+    try:
+        token = app.grant({
+            "grant_type": "authorization_code", "code": code,
+            "redirect_uri": _redirect_uri(), "code_verifier": flow["code_verifier"],
+        })
+    except EntraError as exc:
+        return jsonify({"error": _client_error(exc)}), 400
+    user_tokens.remember(user_id, label, token)
+
+    match sign_in["register"]:
+        case {"url": url, "transport": transport}:
+            return _register(user_id, {"url": url, "transport": transport, "_auth": app.model_dump()}, label)
+        case None:
+            logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
+            return jsonify({"success": True, "linked": True})
+
+
+@mcp_bp.route("/servers/<label>/entra/link", methods=["DELETE"])
+@require_permission("connectors", "read")
+def entra_unlink(user_id, label):
+    """Forget the caller's own credential for a per-user server."""
+    if not user_tokens.unlink(user_id, slugify_label(label)):
+        return jsonify({"error": "Not linked"}), 404
+    return jsonify({"success": True, "linked": False})
 
 
 @mcp_bp.route("/servers/<label>/tools/<tool_name>", methods=["PATCH"])

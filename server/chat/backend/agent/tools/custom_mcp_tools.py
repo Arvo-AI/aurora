@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from chat.backend.agent.access.mode_access_controller import ModeAccessController
 from chat.backend.agent.utils.tool_output_cap import cap_tool_output
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, call
+from connectors.mcp_connector.entra import is_entra, user_tokens
 from connectors.mcp_connector.store import (
     find_server,
     is_read_tool,
@@ -324,7 +325,7 @@ def _call_tool(
             })
         # Distinguish "does not exist" from "exists but is not available to you
         # right now" -- otherwise the agent retries a tool that will never work.
-        for s in servers_for_user(user_id):
+        for s in _servers(user_id):
             if s["label"] != target:
                 continue
             found = next((t for t in s.get("tools") or [] if t.get("name") == tool), None)
@@ -383,6 +384,18 @@ def _call_tool(
     )(**args)
 
 
+def _servers(user_id: str) -> List[Dict[str, Any]]:
+    """Every server as this user calls it. A per-user (Entra) server carries the user's
+    own token and the tools it lists for them, and is left out until they link it."""
+    out: List[Dict[str, Any]] = []
+    for server in servers_for_user(user_id):
+        if is_entra(server.get("auth")):
+            server = user_tokens.as_user(user_id, server)
+        if server:
+            out.append(server)
+    return out
+
+
 def _visible(
     user_id: str, is_background: bool, is_pr_review: bool, mode: Optional[str] = None
 ) -> List[tuple]:
@@ -393,7 +406,7 @@ def _visible(
     the agent would retry, burn turns, and report a capability that is not real.
     """
     out: List[tuple] = []
-    for server in servers_for_user(user_id):
+    for server in _servers(user_id):
         for tool_def in server.get("tools") or []:
             if not tool_def.get("name"):
                 continue
@@ -466,8 +479,15 @@ def _list_tools(
         limit = DEFAULT_LIST_LIMIT
 
     pairs = _visible(user_id, is_background, is_pr_review, mode)
+    unlinked = [
+        s["label"] for s in servers_for_user(user_id)
+        if is_entra(s.get("auth")) and not user_tokens.linked(user_id, s["label"])
+    ]
+    # Without this the agent cannot tell "no such server" from "connect your account first".
+    not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "
+                     "Connectors > Custom MCP Servers."} if unlinked else {}
     if not pairs:
-        return json.dumps({"servers": [], "message": "No MCP servers are registered."})
+        return json.dumps({"servers": [], "message": "No MCP servers are registered.", **not_connected})
 
     if server:
         target = slugify_label(server)
@@ -511,6 +531,7 @@ def _list_tools(
             counts[s["label"]] = counts.get(s["label"], 0) + 1
         return json.dumps({
             "servers": [{"server": label, "tool_count": n} for label, n in sorted(counts.items())],
+            **not_connected,
             "next_step": (
                 "Call mcp_list_tools(server=...) to see one server's tools, or "
                 "mcp_list_tools(query=...) to search across all of them."
