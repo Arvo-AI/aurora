@@ -893,7 +893,6 @@ def get_latest_dm_session(user_id: str, channel_id: str, window_minutes: int) ->
                 AND COALESCE(status, 'active') != 'cancelled'
                 AND (ui_state->'triggerMetadata'->>'source') = 'slack'
                 AND (ui_state->'triggerMetadata'->>'channel') = %s
-                AND COALESCE(ui_state->'triggerMetadata'->>'access_as', '') = ''
                 AND updated_at > NOW() - make_interval(mins => %s)
                 ORDER BY updated_at DESC
                 LIMIT 1

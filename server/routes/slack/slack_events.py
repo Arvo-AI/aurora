@@ -136,12 +136,6 @@ _DM_SUBTYPES_FROM_A_PERSON = frozenset({'file_share', 'thread_broadcast'})
 # A top-level DM continues the person's last DM chat if it moved this recently.
 DM_FOLLOW_UP_WINDOW_MINUTES = 120
 
-_DM_NEEDS_ACCOUNT = (
-    "Direct messages need an Aurora account that matches your Slack email. "
-    "Sign in to Aurora with that email, or @mention Aurora in a channel instead."
-)
-
-
 def is_direct_message_to_aurora(event: dict) -> bool:
     """A person's new message in a DM with Aurora (delivered with ``message.im``).
 
@@ -251,14 +245,6 @@ def process_event_callback(data: dict) -> None:
                                 sanitize(slack_user_id), sanitize(team_id),
                             )
                             response_text = refusal
-                        elif direct and as_general_viewer:
-                            # A guest chat runs as the connector owner and lands in
-                            # their history, and a DM is private to the sender.
-                            logger.info(
-                                "Refusing a DM from Slack user %s, who has no Aurora account",
-                                sanitize(slack_user_id),
-                            )
-                            response_text = _DM_NEEDS_ACCOUNT
                         else:
                             member = sender["member"] or {}
                             asked_by = member.get("display_name")

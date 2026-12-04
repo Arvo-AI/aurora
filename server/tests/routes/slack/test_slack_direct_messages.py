@@ -204,14 +204,9 @@ def guest(wired, monkeypatch):
     return wired
 
 
-def test_a_dm_from_someone_without_an_account_starts_no_chat(guest):
+def test_a_dm_from_someone_without_an_account_is_answered_as_a_general_viewer(guest):
     _deliver(_dm())
-    assert guest["aurora"] == []
-
-
-def test_a_dm_from_someone_without_an_account_gets_told_why(guest):
-    _deliver(_dm())
-    assert guest["client"].sent[0]["text"] == slack_events._DM_NEEDS_ACCOUNT
+    assert guest["aurora"][0]["access_as"] == "general_viewer"
 
 
 def test_an_at_mention_from_someone_without_an_account_is_still_answered(guest):

@@ -789,9 +789,8 @@ message typed within two hours of the chat's last activity (usually Aurora's
 last answer) carries on the same chat, unless that chat was cancelled or
 deleted, and a reply in any of its threads does too. A DM runs as the sender's
 own Aurora account: the one matching their Slack email, or the account of the
-person who connected Slack. Someone without one is refused, even when the org allows unregistered Slack users: their chat
-would run as the connector owner and show in that person's history. They can
-still @mention Aurora in a channel.
+person who connected Slack. A workspace member without one is refused, or
+answered as a general viewer when the org allows unregistered Slack users.
 
 Save changes. If the app is already installed, Slack will prompt you to
 **reinstall** so the new events and scopes take effect.
