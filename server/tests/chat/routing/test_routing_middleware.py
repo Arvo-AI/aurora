@@ -1,0 +1,210 @@
+"""The router, driven through a real LangChain agent graph.
+
+Each test scripts what the cheap and the strong model answer and checks who
+served which step and what the strong model was shown.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+# CI stubs langchain; these tests need the real agent graph.
+pytest.importorskip("langchain.agents.factory")
+
+from langchain.agents import create_agent  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage  # noqa: E402
+from langchain_core.tools import tool
+
+from chat.backend.agent.routing.config import RoutingSettings
+from chat.backend.agent.routing.middleware import ModelRoutingMiddleware
+from chat.backend.agent.routing.plan import Plan, PlanMode
+
+from .fakes import call, say, scripted
+
+ALERT = "KubePodCrashLooping: worker in namespace shop"
+
+
+@tool
+def kubectl(command: str) -> str:
+    """Run a read-only kubectl command."""
+    if "logs" in command:
+        return "OOMKilled: container worker exceeded memory limit 64Mi"
+    if "broken" in command:
+        return "Error: connection refused"
+    return f"output of {command}"
+
+
+def run(plan, cheap, strong, settings=None):
+    middleware = ModelRoutingMiddleware(
+        plan,
+        settings or RoutingSettings(enabled=True),
+        models={"gather": cheap, "conclude": strong},
+        system_prompts={"gather": "SYSTEM gather", "conclude": SystemMessage(content="SYSTEM conclude")},
+    )
+    graph = create_agent(model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[middleware])
+    result = asyncio.run(graph.ainvoke({"messages": [HumanMessage(content=ALERT)]}, config={"recursion_limit": 60}))
+    return result["messages"], middleware.trace
+
+
+def plan(mode=PlanMode.GATHER_THEN_CONCLUDE, audit=False):
+    return Plan(mode=mode, strong_model="strong", cheap_model="cheap", audit=audit)
+
+
+def text_of(messages):
+    out = []
+    for m in messages:
+        blocks = m.content if isinstance(m.content, list) else [{"text": m.content}]
+        out.extend(str(b.get("text", "")) for b in blocks)
+    return "\n".join(out)
+
+
+def test_cheap_gathers_and_strong_concludes_from_the_evidence():
+    cheap = scripted("cheap", [
+        call("kubectl", "c1", command="get pods -n shop"),
+        call("kubectl", "c2", command="logs worker -n shop --previous"),
+        say("Draft: worker is OOMKilled, limit 64Mi."),
+    ])
+    strong = scripted("strong", [say("Root cause: the worker's 64Mi memory limit is too low.")])
+
+    messages, trace = run(plan(), cheap, strong)
+
+    assert len(cheap.requests) == 3 and len(strong.requests) == 1
+    assert messages[-1].content == "Root cause: the worker's 64Mi memory limit is too low."
+    # The draft is the cheap model's hand-off, not part of the transcript.
+    assert not any(isinstance(m, AIMessage) and "Draft:" in str(m.content) for m in messages)
+
+    shown = strong.requests[0]
+    assert isinstance(shown[0], SystemMessage) and shown[0].content == "SYSTEM conclude"
+    body = text_of(shown[1:])
+    assert ALERT in body
+    assert "logs worker -n shop --previous" in body
+    assert "OOMKilled: container worker exceeded memory limit 64Mi" in body
+    assert "Draft: worker is OOMKilled, limit 64Mi." in body
+    # One user message: no raw tool-call or tool-result messages from the
+    # other model are replayed, and nothing for a provider to merge.
+    assert [type(m) for m in shown] == [SystemMessage, HumanMessage]
+    assert (trace.gather_steps, trace.handoff_reason, trace.concluded_by) == (3, "gather_complete", "strong")
+
+
+def test_cheap_model_sees_its_own_system_prompt():
+    cheap = scripted("cheap", [say("Draft: nothing wrong.")])
+    strong = scripted("strong", [say("Final.")])
+    run(plan(), cheap, strong)
+    assert cheap.requests[0][0].content == "SYSTEM gather"
+
+
+def test_strong_model_can_keep_investigating_and_its_prefix_stays_identical():
+    cheap = scripted("cheap", [
+        call("kubectl", "c1", command="get pods -n shop"),
+        say("Draft: probably OOM."),
+    ])
+    strong = scripted("strong", [
+        call("kubectl", "s1", command="logs worker -n shop --previous"),
+        call("kubectl", "s2", command="get deploy worker -o yaml"),
+        say("Root cause: memory limit."),
+    ])
+
+    messages, trace = run(plan(), cheap, strong)
+
+    assert len(cheap.requests) == 2 and len(strong.requests) == 3
+    assert trace.strong_tool_calls == 2
+    assert messages[-1].content == "Root cause: memory limit."
+    first, second, third = strong.requests
+    # Every later strong call starts with exactly what the first one saw, so
+    # the provider's prompt cache keeps hitting.
+    assert second[: len(first)] == first
+    assert third[: len(second)] == second
+    # Its own tool calls come back to it as real tool messages.
+    assert isinstance(second[-1], ToolMessage)
+    assert "OOMKilled" in second[-1].content
+
+
+def test_repeating_the_same_call_hands_over_without_a_draft():
+    same = dict(command="get pods -n shop")
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", **same) for i in range(3)])
+    strong = scripted("strong", [say("Final after loop.")])
+
+    messages, trace = run(plan(), cheap, strong)
+
+    assert len(cheap.requests) == 3 and len(strong.requests) == 1
+    assert trace.handoff_reason == "repeated_tool_call"
+    assert "did not reach a conclusion" in text_of(strong.requests[0])
+    assert messages[-1].content == "Final after loop."
+
+
+def test_a_streak_of_failing_tools_hands_over():
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", command=f"broken {i}") for i in range(4)])
+    strong = scripted("strong", [say("Final.")])
+    _, trace = run(plan(), cheap, strong)
+    assert trace.handoff_reason == "tool_error_streak"
+    assert len(cheap.requests) == 4
+
+
+def test_cheap_model_failure_finishes_on_the_strong_model():
+    cheap = scripted("cheap", [
+        call("kubectl", "c1", command="get pods -n shop"),
+        RuntimeError("ThrottlingException"),
+    ])
+    strong = scripted("strong", [say("Final despite the outage.")])
+
+    messages, trace = run(plan(), cheap, strong)
+
+    assert trace.handoff_reason == "cheap_model_error"
+    assert "output of get pods -n shop" in text_of(strong.requests[0])
+    assert messages[-1].content == "Final despite the outage."
+
+
+def test_step_budget_hands_over():
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", command=f"get pods {i}") for i in range(2)])
+    strong = scripted("strong", [say("Final.")])
+    _, trace = run(plan(), cheap, strong, RoutingSettings(enabled=True, max_gather_steps=2))
+    assert trace.handoff_reason == "gather_step_budget"
+    assert len(cheap.requests) == 2
+
+
+def test_prompt_budget_hands_over_before_the_expensive_tier():
+    cheap = scripted("cheap", [call("kubectl", "c1", command="get pods")], prompt_tokens=95_000)
+    strong = scripted("strong", [say("Final.")])
+    _, trace = run(plan(), cheap, strong, RoutingSettings(enabled=True, max_gather_prompt_tokens=90_000))
+    assert trace.handoff_reason == "gather_prompt_budget"
+    assert len(cheap.requests) == 1
+
+
+def test_cheap_solo_never_calls_the_strong_model():
+    cheap = scripted("cheap", [
+        call("kubectl", "c1", command="logs worker"),
+        say("Root cause: OOM. Full report."),
+    ])
+    strong = scripted("strong", [])
+    messages, trace = run(plan(PlanMode.CHEAP_SOLO), cheap, strong)
+    assert strong.requests == []
+    assert messages[-1].content == "Root cause: OOM. Full report."
+    assert trace.concluded_by == "cheap"
+
+
+def test_audited_solo_run_is_reviewed_by_the_strong_model():
+    cheap = scripted("cheap", [say("Root cause: OOM. Full report.")])
+    strong = scripted("strong", [say("Reviewed: OOM confirmed.")])
+    messages, trace = run(plan(PlanMode.CHEAP_SOLO, audit=True), cheap, strong)
+    assert messages[-1].content == "Reviewed: OOM confirmed."
+    assert trace.draft == "Root cause: OOM. Full report."
+    assert trace.concluded_by == "strong"
+
+
+def test_stuck_solo_run_is_rescued_by_the_strong_model():
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", command="get pods") for i in range(3)])
+    strong = scripted("strong", [say("Rescued.")])
+    messages, trace = run(plan(PlanMode.CHEAP_SOLO), cheap, strong)
+    assert messages[-1].content == "Rescued."
+    assert trace.handoff_reason == "repeated_tool_call"
+
+
+def test_strong_only_plan_changes_nothing():
+    cheap = scripted("cheap", [])
+    strong = scripted("strong", [call("kubectl", "s1", command="get pods"), say("Final.")])
+    messages, _ = run(Plan(mode=PlanMode.STRONG_ONLY, strong_model="strong"), cheap, strong)
+    assert cheap.requests == []
+    assert [type(m) for m in strong.requests[1]] == [SystemMessage, HumanMessage, AIMessage, ToolMessage]
+    assert messages[-1].content == "Final."

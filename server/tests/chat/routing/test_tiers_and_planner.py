@@ -1,0 +1,124 @@
+"""Which models a given install routes between, and which runs are routed."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from chat.backend.agent.routing import planner
+from chat.backend.agent.routing.config import RoutingSettings, apply_overrides, settings_from_env
+from chat.backend.agent.routing.plan import PlanMode
+from chat.backend.agent.routing.tiers import resolve_tiers
+
+ON = RoutingSettings(enabled=True)
+
+
+def test_install_running_rca_on_the_small_model_gets_the_large_one_for_conclusions():
+    tiers = resolve_tiers(ON, provider_mode="bedrock", configured_model="anthropic/claude-haiku-5.5", env={})
+    assert tiers.strong == "anthropic/claude-opus-5.5"
+    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+
+
+def test_operators_own_large_model_stays_the_strong_side():
+    tiers = resolve_tiers(ON, provider_mode="bedrock", configured_model="anthropic/claude-sonnet-5", env={})
+    assert tiers.strong == "anthropic/claude-sonnet-5"
+    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+
+
+def test_vertex_install_stays_on_vertex():
+    tiers = resolve_tiers(ON, provider_mode="vertex", configured_model="vertex/gemini-4-neon", env={})
+    assert tiers.strong.startswith("vertex/")
+    assert tiers.cheap and all(m.startswith("vertex/") for m in tiers.cheap)
+
+
+def test_direct_mode_follows_the_configured_models_provider():
+    tiers = resolve_tiers(ON, provider_mode="direct", configured_model="openai/gpt-5.6-sol", env={})
+    assert tiers.strong == "openai/gpt-5.6-sol"
+    assert tiers.cheap == ("openai/gpt-5.6-luna",)
+
+
+def test_candidate_that_is_not_clearly_cheaper_is_dropped():
+    settings = RoutingSettings(
+        enabled=True,
+        strong_model="anthropic/claude-sonnet-5",
+        cheap_models=("anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5"),
+    )
+    tiers = resolve_tiers(settings, provider_mode="anthropic", configured_model="anthropic/claude-sonnet-5", env={})
+    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+
+
+def test_operator_listed_model_with_unknown_price_is_kept():
+    settings = RoutingSettings(enabled=True, cheap_models=("thinkingmachines/inkling-2-mini",))
+    tiers = resolve_tiers(settings, provider_mode="openrouter", configured_model="anthropic/claude-opus-5.5", env={})
+    assert tiers.cheap == ("thinkingmachines/inkling-2-mini",)
+
+
+@pytest.mark.parametrize(
+    "mode,model",
+    [("ollama", "ollama/qwen2.5"), ("direct", "bedrock/some.gateway-model")],
+)
+def test_installs_with_nothing_to_route_to_are_left_alone(mode, model):
+    tiers = resolve_tiers(ON, provider_mode=mode, configured_model=model, env={})
+    assert not tiers.available and tiers.unavailable_reason
+
+
+def test_org_settings_override_env_defaults_and_bad_values_are_clamped():
+    base = settings_from_env({"MODEL_ROUTING": "true", "MODEL_ROUTING_MAX_GATHER_STEPS": "25"})
+    merged = apply_overrides(base, {"enabled": False, "auditRate": 7, "cheapModels": ["a/b", " "], "junk": 1})
+    assert base.enabled and base.max_gather_steps == 25
+    assert merged.enabled is False
+    assert merged.audit_rate == 1.0
+    assert merged.cheap_models == ("a/b",)
+    assert merged.max_gather_steps == 25
+
+
+def _state(**overrides):
+    base = dict(
+        is_background=True,
+        rca_context={"source": "grafana"},
+        org_id="org-1",
+        user_id="u-1",
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+@pytest.fixture
+def routing_on(monkeypatch):
+    monkeypatch.setattr(planner, "load_settings", lambda org_id: ON)
+
+
+def test_alert_investigation_is_routed(routing_on):
+    plan, settings = planner.plan_for_state(
+        _state(), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
+    )
+    assert plan.mode is PlanMode.GATHER_THEN_CONCLUDE
+    assert (plan.cheap_model, plan.strong_model) == ("anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5")
+    assert settings is ON
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"is_background": False},
+        {"rca_context": None},
+        {"rca_context": {"source": "slack"}},
+        {"rca_context": {"source": "monitor_request"}},
+        {"is_pr_review": True},
+        {"is_postmortem_action": True},
+    ],
+)
+def test_conversations_and_one_off_actions_keep_their_model(routing_on, overrides):
+    plan, _ = planner.plan_for_state(
+        _state(**overrides), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
+    )
+    assert plan is None
+
+
+def test_routing_is_off_unless_enabled(monkeypatch):
+    monkeypatch.setattr(planner, "load_settings", lambda org_id: RoutingSettings())
+    plan, _ = planner.plan_for_state(
+        _state(), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
+    )
+    assert plan is None
