@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Slack: people can DM Aurora. A direct message is answered like an @mention:
   it runs as the sender's own Aurora account (someone without one is refused,
   even when the org allows unregistered Slack users), and Aurora replies in a
-  thread under the question. A message within two hours of the last one
-  carries on the same chat unless it was cancelled or deleted, and so does a
+  thread under the question. A message within two hours of the chat's last
+  activity (usually Aurora's last answer) carries on the same chat unless it was cancelled or deleted, and so does a
   reply in any of its threads. Files and broadcast thread replies count; edits,
   deletions and bot messages in the DM start nothing. The Slack app needs the `message.im` bot event and
   App Home's "Allow users to send Slash commands and messages from the
