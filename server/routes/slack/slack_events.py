@@ -15,6 +15,8 @@ from routes.slack.slack_events_helpers import (
     get_thread_messages,
     get_channel_context_with_threads,
     get_session_from_thread,
+    get_latest_dm_session,
+    link_dm_thread,
     send_message_to_aurora,
     format_asked_by,
     mention_bot_ids,
@@ -127,6 +129,43 @@ def _note_channel_message(event: dict, team_id: str | None) -> None:
         logger.exception("Failed to note a channel message for the chat reader")
 
 
+# A person's DM that still carries a subtype: a message with a file attached,
+# and a thread reply also sent to the conversation.
+_DM_SUBTYPES_FROM_A_PERSON = frozenset({'file_share', 'thread_broadcast'})
+
+# A top-level DM continues the person's last DM chat if it moved this recently.
+DM_FOLLOW_UP_WINDOW_MINUTES = 120
+
+def is_direct_message_to_aurora(event: dict) -> bool:
+    """A person's new message in a DM with Aurora (delivered with ``message.im``).
+
+    Edits, deletions, joins and every bot message (Aurora's own replies and its
+    "Thinking..." updates included) carry another ``subtype`` or a ``bot_id``,
+    so they never start a chat.
+    """
+    subtype = event.get('subtype')
+    return (
+        event.get('type') == 'message'
+        and event.get('channel_type') == 'im'
+        and (not subtype or subtype in _DM_SUBTYPES_FROM_A_PERSON)
+        and not event.get('bot_id')
+        and bool(event.get('user'))
+        and bool((event.get('text') or '').strip())
+    )
+
+
+def _intro_text(direct: bool) -> str:
+    """What Aurora says to a message with no question in it."""
+    # In a DM nobody needs to @mention Aurora, so the examples don't either.
+    call = "" if direct else "@Aurora "
+    return (
+        "Hi! I'm Aurora, your AI SRE assistant.\n\n"
+        "You can ask me questions about your infrastructure, incidents, or anything else!\n"
+        f"For example: \"{call}my pods are failing in my production cluster. What's going on?\"\n"
+        f"New here? Try \"{call}demo\" to watch me work a sample incident."
+    )
+
+
 def process_event_callback(data: dict) -> None:
     """Process a Slack ``event_callback`` payload.
 
@@ -146,13 +185,15 @@ def process_event_callback(data: dict) -> None:
 
         # A message in a channel (only delivered when the app subscribes to
         # message.channels): nothing is read here, the channel is just moved
-        # to the front of the queue for the chat reader.
-        if event_type == 'message':
+        # to the front of the queue for the chat reader. A person's message in
+        # a DM with Aurora (message.im) goes on to be answered like an @mention.
+        direct = is_direct_message_to_aurora(event)
+        if event_type == 'message' and not direct:
             _note_channel_message(event, data.get('team_id'))
             return
 
-        # Handle app_mention events (when someone @mentions Aurora)
-        if event_type == 'app_mention':
+        # Handle app_mention events (when someone @mentions Aurora) and DMs
+        if event_type == 'app_mention' or direct:
             # Extract event details first
             channel = event.get('channel')
             ts = event.get('ts')  # Current message timestamp
@@ -231,12 +272,7 @@ def process_event_callback(data: dict) -> None:
 
                     # Bare @Aurora with no question — send the intro, don't start a chat.
                     if not clean_msg:
-                        response_text = (
-                            "Hi! I'm Aurora, your AI SRE assistant.\n\n"
-                            "You can ask me questions about your infrastructure, incidents, or anything else!\n"
-                            "For example: \"@Aurora my pods are failing in my production cluster. What's going on?\"\n"
-                            "New here? Try \"@Aurora demo\" to watch me work a sample incident."
-                        )
+                        response_text = _intro_text(direct)
                     elif is_demo_request(clean_msg):
                         # Canned sample incident, played in this thread. No chat, no data access.
                         run_demo_incident_task.delay(team_id, channel, thread_ts)
@@ -283,6 +319,19 @@ def process_event_callback(data: dict) -> None:
                                     context_messages = get_thread_messages(client, channel, msg_thread_ts)
                                     final_thread_ts = msg_thread_ts
                                 else:
+                                    # People type a DM follow-up at the top level, not in
+                                    # the thread: carry on the chat it follows.
+                                    if direct:
+                                        session_id = get_latest_dm_session(
+                                            user_id, channel, DM_FOLLOW_UP_WINDOW_MINUTES,
+                                        )
+                                    final_thread_ts = ts
+                                if final_thread_ts == ts and session_id:
+                                    # The chat already holds the conversation; no channel read.
+                                    sent_msg = client.send_message(
+                                        channel=channel, text=response_text, thread_ts=thread_ts,
+                                    )
+                                elif final_thread_ts == ts:
                                     # New top-level message — parallelize "Thinking..." send with channel context fetch
                                     from concurrent.futures import ThreadPoolExecutor
                                     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -297,7 +346,6 @@ def process_event_callback(data: dict) -> None:
                                         )
                                         sent_msg = thinking_future.result()
                                         channel_context = context_future.result()
-                                    final_thread_ts = ts
                             else:
                                 # Non-background response (e.g. auth error) — just send normally
                                 client.send_message(
@@ -308,8 +356,18 @@ def process_event_callback(data: dict) -> None:
                             
                             if trigger_background and sent_msg:
                                 thinking_ts = sent_msg.get('ts')
+                                # Keep every thread this DM chat answered in findable.
+                                dm_threads = None
+                                if direct:
+                                    dm_threads = [final_thread_ts]  # seeds a new chat
+                                    if session_id:
+                                        link_dm_thread(user_id, session_id, final_thread_ts)
                                 
-                                logger.info("Processing @Aurora mention in channel %s, thread %s", channel, final_thread_ts)
+                                logger.info(
+                                    "Processing %s in channel %s, thread %s",
+                                    "Slack DM" if direct else "@Aurora mention",
+                                    sanitize(channel), sanitize(final_thread_ts),
+                                )
                                 
                                 send_message_to_aurora(
                                     user_id=user_id,
@@ -324,6 +382,7 @@ def process_event_callback(data: dict) -> None:
                                     label_user_id=label_user_id,
                                     access_as="general_viewer" if as_general_viewer else None,
                                     slack_user_id=slack_user_id,
+                                    dm_threads=dm_threads,
                                 )
                         except Exception as e:
                             logger.error(f"Failed to send message to Slack: {e}")
