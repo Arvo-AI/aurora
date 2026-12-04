@@ -906,32 +906,42 @@ def get_latest_dm_session(user_id: str, channel_id: str, window_minutes: int) ->
         return None
 
 
-def dm_threads_of_session(user_id: str, session_id: str) -> list:
-    """The DM threads this chat has answered in so far, oldest first."""
+def link_dm_thread(user_id: str, session_id: str, thread_ts: str) -> None:
+    """Add a DM thread to the chat it continues, in one atomic update.
+
+    Two quick follow-ups each append under the row lock, so neither drops the
+    other's thread. Chats from before dm_threads existed start from the thread
+    they already know.
+    """
+    if not session_id or not thread_ts:
+        return
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-            if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:dm_threads]"):
-                return []
-            cursor.execute(
-                """
-                SELECT ui_state->'triggerMetadata'->'dm_threads',
-                       ui_state->'triggerMetadata'->>'thread_ts'
-                FROM chat_sessions
-                WHERE id = %s AND user_id = %s
-                """,
-                (session_id, user_id),
-            )
-            row = cursor.fetchone()
+            if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:link_dm_thread]"):
+                return
+            cursor.execute(_LINK_DM_THREAD_SQL, (str(thread_ts), session_id, user_id, str(thread_ts)))
+            conn.commit()
     except Exception:
-        logger.exception("Could not read the DM threads of a chat")
-        return []
-    if not row:
-        return []
-    threads = [str(t) for t in (row[0] or []) if t]
-    # Chats from before dm_threads existed only know their current thread.
-    if row[1] and row[1] not in threads:
-        threads.append(row[1])
-    return threads
+        logger.exception("Could not link a DM thread to its chat")
+
+
+_DM_THREADS_SO_FAR = """COALESCE(
+    CASE WHEN jsonb_typeof(ui_state->'triggerMetadata'->'dm_threads') = 'array'
+         THEN ui_state->'triggerMetadata'->'dm_threads' END,
+    CASE WHEN ui_state->'triggerMetadata'->>'thread_ts' IS NOT NULL
+         THEN jsonb_build_array(ui_state->'triggerMetadata'->>'thread_ts') END,
+    '[]'::jsonb)"""
+
+_LINK_DM_THREAD_SQL = f"""
+    UPDATE chat_sessions
+    SET ui_state = jsonb_set(
+        ui_state, '{{triggerMetadata,dm_threads}}',
+        {_DM_THREADS_SO_FAR} || to_jsonb(%s::text)
+    )
+    WHERE id = %s AND user_id = %s
+      AND jsonb_typeof(ui_state->'triggerMetadata') = 'object'
+      AND NOT ({_DM_THREADS_SO_FAR} ? %s)
+"""
 
 
 def _resolve_channel_label(user_id: str, channel_id: str) -> str:
@@ -953,7 +963,8 @@ def _slack_run_metadata(channel, thread_ts, thinking_message_ts=None, access_as=
     """Session and task metadata. access_as is how a guest is checked.
 
     dm_threads lists every DM thread one chat has answered in, so a reply in
-    any of them finds the chat after thread_ts has moved on.
+    any of them finds the chat after thread_ts has moved on. Only a new chat
+    gets it here; later threads are added by ``link_dm_thread``.
     """
     meta = {"source": "slack", "channel": channel, "thread_ts": thread_ts}
     if dm_threads:
@@ -1035,7 +1046,7 @@ def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread
         full_message = f"{channel_header}{message_text}{context_str}"
         
         trigger_metadata = _slack_run_metadata(
-            channel, thread_ts, thinking_message_ts, access_as, slack_user_id, dm_threads,
+            channel, thread_ts, thinking_message_ts, access_as, slack_user_id,
         )
         
         # Launch background chat task

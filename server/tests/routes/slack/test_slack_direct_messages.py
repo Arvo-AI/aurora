@@ -73,7 +73,7 @@ class _FakeClient:
 def wired(monkeypatch):
     """Every outside call of the @mention path replaced; records what reached Aurora."""
     client = _FakeClient()
-    calls = {"aurora": [], "noted": [], "client": client, "last_dm_session": None}
+    calls = {"aurora": [], "noted": [], "client": client, "last_dm_session": None, "linked": []}
 
     monkeypatch.setattr(slack_events, "describe_slack_sender", lambda slack_user, team: {
         "workspace_user_id": OWNER,
@@ -88,7 +88,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(slack_events, "send_message_to_aurora", lambda **kw: calls["aurora"].append(kw))
     monkeypatch.setattr(slack_events, "_note_channel_message", lambda event, team: calls["noted"].append(event))
     monkeypatch.setattr(slack_events, "get_latest_dm_session", lambda *a: calls["last_dm_session"])
-    monkeypatch.setattr(slack_events, "dm_threads_of_session", lambda user_id, session_id: ["1699999000.000100"])
+    monkeypatch.setattr(slack_events, "link_dm_thread", lambda *a: calls["linked"].append(a))
     monkeypatch.setattr(slack_events, "get_session_from_thread", lambda *a, **k: (None, None))
     monkeypatch.setattr(slack_events, "get_thread_messages", lambda *a, **k: [])
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda user_id: "org-1")
@@ -169,15 +169,20 @@ def test_a_thread_reply_with_no_chat_of_its_own_starts_a_new_one(wired):
     assert wired["aurora"][0]["session_id"] is None
 
 
-def test_a_continued_dm_chat_keeps_its_earlier_threads(wired):
+def test_a_continued_dm_chat_links_the_new_thread(wired):
     wired["last_dm_session"] = "session-earlier"
     _deliver(_dm(text="and staging?"))
-    assert wired["aurora"][0]["dm_threads"] == ["1699999000.000100", "1700000000.000100"]
+    assert wired["linked"] == [(ADA, "session-earlier", "1700000000.000100")]
 
 
 def test_a_new_dm_chat_records_its_first_thread(wired):
     _deliver(_dm())
     assert wired["aurora"][0]["dm_threads"] == ["1700000000.000100"]
+
+
+def test_a_new_dm_chat_links_nothing_yet(wired):
+    _deliver(_dm())
+    assert wired["linked"] == []
 
 
 def test_a_channel_mention_records_no_dm_threads(wired):

@@ -785,9 +785,10 @@ For the Home tab and the welcome DM, also open **App Home** and turn on the
 **Home Tab** and the **Messages Tab**. To let people DM Aurora, also tick
 **Allow users to send Slash commands and messages from the messages tab** and
 subscribe to `message.im`. Aurora replies in a thread under the question. A
-message typed within two hours of the chat's last activity (usually Aurora's
-last answer) carries on the same chat, unless that chat was cancelled or
-deleted, and a reply in any of its threads does too. A DM runs as the sender's
+new top-level message within two hours of the latest chat's last activity
+(usually Aurora's last answer) carries on that chat, unless it was cancelled or
+deleted. A reply inside a chat's thread always carries on that chat, even when
+a newer one exists. A DM runs as the sender's
 own Aurora account: the one matching their Slack email, or the account of the
 person who connected Slack. A workspace member without one is refused, or
 answered as a general viewer when the org allows unregistered Slack users.
