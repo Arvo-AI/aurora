@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Texting: when the worker dies while answering a follow-up text (for example
+  killed for memory), the cleanup sweep now notices. The texter is told the
+  request stopped, and the next text in the conversation is answered instead
+  of waiting behind the lost answer for an hour.
+
 ## [1.5.32] - 2026-12-03
 
 ### Added
