@@ -3,7 +3,7 @@
 import pytest
 
 from routes.slack import slack_events
-from routes.slack.slack_events import _intro_text, is_direct_message_to_aurora
+from routes.slack.slack_events import is_direct_message_to_aurora
 
 TEAM = "T012TEAM01"
 ASKER = "U012ASKER1"
@@ -55,12 +55,9 @@ def test_app_mention_is_not_a_direct_message():
     assert is_direct_message_to_aurora(_dm(type="app_mention")) is False
 
 
-def test_dm_intro_does_not_ask_for_an_at_mention():
-    assert "@Aurora" not in _intro_text(direct=True)
-
-
-def test_channel_intro_still_shows_the_at_mention():
-    assert '"@Aurora demo"' in _intro_text(direct=False)
+@pytest.mark.parametrize("subtype", ["file_share", "thread_broadcast"])
+def test_a_file_or_a_broadcast_thread_reply_is_still_a_direct_message(subtype):
+    assert is_direct_message_to_aurora(_dm(subtype=subtype)) is True
 
 
 class _FakeClient:
@@ -76,7 +73,7 @@ class _FakeClient:
 def wired(monkeypatch):
     """Every outside call of the @mention path replaced; records what reached Aurora."""
     client = _FakeClient()
-    calls = {"aurora": [], "noted": [], "client": client}
+    calls = {"aurora": [], "noted": [], "client": client, "last_dm_session": None}
 
     monkeypatch.setattr(slack_events, "describe_slack_sender", lambda slack_user, team: {
         "workspace_user_id": OWNER,
@@ -90,6 +87,9 @@ def wired(monkeypatch):
     monkeypatch.setattr(slack_events, "get_channel_context_with_threads", lambda *a, **k: "context")
     monkeypatch.setattr(slack_events, "send_message_to_aurora", lambda **kw: calls["aurora"].append(kw))
     monkeypatch.setattr(slack_events, "_note_channel_message", lambda event, team: calls["noted"].append(event))
+    monkeypatch.setattr(slack_events, "get_latest_dm_session", lambda *a: calls["last_dm_session"])
+    monkeypatch.setattr(slack_events, "get_session_from_thread", lambda *a, **k: (None, None))
+    monkeypatch.setattr(slack_events, "get_thread_messages", lambda *a, **k: [])
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda user_id: "org-1")
     monkeypatch.setattr("utils.auth.viewer_run.viewer_may_run", lambda user_id, org_id: True)
     return calls
@@ -138,3 +138,60 @@ def test_channel_message_still_goes_to_the_channel_reader(wired):
 def test_channel_message_does_not_start_a_chat(wired):
     _deliver(_dm(channel_type="channel", channel="C012PUBLIC"))
     assert wired["aurora"] == []
+
+
+def test_a_dm_with_a_screenshot_starts_a_chat(wired):
+    _deliver(_dm(subtype="file_share"))
+    assert len(wired["aurora"]) == 1
+
+
+def test_a_top_level_follow_up_continues_the_last_dm_chat(wired):
+    wired["last_dm_session"] = "session-earlier"
+    _deliver(_dm(text="and staging?"))
+    assert wired["aurora"][0]["session_id"] == "session-earlier"
+
+
+def test_a_continued_dm_chat_does_not_reread_the_conversation(wired):
+    wired["last_dm_session"] = "session-earlier"
+    _deliver(_dm(text="and staging?"))
+    assert wired["aurora"][0]["channel_context"] is None
+
+
+def test_a_dm_with_no_recent_chat_starts_a_new_one(wired):
+    _deliver(_dm())
+    assert wired["aurora"][0]["session_id"] is None
+
+
+def test_a_thread_reply_with_no_thread_chat_falls_back_to_the_last_dm_chat(wired):
+    wired["last_dm_session"] = "session-earlier"
+    _deliver(_dm(thread_ts="1700000000.000050"))
+    assert wired["aurora"][0]["session_id"] == "session-earlier"
+
+
+@pytest.fixture
+def guest(wired, monkeypatch):
+    """The sender has no Aurora account and the org lets such people ask."""
+    monkeypatch.setattr(slack_events, "describe_slack_sender", lambda slack_user, team: {
+        "workspace_user_id": OWNER,
+        "installer_user_id": None,
+        "matched_user_id": None,
+        "member": {"display_name": "Guest"},
+        "org_id": "org-1",
+    })
+    monkeypatch.setattr(slack_events, "org_allows_unregistered_slack", lambda org_id: True)
+    return wired
+
+
+def test_a_dm_from_someone_without_an_account_starts_no_chat(guest):
+    _deliver(_dm())
+    assert guest["aurora"] == []
+
+
+def test_a_dm_from_someone_without_an_account_gets_told_why(guest):
+    _deliver(_dm())
+    assert guest["client"].sent[0]["text"] == slack_events._DM_NEEDS_ACCOUNT
+
+
+def test_an_at_mention_from_someone_without_an_account_is_still_answered(guest):
+    _deliver(_dm(type="app_mention", channel_type="channel", channel="C012PUBLIC"))
+    assert guest["aurora"][0]["access_as"] == "general_viewer"

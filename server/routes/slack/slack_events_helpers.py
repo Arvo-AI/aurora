@@ -873,6 +873,40 @@ def get_session_from_thread(
         return None, None
 
 
+def get_latest_dm_session(user_id: str, channel_id: str, window_minutes: int) -> Optional[str]:
+    """This person's last chat in their DM with Aurora, if it moved in the window.
+
+    A follow-up in a DM is typed at the top level, not in the thread, so the
+    thread alone can't tell Aurora which chat it continues.
+    """
+    try:
+        with db_pool.get_admin_connection() as conn:
+            with conn.cursor() as cursor:
+                if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:dm_session]"):
+                    return None
+                cursor.execute(
+                    """
+                    SELECT id
+                    FROM chat_sessions
+                    WHERE user_id = %s
+                    AND is_active = true
+                    AND COALESCE(status, 'active') != 'cancelled'
+                    AND (ui_state->'triggerMetadata'->>'source') = 'slack'
+                    AND (ui_state->'triggerMetadata'->>'channel') = %s
+                    AND COALESCE(ui_state->'triggerMetadata'->>'access_as', '') = ''
+                    AND updated_at > NOW() - make_interval(mins => %s)
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, channel_id, int(window_minutes)),
+                )
+                row = cursor.fetchone()
+                return str(row[0]) if row else None
+    except Exception:
+        logger.exception("Could not look up the last DM chat")
+        return None
+
+
 def _resolve_channel_label(user_id: str, channel_id: str) -> str:
     """Return a human '#name (id)' label for a Slack channel so the agent knows
     which channel a message came from — critical for scoped directives like

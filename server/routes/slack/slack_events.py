@@ -15,6 +15,7 @@ from routes.slack.slack_events_helpers import (
     get_thread_messages,
     get_channel_context_with_threads,
     get_session_from_thread,
+    get_latest_dm_session,
     send_message_to_aurora,
     format_asked_by,
     mention_bot_ids,
@@ -127,17 +128,31 @@ def _note_channel_message(event: dict, team_id: str | None) -> None:
         logger.exception("Failed to note a channel message for the chat reader")
 
 
+# A person's DM that still carries a subtype: a message with a file attached,
+# and a thread reply also sent to the conversation.
+_DM_SUBTYPES_FROM_A_PERSON = frozenset({'file_share', 'thread_broadcast'})
+
+# A top-level DM continues the person's last DM chat if it moved this recently.
+DM_FOLLOW_UP_WINDOW_MINUTES = 120
+
+_DM_NEEDS_ACCOUNT = (
+    "Direct messages need an Aurora account that matches your Slack email. "
+    "Sign in to Aurora with that email, or @mention Aurora in a channel instead."
+)
+
+
 def is_direct_message_to_aurora(event: dict) -> bool:
     """A person's new message in a DM with Aurora (delivered with ``message.im``).
 
     Edits, deletions, joins and every bot message (Aurora's own replies and its
-    "Thinking..." updates included) carry a ``subtype`` or a ``bot_id``, so they
-    never start a chat.
+    "Thinking..." updates included) carry another ``subtype`` or a ``bot_id``,
+    so they never start a chat.
     """
+    subtype = event.get('subtype')
     return (
         event.get('type') == 'message'
         and event.get('channel_type') == 'im'
-        and not event.get('subtype')
+        and (not subtype or subtype in _DM_SUBTYPES_FROM_A_PERSON)
         and not event.get('bot_id')
         and bool(event.get('user'))
         and bool((event.get('text') or '').strip())
@@ -235,6 +250,14 @@ def process_event_callback(data: dict) -> None:
                                 sanitize(slack_user_id), sanitize(team_id),
                             )
                             response_text = refusal
+                        elif direct and as_general_viewer:
+                            # A guest chat runs as the connector owner and lands in
+                            # their history, and a DM is private to the sender.
+                            logger.info(
+                                "Refusing a DM from Slack user %s, who has no Aurora account",
+                                sanitize(slack_user_id),
+                            )
+                            response_text = _DM_NEEDS_ACCOUNT
                         else:
                             member = sender["member"] or {}
                             asked_by = member.get("display_name")
@@ -308,7 +331,24 @@ def process_event_callback(data: dict) -> None:
                                     )
                                     context_messages = get_thread_messages(client, channel, msg_thread_ts)
                                     final_thread_ts = msg_thread_ts
+                                    if direct and not session_id:
+                                        session_id = get_latest_dm_session(
+                                            user_id, channel, DM_FOLLOW_UP_WINDOW_MINUTES,
+                                        )
                                 else:
+                                    # People type a DM follow-up at the top level, not in
+                                    # the thread: carry on the chat it follows.
+                                    if direct:
+                                        session_id = get_latest_dm_session(
+                                            user_id, channel, DM_FOLLOW_UP_WINDOW_MINUTES,
+                                        )
+                                    final_thread_ts = ts
+                                if final_thread_ts == ts and session_id:
+                                    # The chat already holds the conversation; no channel read.
+                                    sent_msg = client.send_message(
+                                        channel=channel, text=response_text, thread_ts=thread_ts,
+                                    )
+                                elif final_thread_ts == ts:
                                     # New top-level message — parallelize "Thinking..." send with channel context fetch
                                     from concurrent.futures import ThreadPoolExecutor
                                     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -323,7 +363,6 @@ def process_event_callback(data: dict) -> None:
                                         )
                                         sent_msg = thinking_future.result()
                                         channel_context = context_future.result()
-                                    final_thread_ts = ts
                             else:
                                 # Non-background response (e.g. auth error) — just send normally
                                 client.send_message(
