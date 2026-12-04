@@ -774,6 +774,7 @@ def run_background_chat(
         # Run the async workflow in the sync Celery context
         logger.info(f"[BackgroundChat] Starting workflow execution for session {session_id}, incident {incident_id}")
         from chat.background.liveness import run_watched
+        _reopen_text_conversation(session_id, user_id, trigger_metadata)
         try:
             # The heartbeat tells the cleanup sweep this worker is alive; the
             # watchdog stops the run if it stops making progress. A stall raises
@@ -3137,6 +3138,51 @@ def _remember_reply_target(session_id: Optional[str], user_id: Optional[str],
     except Exception:
         # Best effort: the run itself does not depend on it.
         logger.warning("[BackgroundChat] Could not store the reply target for session %s",
+                       session_id, exc_info=True)
+
+
+# A follow-up text runs on the conversation an earlier text already finished.
+# heartbeat_at is written here too, so the sweep's five quiet minutes count from
+# this run's start and not from the last beat of the run before it.
+_REOPEN_TEXT_SESSION_SQL = """
+    UPDATE chat_sessions
+    SET status = 'in_progress', heartbeat_at = NOW()
+    WHERE id = %s AND status IN ('completed', 'failed')
+"""
+
+
+def _reopen_text_conversation(session_id: Optional[str], user_id: Optional[str],
+                              trigger_metadata: Optional[Dict[str, Any]]) -> None:
+    """Mark a follow-up text's conversation in progress again before its run starts.
+
+    Texts from one person share a conversation, and the first answer leaves it
+    ``completed``. The heartbeat only writes in-progress sessions and the
+    cleanup sweep only looks at them, so without this a worker killed while
+    answering a follow-up was never noticed: nobody was told the answer was
+    lost, and the conversation's turn stayed taken, so the next text waited
+    behind it for an hour.
+
+    Texts only: a Slack thread can follow up on an investigation's own session,
+    and the sweep would mark that finished investigation as failed.
+    A cancelled conversation is left alone.
+    """
+    if not session_id or not user_id or not trigger_metadata:
+        return
+    if trigger_metadata.get("source") != "text":
+        return
+    try:
+        with db_pool.get_admin_connection() as conn:
+            with conn.cursor() as cursor:
+                if not set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:Reopen]"):
+                    return
+                cursor.execute(_REOPEN_TEXT_SESSION_SQL, (session_id,))
+                reopened = cursor.rowcount == 1
+            conn.commit()
+        if reopened:
+            logger.info("[BackgroundChat] Follow-up text: session %s is in progress again", session_id)
+    except Exception:
+        # Best effort: the answer still runs, the sweep just cannot see it.
+        logger.warning("[BackgroundChat] Could not mark session %s in progress for a follow-up text",
                        session_id, exc_info=True)
 
 

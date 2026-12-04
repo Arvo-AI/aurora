@@ -155,3 +155,55 @@ def test_the_reply_target_is_stored_before_the_workflow_starts():
         in ("_remember_reply_target", "run_watched")
     }
     assert lines["_remember_reply_target"] < lines["run_watched"]
+
+
+# --- a follow-up text must be visible to the heartbeat and the sweep ---------------
+
+def test_a_follow_up_text_puts_its_conversation_back_in_progress(monkeypatch):
+    """Found on staging: a worker killed while answering the second text of a
+    conversation was never swept. The first answer had left the session
+    completed, the heartbeat and the sweep only see in_progress, so the texter
+    was never told and the conversation's turn stayed taken for an hour."""
+    pool = _RecordingPool()
+    pool.cursor.rowcount = 1
+    monkeypatch.setattr(task, "db_pool", pool)
+    monkeypatch.setattr(task, "set_rls_context", lambda *a, **k: "org-1")
+
+    task._reopen_text_conversation(SESSION, "user-1", {"source": "text", "phone": "+14155550111", "turn": "t2"})
+
+    sql, (session_id,) = pool.cursor.execute.call_args.args
+    assert "status = 'in_progress'" in sql and "heartbeat_at = NOW()" in sql
+    assert "status IN ('completed', 'failed')" in sql
+    assert "cancelled" not in sql
+    assert session_id == SESSION
+    pool.conn.commit.assert_called_once()
+
+
+def test_only_texts_reopen_a_finished_conversation(monkeypatch):
+    pool = _RecordingPool()
+    monkeypatch.setattr(task, "db_pool", pool)
+    monkeypatch.setattr(task, "set_rls_context", lambda *a, **k: "org-1")
+    for meta in ({"source": "slack", "thread_ts": "1.0"}, {"source": "pagerduty"}, None):
+        task._reopen_text_conversation(SESSION, "user-1", meta)
+    pool.cursor.execute.assert_not_called()
+
+
+def test_a_failure_to_reopen_does_not_stop_the_answer(monkeypatch):
+    def _down():
+        raise RuntimeError("database restarting")
+
+    monkeypatch.setattr(task.db_pool, "get_admin_connection", _down)
+    task._reopen_text_conversation(SESSION, "user-1", {"source": "text"})
+
+
+def test_the_conversation_is_reopened_right_before_the_workflow_starts():
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(task.__file__).read_text(encoding="utf-8"))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_background_chat")
+    calls = sorted(
+        (n.lineno, n.func.id) for n in ast.walk(func)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("_reopen_text_conversation", "run_watched")
+    )
+    assert [name for _line, name in calls] == ["_reopen_text_conversation", "run_watched"]
