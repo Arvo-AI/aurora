@@ -837,12 +837,13 @@ def get_session_from_thread(
                     WHERE user_id = %s
                     AND (ui_state->'triggerMetadata'->>'source') = 'slack'
                     AND (ui_state->'triggerMetadata'->>'channel') = %s
-                    AND (ui_state->'triggerMetadata'->>'thread_ts') = %s
+                    AND ((ui_state->'triggerMetadata'->>'thread_ts') = %s
+                         OR COALESCE(ui_state->'triggerMetadata'->'dm_threads', '[]'::jsonb) ? %s)
                     AND COALESCE(ui_state->'triggerMetadata'->>'access_as', '') = %s
                     ORDER BY created_at DESC
                     LIMIT 1
                     """,
-                    (user_id, channel_id, str(thread_ts), access_as or "")
+                    (user_id, channel_id, str(thread_ts), str(thread_ts), access_as or "")
                 )
                 result = cursor.fetchone()
                 
@@ -906,6 +907,34 @@ def get_latest_dm_session(user_id: str, channel_id: str, window_minutes: int) ->
         return None
 
 
+def dm_threads_of_session(user_id: str, session_id: str) -> list:
+    """The DM threads this chat has answered in so far, oldest first."""
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:dm_threads]"):
+                return []
+            cursor.execute(
+                """
+                SELECT ui_state->'triggerMetadata'->'dm_threads',
+                       ui_state->'triggerMetadata'->>'thread_ts'
+                FROM chat_sessions
+                WHERE id = %s AND user_id = %s
+                """,
+                (session_id, user_id),
+            )
+            row = cursor.fetchone()
+    except Exception:
+        logger.exception("Could not read the DM threads of a chat")
+        return []
+    if not row:
+        return []
+    threads = [str(t) for t in (row[0] or []) if t]
+    # Chats from before dm_threads existed only know their current thread.
+    if row[1] and row[1] not in threads:
+        threads.append(row[1])
+    return threads
+
+
 def _resolve_channel_label(user_id: str, channel_id: str) -> str:
     """Return a human '#name (id)' label for a Slack channel so the agent knows
     which channel a message came from — critical for scoped directives like
@@ -920,9 +949,16 @@ def _resolve_channel_label(user_id: str, channel_id: str) -> str:
     return f"#{name} ({channel_id})" if name else channel_id
 
 
-def _slack_run_metadata(channel, thread_ts, thinking_message_ts=None, access_as=None, slack_user_id=None):
-    """Session and task metadata. access_as is how a guest is checked."""
+def _slack_run_metadata(channel, thread_ts, thinking_message_ts=None, access_as=None, slack_user_id=None,
+                        dm_threads=None):
+    """Session and task metadata. access_as is how a guest is checked.
+
+    dm_threads lists every DM thread one chat has answered in, so a reply in
+    any of them finds the chat after thread_ts has moved on.
+    """
     meta = {"source": "slack", "channel": channel, "thread_ts": thread_ts}
+    if dm_threads:
+        meta["dm_threads"] = list(dm_threads)
     if thinking_message_ts:
         meta["thinking_message_ts"] = thinking_message_ts
     if access_as:
@@ -936,7 +972,7 @@ def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread
                            incident_id: str = None, session_id: str = None, context_messages: list = None,
                            channel_context: str | None = None, thinking_message_ts: str | None = None,
                            label_user_id: str | None = None, access_as: str | None = None,
-                           slack_user_id: str | None = None):
+                           slack_user_id: str | None = None, dm_threads: list | None = None):
     """
     Route a Slack message to Aurora's chat system.
     Uses background chat task to process the message.
@@ -961,6 +997,7 @@ def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread
                 title=title,
                 trigger_metadata=_slack_run_metadata(
                     channel, thread_ts, access_as=access_as, slack_user_id=slack_user_id,
+                    dm_threads=dm_threads,
                 ),
                 incident_id=incident_id,
             )
@@ -999,7 +1036,7 @@ def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread
         full_message = f"{channel_header}{message_text}{context_str}"
         
         trigger_metadata = _slack_run_metadata(
-            channel, thread_ts, thinking_message_ts, access_as, slack_user_id,
+            channel, thread_ts, thinking_message_ts, access_as, slack_user_id, dm_threads,
         )
         
         # Launch background chat task

@@ -16,6 +16,7 @@ from routes.slack.slack_events_helpers import (
     get_channel_context_with_threads,
     get_session_from_thread,
     get_latest_dm_session,
+    dm_threads_of_session,
     send_message_to_aurora,
     format_asked_by,
     mention_bot_ids,
@@ -331,10 +332,6 @@ def process_event_callback(data: dict) -> None:
                                     )
                                     context_messages = get_thread_messages(client, channel, msg_thread_ts)
                                     final_thread_ts = msg_thread_ts
-                                    if direct and not session_id:
-                                        session_id = get_latest_dm_session(
-                                            user_id, channel, DM_FOLLOW_UP_WINDOW_MINUTES,
-                                        )
                                 else:
                                     # People type a DM follow-up at the top level, not in
                                     # the thread: carry on the chat it follows.
@@ -373,6 +370,12 @@ def process_event_callback(data: dict) -> None:
                             
                             if trigger_background and sent_msg:
                                 thinking_ts = sent_msg.get('ts')
+                                # Keep every thread this DM chat answered in findable.
+                                dm_threads = None
+                                if direct:
+                                    dm_threads = dm_threads_of_session(user_id, session_id) if session_id else []
+                                    if final_thread_ts not in dm_threads:
+                                        dm_threads.append(final_thread_ts)
                                 
                                 logger.info(
                                     "Processing %s in channel %s, thread %s",
@@ -393,6 +396,7 @@ def process_event_callback(data: dict) -> None:
                                     label_user_id=label_user_id,
                                     access_as="general_viewer" if as_general_viewer else None,
                                     slack_user_id=slack_user_id,
+                                    dm_threads=dm_threads,
                                 )
                         except Exception as e:
                             logger.error(f"Failed to send message to Slack: {e}")
