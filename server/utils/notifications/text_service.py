@@ -320,5 +320,5 @@ def worth_a_look_text(candidate: Dict[str, Any]) -> str:
     head = "Aurora: worth a look. My check %s on %s has been failing for %s." % (
         _plain(candidate.get("name")), _plain(candidate.get("asset")), lasted,
     )
-    tail = _link("/checks")
+    tail = _link("/monitor")
     return _cut(head, MAX_TEXT_CHARS - len(tail)) + tail

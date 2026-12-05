@@ -262,7 +262,7 @@ export default function ChatHistory({
             the whole organization's chat history; for everyone else it's plain text. */}
         {canAudit ? (
           <Link
-            href="/monitor?tab=chats"
+            href="/activity?tab=chats"
             title="Open chat history for the whole organization"
             aria-label="Open chat history for the whole organization"
             className="text-xs font-semibold text-muted-foreground uppercase tracking-wider cursor-pointer rounded-sm transition-colors hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"

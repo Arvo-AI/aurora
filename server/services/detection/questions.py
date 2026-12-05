@@ -203,6 +203,24 @@ def list_for_page(cursor, org_id: str) -> List[Dict[str, Any]]:
     return listed
 
 
+def history_for_page(cursor, org_id: str, question_id: str, limit: int = 20) -> Optional[List[Dict[str, Any]]]:
+    """A question's past answers, newest first, for its own page. None when the org has no such question."""
+    cursor.execute("SELECT 1 FROM detection_questions WHERE org_id = %s AND id = %s", (org_id, question_id))
+    if cursor.fetchone() is None:
+        return None
+    cursor.execute(
+        """SELECT status, COALESCE(answer, ''), evidence, incident_id, created_at
+           FROM detection_question_runs WHERE org_id = %s AND question_id = %s
+           ORDER BY created_at DESC LIMIT %s""",
+        (org_id, question_id, limit),
+    )
+    return [
+        {"status": r[0], "answer": r[1], "evidence": r[2], "incident_id": str(r[3]) if r[3] else None,
+         "at": r[4].isoformat()}
+        for r in cursor.fetchall()
+    ]
+
+
 def retire(cursor, org_id: str, question_id: str, user_id: str, reason: str = "") -> Optional[Dict[str, Any]]:
     """Stop asking. The record and its past answers are kept.
 

@@ -7,6 +7,7 @@ check is not a ban: Aurora's memory is told, and the check may be written again.
 
 import json
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -837,3 +838,65 @@ def test_deleting_a_question_on_the_page_tells_memory_too(monkeypatch):
     assert (answer, status) == ({"status": "retired"}, 200)
     assert noted == [(("user-1", "question", "Pull request review"),
                       {"watched": "Is review working for every customer?", "reason": "answered elsewhere"})]
+
+
+# --- a monitor's own page -------------------------------------------------------
+
+_RAN_AT = datetime(2026, 12, 2, 17, 30, tzinfo=timezone.utc)
+_INCIDENT = "11111111-2222-3333-4444-555555555555"
+
+
+def test_a_checks_history_is_its_runs_and_its_fires_newest_first():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (1,)
+    cursor.fetchall.side_effect = [
+        [("error", "", "the server has asked for the client to provide credentials", 779, 2, _RAN_AT)],
+        [(_RAN_AT, None, "hit", "3", _INCIDENT, True)],
+    ]
+    history = store.history_for_page(cursor, "org-1", "chk-1")
+    # A run that could not run says why: that is what the page shows under "What went wrong".
+    assert history["runs"] == [{
+        "status": "error", "observed": "", "detail": "the server has asked for the client to provide credentials",
+        "duration_ms": 779, "revision": 2, "at": _RAN_AT.isoformat(),
+    }]
+    assert history["fires"] == [{
+        "fired_at": _RAN_AT.isoformat(), "cleared_at": None, "outcome": "hit", "observed": "3",
+        "incident_id": _INCIDENT, "opened_incident": True,
+    }]
+    owned, runs, fires = (call[0] for call in cursor.execute.call_args_list)
+    # Every read is held to the org, and each list is capped.
+    assert all("org_id = %s" in sql and params[0] == "org-1" for sql, params in (owned, runs, fires))
+    assert "ORDER BY created_at DESC LIMIT %s" in runs[0] and runs[1][-1] == store._PAGE_RUNS
+    assert "ORDER BY fired_at DESC LIMIT %s" in fires[0] and fires[1][-1] == store._PAGE_FIRES
+
+
+def test_a_check_another_org_owns_has_no_history():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = None
+    assert store.history_for_page(cursor, "org-1", "chk-1") is None
+    # Nothing about it is read once it is known not to be this org's.
+    assert cursor.execute.call_count == 1
+
+
+def test_a_questions_history_is_its_past_answers_newest_first():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (1,)
+    cursor.fetchall.return_value = [
+        ("problem", "No reviews since Monday.", "Deliveries in the last day: 0", _INCIDENT, _RAN_AT),
+        ("unknown", "", None, None, _RAN_AT),
+    ]
+    assert questions.history_for_page(cursor, "org-1", "q-1") == [
+        {"status": "problem", "answer": "No reviews since Monday.", "evidence": "Deliveries in the last day: 0",
+         "incident_id": _INCIDENT, "at": _RAN_AT.isoformat()},
+        {"status": "unknown", "answer": "", "evidence": None, "incident_id": None, "at": _RAN_AT.isoformat()},
+    ]
+    owned, runs = (call[0] for call in cursor.execute.call_args_list)
+    assert all("org_id = %s" in sql and params[0] == "org-1" for sql, params in (owned, runs))
+    assert "ORDER BY created_at DESC LIMIT %s" in runs[0]
+
+
+def test_a_question_another_org_owns_has_no_history():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = None
+    assert questions.history_for_page(cursor, "org-1", "q-1") is None
+    assert cursor.execute.call_count == 1

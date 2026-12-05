@@ -76,8 +76,8 @@ const SidebarStrip = ({
   const navItems = [
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
     // Monitoring: the checks Aurora runs by itself. Hidden on an install with detection turned off.
-    ...(detection === false ? [] : [{ href: "/checks", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/checks") }]),
-    { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
+    ...(detection === false ? [] : [{ href: "/monitor", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/monitor") }]),
+    { href: "/activity", label: "Activity", icon: Gauge, active: pathname?.startsWith("/activity") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];
 

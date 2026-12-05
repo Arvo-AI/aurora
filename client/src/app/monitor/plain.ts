@@ -144,6 +144,19 @@ export function lastValue(check: Described): string | null {
   return n === null ? clip(observed) : formatNumber(n, unitOf(check));
 }
 
+/**
+ * What one past run saw, in the words Last value uses. Null when that is not known
+ * here: the run could not run, or the reader is a viewer.
+ */
+export function runValue(
+  check: Described, run: { status: string; observed?: string | null; at: string }, sameRevision: boolean,
+): string | null {
+  if (run.status === 'error' || run.observed === undefined) return null;
+  // An older version of the monitor may have counted or compared another way: its output is shown as printed.
+  if (!sameRevision) return clip(run.observed ?? '') || 'Nothing printed';
+  return lastValue({ ...check, last_observed: run.observed, last_run_at: run.at });
+}
+
 /** The line under a monitor's title: "18.1 GB. Healthy above 2 GB." */
 export function valueLine(check: Described): string {
   const seen = lastValue(check);
