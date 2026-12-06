@@ -8,6 +8,7 @@ from flask import Blueprint, request, jsonify
 from services.actions.ownership import reassign_actions_to_admin
 from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
+from connectors.mcp_connector.entra import delete_link_secrets
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
 from utils.auth import VALID_ROLES, normalize_email
@@ -509,6 +510,11 @@ def remove_member(user_id, target_user_id):
                     "WHERE user_id = %s AND org_id = %s AND status = 'active'",
                     (target_user_id, org_id),
                 )
+                cursor.execute(
+                    "DELETE FROM mcp_user_credentials WHERE user_id = %s AND org_id = %s RETURNING secret_ref",
+                    (target_user_id, org_id),
+                )
+                mcp_link_secrets = cursor.fetchall()
                 for tbl in (
                     "user_manual_vms",
                     "user_preferences", "rca_notification_emails", "rca_notification_phones",
@@ -525,6 +531,7 @@ def remove_member(user_id, target_user_id):
                 if not row:
                     return jsonify({"error": "User not found in this org"}), 404
 
+                delete_link_secrets(mcp_link_secrets)
                 for r in get_user_roles_in_org(target_user_id, org_id):
                     remove_role_from_user(target_user_id, r, org_id)
 

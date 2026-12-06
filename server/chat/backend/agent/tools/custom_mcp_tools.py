@@ -294,6 +294,9 @@ def _make_wrapper(
                 "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
             })
 
+        if link := server.get("entra_user_link"):
+            user_tokens.mark_used(link)
+
         # Redact before capping, so the summariser and its truncating fallback
         # only ever see the redacted copy, and a result of any size is covered.
         text = _redact_output(public_name, result if isinstance(result, str) else str(result), user_id)
@@ -519,7 +522,7 @@ def _list_tools(
     unlinked = [
         s["label"] for s in servers_for_user(user_id)
         if person and is_entra(s.get("auth"))
-        and user_tokens.link_status(user_id, s["label"]) != LinkStatus.LINKED
+        and user_tokens.link_status(user_id, s) != LinkStatus.LINKED
     ]
     # Without this the agent cannot tell "no such server" from "connect your account first".
     not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "

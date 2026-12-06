@@ -20,6 +20,7 @@ export interface McpServerSummary {
   toolCount: number;
   /** Per-user (entra) servers only: whether the signed-in user linked their account. */
   linked?: boolean;
+  link?: 'linked' | 'not_linked' | 'reconnect';
   tools: McpToolSummary[];
   validatedAt?: string;
 }
@@ -53,6 +54,15 @@ export interface McpDetectResult {
 }
 
 const API_BASE = '/api/mcp/servers';
+const LINKS_API = '/api/mcp/links';
+
+export interface McpMemberLink {
+  user: string;
+  displayName?: string;
+  server: string;
+  linkedAt: string;
+  lastUsedAt: string | null;
+}
 const CONNECTED_FLAG = 'isMcpConnected';
 
 // Registration probes the remote server, so it can legitimately take a while.
@@ -67,6 +77,15 @@ function setConnectedFlag(connected: boolean): void {
 }
 
 export const mcpService = {
+  async listLinks(): Promise<McpMemberLink[]> {
+    const { links } = await apiRequest<{ links: McpMemberLink[] }>(LINKS_API, { cache: 'no-store' });
+    return links;
+  },
+
+  async revokeLink(user: string, server: string): Promise<void> {
+    await apiRequest(`${LINKS_API}/${encodeURIComponent(user)}/${encodeURIComponent(server)}`, { method: 'DELETE', retries: 0 });
+  },
+
   async listServers(): Promise<McpServerList> {
     const data = await apiRequest<McpServerList>(API_BASE, { cache: 'no-store' });
     const servers = data?.servers ?? [];

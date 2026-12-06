@@ -403,7 +403,7 @@ def get_servers(user_id):
     summaries = [server_summary(s) for s in servers]
     for summary, s in zip(summaries, servers):
         if is_entra(s.get("auth")):
-            summary["link"] = user_tokens.link_status(user_id, s["label"])
+            summary["link"] = user_tokens.link_status(user_id, s)
             summary["linked"] = summary["link"] == LinkStatus.LINKED
     return jsonify({
         "servers": summaries,
@@ -464,7 +464,7 @@ def entra_start(user_id):
         fields = ", ".join(str(e["loc"][0]) for e in exc.errors())
         return jsonify({"error": f"Check the Entra settings: {fields}"}), 400
     transport = str(data.get("transport") or "auto").lower()
-    return jsonify(_entra_sign_in(user_id, app, label, {"url": url, "transport": transport if transport in TRANSPORTS else "auto"}))
+    return jsonify(_entra_sign_in(user_id, app, label, url, transport if transport in TRANSPORTS else "auto"))
 
 
 @mcp_bp.route("/servers/<label>/entra/link", methods=["POST"])
@@ -474,14 +474,14 @@ def entra_link(user_id, label):
     server = find_server(user_id, label)
     if not server or not is_entra(server.get("auth")):
         return jsonify({"error": "Unknown per-user MCP server"}), 404
-    return jsonify(_entra_sign_in(user_id, EntraApp.model_validate(server["auth"]), server["label"]))
+    return jsonify(_entra_sign_in(user_id, EntraApp.model_validate(server["auth"]), server["label"], server["url"]))
 
 
-def _entra_sign_in(user_id: str, app: EntraApp, label: str, register: Dict[str, str] | None = None) -> Dict[str, str]:
+def _entra_sign_in(user_id: str, app: EntraApp, label: str, url: str, transport: str | None = None) -> Dict[str, str]:
     state = secrets.token_urlsafe(32)
     authorize_url, verifier = app.authorize_url(_redirect_uri(), state)
     # The client secret stays in the state cache with the verifier, never in the browser.
-    flow = {"label": label, "auth": app.model_dump(), "register": register}
+    flow = {"label": label, "url": url, "auth": app.model_dump(), "transport": transport}
     store_oauth2_state(state, user_id, _ENTRA_ENDPOINT, project_id=json.dumps(flow), code_verifier=verifier)
     return {"authorizeUrl": authorize_url, "state": state}
 
@@ -512,11 +512,14 @@ def entra_complete(user_id):
         })
     except EntraError as exc:
         return jsonify({"error": _client_error(exc)}), 400
-    user_tokens.remember(user_id, label, token)
+    if not token.get("refresh_token"):
+        return jsonify({"error": "Entra did not issue a refresh token"}), 400
+    server = {"label": label, "url": sign_in["url"], "auth": app.model_dump()}
+    user_tokens.remember(user_id, server, token)
 
-    match sign_in["register"]:
-        case {"url": url, "transport": transport}:
-            return _register(user_id, {"url": url, "transport": transport, "_auth": app.model_dump()}, label)
+    match sign_in["transport"]:
+        case str() as transport:
+            return _register(user_id, {"url": server["url"], "transport": transport, "_auth": server["auth"]}, label)
         case None:
             logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
             return jsonify({"success": True, "linked": True})
@@ -556,8 +559,23 @@ def delete_server(user_id, label):
     """Remove one server; removing the last one deletes the stored secret."""
     if not remove_server(user_id, label):
         return jsonify({"error": "Unknown MCP server"}), 404
+    user_tokens.drop_server(user_id, slugify_label(label))
     logger.info("[MCP] Removed server '%s' for user %s", sanitize(label), sanitize(user_id))
     return jsonify({"success": True, "remaining": len(list_servers(user_id))})
+
+
+@mcp_bp.route("/links", methods=["GET"])
+@require_permission("connectors", "write")
+def list_links(user_id):
+    return jsonify({"links": user_tokens.links(user_id)})
+
+
+@mcp_bp.route("/links/<member_id>/<label>", methods=["DELETE"])
+@require_permission("connectors", "write")
+def revoke_link(user_id, member_id, label):
+    if not user_tokens.revoke(user_id, member_id, slugify_label(label)):
+        return jsonify({"error": "Not linked"}), 404
+    return jsonify({"success": True})
 
 
 @mcp_bp.route("/status", methods=["GET"])

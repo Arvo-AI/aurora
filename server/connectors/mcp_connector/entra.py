@@ -152,7 +152,11 @@ def roles_claim(access_token: str) -> list[str]:
         raise EntraUnavailable(
             "Entra returned an access token that is not a JWT."
         ) from exc
-    return claims.get("roles") or []
+    match claims:
+        case {"roles": list() as roles}:
+            return [role for role in roles if isinstance(role, str) and role]
+        case _:
+            return []
 
 
 FAILED_LISTING_TTL_SECONDS = 60
@@ -180,6 +184,7 @@ class CacheKey(NamedTuple):
     user_id: str | None
     label: str
     url: str
+    client_id: str
 
 
 class UserTokens:
@@ -200,30 +205,30 @@ class UserTokens:
         self.access_tokens = {}
         self.tools = {}
 
-    def secret_ref(self, user_id: str, label: str) -> str | None:
+    def _link(self, user_id: str, label: str) -> tuple[str, str, str, str] | None:
         with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
             org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
             cursor.execute(
-                "SELECT secret_ref FROM mcp_user_credentials WHERE org_id = %s AND user_id = %s AND label = %s",
+                "SELECT secret_ref, server_url, client_id, status FROM mcp_user_credentials "
+                "WHERE org_id = %s AND user_id = %s AND label = %s",
                 (org_id, user_id, label),
             )
-            row = cursor.fetchone()
-            return row[0] if row else None
+            return cursor.fetchone()
 
-    def link_status(self, user_id: str, label: str) -> LinkStatus:
+    def link_status(self, user_id: str, server: dict[str, Any]) -> LinkStatus:
         """The stored outcome of the link's last resolution. Reads the database only, never Entra."""
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
-            cursor.execute(
-                "SELECT status FROM mcp_user_credentials WHERE org_id = %s AND user_id = %s AND label = %s",
-                (org_id, user_id, label),
-            )
-            row = cursor.fetchone()
-            return LinkStatus(row[0]) if row else LinkStatus.NOT_LINKED
+        link = self._link(user_id, server["label"])
+        if link is None:
+            return LinkStatus.NOT_LINKED
+        _, url, client_id, status = link
+        if (url, client_id) != (server["url"], server["auth"]["client_id"]):
+            return LinkStatus.RECONNECT
+        return LinkStatus(status)
 
-    def remember(self, user_id: str, label: str, token: dict[str, Any]) -> None:
+    def remember(self, user_id: str, server: dict[str, Any], token: dict[str, Any]) -> None:
         """Keep a fresh grant's refresh token in the secrets backend, mark the link linked and drop what was cached for it."""
         if refresh_token := token.get("refresh_token"):
+            label = server["label"]
             org_id = get_org_id_for_user(user_id)
             name = (
                 "aurora-mcp-user-"
@@ -237,29 +242,61 @@ class UserTokens:
                     cursor, conn, user_id, org_id=org_id, log_prefix="[MCP]"
                 )
                 cursor.execute(
-                    "INSERT INTO mcp_user_credentials (org_id, user_id, label, secret_ref) VALUES (%s, %s, %s, %s) "
+                    "INSERT INTO mcp_user_credentials (org_id, user_id, label, secret_ref, server_url, client_id) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
                     "ON CONFLICT (org_id, user_id, label) DO UPDATE SET secret_ref = EXCLUDED.secret_ref, "
+                    "server_url = EXCLUDED.server_url, client_id = EXCLUDED.client_id, "
                     "status = 'linked', updated_at = NOW()",
-                    (org_id, user_id, label, ref),
+                    (org_id, user_id, label, ref, server["url"], server["auth"]["client_id"]),
                 )
                 conn.commit()
             self._forget(org_id, label, user_id)
 
     def unlink(self, user_id: str, label: str) -> bool:
-        """Forget the user's credential. False when there was none."""
-        self._forget(get_org_id_for_user(user_id), label, user_id)
-        ref = self.secret_ref(user_id, label)
-        if ref is None:
-            return False
-        get_secrets_backend().delete_secret(ref)
+        return self.revoke(user_id, user_id, label)
+
+    def revoke(self, actor: str, member: str, label: str) -> bool:
+        return self._delete_links(actor, "user_id = %s AND label = %s", (member, label))
+
+    def drop_server(self, actor: str, label: str) -> None:
+        self._delete_links(actor, "label = %s", (label,))
+
+    def _delete_links(self, actor: str, condition: str, values: tuple[str, ...]) -> bool:
         with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
+            org_id = set_rls_context(cursor, conn, actor, log_prefix="[MCP]")
             cursor.execute(
-                "DELETE FROM mcp_user_credentials WHERE org_id = %s AND user_id = %s AND label = %s",
-                (org_id, user_id, label),
+                f"DELETE FROM mcp_user_credentials WHERE org_id = %s AND {condition} RETURNING secret_ref",
+                (org_id, *values),
+            )
+            refs = cursor.fetchall()
+            conn.commit()
+        delete_link_secrets(refs)
+        return bool(refs)
+
+    def links(self, actor: str) -> list[dict[str, Any]]:
+        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
+            org_id = set_rls_context(cursor, conn, actor, log_prefix="[MCP]")
+            cursor.execute(
+                "SELECT c.user_id, u.email, c.label, c.created_at, c.last_used_at "
+                "FROM mcp_user_credentials c JOIN users u ON u.id = c.user_id AND u.org_id = c.org_id "
+                "WHERE c.org_id = %s ORDER BY c.label, u.email",
+                (org_id,),
+            )
+            return [
+                {"user": user, "displayName": email, "server": label, "linkedAt": linked.isoformat(),
+                 "lastUsedAt": used.isoformat() if used else None}
+                for user, email, label, linked, used in cursor.fetchall()
+            ]
+
+    def mark_used(self, key: CacheKey) -> None:
+        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
+            set_rls_context(cursor, conn, key.user_id, org_id=key.org_id, log_prefix="[MCP]")
+            cursor.execute(
+                "UPDATE mcp_user_credentials SET last_used_at = NOW() WHERE org_id = %s "
+                "AND user_id = %s AND label = %s AND server_url = %s AND client_id = %s",
+                key,
             )
             conn.commit()
-        return True
 
     def _mark_reconnect(self, user_id: str, label: str) -> None:
         with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
@@ -272,7 +309,8 @@ class UserTokens:
 
     def _key(self, user_id: str, server: dict[str, Any]) -> CacheKey:
         return CacheKey(
-            get_org_id_for_user(user_id), user_id, server["label"], server["url"]
+            get_org_id_for_user(user_id), user_id, server["label"], server["url"],
+            server["auth"]["client_id"],
         )
 
     def _forget(self, org_id: str | None, label: str, user_id: str) -> None:
@@ -302,11 +340,14 @@ class UserTokens:
     def resolve(self, user_id: str, server: dict[str, Any]) -> Resolution:
         """A current access token for this user, or why there is none."""
         key = self._key(user_id, server)
+        link = self._link(user_id, key.label)
+        if link is None:
+            return Resolution(LinkStatus.NOT_LINKED)
+        ref, url, client_id, status = link
+        if (url, client_id) != (key.url, key.client_id) or status == LinkStatus.RECONNECT:
+            return Resolution(LinkStatus.RECONNECT)
         if token := self._cached(key):
             return Resolution(LinkStatus.LINKED, token)
-        ref = self.secret_ref(user_id, server["label"])
-        if ref is None:
-            return Resolution(LinkStatus.NOT_LINKED)
         refresh_token = get_secrets_backend().get_secret(ref)
         try:
             grant = EntraApp.model_validate(server["auth"]).grant(
@@ -327,7 +368,7 @@ class UserTokens:
             )
             self._mark_reconnect(user_id, server["label"])
             return Resolution(LinkStatus.RECONNECT)
-        self.remember(user_id, server["label"], grant)
+        self.remember(user_id, server, grant)
         self._cache(key, grant)
         return Resolution(LinkStatus.LINKED, grant["access_token"])
 
@@ -340,9 +381,10 @@ class UserTokens:
         """
         match self.resolve(user_id, server):
             case Resolution(LinkStatus.LINKED, str() as token):
-                return self._listed(
-                    self._key(user_id, server), server, token, ttl_seconds
-                )
+                key = self._key(user_id, server)
+                if listed := self._listed(key, server, token, ttl_seconds):
+                    return {**listed, "entra_user_link": key}
+                return None
             case _:
                 return None
 
@@ -354,9 +396,7 @@ class UserTokens:
         None when the token carries no app role, since the server would refuse it for
         every tool, or when Entra could not be asked.
         """
-        key = CacheKey(
-            get_org_id_for_user(user_id), None, server["label"], server["url"]
-        )
+        key = self._key(user_id, server)._replace(user_id=None)
         try:
             token = self._cached(key)
             if token is None:
@@ -418,6 +458,11 @@ class UserTokens:
             with self.lock:
                 self.tools[key] = (tools, time.time() + ttl)
         return None if tools is None else {**server, "auth": auth, "tools": tools}
+
+
+def delete_link_secrets(rows: list[tuple[str]]) -> None:
+    for (ref,) in rows:
+        get_secrets_backend().delete_secret(ref)
 
 
 user_tokens = UserTokens()

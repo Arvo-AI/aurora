@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Loader2, Plug, RefreshCw, Trash2 } from "lucide-react";
-import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
+import ConnectorAuthGuard, { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,7 +15,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { getUserFriendlyError } from "@/lib/utils";
 import {
-  mcpService, McpDetectResult, McpRegisterPayload, McpServerSummary, McpToolMode,
+  mcpService, McpDetectResult, McpMemberLink, McpRegisterPayload, McpServerSummary, McpToolMode,
 } from "@/lib/services/mcp";
 
 const EMPTY_FORM: McpRegisterPayload = {
@@ -90,6 +90,9 @@ function waitForOAuthCode(popup: Window, expectedState: string): Promise<{ code:
 
 export default function McpAuthPage() {
   const { toast } = useToast();
+  const { canWrite, isLoaded } = useCanWriteConnectors();
+  const [links, setLinks] = useState<McpMemberLink[]>([]);
+  const [revoking, setRevoking] = useState(false);
   const [servers, setServers] = useState<McpServerSummary[]>([]);
   const [maxServers, setMaxServers] = useState(10);
   const [form, setForm] = useState<McpRegisterPayload>(EMPTY_FORM);
@@ -120,6 +123,30 @@ export default function McpAuthPage() {
   }, [toast]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const loadLinks = useCallback(async () => {
+    try {
+      setLinks(await mcpService.listLinks());
+    } catch (error: unknown) {
+      toast({ title: "Could not load member links", description: getUserFriendlyError(error), variant: "destructive" });
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (isLoaded && canWrite) void loadLinks();
+  }, [isLoaded, canWrite, loadLinks]);
+
+  const revokeLink = async (link: McpMemberLink) => {
+    setRevoking(true);
+    try {
+      await mcpService.revokeLink(link.user, link.server);
+      await Promise.all([loadLinks(), load()]);
+    } catch (error: unknown) {
+      toast({ title: "Could not revoke link", description: getUserFriendlyError(error), variant: "destructive" });
+    } finally {
+      setRevoking(false);
+    }
+  };
 
   const handleRegister = async (payload: McpRegisterPayload = form) => {
     setPhase("connecting");
@@ -604,6 +631,31 @@ export default function McpAuthPage() {
           </CardContent>
         </Card>
 
+        {canWrite && (
+          <Card>
+            <CardHeader><CardTitle>Member links</CardTitle></CardHeader>
+            <CardContent>
+              {links.length === 0 ? <p>No linked accounts.</p> : (
+                <ul className="space-y-3">
+                  {links.map((link) => (
+                    <li key={JSON.stringify([link.user, link.server])} className="flex items-center justify-between gap-3">
+                      <div>
+                        <p>{link.displayName || link.user} · {link.server}</p>
+                        <p className="text-sm text-muted-foreground">
+                          Linked {new Date(link.linkedAt).toLocaleString()} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
+                        </p>
+                      </div>
+                      <Button variant="outline" size="sm" disabled={revoking} onClick={() => revokeLink(link)}>
+                        Revoke
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         <Card>
           <CardHeader>
             <CardTitle>Connected servers</CardTitle>
@@ -638,7 +690,7 @@ export default function McpAuthPage() {
                           </Badge>
                           {server.authType === "entra" && (
                             <Badge variant={server.linked ? "secondary" : "destructive"} className="text-xs font-normal">
-                              {server.linked ? "your account linked" : "your account not linked"}
+                              {server.link === "reconnect" ? "reconnect needed" : server.linked ? "your account linked" : "your account not linked"}
                             </Badge>
                           )}
                         </div>
@@ -656,7 +708,7 @@ export default function McpAuthPage() {
                               server.linked ? handleUnlink(server.label) : handleLink(server.label)
                             }
                           >
-                            {server.linked ? "Unlink my account" : "Connect my account"}
+                            {server.link === "reconnect" ? "Reconnect" : server.linked ? "Unlink my account" : "Connect my account"}
                           </Button>
                         )}
                         <Button
