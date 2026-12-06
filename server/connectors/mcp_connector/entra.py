@@ -15,6 +15,7 @@ import asyncio
 import base64
 import concurrent.futures
 import hashlib
+import json
 import logging
 import secrets
 import threading
@@ -27,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, probe
+from connectors.mcp_connector.enums import GrantType
 from utils.auth.stateless_auth import get_org_id_for_user, set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -67,6 +69,11 @@ class EntraApp(BaseModel):
     def scopes(self) -> str:
         return f"{self.scope} offline_access"
 
+    @property
+    def app_scope(self) -> str:
+        """The server's app as a resource, for the app's own client-credentials token."""
+        return f"{self.scope.rsplit('/', 1)[0]}/.default"
+
     def authorize_url(self, redirect_uri: str, state: str) -> tuple[str, str]:
         """The sign-in URL and the PKCE verifier that redeems its code."""
         verifier = secrets.token_urlsafe(64)[:128]
@@ -94,10 +101,10 @@ class EntraApp(BaseModel):
         response = httpx.post(
             f"{AUTHORITY}/{self.tenant_id}/oauth2/v2.0/token",
             data={
+                "scope": self.scopes,
                 **form,
                 "client_id": self.client_id,
                 "client_secret": self.client_secret,
-                "scope": self.scopes,
             },
             headers={"Accept": "application/json"},
             timeout=15.0,
@@ -113,6 +120,25 @@ class EntraApp(BaseModel):
                 )
 
 
+def roles_claim(access_token: str) -> list[str]:
+    """The ``roles`` claim of an access token Entra issued to this app, or [].
+
+    Read without checking the signature: the token came from Entra's token endpoint over
+    TLS in reply to our own request, and the MCP server verifies it when it receives it.
+    """
+    try:
+        payload = access_token.split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except (IndexError, ValueError) as exc:
+        raise EntraError("Entra returned an access token that is not a JWT.") from exc
+    return claims.get("roles") or []
+
+
+TOKEN_SKEW_SECONDS = 120
+
+
 class UserTokens:
     """Each user's own Entra credential for each per-user server.
 
@@ -122,8 +148,9 @@ class UserTokens:
     """
 
     lock: threading.Lock
-    access_tokens: dict[tuple[str, str], tuple[str, float]]
-    tools: dict[tuple[str, str], tuple[list[dict[str, Any]], float]]
+    access_tokens: dict[tuple[str | None, str], tuple[str, float]]
+    tools: dict[tuple[str | None, str], tuple[list[dict[str, Any]], float]]
+    """Keyed by (user_id, label); a user_id of None is the Entra app's own token."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -189,18 +216,22 @@ class UserTokens:
             conn.commit()
         return True
 
-    def access_token(
-        self, user_id: str, server: dict[str, Any], *, skew_seconds: int = 120
-    ) -> str | None:
-        """A current access token for this user, or None when they have not linked or Entra refused.
-
-        skew_seconds: refresh this long before expiry, so a token never lapses mid-call.
-        """
+    def _cached(self, key: tuple[str | None, str]) -> str | None:
+        """A cached access token that stays valid for TOKEN_SKEW_SECONDS more, so it never lapses mid-call."""
         with self.lock:
-            token, expires = self.access_tokens.get(
-                (user_id, server["label"]), ("", 0.0)
+            token, expires = self.access_tokens.get(key, ("", 0.0))
+        return token if expires - TOKEN_SKEW_SECONDS > time.time() else None
+
+    def _cache(self, key: tuple[str | None, str], grant: dict[str, Any]) -> None:
+        with self.lock:
+            self.access_tokens[key] = (
+                grant["access_token"],
+                time.time() + float(grant.get("expires_in", 3600)),
             )
-        if expires - skew_seconds > time.time():
+
+    def access_token(self, user_id: str, server: dict[str, Any]) -> str | None:
+        """A current access token for this user, or None when they have not linked or Entra refused."""
+        if token := self._cached((user_id, server["label"])):
             return token
         ref = self.secret_ref(user_id, server["label"])
         if ref is None:
@@ -230,9 +261,53 @@ class UserTokens:
         token = self.access_token(user_id, server)
         if token is None:
             return None
+        return self._listed((user_id, server["label"]), server, token, ttl_seconds)
+
+    def as_app(
+        self, server: dict[str, Any], *, ttl_seconds: int = 300
+    ) -> dict[str, Any] | None:
+        """The server with the Entra app's own token, for a run no person started.
+
+        None when the token carries no app role, since the server would refuse it for
+        every tool, or when Entra could not be asked.
+        """
+        key = (None, server["label"])
+        try:
+            token = self._cached(key)
+            if token is None:
+                app = EntraApp.model_validate(server["auth"])
+                grant = app.grant(
+                    {"grant_type": GrantType.CLIENT_CREDENTIALS, "scope": app.app_scope}
+                )
+                self._cache(key, grant)
+                token = grant["access_token"]
+            roles = roles_claim(token)
+        except EntraError as exc:
+            logger.warning(
+                "[MCP] No app token for '%s': %s",
+                sanitize(server["label"]),
+                sanitize(exc),
+            )
+            return None
+        if not roles:
+            logger.info(
+                "[MCP] Skipped '%s' for a run no person started: the app has no role on it",
+                sanitize(server["label"]),
+            )
+            return None
+        return self._listed(key, server, token, ttl_seconds)
+
+    def _listed(
+        self,
+        key: tuple[str | None, str],
+        server: dict[str, Any],
+        token: str,
+        ttl_seconds: int,
+    ) -> dict[str, Any] | None:
+        """The server with this token and its tool list, or None when it cannot be listed."""
         auth = {"type": "bearer", "token": token}
         with self.lock:
-            tools, expires = self.tools.get((user_id, server["label"]), ([], 0.0))
+            tools, expires = self.tools.get(key, ([], 0.0))
         if expires <= time.time():
             # Callers are sync and may already be inside an event loop.
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -251,10 +326,7 @@ class UserTokens:
                 )
                 return None
             with self.lock:
-                self.tools[user_id, server["label"]] = (
-                    tools,
-                    time.time() + ttl_seconds,
-                )
+                self.tools[key] = (tools, time.time() + ttl_seconds)
         return {**server, "auth": auth, "tools": tools}
 
 

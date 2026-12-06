@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from enum import StrEnum
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import StructuredTool
@@ -39,7 +40,7 @@ from connectors.mcp_connector.store import (
 )
 from utils.auth.connector_access import may_use
 from utils.auth.command_gate import gate_action
-from utils.cloud.cloud_utils import get_user_context
+from utils.cloud.cloud_utils import get_state_context, get_user_context
 from utils.log_sanitizer import sanitize
 from utils.security.output_redaction import redact
 from utils.security.tool_output_redaction import redact_tool_output
@@ -54,6 +55,22 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIST_LIMIT = 25
 MAX_LIST_LIMIT = 100
 LIST_DESCRIPTION_CHARS = 200
+
+
+# Background trigger sources where a person started the run, so it may use that
+# person's own Entra token. Any other source, including an unknown one, has no person.
+class TriggerSource(StrEnum):
+    CHAT = "chat"
+    SLACK = "slack"
+    SLACK_BUTTON = "slack_button"
+    TEAMS = "teams"
+    GOOGLE_CHAT = "google_chat"
+    GOOGLE_CHAT_BUTTON = "google_chat_button"
+    TEXT = "text"
+    INCIDENT_CHAT = "incident_chat"
+
+
+HUMAN_TRIGGER_SOURCES = frozenset(TriggerSource)
 
 # How long one remote call may take before the agent is told it timed out.
 CALL_TIMEOUT_SECONDS = 60
@@ -325,7 +342,7 @@ def _call_tool(
             })
         # Distinguish "does not exist" from "exists but is not available to you
         # right now" -- otherwise the agent retries a tool that will never work.
-        for s in _servers(user_id):
+        for s in _servers(user_id, is_background):
             if s["label"] != target:
                 continue
             found = next((t for t in s.get("tools") or [] if t.get("name") == tool), None)
@@ -384,13 +401,31 @@ def _call_tool(
     )(**args)
 
 
-def _servers(user_id: str) -> List[Dict[str, Any]]:
-    """Every server as this user calls it. A per-user (Entra) server carries the user's
-    own token and the tools it lists for them, and is left out until they link it."""
+def _person_started(is_background: bool) -> bool:
+    """Foreground chat is a person; a background run is one only when its trigger source says so."""
+    if not is_background:
+        return True
+    state = get_state_context()
+    return getattr(state, "trigger_source", None) in HUMAN_TRIGGER_SOURCES
+
+
+def _servers(user_id: str, is_background: bool) -> List[Dict[str, Any]]:
+    """Every server as this run calls it.
+
+    A per-user (Entra) server carries the token of the person who started the run and the
+    tools it lists for them, and is left out until they link it. A run no person started
+    uses the Entra app's own token instead, and the server is left out unless that token
+    carries an app role.
+    """
+    person = _person_started(is_background)
     out: List[Dict[str, Any]] = []
     for server in servers_for_user(user_id):
         if is_entra(server.get("auth")):
-            server = user_tokens.as_user(user_id, server)
+            server = (
+                user_tokens.as_user(user_id, server)
+                if person
+                else user_tokens.as_app(server)
+            )
         if server:
             out.append(server)
     return out
@@ -406,7 +441,7 @@ def _visible(
     the agent would retry, burn turns, and report a capability that is not real.
     """
     out: List[tuple] = []
-    for server in _servers(user_id):
+    for server in _servers(user_id, is_background):
         for tool_def in server.get("tools") or []:
             if not tool_def.get("name"):
                 continue
@@ -479,9 +514,10 @@ def _list_tools(
         limit = DEFAULT_LIST_LIMIT
 
     pairs = _visible(user_id, is_background, is_pr_review, mode)
+    person = _person_started(is_background)
     unlinked = [
         s["label"] for s in servers_for_user(user_id)
-        if is_entra(s.get("auth")) and not user_tokens.linked(user_id, s["label"])
+        if person and is_entra(s.get("auth")) and not user_tokens.linked(user_id, s["label"])
     ]
     # Without this the agent cannot tell "no such server" from "connect your account first".
     not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "
