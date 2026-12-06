@@ -176,7 +176,9 @@ def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]
     # A per-user server is probed as the caller, with their own token.
     probe_auth = auth
     if is_entra(auth):
-        token = user_tokens.access_token(user_id, {"label": label, "auth": auth})
+        token = user_tokens.access_token(
+            user_id, {"label": label, "url": url, "auth": auth}
+        )
         if not token:
             return jsonify({"error": "Connect your account to this server first"}), 400
         probe_auth = {"type": "bearer", "token": token}

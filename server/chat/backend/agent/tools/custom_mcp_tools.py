@@ -424,7 +424,7 @@ def _servers(user_id: str, is_background: bool) -> List[Dict[str, Any]]:
             server = (
                 user_tokens.as_user(user_id, server)
                 if person
-                else user_tokens.as_app(server)
+                else user_tokens.as_app(user_id, server)
             )
         if server:
             out.append(server)

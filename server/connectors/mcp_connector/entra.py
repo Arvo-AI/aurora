@@ -20,7 +20,7 @@ import logging
 import secrets
 import threading
 import time
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from urllib.parse import urlencode
 
 import httpx
@@ -139,6 +139,18 @@ def roles_claim(access_token: str) -> list[str]:
 TOKEN_SKEW_SECONDS = 120
 
 
+class CacheKey(NamedTuple):
+    """One credential or tool list: never shared across orgs, users or servers.
+
+    ``user_id`` is None for the Entra app's own token.
+    """
+
+    org_id: str | None
+    user_id: str | None
+    label: str
+    url: str
+
+
 class UserTokens:
     """Each user's own Entra credential for each per-user server.
 
@@ -148,9 +160,8 @@ class UserTokens:
     """
 
     lock: threading.Lock
-    access_tokens: dict[tuple[str | None, str], tuple[str, float]]
-    tools: dict[tuple[str | None, str], tuple[list[dict[str, Any]], float]]
-    """Keyed by (user_id, label); a user_id of None is the Entra app's own token."""
+    access_tokens: dict[CacheKey, tuple[str, float]]
+    tools: dict[CacheKey, tuple[list[dict[str, Any]], float]]
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -171,7 +182,7 @@ class UserTokens:
         return self.secret_ref(user_id, label) is not None
 
     def remember(self, user_id: str, label: str, token: dict[str, Any]) -> None:
-        """Keep a fresh grant: the refresh token in the secrets backend, the access token in memory."""
+        """Keep a fresh grant's refresh token in the secrets backend and drop what was cached for the link."""
         if refresh_token := token.get("refresh_token"):
             org_id = get_org_id_for_user(user_id)
             name = (
@@ -191,18 +202,11 @@ class UserTokens:
                     (org_id, user_id, label, ref),
                 )
                 conn.commit()
-        with self.lock:
-            self.access_tokens[user_id, label] = (
-                token["access_token"],
-                time.time() + float(token.get("expires_in", 3600)),
-            )
-            self.tools.pop((user_id, label), None)
+            self._forget(org_id, label, user_id)
 
     def unlink(self, user_id: str, label: str) -> bool:
         """Forget the user's credential. False when there was none."""
-        with self.lock:
-            self.access_tokens.pop((user_id, label), None)
-            self.tools.pop((user_id, label), None)
+        self._forget(get_org_id_for_user(user_id), label, user_id)
         ref = self.secret_ref(user_id, label)
         if ref is None:
             return False
@@ -216,13 +220,29 @@ class UserTokens:
             conn.commit()
         return True
 
-    def _cached(self, key: tuple[str | None, str]) -> str | None:
+    def _key(self, user_id: str, server: dict[str, Any]) -> CacheKey:
+        return CacheKey(
+            get_org_id_for_user(user_id), user_id, server["label"], server["url"]
+        )
+
+    def _forget(self, org_id: str | None, label: str, user_id: str) -> None:
+        """Drop one user's cached tokens and tool lists for a label in an org."""
+        with self.lock:
+            for cache in (self.access_tokens, self.tools):
+                for key in [
+                    k
+                    for k in cache
+                    if k.org_id == org_id and k.label == label and k.user_id == user_id
+                ]:
+                    del cache[key]
+
+    def _cached(self, key: CacheKey) -> str | None:
         """A cached access token that stays valid for TOKEN_SKEW_SECONDS more, so it never lapses mid-call."""
         with self.lock:
             token, expires = self.access_tokens.get(key, ("", 0.0))
         return token if expires - TOKEN_SKEW_SECONDS > time.time() else None
 
-    def _cache(self, key: tuple[str | None, str], grant: dict[str, Any]) -> None:
+    def _cache(self, key: CacheKey, grant: dict[str, Any]) -> None:
         with self.lock:
             self.access_tokens[key] = (
                 grant["access_token"],
@@ -231,7 +251,8 @@ class UserTokens:
 
     def access_token(self, user_id: str, server: dict[str, Any]) -> str | None:
         """A current access token for this user, or None when they have not linked or Entra refused."""
-        if token := self._cached((user_id, server["label"])):
+        key = self._key(user_id, server)
+        if token := self._cached(key):
             return token
         ref = self.secret_ref(user_id, server["label"])
         if ref is None:
@@ -249,6 +270,7 @@ class UserTokens:
             )
             return None
         self.remember(user_id, server["label"], grant)
+        self._cache(key, grant)
         return grant["access_token"]
 
     def as_user(
@@ -261,17 +283,19 @@ class UserTokens:
         token = self.access_token(user_id, server)
         if token is None:
             return None
-        return self._listed((user_id, server["label"]), server, token, ttl_seconds)
+        return self._listed(self._key(user_id, server), server, token, ttl_seconds)
 
     def as_app(
-        self, server: dict[str, Any], *, ttl_seconds: int = 300
+        self, user_id: str, server: dict[str, Any], *, ttl_seconds: int = 300
     ) -> dict[str, Any] | None:
         """The server with the Entra app's own token, for a run no person started.
 
         None when the token carries no app role, since the server would refuse it for
         every tool, or when Entra could not be asked.
         """
-        key = (None, server["label"])
+        key = CacheKey(
+            get_org_id_for_user(user_id), None, server["label"], server["url"]
+        )
         try:
             token = self._cached(key)
             if token is None:
@@ -299,7 +323,7 @@ class UserTokens:
 
     def _listed(
         self,
-        key: tuple[str | None, str],
+        key: CacheKey,
         server: dict[str, Any],
         token: str,
         ttl_seconds: int,
