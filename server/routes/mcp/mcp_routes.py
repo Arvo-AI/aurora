@@ -25,7 +25,14 @@ from connectors.mcp_connector.client import (
     MCPConnectionError,
     probe,
 )
-from connectors.mcp_connector.entra import EntraApp, EntraError, is_entra, user_tokens
+from connectors.mcp_connector.entra import (
+    EntraApp,
+    EntraError,
+    Resolution,
+    is_entra,
+    user_tokens,
+)
+from connectors.mcp_connector.enums import LinkStatus
 from connectors.mcp_connector.oauth import (
     AuthServer,
     OAuthDiscoveryError,
@@ -176,12 +183,15 @@ def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]
     # A per-user server is probed as the caller, with their own token.
     probe_auth = auth
     if is_entra(auth):
-        token = user_tokens.access_token(
+        match user_tokens.resolve(
             user_id, {"label": label, "url": url, "auth": auth}
-        )
-        if not token:
-            return jsonify({"error": "Connect your account to this server first"}), 400
-        probe_auth = {"type": "bearer", "token": token}
+        ):
+            case Resolution(LinkStatus.LINKED, str() as token):
+                probe_auth = {"type": "bearer", "token": token}
+            case Resolution(LinkStatus.UNAVAILABLE):
+                return jsonify({"error": "Microsoft Entra could not be reached. Try again shortly."}), 503
+            case _:
+                return jsonify({"error": "Connect your account to this server first"}), 400
 
     try:
         tools, transport_used = _probe_sync(url, probe_auth, transport, _capture)

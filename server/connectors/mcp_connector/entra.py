@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, probe
-from connectors.mcp_connector.enums import GrantType
+from connectors.mcp_connector.enums import GrantType, LinkStatus
 from utils.auth.stateless_auth import get_org_id_for_user, set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -46,6 +46,13 @@ def is_entra(auth: dict[str, Any] | None) -> bool:
 
 class EntraError(Exception):
     """Entra refused a token request. The message is safe to show."""
+
+
+class EntraUnavailable(EntraError):
+    """Entra could not be asked, or did not reply with a token response.
+
+    Unlike a refusal this says nothing about the user's link, so the link is kept.
+    """
 
 
 class EntraApp(BaseModel):
@@ -98,25 +105,35 @@ class EntraApp(BaseModel):
 
     def grant(self, form: dict[str, str]) -> dict[str, Any]:
         """POST a grant to the tenant's token endpoint as a confidential client."""
-        response = httpx.post(
-            f"{AUTHORITY}/{self.tenant_id}/oauth2/v2.0/token",
-            data={
-                "scope": self.scopes,
-                **form,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            },
-            headers={"Accept": "application/json"},
-            timeout=15.0,
-        )
-        match response.status_code, response.json():
-            case 200, {"access_token": str()} as token:
-                return token
-            case status, body:
+        try:
+            response = httpx.post(
+                f"{AUTHORITY}/{self.tenant_id}/oauth2/v2.0/token",
+                data={
+                    "scope": self.scopes,
+                    **form,
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                },
+                headers={"Accept": "application/json"},
+                timeout=15.0,
+            )
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise EntraUnavailable(
+                f"Entra did not answer ({type(exc).__name__})."
+            ) from exc
+        match response.status_code, body:
+            case 200, {"access_token": str()}:
+                return body
+            case 400 | 401 | 403, {"error": str() as error}:
                 # Entra's error code (AADSTS65001 is missing consent) is what an admin acts on.
                 detail = str(body.get("error_description") or "").split("\r\n")[0][:240]
                 raise EntraError(
-                    f"Entra refused the token request ({body.get('error') or status}). {detail}".strip()
+                    f"Entra refused the token request ({error}). {detail}".strip()
+                )
+            case status, _:
+                raise EntraUnavailable(
+                    f"Entra returned an unusable reply (HTTP {status})."
                 )
 
 
@@ -132,11 +149,24 @@ def roles_claim(access_token: str) -> list[str]:
             base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
         )
     except (IndexError, ValueError) as exc:
-        raise EntraError("Entra returned an access token that is not a JWT.") from exc
+        raise EntraUnavailable(
+            "Entra returned an access token that is not a JWT."
+        ) from exc
     return claims.get("roles") or []
 
 
 TOKEN_SKEW_SECONDS = 120
+
+
+class Resolution(NamedTuple):
+    """Where one user stands with one per-user server.
+
+    ``reconnect``: Entra refused the stored grant, so the user must sign in again.
+    ``unavailable``: Entra could not be asked, and the link is kept.
+    """
+
+    status: LinkStatus
+    token: str | None = None
 
 
 class CacheKey(NamedTuple):
@@ -249,29 +279,36 @@ class UserTokens:
                 time.time() + float(grant.get("expires_in", 3600)),
             )
 
-    def access_token(self, user_id: str, server: dict[str, Any]) -> str | None:
-        """A current access token for this user, or None when they have not linked or Entra refused."""
+    def resolve(self, user_id: str, server: dict[str, Any]) -> Resolution:
+        """A current access token for this user, or why there is none."""
         key = self._key(user_id, server)
         if token := self._cached(key):
-            return token
+            return Resolution(LinkStatus.LINKED, token)
         ref = self.secret_ref(user_id, server["label"])
         if ref is None:
-            return None
+            return Resolution(LinkStatus.NOT_LINKED)
         refresh_token = get_secrets_backend().get_secret(ref)
         try:
             grant = EntraApp.model_validate(server["auth"]).grant(
-                {"grant_type": "refresh_token", "refresh_token": refresh_token}
+                {"grant_type": GrantType.REFRESH_TOKEN, "refresh_token": refresh_token}
             )
-        except EntraError as exc:
+        except EntraUnavailable as exc:
             logger.warning(
-                "[MCP] Entra refresh failed for '%s': %s",
+                "[MCP] Entra is unavailable for '%s': %s",
                 sanitize(server["label"]),
                 sanitize(exc),
             )
-            return None
+            return Resolution(LinkStatus.UNAVAILABLE)
+        except EntraError as exc:
+            logger.warning(
+                "[MCP] Entra refused the refresh for '%s': %s",
+                sanitize(server["label"]),
+                sanitize(exc),
+            )
+            return Resolution(LinkStatus.RECONNECT)
         self.remember(user_id, server["label"], grant)
         self._cache(key, grant)
-        return grant["access_token"]
+        return Resolution(LinkStatus.LINKED, grant["access_token"])
 
     def as_user(
         self, user_id: str, server: dict[str, Any], *, ttl_seconds: int = 300
@@ -280,10 +317,13 @@ class UserTokens:
 
         ttl_seconds: how long a user's tool list is reused, so a server redeploy shows within minutes.
         """
-        token = self.access_token(user_id, server)
-        if token is None:
-            return None
-        return self._listed(self._key(user_id, server), server, token, ttl_seconds)
+        match self.resolve(user_id, server):
+            case Resolution(LinkStatus.LINKED, str() as token):
+                return self._listed(
+                    self._key(user_id, server), server, token, ttl_seconds
+                )
+            case _:
+                return None
 
     def as_app(
         self, user_id: str, server: dict[str, Any], *, ttl_seconds: int = 300
