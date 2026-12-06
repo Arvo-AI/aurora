@@ -1245,6 +1245,7 @@ def initialize_tables():
                         label VARCHAR(64) NOT NULL,
                         secret_ref VARCHAR(512) NOT NULL,
                         created_at TIMESTAMP DEFAULT NOW(),
+                        status VARCHAR(16) NOT NULL DEFAULT 'linked',
                         updated_at TIMESTAMP DEFAULT NOW(),
                         UNIQUE (org_id, user_id, label)
                     );

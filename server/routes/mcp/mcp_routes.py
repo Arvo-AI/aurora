@@ -403,7 +403,8 @@ def get_servers(user_id):
     summaries = [server_summary(s) for s in servers]
     for summary, s in zip(summaries, servers):
         if is_entra(s.get("auth")):
-            summary["linked"] = user_tokens.linked(user_id, s["label"])
+            summary["link"] = user_tokens.link_status(user_id, s["label"])
+            summary["linked"] = summary["link"] == LinkStatus.LINKED
     return jsonify({
         "servers": summaries,
         "maxServers": MAX_SERVERS,

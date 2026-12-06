@@ -29,6 +29,7 @@ from chat.backend.agent.access.mode_access_controller import ModeAccessControlle
 from chat.backend.agent.utils.tool_output_cap import cap_tool_output
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, call
 from connectors.mcp_connector.entra import is_entra, user_tokens
+from connectors.mcp_connector.enums import LinkStatus
 from connectors.mcp_connector.store import (
     find_server,
     is_read_tool,
@@ -517,7 +518,8 @@ def _list_tools(
     person = _person_started(is_background)
     unlinked = [
         s["label"] for s in servers_for_user(user_id)
-        if person and is_entra(s.get("auth")) and not user_tokens.linked(user_id, s["label"])
+        if person and is_entra(s.get("auth"))
+        and user_tokens.link_status(user_id, s["label"]) != LinkStatus.LINKED
     ]
     # Without this the agent cannot tell "no such server" from "connect your account first".
     not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "

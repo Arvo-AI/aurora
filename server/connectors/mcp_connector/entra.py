@@ -186,8 +186,8 @@ class UserTokens:
     """Each user's own Entra credential for each per-user server.
 
     The refresh token lives in the secrets backend, referenced from
-    ``mcp_user_credentials``; access tokens and each user's tool list are cached
-    in memory.
+    ``mcp_user_credentials``, whose ``status`` is the outcome of the last time the
+    link was resolved. Access tokens and each user's tool list are cached in memory.
     """
 
     lock: threading.Lock
@@ -210,11 +210,19 @@ class UserTokens:
             row = cursor.fetchone()
             return row[0] if row else None
 
-    def linked(self, user_id: str, label: str) -> bool:
-        return self.secret_ref(user_id, label) is not None
+    def link_status(self, user_id: str, label: str) -> LinkStatus:
+        """The stored outcome of the link's last resolution. Reads the database only, never Entra."""
+        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
+            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
+            cursor.execute(
+                "SELECT status FROM mcp_user_credentials WHERE org_id = %s AND user_id = %s AND label = %s",
+                (org_id, user_id, label),
+            )
+            row = cursor.fetchone()
+            return LinkStatus(row[0]) if row else LinkStatus.NOT_LINKED
 
     def remember(self, user_id: str, label: str, token: dict[str, Any]) -> None:
-        """Keep a fresh grant's refresh token in the secrets backend and drop what was cached for the link."""
+        """Keep a fresh grant's refresh token in the secrets backend, mark the link linked and drop what was cached for it."""
         if refresh_token := token.get("refresh_token"):
             org_id = get_org_id_for_user(user_id)
             name = (
@@ -230,7 +238,8 @@ class UserTokens:
                 )
                 cursor.execute(
                     "INSERT INTO mcp_user_credentials (org_id, user_id, label, secret_ref) VALUES (%s, %s, %s, %s) "
-                    "ON CONFLICT (org_id, user_id, label) DO UPDATE SET secret_ref = EXCLUDED.secret_ref, updated_at = NOW()",
+                    "ON CONFLICT (org_id, user_id, label) DO UPDATE SET secret_ref = EXCLUDED.secret_ref, "
+                    "status = 'linked', updated_at = NOW()",
                     (org_id, user_id, label, ref),
                 )
                 conn.commit()
@@ -251,6 +260,15 @@ class UserTokens:
             )
             conn.commit()
         return True
+
+    def _mark_reconnect(self, user_id: str, label: str) -> None:
+        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
+            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
+            cursor.execute(
+                "UPDATE mcp_user_credentials SET status = 'reconnect' WHERE org_id = %s AND user_id = %s AND label = %s",
+                (org_id, user_id, label),
+            )
+            conn.commit()
 
     def _key(self, user_id: str, server: dict[str, Any]) -> CacheKey:
         return CacheKey(
@@ -307,6 +325,7 @@ class UserTokens:
                 sanitize(server["label"]),
                 sanitize(exc),
             )
+            self._mark_reconnect(user_id, server["label"])
             return Resolution(LinkStatus.RECONNECT)
         self.remember(user_id, server["label"], grant)
         self._cache(key, grant)
