@@ -155,6 +155,7 @@ def roles_claim(access_token: str) -> list[str]:
     return claims.get("roles") or []
 
 
+FAILED_LISTING_TTL_SECONDS = 60
 TOKEN_SKEW_SECONDS = 120
 
 
@@ -191,7 +192,8 @@ class UserTokens:
 
     lock: threading.Lock
     access_tokens: dict[CacheKey, tuple[str, float]]
-    tools: dict[CacheKey, tuple[list[dict[str, Any]], float]]
+    tools: dict[CacheKey, tuple[list[dict[str, Any]] | None, float]]
+    """A ``None`` tool list is a failed listing, remembered until its time is up."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -368,10 +370,14 @@ class UserTokens:
         token: str,
         ttl_seconds: int,
     ) -> dict[str, Any] | None:
-        """The server with this token and its tool list, or None when it cannot be listed."""
+        """The server with this token and its tool list, or None while its listing is failing.
+
+        A failed listing is remembered for FAILED_LISTING_TTL_SECONDS, so an unreachable
+        server is not probed on every MCP call.
+        """
         auth = {"type": "bearer", "token": token}
         with self.lock:
-            tools, expires = self.tools.get(key, ([], 0.0))
+            tools, expires = self.tools.get(key, (None, 0.0))
         if expires <= time.time():
             # Callers are sync and may already be inside an event loop.
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -381,6 +387,7 @@ class UserTokens:
                 )
             try:
                 tools, _ = listing.result()
+                ttl = ttl_seconds
             except (ValueError, MCPAuthError, MCPConnectionError) as exc:
                 # One unreachable server must not take the others out of the listing.
                 logger.warning(
@@ -388,10 +395,10 @@ class UserTokens:
                     sanitize(server["label"]),
                     sanitize(exc),
                 )
-                return None
+                tools, ttl = None, FAILED_LISTING_TTL_SECONDS
             with self.lock:
-                self.tools[key] = (tools, time.time() + ttl_seconds)
-        return {**server, "auth": auth, "tools": tools}
+                self.tools[key] = (tools, time.time() + ttl)
+        return None if tools is None else {**server, "auth": auth, "tools": tools}
 
 
 user_tokens = UserTokens()
