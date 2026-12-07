@@ -9,7 +9,8 @@ import { sessionStart } from './hooks.js';
 import { decorate, describe } from './inventory.js';
 import { manualEntry, serverCommand } from './agents.js';
 import { SERVER_NAME, serve } from './mcp.js';
-import { render, renderUninstall, setup, uninstall } from './setup.js';
+import { answered } from './engine.js';
+import { connect, render, renderUninstall, setup, uninstall } from './setup.js';
 import { watch } from './watch.js';
 
 const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
@@ -35,7 +36,7 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
 `;
 
 const VALUE_FLAGS = new Set(['url', 'token', 'aws-profile', 'kube-context', 'gh-owner', 'gcloud-project',
-  'az-subscription', 'without', 'name', 'n', 'agent']);
+  'az-subscription', 'without', 'name', 'n', 'agent', 'follow']);
 
 export function parse(args) {
   const options = {};
@@ -114,7 +115,7 @@ async function status(options, { env, out, deps = {} }) {
   const report = {
     set_up: true,
     url: apiUrl(config, env),
-    running: sinceMs !== null && sinceMs < 60000,
+    running: await answered(env),
     last_contact_seconds_ago: sinceMs === null ? null : Math.round(sinceMs / 1000),
     scope: config.scope,
     claimed: server?.claimed ?? null,
@@ -182,6 +183,7 @@ export async function main(args, { env = process.env, out = process.stdout, deps
 
   if (command === 'setup') {
     const result = await setup(options, { env });
+    result.running = await (deps.connect || connect)(env);
     print(out, options.json ? result : render(result));
     return 0;
   }
@@ -197,7 +199,7 @@ export async function main(args, { env = process.env, out = process.stdout, deps
     }
     return 0;
   }
-  if (command === 'watch') return watch({ env, out });
+  if (command === 'watch') return watch({ env, out, follow: options.follow });
   if (command === 'mcp') {
     // The tools answer with what the matching command would print.
     const run = async (words) => {

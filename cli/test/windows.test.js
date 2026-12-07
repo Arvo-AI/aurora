@@ -14,7 +14,7 @@ import { readConfig, writeConfig } from '../src/config.js';
 import { detect } from '../src/detect.js';
 import { launcherScript, run, which } from '../src/exec.js';
 import { decorate, describe } from '../src/inventory.js';
-import { parentGone } from '../src/parent.js';
+import { ancestors, parentGone } from '../src/parent.js';
 import { handle } from '../src/runner.js';
 import { agentPid } from '../src/watch.js';
 
@@ -124,6 +124,18 @@ test('on Windows this process stops when the one that started it is gone', () =>
   for (const platform of ['darwin', 'linux']) {
     assert.equal(parentGone({ platform, ppid: 1, startedBy: 4242, isAlive: () => true }), true);
     assert.equal(parentGone({ platform, ppid: 4242, startedBy: 4242, isAlive: () => false }), false);
+  }
+});
+
+// The real process table of whatever machine this runs on, Windows included.
+test('the processes above a process are found, nearest first', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const chain = await ancestors({ start: child.pid });
+    assert.deepEqual(chain.slice(0, 2).map((entry) => entry.pid), [child.pid, process.pid]);
+    assert.match(chain[0].name, /node/i);
+  } finally {
+    child.kill();
   }
 });
 
