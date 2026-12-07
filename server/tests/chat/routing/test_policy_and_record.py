@@ -7,8 +7,10 @@ import random
 import pytest
 
 from chat.backend.agent.routing.config import RoutingSettings
+from chat.backend.agent.routing import recorder
 from chat.backend.agent.routing.judge import judge_draft, parse_verdict
-from chat.backend.agent.routing.plan import PlanMode
+from chat.backend.agent.routing.middleware import RoutingTrace
+from chat.backend.agent.routing.plan import Plan, PlanMode
 from chat.backend.agent.routing.policy import choose_plan
 from chat.backend.agent.routing.record import incident_class, run_score, tally
 from chat.backend.agent.routing.savings import run_cost
@@ -43,6 +45,24 @@ def test_alerts_that_differ_only_in_ids_share_a_class():
     assert len({a, c, d}) == 3
 
 
+@pytest.mark.parametrize(
+    "one,other",
+    [
+        ("HTTP 401 error rate for checkout", "HTTP 503 error rate for checkout"),
+        ("checkout IPv4 failures", "checkout IPv6 failures"),
+        ("checkout p50 latency high", "checkout p99 latency high"),
+    ],
+)
+def test_alerts_about_different_failures_do_not_share_a_class(one, other):
+    assert incident_class("grafana", one) != incident_class("grafana", other)
+
+
+def test_a_replaced_pod_keeps_its_class_even_with_an_all_letter_suffix():
+    a = incident_class("grafana", "worker-7cc8f6b7df-abcde crash looping")
+    b = incident_class("grafana", "worker-5b7dc7958f-fghjk crash looping")
+    assert a == b
+
+
 def test_first_alert_of_a_kind_gets_a_strong_conclusion():
     plan = decide([])
     assert plan.mode is PlanMode.GATHER_THEN_CONCLUDE
@@ -64,6 +84,20 @@ def test_a_record_on_other_alerts_does_not_earn_solo_here():
 def test_one_overturned_audit_takes_solo_away():
     rows = [reviewed("overturned")] + [reviewed("confirmed")] * 7
     assert decide(rows).mode is PlanMode.GATHER_THEN_CONCLUDE
+
+
+def test_the_newest_failure_takes_solo_away_whatever_the_record_before_it():
+    # Reported on the PR: at 29 of 30 the tally still clears the bar.
+    overturned_audit = [reviewed("overturned")] + [reviewed("confirmed")] * 29
+    marked_wrong = [reviewed(None, concluded_by="cheap", feedback="wrong")] + [reviewed("confirmed")] * 29
+    for rows in (overturned_audit, marked_wrong):
+        assert all(decide(rows, seed=s).mode is PlanMode.GATHER_THEN_CONCLUDE for s in range(50))
+
+
+def test_solo_comes_back_after_five_conclusions_in_a_row_hold():
+    failure = [reviewed("overturned")] + [reviewed("confirmed")] * 25
+    assert decide([reviewed("confirmed")] * 4 + failure).mode is PlanMode.GATHER_THEN_CONCLUDE
+    assert decide([reviewed("confirmed")] * 5 + failure).mode is PlanMode.CHEAP_SOLO
 
 
 def test_refined_drafts_alone_never_earn_solo():
@@ -127,6 +161,10 @@ def test_only_the_newest_runs_count():
         (reviewed(None, concluded_by="cheap"), None),
         (reviewed(None, concluded_by="cheap", feedback="right"), 1.0),
         (reviewed(None, concluded_by="cheap", feedback="wrong"), 0.0),
+        # The strong model agreed with the draft and a person marked the answer wrong.
+        (reviewed("confirmed", feedback="wrong"), 0.0),
+        (reviewed("refined", feedback="wrong"), 0.0),
+        (reviewed("confirmed", feedback="right"), 1.0),
     ],
 )
 def test_what_one_run_says_about_the_cheap_model(row, expected):
@@ -138,11 +176,18 @@ def test_a_person_marking_solo_runs_wrong_ends_solo():
     assert decide(rows).mode is PlanMode.GATHER_THEN_CONCLUDE
 
 
+def test_answers_marked_wrong_by_people_keep_the_cheap_model_reviewed():
+    # Reported on the PR: eight strong-reviewed runs all marked wrong scored 8 of 8.
+    rows = [reviewed("confirmed", feedback="wrong")] * 8
+    assert tally(rows).held == 0
+    assert all(decide(rows, seed=s).mode is not PlanMode.CHEAP_SOLO for s in range(50))
+
+
 def price(input_tokens, output_tokens, model, *, cached_input_tokens=0, cache_write_tokens=0):
-    """$4 in / $20 out / $0.20 cached per million, writes at 1.25x. Strong model only."""
-    assert model == OPUS
+    """Opus: $4 in / $20 out / $0.20 cached per million, writes at 1.25x. Haiku: a fifth of that."""
     plain = input_tokens - cached_input_tokens - cache_write_tokens
-    return (plain * 4 + cached_input_tokens * 0.2 + cache_write_tokens * 5 + output_tokens * 20) / 1e6
+    cost = (plain * 4 + cached_input_tokens * 0.2 + cache_write_tokens * 5 + output_tokens * 20) / 1e6
+    return cost if model == OPUS else cost / 5
 
 
 def call(phase, cost, inp=50_000, out=1_000, read=48_000, write=2_000):
@@ -174,9 +219,19 @@ def test_solo_run_baseline_is_every_step_on_the_strong_model():
     assert cost.saved > 0
 
 
+def test_larger_strong_model_than_the_rca_model_shows_as_a_cost_not_a_saving():
+    # RCA ran on Haiku before; the operator added Opus for conclusions.
+    calls = [call("gather", 0.002)] * 4 + [call("conclude", 0.25, read=0, write=50_000)]
+    cost = run_cost(calls, HAIKU, price=price)
+    assert cost.actual == pytest.approx(0.258)
+    assert cost.saved < 0
+
+
 @pytest.mark.parametrize(
     "reply,expected",
     [
+        ("Not confirmed.\nFinal disproves the draft.", (None, "")),
+        ("The draft is confirmed", (None, "")),
         ("confirmed\nno difference", ("confirmed", "no difference")),
         ("**Refined**\nFINAL adds the missing index as a cause.", ("refined", "FINAL adds the missing index as a cause.")),
         ("Overturned", ("overturned", "")),
@@ -198,3 +253,54 @@ def test_verdict_is_skipped_without_both_texts_and_survives_a_failed_call():
     verdict = judge_draft("draft says OOM", "final says OOM", invoke=lambda p: seen.setdefault("p", p) and "confirmed")
     assert "draft says OOM" in seen["p"] and "final says OOM" in seen["p"]
     assert verdict == ("confirmed", "")
+
+
+def test_a_long_final_keeps_its_closing_conclusion_in_front_of_the_judge():
+    evidence = "Evidence line. " * 600   # about 9,000 characters
+    seen = []
+    judge_draft("draft", evidence + "Conclusion: the cause is a bad deploy.", invoke=lambda p: seen.append(p) or "confirmed")
+    judge_draft("draft", evidence + "Conclusion: the cause is a full disk.", invoke=lambda p: seen.append(p) or "confirmed")
+    assert "bad deploy" in seen[0] and "full disk" in seen[1]
+    assert seen[0] != seen[1]
+
+
+class _State:
+    user_id, session_id, incident_id = "u-1", "s-1", None
+
+
+def _finalize(monkeypatch, trace, calls=()):
+    saved = []
+    monkeypatch.setattr(recorder.store, "run_usage", lambda *a: list(calls))
+    monkeypatch.setattr(recorder.store, "insert_run", lambda user_id, row: saved.append(row) or True)
+    recorder.finalize(_State(), trace, usage_after_id=0, provider_mode="bedrock", completed=True)
+    return saved[0]
+
+
+def test_strong_only_run_is_recorded_as_concluded_by_the_strong_model(monkeypatch):
+    trace = RoutingTrace(plan=Plan(mode=PlanMode.STRONG_ONLY, strong_model=OPUS, baseline_model=OPUS))
+    row = _finalize(monkeypatch, trace, [call("conclude", 0.4)])
+    assert (row["concluded_by"], row["cheap_model"]) == ("strong", None)
+    assert row["actual_cost"] == row["baseline_cost"] == 0.4
+
+
+def test_a_run_that_could_not_be_saved_is_not_reported_as_saved(monkeypatch):
+    trace = RoutingTrace(plan=Plan(mode=PlanMode.STRONG_ONLY, strong_model=OPUS))
+    monkeypatch.setattr(recorder.store, "run_usage", lambda *a: [])
+    monkeypatch.setattr(recorder.store, "insert_run", lambda user_id, row: False)
+    assert recorder.finalize(_State(), trace, usage_after_id=0, provider_mode=None, completed=True) is None
+
+
+def test_the_verdict_is_written_by_the_strong_model(monkeypatch):
+    import chat.backend.agent.providers as providers
+    import chat.backend.agent.utils.llm_usage_tracker as tracker
+
+    built = []
+    monkeypatch.setattr(providers, "create_chat_model", lambda model, **kw: built.append(model) or object())
+    monkeypatch.setattr(tracker, "tracked_invoke", lambda llm, prompt, **kw: "confirmed\nno difference")
+    trace = RoutingTrace(
+        plan=Plan(mode=PlanMode.GATHER_THEN_CONCLUDE, strong_model=OPUS, cheap_model=HAIKU, baseline_model=OPUS),
+        draft="OOM", final="OOM, raise the limit", concluded_by="strong",
+    )
+    row = _finalize(monkeypatch, trace)
+    assert built == [OPUS]
+    assert row["verdict"] == "confirmed"

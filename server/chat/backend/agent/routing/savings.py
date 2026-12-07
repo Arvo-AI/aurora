@@ -1,4 +1,4 @@
-"""What a routed run cost, and what it would have cost on the strong model alone."""
+"""What a routed run cost, and what it would have cost with routing off."""
 
 from __future__ import annotations
 
@@ -29,15 +29,19 @@ class RunCost:
 
 def run_cost(
     calls: Sequence[Mapping[str, Any]],
-    strong_model: str,
+    baseline_model: str,
     *,
     price: Pricer = _default_pricer,
 ) -> RunCost:
     """``calls`` are the run's usage rows, oldest first, each with
     ``routing_phase``, token counts and ``estimated_cost``.
 
+    ``baseline_model`` is the model the RCA runs on with routing off. When the
+    operator named a larger strong model than that, the baseline is lower than
+    what the run cost and ``saved`` is negative.
+
     The baseline is an estimate and leans low:
-    - every gather call is repriced on the strong model with the same tokens
+    - every gather call is repriced on the baseline model with the same tokens
       and the same cache hits;
     - of the strong model's own calls only the last one is counted, as a fully
       cached read. Its extra verification calls and the uncached read of the
@@ -52,12 +56,12 @@ def run_cost(
         baseline += price(
             int(call.get("input_tokens") or 0),
             int(call.get("output_tokens") or 0),
-            strong_model,
+            baseline_model,
             cached_input_tokens=int(call.get("cache_read_tokens") or 0),
             cache_write_tokens=int(call.get("cache_write_tokens") or 0),
         )
     if conclude:
         last = conclude[-1]
         tokens = int(last.get("input_tokens") or 0)
-        baseline += price(tokens, int(last.get("output_tokens") or 0), strong_model, cached_input_tokens=tokens)
+        baseline += price(tokens, int(last.get("output_tokens") or 0), baseline_model, cached_input_tokens=tokens)
     return RunCost(actual=round(actual, 6), baseline=round(baseline, 6))

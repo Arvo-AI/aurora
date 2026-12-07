@@ -18,19 +18,27 @@ def _verdict(trace: RoutingTrace, user_id: str, session_id: str, provider_mode: 
     """Compare draft and final when the strong model reviewed a draft."""
     if not (trace.draft and trace.final and trace.concluded_by == "strong"):
         return None, ""
-    cheap = trace.plan.cheap_model
+    judge = trace.plan.strong_model
 
     def invoke(prompt: str):
         from chat.backend.agent.providers import create_chat_model
         from chat.backend.agent.utils.llm_usage_tracker import tracked_invoke
 
-        llm = create_chat_model(cheap, temperature=0.0, streaming=False, provider_mode=provider_mode)
+        llm = create_chat_model(judge, temperature=0.0, streaming=False, provider_mode=provider_mode)
         return tracked_invoke(
             llm, prompt, user_id=user_id, session_id=session_id,
-            model_name=cheap, request_type="routing_verdict",
+            model_name=judge, request_type="routing_verdict",
         )
 
     return judge_draft(trace.draft, trace.final, invoke=invoke)
+
+
+def _concluded_by(trace: RoutingTrace) -> str | None:
+    if trace.concluded_by:
+        return trace.concluded_by
+    # The router only notes who concluded on a routed run. On a strong-only
+    # plan the strong model wrote everything.
+    return None if trace.plan.routed else "strong"
 
 
 def finalize(
@@ -53,7 +61,7 @@ def finalize(
         try:
             calls = store.run_usage(user_id, session_id, usage_after_id)
             if plan.routed:
-                cost = run_cost(calls, plan.strong_model)
+                cost = run_cost(calls, plan.baseline_model or plan.strong_model)
             else:
                 spent = round(sum(c["estimated_cost"] for c in calls), 6)
                 cost = RunCost(spent, spent)
@@ -70,18 +78,20 @@ def finalize(
             "audit": plan.audit,
             "cheap_model": plan.cheap_model if plan.mode is not PlanMode.STRONG_ONLY else None,
             "strong_model": plan.strong_model,
+            "baseline_model": plan.baseline_model or plan.strong_model,
             "plan_reason": plan.reason,
             "handoff_reason": trace.handoff_reason or None,
             "gather_steps": trace.gather_steps,
             "conclude_steps": trace.conclude_steps,
             "strong_tool_calls": trace.strong_tool_calls,
-            "concluded_by": (trace.concluded_by or None) if completed else None,
+            "concluded_by": _concluded_by(trace) if completed else None,
             "verdict": verdict,
             "verdict_note": note or None,
             "actual_cost": cost.actual,
             "baseline_cost": cost.baseline,
         }
-        store.insert_run(user_id, row)
+        if not store.insert_run(user_id, row):
+            return None
         logger.info(
             "[ModelRouting] session=%s mode=%s handoff=%s verdict=%s cost=$%.4f baseline=$%.4f",
             session_id, plan.mode.value, trace.handoff_reason or "-", verdict or "-", cost.actual, cost.baseline,

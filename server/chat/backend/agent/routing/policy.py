@@ -24,6 +24,10 @@ from .tiers import Tiers
 # Lower bound on "the cheap conclusion holds" needed to conclude alone. With
 # nothing but confirmations it takes seven in a row.
 SOLO_LOWER_BOUND = 0.80
+# After a conclusion that did not hold (overturned in review, or marked wrong
+# by a person), the next runs go back to the strong model until this many in
+# a row have held. A long record does not outvote the newest failure.
+SOLO_CLEAN_RUNS = 5
 # Below this, on enough runs, the cheap model is wasting the gather phase.
 DEMOTE_RATE = 0.25
 DEMOTE_MIN_RUNS = 6
@@ -98,7 +102,9 @@ def choose_plan(
 
     severity = (severity or "").strip().lower()
     solo_allowed = settings.allow_cheap_solo and severity not in settings.strong_conclusion_severities
-    if solo_allowed and seen.lower_bound() >= SOLO_LOWER_BOUND:
+    earned = seen.lower_bound() >= SOLO_LOWER_BOUND
+    recently_failed = chosen.clean_streak < min(SOLO_CLEAN_RUNS, seen.runs)
+    if solo_allowed and earned and not recently_failed:
         audit = rng.random() < settings.audit_rate
         return plan(
             PlanMode.CHEAP_SOLO,
@@ -115,6 +121,12 @@ def choose_plan(
         )
     else:
         reason = f"{_short(chosen.model)} gathers, {_short(tiers.strong)} concludes (first alert like this)"
-    if not solo_allowed and seen.lower_bound() >= SOLO_LOWER_BOUND:
+    if earned and recently_failed:
+        reason = (
+            f"{_short(chosen.model)} gathers, {_short(tiers.strong)} concludes "
+            f"(a recent {_short(chosen.model)} conclusion on an alert like this did not hold; "
+            f"it concludes alone again after {SOLO_CLEAN_RUNS} in a row do)"
+        )
+    elif earned and not solo_allowed:
         reason = f"{_short(tiers.strong)} always concludes {severity or 'these'} alerts"
     return plan(PlanMode.GATHER_THEN_CONCLUDE, chosen, reason)

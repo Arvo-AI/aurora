@@ -780,6 +780,17 @@ class Agent:
                 except Exception as e:
                     logging.warning(f"[ModelRouting] setup failed, running on {model_name} only: {e}")
                     routing_middleware = None
+                    # No cheap call will happen: record the run as the strong
+                    # model's, not as one the cheap model took part in.
+                    from dataclasses import replace as _replace
+                    from chat.backend.agent.routing.plan import PlanMode
+                    routing_trace.plan = _replace(
+                        routing_plan,
+                        mode=PlanMode.STRONG_ONLY,
+                        cheap_model=None,
+                        audit=False,
+                        reason=f"{routing_plan.cheap_model} could not be set up, {model_name} ran it all",
+                    )
 
             # Native Bedrock also needs explicit points after the tools and the last
             # message; appended last so it marks the final request. In a routed run

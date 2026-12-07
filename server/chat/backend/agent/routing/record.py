@@ -27,8 +27,24 @@ _FAILED_HANDOFFS = frozenset(
 # customer's systems shows up in the record within weeks.
 WINDOW = 30
 
+# A pod of a Deployment: <name>-<replicaset hash>-<five characters>. The hash
+# has a digit in practice; the last part may be all letters.
+_POD = re.compile(r"-(?=[a-z0-9]*\d)[a-z0-9]{8,10}-[a-z0-9]{5}\b")
 _HAS_DIGIT = re.compile(r"[a-z0-9]*\d[a-z0-9]*")
 _CHAIN = re.compile(r"#(?:[-_.:%]*#)+")
+# Tokens with a digit that name a thing, not an instance of it. Two alerts
+# that differ in one of these are different failures.
+_NAMES = frozenset(
+    "ipv4 ipv6 http2 http3 h2 s3 ec2 k8s k3s oauth2 md5 sha1 sha256 x86 arm64 amd64 "
+    "p50 p75 p90 p95 p99 p999 l4 l7 e2e i18n".split()
+)
+# An HTTP status after a word that says so: "HTTP 503", "status 401".
+_STATUS = re.compile(r"\b(http|status|code|returned|returning)(\s+)([1-5]\d\d)\b")
+
+
+def _mask(match: re.Match) -> str:
+    token = match.group(0)
+    return token if token in _NAMES or token.startswith("\x00") else "#"
 
 
 def incident_class(source: str | None, title: str | None) -> str:
@@ -39,8 +55,18 @@ def incident_class(source: str | None, title: str | None) -> str:
     worker pod's alert land in the same class.
     """
     source = (source or "unknown").strip().lower()
-    text = _HAS_DIGIT.sub("#", (title or "").lower())
+    text = _POD.sub("-#", (title or "").lower())
+    kept: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        kept.append(match.group(3))
+        return f"{match.group(1)}{match.group(2)}\x00"
+
+    text = _STATUS.sub(keep, text)
+    text = _HAS_DIGIT.sub(_mask, text)
     text = _CHAIN.sub("#", text)
+    for code in kept:
+        text = text.replace("\x00", code, 1)
     text = re.sub(r"\s+", " ", text).strip()
     return f"{source}:{text[:120] or 'untitled'}"
 
@@ -50,8 +76,8 @@ def run_score(row: Mapping[str, Any]) -> float | None:
 
     1 held, 0 did not, None when the run says nothing about it.
     """
+    feedback = row.get("feedback")
     if row.get("concluded_by") == "cheap":
-        feedback = row.get("feedback")
         if feedback == FEEDBACK_RIGHT:
             return 1.0
         if feedback == FEEDBACK_WRONG:
@@ -60,6 +86,10 @@ def run_score(row: Mapping[str, Any]) -> float | None:
     if row.get("handoff_reason") in _FAILED_HANDOFFS:
         return 0.0
     verdict = row.get("verdict")
+    # A person marked the final answer wrong, and the draft said the same
+    # thing: the draft was wrong too.
+    if feedback == FEEDBACK_WRONG and verdict in (VERDICT_CONFIRMED, VERDICT_REFINED):
+        return 0.0
     if verdict == VERDICT_CONFIRMED:
         return 1.0
     if verdict == VERDICT_REFINED:
@@ -106,6 +136,25 @@ def tally(rows: Iterable[Mapping[str, Any]], *, window: int = WINDOW) -> Tally:
     return Tally(held, runs)
 
 
+def clean_streak(rows: Iterable[Mapping[str, Any]], *, window: int = WINDOW) -> int:
+    """Scored runs since the cheap model's conclusion last failed outright.
+
+    ``rows`` must be newest first. Equal to the number of scored runs in the
+    window when none of them failed.
+    """
+    streak = 0
+    for row in rows:
+        score = run_score(row)
+        if score is None:
+            continue
+        if score == 0.0:
+            break
+        streak += 1
+        if streak >= window:
+            break
+    return streak
+
+
 @dataclass(frozen=True)
 class ModelRecord:
     """One cheap model's record at three widths: this kind of alert, this alert source, the org."""
@@ -114,15 +163,19 @@ class ModelRecord:
     alert_class: Tally
     source: Tally
     org: Tally
+    # Scored runs on this kind of alert since the last outright failure.
+    clean_streak: int = 0
 
 
 def model_record(
     rows: list[Mapping[str, Any]], model: str, *, incident_class_key: str, source: str
 ) -> ModelRecord:
     mine = [r for r in rows if r.get("cheap_model") == model]
+    same_class = [r for r in mine if r.get("incident_class") == incident_class_key]
     return ModelRecord(
         model=model,
-        alert_class=tally(r for r in mine if r.get("incident_class") == incident_class_key),
+        clean_streak=clean_streak(same_class),
+        alert_class=tally(same_class),
         source=tally(r for r in mine if r.get("source") == source),
         org=tally(mine),
     )

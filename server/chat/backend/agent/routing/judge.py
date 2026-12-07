@@ -1,7 +1,8 @@
 """Did the strong model's conclusion confirm the cheap model's draft?
 
-One small call on the cheap model after a reviewed run. It compares two short
-texts; it does not investigate.
+One small call on the strong model after a reviewed run. It compares two short
+texts; it does not investigate. The verdict decides when the cheap model stops
+being reviewed, so the cheap model does not write it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,10 @@ from .signals import message_text
 
 logger = logging.getLogger(__name__)
 
-_MAX_CHARS = 6000
+_MAX_CHARS = 8000
+# A report states its conclusion at the start or the end, so a long one loses
+# its middle.
+_HEAD_CHARS = 3000
 
 _PROMPT = """Two write-ups of the same production incident follow. DRAFT is a short hand-off note written first by one engineer: it names a root cause and the evidence, and is not expected to list fixes. FINAL is the full report written afterwards by a senior engineer who reviewed the same evidence.
 
@@ -34,14 +38,21 @@ Then one short sentence on the second line saying what differs, or "no differenc
 {final}
 </final>"""
 
-_WORD = re.compile(r"\b(confirmed|refined|overturned)\b", re.IGNORECASE)
+# The verdict has to open the reply. "Not confirmed." is not a verdict.
+_WORD = re.compile(r"^[\W_]*(confirmed|refined|overturned)\b", re.IGNORECASE)
+
+
+def _clip(text: str) -> str:
+    if len(text) <= _MAX_CHARS:
+        return text
+    return f"{text[:_HEAD_CHARS]}\n[...]\n{text[-(_MAX_CHARS - _HEAD_CHARS):]}"
 
 
 def parse_verdict(text: str) -> tuple[str | None, str]:
     lines = [line.strip() for line in (text or "").strip().splitlines() if line.strip()]
     if not lines:
         return None, ""
-    match = _WORD.search(lines[0])
+    match = _WORD.match(lines[0])
     if not match:
         return None, ""
     verdict = match.group(1).lower()
@@ -60,7 +71,7 @@ def judge_draft(
     if not draft or not final:
         return None, ""
     try:
-        response = invoke(_PROMPT.format(draft=draft[:_MAX_CHARS], final=final[:_MAX_CHARS]))
+        response = invoke(_PROMPT.format(draft=_clip(draft), final=_clip(final)))
     except Exception as exc:
         logger.warning("[ModelRouting] verdict call failed: %s", exc)
         return None, ""

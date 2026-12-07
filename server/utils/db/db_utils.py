@@ -412,6 +412,7 @@ def initialize_tables():
                         audit BOOLEAN NOT NULL DEFAULT FALSE,
                         cheap_model VARCHAR(255),
                         strong_model VARCHAR(255) NOT NULL,
+                        baseline_model VARCHAR(255),
                         plan_reason TEXT,
                         handoff_reason VARCHAR(40),
                         gather_steps INTEGER NOT NULL DEFAULT 0,

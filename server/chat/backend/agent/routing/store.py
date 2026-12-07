@@ -12,7 +12,7 @@ RECORD_LIMIT = 500
 
 _COLUMNS = (
     "session_id", "incident_id", "incident_class", "source", "severity",
-    "plan_mode", "audit", "cheap_model", "strong_model", "plan_reason",
+    "plan_mode", "audit", "cheap_model", "strong_model", "baseline_model", "plan_reason",
     "handoff_reason", "gather_steps", "conclude_steps", "strong_tool_calls",
     "concluded_by", "verdict", "verdict_note", "actual_cost", "baseline_cost",
 )
@@ -123,19 +123,23 @@ def recent_runs(user_id: str) -> list[dict[str, Any]]:
     try:
         with _connection() as conn:
             cursor = conn.cursor()
-            if not _with_rls(cursor, conn, user_id, "[ModelRouting:recent]"):
+            org_id = _with_rls(cursor, conn, user_id, "[ModelRouting:recent]")
+            if not org_id:
                 return []
             cursor.execute(
                 """
                 SELECT cheap_model, incident_class, source, verdict, handoff_reason,
                        concluded_by, feedback
                   FROM rca_routing_runs
-                 WHERE created_at > NOW() - make_interval(days => %s)
+                 WHERE org_id = %s
+                   AND created_at > NOW() - make_interval(days => %s)
                    AND cheap_model IS NOT NULL
                  ORDER BY created_at DESC, id DESC
                  LIMIT %s
                 """,
-                (RECORD_DAYS, RECORD_LIMIT),
+                # The org filter is explicit: a superuser or BYPASSRLS login
+                # skips the row-level policy.
+                (org_id, RECORD_DAYS, RECORD_LIMIT),
             )
             keys = ("cheap_model", "incident_class", "source", "verdict", "handoff_reason", "concluded_by", "feedback")
             return [dict(zip(keys, r)) for r in cursor.fetchall()]
