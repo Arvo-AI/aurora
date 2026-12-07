@@ -72,7 +72,8 @@ def test_first_alert_of_a_kind_gets_a_strong_conclusion():
 def test_cheap_model_concludes_alone_after_seven_confirmed_drafts_not_six():
     assert decide([reviewed("confirmed")] * 6).mode is PlanMode.GATHER_THEN_CONCLUDE
     plan = decide([reviewed("confirmed")] * 7)
-    assert plan.mode is PlanMode.CHEAP_SOLO and not plan.audit
+    assert plan.mode is PlanMode.CHEAP_SOLO
+    assert not plan.audit
     assert "7 of its last 7" in plan.reason
 
 
@@ -251,7 +252,8 @@ def test_verdict_is_skipped_without_both_texts_and_survives_a_failed_call():
     assert judge_draft("draft", "final", invoke=boom) == (None, "")
     seen = {}
     verdict = judge_draft("draft says OOM", "final says OOM", invoke=lambda p: seen.setdefault("p", p) and "confirmed")
-    assert "draft says OOM" in seen["p"] and "final says OOM" in seen["p"]
+    assert "draft says OOM" in seen["p"]
+    assert "final says OOM" in seen["p"]
     assert verdict == ("confirmed", "")
 
 
@@ -260,7 +262,8 @@ def test_a_long_final_keeps_its_closing_conclusion_in_front_of_the_judge():
     seen = []
     judge_draft("draft", evidence + "Conclusion: the cause is a bad deploy.", invoke=lambda p: seen.append(p) or "confirmed")
     judge_draft("draft", evidence + "Conclusion: the cause is a full disk.", invoke=lambda p: seen.append(p) or "confirmed")
-    assert "bad deploy" in seen[0] and "full disk" in seen[1]
+    assert "bad deploy" in seen[0]
+    assert "full disk" in seen[1]
     assert seen[0] != seen[1]
 
 

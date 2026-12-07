@@ -29,8 +29,8 @@ WINDOW = 30
 
 # A pod of a Deployment: <name>-<replicaset hash>-<five characters>. The hash
 # has a digit in practice; the last part may be all letters.
-_POD = re.compile(r"-(?=[a-z0-9]*\d)[a-z0-9]{8,10}-[a-z0-9]{5}\b")
-_HAS_DIGIT = re.compile(r"[a-z0-9]*\d[a-z0-9]*")
+_POD = re.compile(r"-([a-z0-9]{8,10})-[a-z0-9]{5}\b")
+_TOKEN = re.compile(r"[a-z0-9]+")
 _CHAIN = re.compile(r"#(?:[-_.:%]*#)+")
 # Tokens with a digit that name a thing, not an instance of it. Two alerts
 # that differ in one of these are different failures.
@@ -42,9 +42,18 @@ _NAMES = frozenset(
 _STATUS = re.compile(r"\b(http|status|code|returned|returning)(\s+)([1-5]\d\d)\b")
 
 
+def _has_digit(text: str) -> bool:
+    return any(c.isdigit() for c in text)
+
+
+def _mask_pod(match: re.Match) -> str:
+    return "-#" if _has_digit(match.group(1)) else match.group(0)
+
+
 def _mask(match: re.Match) -> str:
+    """Replace a token that has a digit, unless it names a thing."""
     token = match.group(0)
-    return token if token in _NAMES else "#"
+    return "#" if _has_digit(token) and token not in _NAMES else token
 
 
 def incident_class(source: str | None, title: str | None) -> str:
@@ -55,7 +64,7 @@ def incident_class(source: str | None, title: str | None) -> str:
     worker pod's alert land in the same class.
     """
     source = (source or "unknown").strip().lower()
-    text = _POD.sub("-#", (title or "").lower())
+    text = _POD.sub(_mask_pod, (title or "").lower())
     kept: list[str] = []
 
     def keep(match: re.Match) -> str:
@@ -63,7 +72,7 @@ def incident_class(source: str | None, title: str | None) -> str:
         return f"{match.group(1)}{match.group(2)}\x00"
 
     text = _STATUS.sub(keep, text)
-    text = _HAS_DIGIT.sub(_mask, text)
+    text = _TOKEN.sub(_mask, text)
     text = _CHAIN.sub("#", text)
     for code in kept:
         text = text.replace("\x00", code, 1)
@@ -147,7 +156,7 @@ def clean_streak(rows: Iterable[Mapping[str, Any]], *, window: int = WINDOW) -> 
         score = run_score(row)
         if score is None:
             continue
-        if score == 0.0:
+        if score <= 0.0:
             break
         streak += 1
         if streak >= window:

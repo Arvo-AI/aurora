@@ -53,6 +53,11 @@ def _sample(record: ModelRecord, rng: random.Random) -> float:
     return rng.betavariate(1.0 + held, 1.0 + missed)
 
 
+def is_demoted(seen: Tally) -> bool:
+    """The cheap model's conclusions on this kind of alert almost never hold."""
+    return seen.runs >= DEMOTE_MIN_RUNS and (seen.rate or 0.0) < DEMOTE_RATE
+
+
 def may_conclude_alone(seen: Tally, clean_streak: int) -> bool:
     """The record on one kind of alert is good enough, and nothing failed lately."""
     return seen.lower_bound() >= SOLO_LOWER_BOUND and clean_streak >= min(SOLO_CLEAN_RUNS, seen.runs)
@@ -109,10 +114,7 @@ def choose_plan(
 
     # Every cheap model keeps failing on this kind of alert: stop paying for
     # a gather phase that gets thrown away.
-    demoted = [
-        r for r in records
-        if r.alert_class.runs >= DEMOTE_MIN_RUNS and (r.alert_class.rate or 0.0) < DEMOTE_RATE
-    ]
+    demoted = [r for r in records if is_demoted(r.alert_class)]
     if len(demoted) == len(records) and rng.random() >= RETRY_RATE:
         worst = demoted[0]
         return plan(
