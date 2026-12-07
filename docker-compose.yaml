@@ -106,6 +106,7 @@ x-common-env: &common-env
   MODEL_ROUTING_MAX_GATHER_STEPS: ${MODEL_ROUTING_MAX_GATHER_STEPS:-}
   MODEL_ROUTING_MAX_GATHER_PROMPT_TOKENS: ${MODEL_ROUTING_MAX_GATHER_PROMPT_TOKENS:-}
   MODEL_ROUTING_AUDIT_RATE: ${MODEL_ROUTING_AUDIT_RATE:-}
+  MODEL_ROUTING_LOCKED: ${MODEL_ROUTING_LOCKED:-}
 
   # GitHub auth — every Aurora service that talks to GitHub (server,
   # celery_worker, chatbot) needs the auth mode + App credentials to mint

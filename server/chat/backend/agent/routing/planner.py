@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
+from . import store
 from .config import RoutingSettings, load_settings
-from .plan import Plan, PlanMode
+from .plan import Plan
+from .policy import choose_plan
+from .record import incident_class
 from .tiers import resolve_tiers
 
 logger = logging.getLogger(__name__)
@@ -14,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Background runs that are conversations or one-off actions, not alert
 # investigations. They keep the model they were given.
 _UNROUTED_SOURCES = frozenset(
-    {"slack", "teams", "google_chat", "chat", "action", "text", "monitor_request", "monitor_question"}
+    {"slack", "teams", "google_chat", "action", "text", "monitor_request", "monitor_question"}
 )
 _UNROUTED_FLAGS = (
     "is_postmortem_action",
@@ -26,7 +30,7 @@ _UNROUTED_FLAGS = (
 
 
 def is_alert_investigation(state: Any) -> bool:
-    """True for a background RCA started by an alert."""
+    """True for a background RCA of an incident, from an alert or triggered by hand."""
     if not getattr(state, "is_background", False):
         return False
     context = getattr(state, "rca_context", None)
@@ -34,6 +38,10 @@ def is_alert_investigation(state: Any) -> bool:
         return False
     source = str(context.get("source") or "").lower()
     if not source or source in _UNROUTED_SOURCES:
+        return False
+    # "chat" is also the source of an RCA a person triggers on an incident.
+    # Without an incident it is a conversation.
+    if source == "chat" and not getattr(state, "incident_id", None):
         return False
     return not any(getattr(state, flag, False) for flag in _UNROUTED_FLAGS)
 
@@ -69,11 +77,14 @@ def plan_for_state(
         logger.info("[ModelRouting] not routing: %s", tiers.unavailable_reason)
         return None, None
 
-    plan = Plan(
-        mode=PlanMode.GATHER_THEN_CONCLUDE,
-        strong_model=tiers.strong,
-        cheap_model=tiers.cheap[0],
-        reason="cheap model gathers evidence, strong model concludes",
-        baseline_model=configured_model,
+    features = store.incident_features(state.user_id, getattr(state, "incident_id", None))
+    source = str(features.get("source") or state.rca_context.get("source") or "").lower()
+    plan = choose_plan(
+        settings,
+        tiers,
+        incident_class_key=incident_class(source, features.get("title")),
+        source=source,
+        severity=features.get("severity"),
+        rows=store.recent_runs(state.user_id),
     )
-    return plan, settings
+    return replace(plan, baseline_model=configured_model), settings

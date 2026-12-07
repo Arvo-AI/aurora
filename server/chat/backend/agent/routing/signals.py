@@ -13,6 +13,35 @@ ERROR_STREAK = 4
 _ERROR_PREFIXES = ("error", "traceback", "exception", "failed:")
 
 
+# Errors the agent's own retry loop answers by running the attempt again.
+_TRANSPORT_ERRORS = (
+    "ReadError", "ConnectError", "Timeout", "RemoteProtocolError",
+    "incomplete chunked read", "peer closed connection",
+)
+
+
+def is_transport_error(error: Exception) -> bool:
+    text = f"{type(error).__name__}: {error}"
+    return any(marker in text for marker in _TRANSPORT_ERRORS)
+
+
+_LENGTH_STOPS = frozenset({"max_tokens", "length", "model_length"})
+
+
+def cut_short(message: Any) -> bool:
+    """True when the model stopped because it hit its output limit.
+
+    Providers name it differently: ``stop_reason`` (Anthropic), ``stopReason``
+    (Bedrock Converse), ``finish_reason`` (OpenAI ``length``, Google
+    ``MAX_TOKENS``).
+    """
+    metadata = getattr(message, "response_metadata", None) or {}
+    for key in ("stop_reason", "stopReason", "finish_reason"):
+        if str(metadata.get(key) or "").lower() in _LENGTH_STOPS:
+            return True
+    return False
+
+
 def message_text(content: Any) -> str:
     """Text of a message, skipping thinking, tool_use and image blocks."""
     if isinstance(content, str):

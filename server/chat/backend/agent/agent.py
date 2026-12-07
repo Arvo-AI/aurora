@@ -608,10 +608,32 @@ class Agent:
                     )
                 except Exception as e:
                     logging.warning(f"[ModelRouting] planning failed, running unrouted: {e}")
+            routing_trace = None
+            routing_usage_after = 0
             if routing_plan is not None:
                 model_name = routing_plan.strong_model
+                from chat.backend.agent.routing import store as routing_store
+                from chat.backend.agent.routing.middleware import RoutingTrace
+                routing_trace = RoutingTrace(plan=routing_plan)
+                routing_usage_after = routing_store.usage_watermark(state.user_id, state.session_id)
 
-            def _build_streaming_llm(name: str, routing_phase: Optional[str] = None):
+            async def _record_routing(completed: bool):
+                """Write the routed run to the org's record. Never raises."""
+                if routing_trace is None:
+                    return
+                try:
+                    from chat.backend.agent.routing.recorder import finalize
+                    trace = routing_middleware.trace if routing_middleware is not None else routing_trace
+                    await asyncio.to_thread(
+                        finalize, state, trace,
+                        usage_after_id=routing_usage_after,
+                        provider_mode=provider_mode,
+                        completed=completed,
+                    )
+                except Exception as e:
+                    logging.warning(f"[ModelRouting] recording failed: {e}")
+
+            def _build_streaming_llm(name: str, routing_phase: Optional[str] = None, **model_options):
                 """Streaming chat model for ``name`` with its own usage callback."""
                 # Detect the actual provider from model prefix (e.g., "google/gemini-3.1-pro" → "google")
                 detected = ModelMapper.detect_provider(name)
@@ -635,6 +657,7 @@ class Agent:
                         provider_mode=mode_for_model,
                         streaming=True,
                         callbacks=[callback],
+                        **model_options,
                     )
                     return llm, mode_for_model, use_direct
 
@@ -674,6 +697,7 @@ class Agent:
                     request_timeout=120.0,
                     max_retries=3,
                     model_kwargs=openrouter_model_kwargs,
+                    **model_options,
                 )
                 return llm, mode_for_model, use_direct
 
@@ -719,10 +743,10 @@ class Agent:
             # middleware picks between the two on every step.
             routing_middleware = None
             cheap_cache_bedrock = False
-            if routing_plan is not None:
+            if routing_plan is not None and routing_plan.routed:
                 try:
                     from chat.backend.agent.routing.middleware import (
-                        GATHER_ADDENDUM, ModelRoutingMiddleware,
+                        GATHER_ADDENDUM, REVIEW_MAX_TOKENS, ModelRoutingMiddleware,
                     )
                     cheap_name = routing_plan.cheap_model
                     cheap_llm, cheap_mode, cheap_direct = _build_streaming_llm(cheap_name, "gather")
@@ -738,10 +762,15 @@ class Agent:
                         provider=cheap_provider,
                     )
                     cheap_cache_bedrock = resolve_cache_style(cheap_provider, cheap_name) == CACHE_STYLE_BEDROCK
+                    review_llm = _build_streaming_llm(model_name, "review", max_tokens=REVIEW_MAX_TOKENS)[0]
                     routing_middleware = ModelRoutingMiddleware(
                         routing_plan,
                         routing_settings,
-                        models={"gather": cheap_llm, "conclude": streaming_llm},
+                        models={
+                            "gather": cheap_llm,
+                            "review": review_llm,
+                            "conclude": streaming_llm,
+                        },
                         system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
                     )
                     # Each model is trimmed to its own context window.
@@ -758,6 +787,17 @@ class Agent:
                 except Exception as e:
                     logging.warning(f"[ModelRouting] setup failed, running on {model_name} only: {e}")
                     routing_middleware = None
+                    # No cheap call will happen: record the run as the strong
+                    # model's, not as one the cheap model took part in.
+                    from dataclasses import replace as _replace
+                    from chat.backend.agent.routing.plan import PlanMode
+                    routing_trace.plan = _replace(
+                        routing_plan,
+                        mode=PlanMode.STRONG_ONLY,
+                        cheap_model=None,
+                        audit=False,
+                        reason=f"{routing_plan.cheap_model} could not be set up, {model_name} ran it all",
+                    )
 
             # Native Bedrock also needs explicit points after the tools and the last
             # message; appended last so it marks the final request. In a routed run
@@ -765,8 +805,13 @@ class Agent:
             strong_cache_bedrock = resolve_cache_style(serving_provider, model_name) == CACHE_STYLE_BEDROCK
             if strong_cache_bedrock or (routing_middleware is not None and cheap_cache_bedrock):
                 cache_models = None
-                if routing_middleware is not None and not (strong_cache_bedrock and cheap_cache_bedrock):
-                    cache_models = [streaming_llm] if strong_cache_bedrock else [cheap_llm]
+                if routing_middleware is not None:
+                    cache_models = [
+                        # The review prompt is cached too: a second review
+                        # after a follow-up reads the first one back.
+                        *([streaming_llm, review_llm] if strong_cache_bedrock else []),
+                        *([cheap_llm] if cheap_cache_bedrock else []),
+                    ]
                 middlewares.append(BedrockPromptCacheMiddleware(only_for=cache_models))
 
             agent_graph = create_agent(
@@ -1198,6 +1243,7 @@ class Agent:
                     # Create error response message
                     error_msg = AIMessage(content=f"Error: {str(e)}\n\nTry a different approach.")
                     state.messages.append(error_msg)
+                    await _record_routing(completed=False)
                     return state
                 
                 # Process result from streaming API - result contains messages from final values event
@@ -1221,7 +1267,8 @@ class Agent:
                     state.messages.append(final_ai_message)
                 else:
                     logging.warning("No final result received from agent streaming - messages may have been streamed directly")
-                
+
+                await _record_routing(completed=True)
                 return state
                 
             finally:   

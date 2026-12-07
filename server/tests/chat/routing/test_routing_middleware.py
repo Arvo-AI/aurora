@@ -38,11 +38,11 @@ def kubectl(command: str) -> str:
     return f"output of {command}"
 
 
-def run(plan, cheap, strong, settings=None):
+def run(plan, cheap, strong, settings=None, reviewer=None):
     middleware = ModelRoutingMiddleware(
         plan,
         settings or RoutingSettings(enabled=True),
-        models={"gather": cheap, "conclude": strong},
+        models={"gather": cheap, "conclude": strong, **({"review": reviewer} if reviewer else {})},
         system_prompts={"gather": "SYSTEM gather", "conclude": SystemMessage(content="SYSTEM conclude")},
     )
     graph = create_agent(model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[middleware])
@@ -295,3 +295,136 @@ def test_long_strong_phase_keeps_the_handoff_when_the_cheap_window_is_smaller(mo
     assert ALERT in text_of(last)
     assert "Draft: OOM." in text_of(last)
     assert isinstance(last[-1], ToolMessage)
+
+
+GATHERED = [call("kubectl", "c1", command="logs worker"), say("DRAFT: worker is OOMKilled at its 64Mi limit")]
+
+
+def test_review_signs_off_the_draft_without_tools_or_the_agent_prompt():
+    cheap = scripted("cheap", list(GATHERED))
+    reviewer = scripted("reviewer", [say("REPORT: worker exceeds its 64Mi memory limit")])
+    strong = scripted("strong", [])     # a takeover would fail the test: no reply queued
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT: worker exceeds its 64Mi memory limit"
+    assert (trace.review, trace.concluded_by, trace.strong_tool_calls) == ("accepted", "strong", 0)
+    shown = reviewer.requests[0]
+    assert "SYSTEM conclude" not in text_of(shown)
+    assert "signing off" in text_of(shown)
+    assert not any(isinstance(m, (AIMessage, ToolMessage)) for m in shown)
+    assert "OOMKilled: container worker exceeded memory limit 64Mi" in text_of(shown)
+    assert "DRAFT: worker is OOMKilled" in text_of(shown)
+
+
+def test_review_gap_goes_back_to_the_cheap_model_and_the_second_review_signs_off():
+    cheap = scripted("cheap", [
+        *GATHERED,
+        call("kubectl", "c2", command="get deploy worker"),
+        say("DRAFT 2: limit confirmed at 64Mi in the deployment"),
+    ])
+    reviewer = scripted("reviewer", [
+        say("NEEDS_INVESTIGATION: read the memory limit from the deployment"),
+        say("REPORT: worker exceeds the 64Mi limit set in its deployment"),
+    ])
+    strong = scripted("strong", [])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT: worker exceeds the 64Mi limit set in its deployment"
+    assert (trace.review, trace.follow_ups, trace.strong_tool_calls) == ("accepted", 1, 0)
+    # The record scores what the cheap model concluded before the reviewer helped.
+    assert trace.draft == "DRAFT: worker is OOMKilled at its 64Mi limit"
+    # The cheap model is told what to check, after its own draft.
+    assert "read the memory limit from the deployment" in text_of(cheap.requests[2])
+    assert "DRAFT: worker is OOMKilled" in text_of(cheap.requests[2])
+    # The second review starts with the first one's prompt, unchanged, and adds only the new step.
+    first, second = reviewer.requests
+    assert second[: len(first)] == first
+    assert "output of get deploy worker" in text_of(second[len(first):])
+    assert "OOMKilled: container worker" not in text_of(second[len(first):])
+
+
+def test_second_gap_hands_the_tools_to_the_strong_model():
+    cheap = scripted("cheap", [*GATHERED, say("DRAFT 2: still the memory limit")])
+    reviewer = scripted("reviewer", [
+        say("NEEDS_INVESTIGATION: read the memory limit from the deployment"),
+        say("NEEDS_INVESTIGATION: the limit is still not shown"),
+    ])
+    strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), say("REPORT after checking")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT after checking"
+    assert (trace.review, trace.follow_ups, trace.strong_tool_calls) == ("escalated", 1, 1)
+    assert "the limit is still not shown" in text_of(strong.requests[0])
+    assert not any("NEEDS_INVESTIGATION" in str(m.content) for m in messages)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{"stopReason": "max_tokens"}, {"stop_reason": "max_tokens"}, {"finish_reason": "length"}],
+)
+def test_review_report_cut_off_at_the_output_limit_is_not_a_sign_off(metadata):
+    # Reported on the PR: two of five live reviews stopped at 4,096 output
+    # tokens and the half-written report was stored as the final answer.
+    cheap = scripted("cheap", [call("kubectl", "c1", command="logs worker"), say("Draft: OOM.")])
+    cut = AIMessage(content="The verified root cause is", response_metadata=metadata)
+    reviewer = scripted("reviewer", [cut])
+    strong = scripted("strong", [say("Root cause: the 64Mi memory limit. Raise it to 256Mi.")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "Root cause: the 64Mi memory limit. Raise it to 256Mi."
+    assert trace.final == "Root cause: the 64Mi memory limit. Raise it to 256Mi."
+    assert trace.review == "escalated"
+    assert "cut off" in text_of(strong.requests[0])
+
+
+def test_failed_review_call_falls_back_to_a_takeover():
+    cheap = scripted("cheap", list(GATHERED))
+    reviewer = scripted("reviewer", [RuntimeError("provider down")])
+    strong = scripted("strong", [say("REPORT from takeover")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "REPORT from takeover"
+    assert trace.review == "escalated"
+
+
+def test_stuck_cheap_model_skips_the_review():
+    cheap = scripted("cheap", [call("kubectl", f"c{i}", command="get pods") for i in range(3)])
+    reviewer = scripted("reviewer", [])
+    strong = scripted("strong", [say("REPORT")])
+
+    _, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert trace.review == ""
+    assert reviewer.requests == []
+
+
+@pytest.mark.parametrize("with_review", [False, True])
+def test_strong_model_outage_leaves_the_cheap_models_own_report(with_review):
+    # Seen on a live run: the provider answered 503 for the strong model on the
+    # review and on the takeover, and a finished investigation ended as an error.
+    down = RuntimeError("ServiceUnavailableException: Bedrock is unable to process your request")
+    cheap = scripted("cheap", [*GATHERED, say("FULL REPORT: worker is OOMKilled at 64Mi. Not reviewed.")])
+    reviewer = scripted("reviewer", [down]) if with_review else None
+    strong = scripted("strong", [down])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "FULL REPORT: worker is OOMKilled at 64Mi. Not reviewed."
+    assert (trace.concluded_by, trace.handoff_reason) == ("cheap", "strong_model_error")
+    asked = cheap.requests[-1]
+    assert "not available" in text_of(asked[-1:])
+    assert "DRAFT: worker is OOMKilled" in text_of(asked[-2:-1])
+    assert "OOMKilled: container worker exceeded memory limit 64Mi" in text_of(asked)
+
+
+def test_strong_model_failing_after_its_own_tool_calls_is_still_an_error():
+    cheap = scripted("cheap", list(GATHERED))
+    strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), RuntimeError("provider down")])
+    routed = plan()
+    with pytest.raises(RuntimeError, match="provider down"):
+        run(routed, cheap, strong)

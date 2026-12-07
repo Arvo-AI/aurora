@@ -29,6 +29,8 @@ class Plan:
     # The model this RCA would have run on with routing off. Savings are
     # measured against it.
     baseline_model: str = ""
+    source: str = ""
+    severity: str = ""
 
     @property
     def routed(self) -> bool:
