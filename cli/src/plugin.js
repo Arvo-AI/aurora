@@ -21,6 +21,19 @@ export function pluginDir(env = process.env) {
 
 const quote = (value) => `"${String(value).replace(/(["\\$`])/g, '\\$1')}"`;
 
+// The monitor's command line is read by whichever shell Claude Code has: sh on
+// macOS and Linux; on Windows Git Bash, or PowerShell when there is no Git
+// Bash. PowerShell runs a line only when its first word is not a quoted
+// string, and a backslash means something different in each shell. So on
+// Windows the paths use forward slashes and the first word is bare: this Node
+// when its path needs no quotes, `node` from PATH when it does.
+export function monitorCommand(node, entry, rest, platform = process.platform) {
+  if (platform !== 'win32') return `${quote(node)} ${quote(entry)} ${rest}`;
+  const slashed = (value) => String(value).replace(/\\/g, '/');
+  const program = /^[\w.:/~-]+$/.test(slashed(node)) ? slashed(node) : 'node';
+  return `${program} "${slashed(entry)}" ${rest}`;
+}
+
 const manifest = async (folder) => {
   try {
     return JSON.parse(await readFile(path.join(folder, '.claude-plugin', 'plugin.json'), 'utf8'));
@@ -77,7 +90,7 @@ export async function install({ env = process.env, node = process.execPath, entr
   const monitors = JSON.parse(await readFile(monitorsFile, 'utf8'));
   for (const monitor of monitors) {
     if (typeof monitor.command === 'string' && monitor.command.startsWith('aurora ')) {
-      monitor.command = `${quote(node)} ${quote(entry)} ${monitor.command.slice('aurora '.length)}`;
+      monitor.command = monitorCommand(node, entry, monitor.command.slice('aurora '.length));
     }
   }
   await writeFile(monitorsFile, `${JSON.stringify(monitors, null, 2)}\n`);

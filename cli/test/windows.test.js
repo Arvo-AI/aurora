@@ -10,11 +10,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { connect } from '../src/agents.js';
-import { readConfig, writeConfig } from '../src/config.js';
+import { CLI_VERSION, readConfig, writeConfig } from '../src/config.js';
 import { detect } from '../src/detect.js';
 import { launcherScript, run, which } from '../src/exec.js';
 import { decorate, describe } from '../src/inventory.js';
 import { ancestors, parentGone } from '../src/parent.js';
+import { ENTRY, monitorCommand } from '../src/plugin.js';
 import { handle } from '../src/runner.js';
 import { agentPid } from '../src/watch.js';
 
@@ -242,4 +243,31 @@ test('on Windows: looking for tools finishes, scripts and all', { skip: !onWindo
   for (const tool of decorate(inventory, { without: [] }).tools) {
     if (/\.(cmd|bat|ps1)$/i.test(String(tool.path || ''))) assert.equal(tool.runnable, false, tool.id);
   }
+});
+
+test('the monitor command starts with a bare word and uses forward slashes on Windows', () => {
+  const entry = 'C:\\Users\\Jo Smith\\AppData\\Roaming\\npm\\node_modules\\aurora-sre\\bin\\aurora.js';
+  const slashed = '"C:/Users/Jo Smith/AppData/Roaming/npm/node_modules/aurora-sre/bin/aurora.js"';
+  assert.equal(monitorCommand('D:\\app\\node.exe', entry, 'watch', 'win32'), `D:/app/node.exe ${slashed} watch`);
+  // A path that needs quotes cannot come first: PowerShell reads a quoted first word as a value, not a program.
+  assert.equal(monitorCommand('C:\\Program Files\\nodejs\\node.exe', entry, 'watch', 'win32'), `node ${slashed} watch`);
+  // Elsewhere nothing changes.
+  assert.equal(monitorCommand('/usr/local/bin/node', '/opt/a b/aurora.js', 'watch', 'darwin'), '"/usr/local/bin/node" "/opt/a b/aurora.js" watch');
+});
+
+test('on Windows: PowerShell, cmd and Git Bash each run the monitor command', { skip: !onWindows }, async () => {
+  const command = monitorCommand(process.execPath, ENTRY, '--version');
+  const printed = (file, args, options = {}) => new Promise((resolve) => {
+    const child = spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'ignore'] });
+    let text = '';
+    child.stdout.on('data', (chunk) => { text += chunk; });
+    child.on('error', () => resolve(null));
+    child.on('close', () => resolve(text.trim()));
+  });
+  // Encoded, so that what PowerShell reads is the command itself and not this test's quoting of it.
+  const encoded = Buffer.from(command, 'utf16le').toString('base64');
+  assert.equal(await printed('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]), CLI_VERSION);
+  assert.equal(await printed('cmd.exe', ['/d', '/s', '/c', `"${command}"`], { windowsVerbatimArguments: true }), CLI_VERSION);
+  const bash = await which('bash', { PATH: 'C:\\Program Files\\Git\\bin' }, 'win32');
+  if (bash) assert.equal(await printed(bash, ['-c', command]), CLI_VERSION);
 });
