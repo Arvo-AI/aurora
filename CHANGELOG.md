@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.33] - 2026-12-07
+
 ### Added
 - Slack: people can DM Aurora. A direct message is answered like an @mention:
   it runs as the sender's own Aurora account (a member without one is refused,
@@ -18,6 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletions and bot messages in the DM start nothing. The Slack app needs the `message.im` bot event and
   App Home's "Allow users to send Slash commands and messages from the
   messages tab"; without them nothing changes.
+- Model routing for alert investigations (`MODEL_ROUTING`, off by default). A
+  cheap model gathers the evidence and the strong model (`RCA_MODEL` unless
+  `MODEL_ROUTING_STRONG_MODEL` is set) reviews the draft and writes the
+  conclusion, taking over the investigation when the review finds gaps. Both
+  models stay on the install's provider, and on its defaults routing never
+  uses a model larger than `RCA_MODEL`. Aurora learns per org which kinds of
+  alerts the cheap model can conclude alone, and keeps auditing a share of
+  them. Admins can turn it on and tune it per org in Settings; the Usage tab
+  shows savings against `RCA_MODEL`, and incident cards show who concluded
+  and take feedback. Only background incident RCAs are routed.
+
+### Security
+- Bump dompurify to 3.5.0 and the npm_and_yarn dependency group.
 
 ## [1.5.32] - 2026-12-03
 
