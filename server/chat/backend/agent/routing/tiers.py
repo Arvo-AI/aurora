@@ -156,30 +156,41 @@ def resolve_tiers(
     if not strong:
         return Tiers("", (), "No strong model is known for this provider. Set one in the routing settings.")
 
+    cheap = _cheap_candidates(cheap_pool, strong, served.get(strong) or serving(strong), served, input_price)
+    if not cheap:
+        return Tiers(strong, (), f"No model clearly cheaper than {strong} is configured for this provider.")
+    return Tiers(strong, tuple(cheap))
+
+
+def _cheap_candidates(
+    cheap_pool: tuple[str, ...],
+    strong: str,
+    strong_served: str | None,
+    served: Mapping[str, str | None],
+    input_price: Callable[[str], float | None],
+) -> list[str]:
+    """Candidates the provider serves that are another model than the strong one and clearly cheaper."""
     strong_price = input_price(strong)
-    strong_served = served.get(strong) or serving(strong)
     cheap: list[str] = []
     for candidate in cheap_pool:
         target = served[candidate]
         if target is None:
-            logger.info("[ModelRouting] dropping %s: not served by provider mode %s", candidate, mode or "direct")
+            logger.info("[ModelRouting] dropping %s: not served by this install's provider", candidate)
             continue
-        if target == strong_served or candidate == strong or candidate in cheap:
+        if target == strong_served or candidate in (strong, *cheap):
             continue
         price = input_price(candidate)
         # Unknown price: the operator listed it on purpose, keep it. Known
         # price: it must be clearly cheaper than the strong model.
-        if price is not None and strong_price is not None and price * MIN_PRICE_RATIO > strong_price:
+        too_dear = price is not None and strong_price is not None and price * MIN_PRICE_RATIO > strong_price
+        if too_dear:
             logger.info(
                 "[ModelRouting] dropping %s: not at least %.0fx cheaper than %s",
                 candidate, MIN_PRICE_RATIO, strong,
             )
             continue
         cheap.append(candidate)
-
-    if not cheap:
-        return Tiers(strong, (), f"No model clearly cheaper than {strong} is configured for this provider.")
-    return Tiers(strong, tuple(cheap))
+    return cheap
 
 
 def _is_small(
