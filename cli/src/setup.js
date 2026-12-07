@@ -100,6 +100,7 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
   const working = connected.filter((row) => row.ok).map((row) => row.label);
 
   const summary = describe(decorated, scope);
+  const sessions = [...(pluginPath ? ['Claude Code'] : []), ...working];
   return {
     ok: true,
     created,
@@ -116,12 +117,10 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
     ],
     mapping_started: Boolean(sent?.mapping_started),
     ...summary,
-    next: pluginPath
-      ? `Aurora starts with your next session in ${['Claude Code', ...working].join(', ')}`
-        + '. In Claude Code, /reload-plugins starts it now.'
-      : working.length
-        ? `Aurora starts with your next session in ${working.join(', ')}.`
-        : 'Run `aurora watch` to connect this laptop now.',
+    // Nothing is running when setup ends: the session that ran it started
+    // before Aurora was connected to it.
+    next: 'Not connected yet: run `aurora watch` and leave it running to connect this laptop now.'
+      + (sessions.length ? ` From your next session in ${sessions.join(', ')} it starts by itself.` : ''),
   };
 }
 

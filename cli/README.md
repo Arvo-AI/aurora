@@ -139,7 +139,7 @@ This removes the accident, not a deliberate act: anything running as you can ask
 | `aurora uninstall` | Disconnect, take Aurora out of your coding agents, delete `~/.aurora`. |
 | `aurora mcp-config` | The one entry that connects a coding agent setup did not find. |
 
-`aurora mcp`, `aurora watch` and `aurora hook session-start` are started by your coding agent, not by you.
+`aurora mcp`, `aurora watch` and `aurora hook session-start` are started by your coding agent with each session. Right after setup nothing is running yet: run `aurora watch` and leave it open to connect the laptop before your next session.
 
 ## Accounts
 

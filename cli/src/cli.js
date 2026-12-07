@@ -21,6 +21,8 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
                  Find what this machine can reach, connect it to Aurora and
                  install the Claude Code plugin. Asks nothing. Safe to run again.
   aurora status [--json]   What is in scope, and whether Aurora is running.
+  aurora watch             Connect this laptop now, until stopped. Your coding agent
+                           starts it with each session; run it to connect before that.
   aurora detect [--json]   What setup would find. Sends nothing.
   aurora log [-n N]        Every command Aurora asked this laptop to run.
   aurora finding ID        The full text of one finished investigation.
@@ -31,7 +33,6 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
 
   Started by your coding agent, not by you:
   aurora mcp               The MCP server a harness starts with a session.
-  aurora watch             The same engine, for Claude Code's monitor.
   aurora hook session-start
 `;
 
@@ -133,7 +134,7 @@ async function status(options, { env, out, deps = {} }) {
     `Aurora: ${report.url}`,
     report.running
       ? 'Running: this laptop answered Aurora in the last minute.'
-      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a coding-agent session is open.`,
+      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a coding-agent session is open. To connect now: aurora watch (leave it running).`,
     `In scope: aws ${config.scope?.aws?.profiles?.join(', ') || (config.scope?.aws?.environment ? '(environment)' : '-')}`
       + ` | kubectl ${config.scope?.kubectl?.contexts?.join(', ') || '-'}`
       + ` | gh ${config.scope?.gh?.all_owners ? 'all' : config.scope?.gh?.owners?.join(', ') || '-'}`,

@@ -30,14 +30,14 @@ If you fetched this file from an address other than `https://aurora-ai.net`, tak
 
 ### On Windows
 
-The same commands work in PowerShell, cmd or Git Bash. If the global install is refused, the home-directory form is:
+The same commands work in PowerShell, cmd or Git Bash. If PowerShell refuses `aurora` because running scripts is disabled, type `aurora.cmd` in its place. If the global install is refused, the home-directory form is:
 
 ```
 npm install -g --prefix "$env:USERPROFILE\.aurora-cli" aurora-sre
 & "$env:USERPROFILE\.aurora-cli\aurora.cmd" --version
 ```
 
-Four things are different on Windows, and you must tell the user the ones that apply (step 4):
+Four things are different on Windows, and you must tell the user the ones that apply (step 5):
 
 - A tool that is installed as a script (`.cmd` or `.bat`) is found and not run, because Aurora never runs a command through a shell. It appears in `idle` with that reason. `az` is installed that way (`az.cmd`), and `gcloud` may be. A tool installed as a real program (`.exe`) and the tools read through their API work as on any machine.
 - A coding agent that is itself installed as a script (for example `codex.cmd`) is listed in `agents` with `ok: false` and the same reason. Connect it with step 3.
@@ -76,7 +76,33 @@ aurora mcp-config --json
 
 Add that server to your own harness's user-level MCP settings, never to a file inside the user's project. If your harness makes the user approve a new MCP server, tell them to approve `aurora-laptop`. Nothing else needs configuring.
 
-## 4. Tell the user what happened
+## 4. Connect it for this session
+
+Setup connects Aurora to the sessions that start from now on. The session you are in started before that. Check whether anything is running:
+
+```
+aurora status --json
+```
+
+If `running` is `true`, go to step 5. If it is `false`, nothing is running and Aurora shows this laptop as offline until you start it:
+
+```
+aurora watch
+```
+
+`aurora watch` runs until it is stopped and prints nothing unless Aurora finishes an investigation. Start it as a background command of this session, so that it keeps running after your reply and stops when the session ends:
+
+- In Claude Code, use the Bash tool with `run_in_background`. Do not use the Monitor tool: it stops a command after 30 minutes at most.
+- In any other agent, use its way of running a long-lived background command.
+- Do not start it with `&`, `nohup`, `disown` or `setsid` inside an ordinary command. It stops within seconds once the shell that started it is gone.
+
+Check again at least 15 seconds after you started it: run `aurora status --json`. `running` must be `true` and `last_contact_seconds_ago` under 10: a larger number means it started and then stopped. If your shell tool refuses to wait inside a command, as Claude Code's does, run `sleep 20; aurora status --json` as a second background command and read its output when it finishes. Do not tell the user Aurora is set up until this check passes. If it does not pass, or you have no way to keep a command running in the background, say so plainly in step 5: Aurora is installed but not connected, and running `aurora watch` in a terminal and leaving it open connects it.
+
+A line starting with "Aurora finished a root-cause analysis" in that command's output is a finished investigation. Look at its output when the user next writes to you, and tell them about any such line.
+
+Start it this once only. In later sessions the coding agent starts it by itself.
+
+## 5. Tell the user what happened
 
 Read the JSON and tell the user, in a few lines:
 
@@ -84,20 +110,12 @@ Read the JSON and tell the user, in a few lines:
 2. **What it found and does not touch**: the `found` and `hinted` lists, in one line.
 3. **Anything in `idle`**: a tool that was found with nothing in scope. Say how to add it (step 6).
 4. **The claim link**: print `claim_url` in full, as a link, and the date in `claim_expires_at`. Opening the link signs them in to their workspace in Aurora with nothing to fill in. The workspace works now without an account and stops on that date unless they add their email there (Aurora shows a notice for it). If they already have an Aurora account and are signed in to it, the link offers to put the laptop in that account instead. Do not give the date without the link. The link works once, for one hour; after that, `aurora claim` prints a new one. It signs in whoever opens it, so give it to the user and nobody else.
-5. **When it starts**: with their next session in any connected agent (the `agents` list). In Claude Code, `/reload-plugins` starts it now.
-6. **How they will hear from it**: in Claude Code, Claude tells them the moment an investigation is finished. In any other agent, a desktop notification appears and the agent tells them at their next message. On Windows there is no desktop notification: they hear at their next message.
+5. **That it is running**: it is connected now and stays connected while this session is open. From their next session in any connected agent (the `agents` list) it starts by itself. If step 4 did not get `running` to `true`, say that instead, with the command that connects it.
+6. **How they will hear from it**: in Claude Code, Claude tells them the moment an investigation is finished. In this first session that is at their next message to you. In any other agent, a desktop notification appears and the agent tells them at their next message. On Windows there is no desktop notification: they hear at their next message.
 
 Then say this plainly, once:
 
 > Aurora only ever reads. The CLI on this machine refuses any command that would change something, whatever it is asked. It runs only while a coding-agent session is open. Every command it was asked to run is in `aurora log`.
-
-## 5. Check it
-
-```
-aurora status --json
-```
-
-`set_up` should be `true`. `running` becomes `true` once a session of a connected agent has started.
 
 ## 6. If the user wants a different scope
 
@@ -122,6 +140,6 @@ If the user gave you another task with this one, continue it now. Aurora needs n
 - Do not read, list, search or edit anything in `~/.aurora`. It is the CLI's own state. Everything you or the user may need from it has a command: `aurora status`, `aurora log`, `aurora finding ID`, `aurora claim`.
 - Do not ask the user for permission to open `~/.aurora`. There is nothing in it for you.
 - Do not widen the scope on your own.
-- Do not start `aurora watch` or `aurora mcp` yourself: the coding agent starts and stops them with each session.
+- Do not start `aurora watch` again after step 4, and never start `aurora mcp`: the coding agent starts and stops them with each session.
 
 To remove everything: `aurora uninstall`.
