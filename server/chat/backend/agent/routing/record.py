@@ -19,8 +19,14 @@ FEEDBACK_RIGHT = "right"
 FEEDBACK_WRONG = "wrong"
 
 # The cheap model gave up or broke: it would not have concluded on its own.
-_FAILED_HANDOFFS = frozenset(
-    {"repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer"}
+# Hand-offs where the cheap model did not get to a conclusion. Running out of
+# budget counts: the strong model then pays to read everything it collected,
+# and the run costs more than it would have on the strong model alone.
+FAILED_HANDOFFS = frozenset(
+    {
+        "repeated_tool_call", "tool_error_streak", "cheap_model_error", "cheap_empty_answer",
+        "gather_step_budget", "gather_prompt_budget",
+    }
 )
 
 # Only the most recent scored runs count, so a model update or a change in the
@@ -56,6 +62,10 @@ def _mask(match: re.Match) -> str:
     return "#" if _has_digit(token) and token not in _NAMES else token
 
 
+# A severity or state tag in the title: the same alert escalating is the same kind of alert.
+_TAG = re.compile(r"\[(?:critical|warning|high|medium|low|info|firing|resolved|alerting|ok)(?::#)?\]")
+
+
 def incident_class(source: str | None, title: str | None) -> str:
     """Stable key for "alerts like this one".
 
@@ -73,7 +83,7 @@ def incident_class(source: str | None, title: str | None) -> str:
 
     text = _STATUS.sub(keep, text)
     text = _TOKEN.sub(_mask, text)
-    text = _CHAIN.sub("#", text)
+    text = _TAG.sub(" ", _CHAIN.sub("#", text))
     for code in kept:
         text = text.replace("\x00", code, 1)
     text = re.sub(r"\s+", " ", text).strip()
@@ -92,7 +102,7 @@ def run_score(row: Mapping[str, Any]) -> float | None:
         if feedback == FEEDBACK_WRONG:
             return 0.0
         return None
-    if row.get("handoff_reason") in _FAILED_HANDOFFS:
+    if row.get("handoff_reason") in FAILED_HANDOFFS:
         return 0.0
     verdict = row.get("verdict")
     # A person marked the final answer wrong, and the draft said the same

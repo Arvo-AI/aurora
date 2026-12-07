@@ -633,7 +633,7 @@ class Agent:
                 except Exception as e:
                     logging.warning(f"[ModelRouting] recording failed: {e}")
 
-            def _build_streaming_llm(name: str, routing_phase: Optional[str] = None):
+            def _build_streaming_llm(name: str, routing_phase: Optional[str] = None, **model_options):
                 """Streaming chat model for ``name`` with its own usage callback."""
                 # Detect the actual provider from model prefix (e.g., "google/gemini-3.1-pro" → "google")
                 detected = ModelMapper.detect_provider(name)
@@ -657,6 +657,7 @@ class Agent:
                         provider_mode=mode_for_model,
                         streaming=True,
                         callbacks=[callback],
+                        **model_options,
                     )
                     return llm, mode_for_model, use_direct
 
@@ -696,6 +697,7 @@ class Agent:
                     request_timeout=120.0,
                     max_retries=3,
                     model_kwargs=openrouter_model_kwargs,
+                    **model_options,
                 )
                 return llm, mode_for_model, use_direct
 
@@ -744,7 +746,7 @@ class Agent:
             if routing_plan is not None and routing_plan.routed:
                 try:
                     from chat.backend.agent.routing.middleware import (
-                        GATHER_ADDENDUM, ModelRoutingMiddleware,
+                        GATHER_ADDENDUM, REVIEW_MAX_TOKENS, ModelRoutingMiddleware,
                     )
                     cheap_name = routing_plan.cheap_model
                     cheap_llm, cheap_mode, cheap_direct = _build_streaming_llm(cheap_name, "gather")
@@ -760,10 +762,15 @@ class Agent:
                         provider=cheap_provider,
                     )
                     cheap_cache_bedrock = resolve_cache_style(cheap_provider, cheap_name) == CACHE_STYLE_BEDROCK
+                    review_llm = _build_streaming_llm(model_name, "review", max_tokens=REVIEW_MAX_TOKENS)[0]
                     routing_middleware = ModelRoutingMiddleware(
                         routing_plan,
                         routing_settings,
-                        models={"gather": cheap_llm, "conclude": streaming_llm},
+                        models={
+                            "gather": cheap_llm,
+                            "review": review_llm,
+                            "conclude": streaming_llm,
+                        },
                         system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
                     )
                     # Each model is trimmed to its own context window.
@@ -798,8 +805,13 @@ class Agent:
             strong_cache_bedrock = resolve_cache_style(serving_provider, model_name) == CACHE_STYLE_BEDROCK
             if strong_cache_bedrock or (routing_middleware is not None and cheap_cache_bedrock):
                 cache_models = None
-                if routing_middleware is not None and not (strong_cache_bedrock and cheap_cache_bedrock):
-                    cache_models = [streaming_llm] if strong_cache_bedrock else [cheap_llm]
+                if routing_middleware is not None:
+                    cache_models = [
+                        # The review prompt is cached too: a second review
+                        # after a follow-up reads the first one back.
+                        *([streaming_llm, review_llm] if strong_cache_bedrock else []),
+                        *([cheap_llm] if cheap_cache_bedrock else []),
+                    ]
                 middlewares.append(BedrockPromptCacheMiddleware(only_for=cache_models))
 
             agent_graph = create_agent(
@@ -1093,8 +1105,6 @@ class Agent:
                             token_count = 0
                             event_types_seen = set()
                             
-                            if routing_middleware is not None:
-                                routing_middleware.reset()
                             async for event in agent_graph.astream_events(
                                 {"messages": agent_messages},
                                 config={"recursion_limit": max_iterations},

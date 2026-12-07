@@ -487,6 +487,8 @@ config:
   MODEL_ROUTING_MAX_GATHER_STEPS: ""
   MODEL_ROUTING_MAX_GATHER_PROMPT_TOKENS: ""
   MODEL_ROUTING_AUDIT_RATE: ""
+  # "true": orgs cannot change routing from Settings. For multi-tenant installs.
+  MODEL_ROUTING_LOCKED: ""
   # Yes/no model for Jira automatic RCA. Empty = falls back to the resolved RCA_MODEL.
   JIRA_RCA_JUDGE_MODEL: ""
 

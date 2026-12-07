@@ -421,12 +421,17 @@ def initialize_tables():
                         concluded_by VARCHAR(10),
                         verdict VARCHAR(12),
                         verdict_note TEXT,
+                        final_report TEXT,
                         actual_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
                         baseline_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
                         feedback VARCHAR(10),
                         feedback_by VARCHAR(1000),
                         feedback_at TIMESTAMPTZ
                     );
+
+                    -- Columns added after the table first shipped.
+                    ALTER TABLE rca_routing_runs ADD COLUMN IF NOT EXISTS baseline_model VARCHAR(255),
+                        ADD COLUMN IF NOT EXISTS final_report TEXT;
 
                     CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_org_created
                         ON rca_routing_runs(org_id, created_at DESC);

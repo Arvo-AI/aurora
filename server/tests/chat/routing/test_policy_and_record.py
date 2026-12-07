@@ -13,7 +13,7 @@ from chat.backend.agent.routing.middleware import RoutingTrace
 from chat.backend.agent.routing.plan import Plan, PlanMode
 from chat.backend.agent.routing.policy import choose_plan
 from chat.backend.agent.routing.record import incident_class, run_score, tally
-from chat.backend.agent.routing.savings import run_cost
+from chat.backend.agent.routing.savings import project_routing, run_cost
 from chat.backend.agent.routing.tiers import Tiers
 
 HAIKU, FLASH, OPUS = "anthropic/claude-haiku-5.5", "google/gemini-3.5-flash-lite", "anthropic/claude-opus-5.5"
@@ -43,6 +43,9 @@ def test_alerts_that_differ_only_in_ids_share_a_class():
     d = incident_class("datadog", "KubePodCrashLooping: pod worker-5c8d7f9b6-qw4rt in shop (14 restarts in 50m)")
     assert a == b
     assert len({a, c, d}) == 3
+    assert incident_class("grafana", "[FIRING:2] HighErrorRate [critical] service=api") == incident_class(
+        "grafana", "[FIRING:1] HighErrorRate [warning] service=api"
+    )
 
 
 @pytest.mark.parametrize(
@@ -156,8 +159,8 @@ def test_only_the_newest_runs_count():
         (reviewed("refined"), 0.5),
         (reviewed("overturned"), 0.0),
         (reviewed(None, handoff_reason="cheap_model_error"), 0.0),
-        # Ran out of budget: says nothing about whether its conclusion would hold.
-        (reviewed(None, handoff_reason="gather_step_budget"), None),
+        # Ran out of budget: it never got to a conclusion, and the takeover cost more than no routing.
+        (reviewed(None, handoff_reason="gather_step_budget"), 0.0),
         # Concluded alone, nobody reviewed it.
         (reviewed(None, concluded_by="cheap"), None),
         (reviewed(None, concluded_by="cheap", feedback="right"), 1.0),
@@ -307,3 +310,39 @@ def test_the_verdict_is_written_by_the_strong_model(monkeypatch):
     row = _finalize(monkeypatch, trace)
     assert built == [OPUS]
     assert row["verdict"] == "confirmed"
+
+
+def two_model_price(input_tokens, output_tokens, model, *, cached_input_tokens=0, cache_write_tokens=0):
+    """Opus $4/$20/$0.20, Haiku $0.10/$0.50/$0.01 per million, writes at 1.25x."""
+    scale = 1.0 if model == OPUS else 0.025
+    plain = input_tokens - cached_input_tokens - cache_write_tokens
+    return scale * (plain * 4 + cached_input_tokens * 0.2 + cache_write_tokens * 5 + output_tokens * 20) / 1e6
+
+
+def test_projection_reprices_past_investigations_as_if_routed():
+    def past(session, cost):
+        return {"session_id": session, "model_name": OPUS, **call(None, cost)}
+
+    calls = [past("s1", 0.04)] * 20 + [past("s2", 0.04)] * 10
+    estimate = project_routing(calls, strong_model=OPUS, cheap_model=HAIKU, price=two_model_price)
+
+    step_on_opus = (48_000 * 0.2 + 2_000 * 5 + 1_000 * 20) / 1e6
+    conclusion = (50_000 * 5 + 1_000 * 20) / 1e6      # whole context written fresh on the strong model
+    assert estimate.investigations == 2
+    assert estimate.actual == pytest.approx(1.2)
+    assert estimate.routed == pytest.approx(28 * step_on_opus * 0.025 + 2 * conclusion, abs=1e-4)
+    assert estimate.routed < estimate.actual
+
+
+def test_projection_prices_each_call_on_its_own():
+    # Reported on the PR: four 40K calls were summed into one 160K request
+    # and billed at the long-prompt rate no single call reaches.
+    def tiered(input_tokens, output_tokens, model, *, cached_input_tokens=0, cache_write_tokens=0):
+        rate = 5.0 if input_tokens > 100_000 else 1.0
+        return rate * input_tokens / 1e6
+
+    def past(tokens):
+        return {"session_id": "s1", "model_name": OPUS, **call(None, 0.1, inp=tokens, out=0, read=0, write=0)}
+
+    estimate = project_routing([past(40_000)] * 5, strong_model=OPUS, cheap_model=HAIKU, price=tiered)
+    assert estimate.routed == pytest.approx(5 * 40_000 / 1e6)
