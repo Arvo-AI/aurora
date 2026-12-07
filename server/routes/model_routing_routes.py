@@ -48,10 +48,9 @@ def selectable_models() -> list[str]:
 
 
 def _input_price(model: str) -> float | None:
-    from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker
+    from chat.backend.agent.routing.tiers import _default_input_price
 
-    row = LLMUsageTracker.MODEL_PRICING.get(model)
-    return float(row["input"]) if row else None
+    return _default_input_price(model)
 
 
 def org_strong_models(models: list[str]) -> list[str]:
