@@ -44,7 +44,7 @@ _STATUS = re.compile(r"\b(http|status|code|returned|returning)(\s+)([1-5]\d\d)\b
 
 def _mask(match: re.Match) -> str:
     token = match.group(0)
-    return token if token in _NAMES or token.startswith("\x00") else "#"
+    return token if token in _NAMES else "#"
 
 
 def incident_class(source: str | None, title: str | None) -> str:

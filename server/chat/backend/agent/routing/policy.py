@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from .config import RoutingSettings
 from .plan import Plan, PlanMode
-from .record import ModelRecord, model_record
+from .record import ModelRecord, Tally, model_record
 from .tiers import Tiers
 
 # Lower bound on "the cheap conclusion holds" needed to conclude alone. With
@@ -51,6 +51,31 @@ def _sample(record: ModelRecord, rng: random.Random) -> float:
         record.alert_class.missed + _SOURCE_WEIGHT * record.source.missed + _ORG_WEIGHT * record.org.missed
     )
     return rng.betavariate(1.0 + held, 1.0 + missed)
+
+
+def may_conclude_alone(seen: Tally, clean_streak: int) -> bool:
+    """The record on one kind of alert is good enough, and nothing failed lately."""
+    return seen.lower_bound() >= SOLO_LOWER_BOUND and clean_streak >= min(SOLO_CLEAN_RUNS, seen.runs)
+
+
+def _reviewed_reason(
+    chosen: ModelRecord, strong: str, severity: str, recently_failed: bool, held_back: bool
+) -> str:
+    """Why the strong model concludes this one, in a line a person can read."""
+    cheap, strong, seen = _short(chosen.model), _short(strong), chosen.alert_class
+    if recently_failed:
+        return (
+            f"{cheap} gathers, {strong} concludes (a recent {cheap} conclusion on an alert like "
+            f"this did not hold; it concludes alone again after {SOLO_CLEAN_RUNS} in a row do)"
+        )
+    if held_back:
+        return f"{strong} always concludes {severity or 'these'} alerts"
+    if seen.runs:
+        return (
+            f"{cheap} gathers, {strong} concludes "
+            f"({cheap} held up on {seen.held:g} of {seen.runs} alerts like this so far)"
+        )
+    return f"{cheap} gathers, {strong} concludes (first alert like this)"
 
 
 def choose_plan(
@@ -103,7 +128,7 @@ def choose_plan(
     severity = (severity or "").strip().lower()
     solo_allowed = settings.allow_cheap_solo and severity not in settings.strong_conclusion_severities
     earned = seen.lower_bound() >= SOLO_LOWER_BOUND
-    recently_failed = chosen.clean_streak < min(SOLO_CLEAN_RUNS, seen.runs)
+    recently_failed = earned and not may_conclude_alone(seen, chosen.clean_streak)
     if solo_allowed and earned and not recently_failed:
         audit = rng.random() < settings.audit_rate
         return plan(
@@ -114,19 +139,5 @@ def choose_plan(
             audit=audit,
         )
 
-    if seen.runs:
-        reason = (
-            f"{_short(chosen.model)} gathers, {_short(tiers.strong)} concludes "
-            f"({_short(chosen.model)} held up on {seen.held:g} of {seen.runs} alerts like this so far)"
-        )
-    else:
-        reason = f"{_short(chosen.model)} gathers, {_short(tiers.strong)} concludes (first alert like this)"
-    if earned and recently_failed:
-        reason = (
-            f"{_short(chosen.model)} gathers, {_short(tiers.strong)} concludes "
-            f"(a recent {_short(chosen.model)} conclusion on an alert like this did not hold; "
-            f"it concludes alone again after {SOLO_CLEAN_RUNS} in a row do)"
-        )
-    elif earned and not solo_allowed:
-        reason = f"{_short(tiers.strong)} always concludes {severity or 'these'} alerts"
+    reason = _reviewed_reason(chosen, tiers.strong, severity, recently_failed, earned and not solo_allowed)
     return plan(PlanMode.GATHER_THEN_CONCLUDE, chosen, reason)
