@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
@@ -72,10 +73,26 @@ def _family_for(mode: str, configured_model: str) -> str | None:
     return None
 
 
+def _price_key(model: str) -> str:
+    """A model id without its provider spelling, so the canonical id and a
+    provider's native id of the same model compare equal:
+    ``anthropic/claude-opus-5.5`` and ``bedrock/us.anthropic.claude-opus-5-5``."""
+    name = model.lower().rsplit("/", 1)[-1]
+    family = name.find("claude")
+    if family > 0:
+        name = name[family:]
+    return re.sub(r"-v\d+(:\d+)?$", "", name).replace(".", "-")
+
+
 def _default_input_price(model: str) -> float | None:
     from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker
 
-    row = LLMUsageTracker.MODEL_PRICING.get(model)
+    pricing = LLMUsageTracker.MODEL_PRICING
+    row = pricing.get(model)
+    if row is None:
+        # A native id has no row of its own: price it as its canonical model.
+        key = _price_key(model)
+        row = next((r for name, r in pricing.items() if _price_key(name) == key), None)
     return float(row["input"]) if row else None
 
 

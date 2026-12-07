@@ -98,6 +98,59 @@ def test_cheap_model_the_provider_cannot_serve_is_dropped():
     assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
 
 
+def test_native_id_is_priced_as_its_canonical_model():
+    # Reported on the PR: a native strong id had no price, so the three-to-one
+    # rule let Sonnet through as the cheap model for Opus.
+    settings = RoutingSettings(
+        enabled=True,
+        strong_model="bedrock/us.anthropic.claude-opus-5-5",
+        cheap_models=("anthropic/claude-sonnet-5", "anthropic/claude-haiku-5.5"),
+    )
+    tiers = resolve_tiers(
+        settings, provider_mode="bedrock", configured_model="anthropic/claude-opus-5.5", serving=_bedrock, env={}
+    )
+    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+
+
+class _Provider:
+    def __init__(self, name, prefixes):
+        self.name, self.prefixes = name, prefixes
+
+    def get_native_model_name(self, model):
+        return model.split("/", 1)[1]
+
+
+class _Registry:
+    """A Bedrock-forced install that also has an OpenAI key configured."""
+
+    providers = {"bedrock": _Provider("bedrock", ("anthropic", "bedrock")), "openai": _Provider("openai", ("openai",))}
+
+    def resolve_provider_name(self, model, mode):
+        prefix = model.split("/", 1)[0]
+        forced = self.providers.get(mode)
+        if forced and prefix in forced.prefixes:
+            return mode
+        for name, provider in self.providers.items():
+            if prefix in provider.prefixes:
+                return name          # the registry's fallback to the model's own provider
+        raise RuntimeError("no provider")
+
+    def get_provider(self, name):
+        return self.providers.get(name)
+
+
+def test_forced_provider_does_not_accept_the_registrys_fallback_to_another_provider(monkeypatch):
+    import chat.backend.agent.providers as providers
+    from chat.backend.agent.routing.tiers import _registry_serving
+
+    monkeypatch.setattr(providers, "get_registry", lambda: _Registry())
+    serving = _registry_serving("bedrock")
+    assert serving("openai/gpt-5.6-sol") is None
+    assert serving("anthropic/claude-haiku-5.5") == "bedrock:claude-haiku-5.5"
+    # Without a forced provider the model's own provider is the right one.
+    assert _registry_serving("direct")("openai/gpt-5.6-sol") == "openai:gpt-5.6-sol"
+
+
 def test_vertex_install_stays_on_vertex():
     tiers = resolve_tiers(
         ON, provider_mode="vertex", configured_model="vertex/gemini-4-neon", serving=_same, env={}

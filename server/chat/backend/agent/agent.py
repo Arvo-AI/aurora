@@ -744,10 +744,10 @@ class Agent:
                         models={"gather": cheap_llm, "conclude": streaming_llm},
                         system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
                     )
-                    # Trim to the smaller of the two context windows.
-                    from chat.backend.agent.utils.chat_context_manager import ChatContextManager
-                    if ChatContextManager.get_context_limit(cheap_name) < ChatContextManager.get_context_limit(model_name):
-                        middlewares[-1] = ContextTrimMiddleware(model_name=cheap_name)
+                    # Each model is trimmed to its own context window.
+                    middlewares[-1] = ContextTrimMiddleware(
+                        model_name=model_name, per_model=[(cheap_llm, cheap_name)]
+                    )
                     # Outside the context and cache middlewares: they must see the
                     # message list the router hands them.
                     middlewares.insert(len(middlewares) - 1, routing_middleware)

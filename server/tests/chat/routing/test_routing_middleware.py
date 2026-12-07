@@ -260,3 +260,38 @@ def test_strong_only_plan_changes_nothing():
     assert cheap.requests == []
     assert [type(m) for m in strong.requests[1]] == [SystemMessage, HumanMessage, AIMessage, ToolMessage]
     assert messages[-1].content == "Final."
+
+
+def _run_with_trim(monkeypatch, trim_for):
+    from chat.backend.agent.utils.chat_context_manager import ChatContextManager
+
+    monkeypatch.setitem(ChatContextManager.MODEL_CONTEXT_LIMITS, "cheap", 4_000)
+    monkeypatch.setitem(ChatContextManager.MODEL_CONTEXT_LIMITS, "strong", 400_000)
+    # The cheap model gathers 66K characters of evidence, more than its own window.
+    cheap = scripted("cheap", [call("kubectl", "c1", command="dump everything"), say("Draft: OOM.")])
+    strong = scripted("strong", [call("kubectl", "s1", command="logs worker"), say("Root cause: memory limit.")])
+    routing = ModelRoutingMiddleware(
+        plan(),
+        RoutingSettings(enabled=True),
+        models={"gather": cheap, "conclude": strong},
+        system_prompts={"gather": "SYSTEM gather", "conclude": "SYSTEM conclude"},
+    )
+    graph = create_agent(
+        model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[routing, trim_for(cheap)]
+    )
+    asyncio.run(graph.ainvoke({"messages": [HumanMessage(content=ALERT)]}, config={"recursion_limit": 60}))
+    return strong.requests[-1]
+
+
+def test_long_strong_phase_keeps_the_handoff_when_the_cheap_window_is_smaller(monkeypatch):
+    # Reported on the PR: with every call trimmed to the cheap model's window,
+    # the oldest message of the strong phase, the hand-off with the alert and
+    # the evidence, was the first to go.
+    from chat.backend.agent.middleware import ContextTrimMiddleware
+
+    last = _run_with_trim(
+        monkeypatch, lambda cheap: ContextTrimMiddleware(model_name="strong", per_model=[(cheap, "cheap")])
+    )
+    assert ALERT in text_of(last)
+    assert "Draft: OOM." in text_of(last)
+    assert isinstance(last[-1], ToolMessage)
