@@ -21,21 +21,22 @@ def run(verdict="confirmed", cls="grafana:kubepodcrashlooping", actual=0.20, bas
     return base
 
 
-def test_summary_adds_up_cost_and_verdicts():
-    runs = [
-        run("confirmed"), run("confirmed"), run("refined"), run("overturned"),
-        run(None, handoff_reason="repeated_tool_call", actual=1.10, baseline=1.00),
-        run(None, concluded_by="cheap", plan_mode="cheap_solo", actual=0.03, baseline=1.00),
-        # An unrouted run costs what it costs and saves nothing.
-        run(None, cheap_model=None, plan_mode="strong_only", actual=1.00, baseline=1.00),
-    ]
-    summary = report.summarize(runs)
-    assert summary["runs"] == 7 and summary["routedRuns"] == 6
-    assert summary["actualCost"] == pytest.approx(0.8 + 1.10 + 0.03 + 1.00)
-    assert summary["saved"] == pytest.approx(7.00 - 2.93)
-    assert (summary["confirmedDrafts"], summary["refinedDrafts"], summary["overturnedDrafts"]) == (2, 1, 1)
-    assert summary["reviewedDrafts"] == 4
-    assert summary["soloRuns"] == 1 and summary["rescues"] == 1
+def totals(actual, baseline, **counts):
+    base = dict.fromkeys(("runs", "routed_runs", "reviewed", "confirmed", "refined", "overturned", "solo", "rescues"), 0)
+    return {**base, "actual_cost": actual, "baseline_cost": baseline, **counts}
+
+
+def test_summary_reports_a_saving_against_the_baseline():
+    summary = report.summarize(totals(2.93, 7.00, runs=7, routed_runs=6))
+    assert summary["saved"] == pytest.approx(4.07)
+    assert summary["savedPercent"] == pytest.approx(58.1)
+
+
+def test_summary_reports_an_overspend_as_a_negative_saving():
+    # Reported on the PR: $1.25 spent against a $1.00 baseline showed as "Saved $0.00".
+    summary = report.summarize(totals(1.25, 1.00, runs=3, routed_runs=3))
+    assert summary["saved"] == pytest.approx(-0.25)
+    assert summary["savedPercent"] == pytest.approx(-25.0)
 
 
 def test_learned_lines_say_where_each_kind_of_alert_stands():
@@ -56,12 +57,45 @@ def test_learned_lines_say_where_each_kind_of_alert_stands():
     }
 
 
-@pytest.fixture
-def validate(monkeypatch):
-    pytest.importorskip("flask")
-    from routes import model_routing_routes as routes
+def test_learned_status_follows_the_planner_for_critical_alerts_and_recent_failures():
+    critical = [run("confirmed", cls="grafana:db-down", severity="critical")] * 12
+    failed_last = [run("overturned", cls="grafana:oom")] + [run("confirmed", cls="grafana:oom")] * 29
+    lines = report.learned(critical + failed_last, strong_severities=("critical",))
+    assert {line["incidentClass"]: line["status"] for line in lines} == {
+        "grafana:db-down": report.STATUS_REVIEWED,
+        "grafana:oom": report.STATUS_REVIEWED,
+    }
 
+
+SONNET = "anthropic/claude-sonnet-5"
+PRICES = {HAIKU: 1.0, SONNET: 3.0, OPUS: 5.0}
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    pytest.importorskip("flask")
+    from routes import model_routing_routes as module
+
+    monkeypatch.setattr(module, "_configured_model", lambda: OPUS)
+    monkeypatch.setattr(module, "_input_price", PRICES.get)
+    monkeypatch.delenv("MODEL_ROUTING_STRONG_MODEL", raising=False)
+    return module
+
+
+@pytest.fixture
+def validate(routes):
     return lambda body: routes.validate_settings(body, [OPUS, HAIKU])
+
+
+def test_org_cannot_pick_a_strong_model_dearer_than_the_operators(routes, monkeypatch):
+    offered = [HAIKU, SONNET, OPUS, "vendor/unpriced"]
+    monkeypatch.setattr(routes, "_configured_model", lambda: SONNET)
+    assert routes.org_strong_models(offered) == [HAIKU, SONNET]
+    clean, error = routes.validate_settings({"strongModel": OPUS}, offered)
+    assert clean is None and "operator" in error
+    # The operator naming the larger model makes it available to the org.
+    monkeypatch.setenv("MODEL_ROUTING_STRONG_MODEL", OPUS)
+    assert routes.validate_settings({"strongModel": OPUS}, offered) == ({"strongModel": OPUS}, None)
 
 
 @pytest.mark.parametrize(

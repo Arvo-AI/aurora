@@ -11,6 +11,8 @@ export interface RoutingRun {
   audit: boolean;
   cheapModel: string | null;
   strongModel: string;
+  /** The model this investigation would have run on with routing off. */
+  baselineModel: string;
   reason: string | null;
   handoffReason: string | null;
   gatherSteps: number;
@@ -49,6 +51,9 @@ export interface RoutingOverview {
   settings: RoutingSettings;
   tiers: { strong: string; cheap: string[]; available: boolean; unavailableReason: string };
   selectableModels: string[];
+  selectableStrongModels: string[];
+  /** What RCA runs on with routing off. Savings are measured against it. */
+  baselineModel: string;
   days: number;
   summary: {
     runs: number;

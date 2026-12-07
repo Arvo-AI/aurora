@@ -38,6 +38,9 @@ export default function ModelRoutingPanel({ period }: Readonly<{ period: Period 
   const { settings, tiers, summary, learned, projection } = data;
   const cheap = tiers.cheap.map(shortModel).join(', ');
   const canRoute = tiers.available;
+  const baseline = shortModel(data.baselineModel);
+  // Negative when the strong model is larger than the one RCA ran on before.
+  const overspent = summary.saved < 0;
 
   const toggle = async (enabled: boolean) => {
     setSaving(true);
@@ -86,9 +89,11 @@ export default function ModelRoutingPanel({ period }: Readonly<{ period: Period 
       {summary.runs > 0 && (
         <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatCard
-            label="Saved"
-            value={formatCost(Math.max(summary.saved, 0))}
-            sub={`${summary.savedPercent}% of ${formatCost(summary.baselineCost)} on ${shortModel(tiers.strong)} alone`}
+            label={overspent ? 'Extra cost' : 'Saved'}
+            value={formatCost(Math.abs(summary.saved))}
+            sub={overspent
+              ? `${Math.abs(summary.savedPercent)}% over ${formatCost(summary.baselineCost)} on ${baseline} alone`
+              : `${summary.savedPercent}% of ${formatCost(summary.baselineCost)} on ${baseline} alone`}
           />
           <StatCard label="Spent" value={formatCost(summary.actualCost)} sub={`${summary.routedRuns} routed investigations`} />
           <StatCard
@@ -136,7 +141,7 @@ export default function ModelRoutingPanel({ period }: Readonly<{ period: Period 
                         <span className={`inline-block rounded px-2 py-0.5 text-xs ${status.className}`}>{status.label}</span>
                       </td>
                       <td className="px-3 py-2 text-right text-zinc-300 whitespace-nowrap" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        {formatCost(Math.max(line.saved, 0))}
+                        {line.saved < 0 ? `-${formatCost(-line.saved)}` : formatCost(line.saved)}
                       </td>
                     </tr>
                   );

@@ -46,6 +46,33 @@ def selectable_models() -> list[str]:
     return seen
 
 
+def _input_price(model: str) -> float | None:
+    from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker
+
+    row = LLMUsageTracker.MODEL_PRICING.get(model)
+    return float(row["input"]) if row else None
+
+
+def org_strong_models(models: list[str]) -> list[str]:
+    """Strong models an org may pick for itself.
+
+    The operator pays for the tokens, so an org cannot move its RCAs onto a
+    model that costs more than the ones the operator put RCA on (``RCA_MODEL``
+    and ``MODEL_ROUTING_STRONG_MODEL``). A model with no known price is
+    treated as costing more.
+    """
+    operator = [m for m in (_configured_model(), settings_from_env().strong_model) if m]
+    price = _input_price
+    known = [p for p in map(price, operator) if p is not None]
+    ceiling = max(known) if known else None
+    allowed = []
+    for model in models:
+        cost = price(model)
+        if model in operator or (cost is not None and ceiling is not None and cost <= ceiling):
+            allowed.append(model)
+    return allowed
+
+
 def _check_bool(value, key, allowed_models):
     return (None if isinstance(value, bool) else f"{key} must be true or false"), value
 
@@ -53,8 +80,11 @@ def _check_bool(value, key, allowed_models):
 def _check_strong_model(value, key, allowed_models):
     if value in ("", None):
         return None, ""
-    ok = isinstance(value, str) and value in allowed_models
-    return (None if ok else "strongModel is not a model this install offers"), value
+    if not isinstance(value, str) or value not in allowed_models:
+        return "strongModel is not a model this install offers", value
+    if value not in org_strong_models(allowed_models):
+        return "strongModel costs more than the model this install runs RCA on; the operator sets it", value
+    return None, value
 
 
 def _check_cheap_models(value, key, allowed_models):
@@ -107,6 +137,7 @@ def _overview(user_id: str, org_id: str, days: int) -> dict:
         cursor = conn.cursor()
         set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
         runs = store.org_runs(cursor, org_id, days=days)
+        totals = store.org_totals(cursor, org_id, days=days)
         unrouted = store.unrouted_rca_usage(cursor, org_id, days=days) if tiers.available else []
     projection = None
     if unrouted:
@@ -127,11 +158,18 @@ def _overview(user_id: str, org_id: str, days: int) -> dict:
             "unavailableReason": tiers.unavailable_reason,
         },
         "selectableModels": selectable_models(),
+        "selectableStrongModels": org_strong_models(selectable_models()),
+        # What RCA runs on with routing off. Savings are measured against it.
+        "baselineModel": _configured_model(),
         "days": days,
-        "summary": report.summarize(runs),
+        "summary": report.summarize(totals),
         # Past investigations that ran without routing, repriced as if routed.
         "projection": projection,
-        "learned": report.learned(runs, allow_solo=settings.allow_cheap_solo),
+        "learned": report.learned(
+            runs,
+            allow_solo=settings.allow_cheap_solo,
+            strong_severities=settings.strong_conclusion_severities,
+        ),
         "recentRuns": [report.public_run(r) for r in runs[:20]],
     }
 
@@ -167,12 +205,15 @@ def put_model_routing_settings(user_id):
     try:
         from utils.auth.stateless_auth import get_org_preference
 
-        current = get_org_preference(org_id, ORG_PREFERENCE_KEY) or {}
-        merged = {**(current if isinstance(current, dict) else {}), **clean}
-        candidate = apply_overrides(settings_from_env(), merged)
-        if candidate.enabled and not resolve_tiers(candidate, configured_model=_configured_model()).available:
-            return jsonify({"error": "These models leave nothing cheaper to gather with"}), 400
-        store_org_preference(org_id, ORG_PREFERENCE_KEY, merged, strict=True)
+        with store.settings_lock(org_id):
+            current = get_org_preference(org_id, ORG_PREFERENCE_KEY, strict=True) or {}
+            merged = {**(current if isinstance(current, dict) else {}), **clean}
+            candidate = apply_overrides(settings_from_env(), merged)
+            if candidate.enabled:
+                tiers = resolve_tiers(candidate, configured_model=_configured_model())
+                if not tiers.available:
+                    return jsonify({"error": tiers.unavailable_reason}), 400
+            store_org_preference(org_id, ORG_PREFERENCE_KEY, merged, strict=True)
         logger.info("%s settings updated org=%s by=%s keys=%s", _LOG_PREFIX, sanitize(org_id), sanitize(user_id), sorted(clean))
         return jsonify({"settings": candidate.to_public_dict()}), 200
     except Exception as exc:

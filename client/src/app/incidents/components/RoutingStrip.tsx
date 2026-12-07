@@ -34,7 +34,6 @@ export default function RoutingStrip({ incidentId, canWrite }: Readonly<{ incide
     setPending(false);
   };
 
-  const saved = run.baselineCost - run.actualCost;
   const button = (value: 'right' | 'wrong', Icon: typeof Check, label: string, active: string) => (
     <button
       type="button"
@@ -59,7 +58,7 @@ export default function RoutingStrip({ incidentId, canWrite }: Readonly<{ incide
             <> {shortModel(run.strongModel)} {VERDICT_TEXT[run.verdict]}.</>
           )}
           {run.cheapModel && run.baselineCost > 0 && (
-            <> Cost {cost(run.actualCost)}{saved > 0 ? `, about ${cost(run.baselineCost)} on ${shortModel(run.strongModel)} alone` : ''}.</>
+            <> Cost {cost(run.actualCost)}, about {cost(run.baselineCost)} on {shortModel(run.baselineModel)} alone.</>
           )}
         </p>
         {canWrite && (

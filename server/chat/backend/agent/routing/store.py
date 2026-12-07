@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
@@ -152,7 +153,12 @@ _RUN_FIELDS = (
     "id", "session_id", "incident_id", "created_at", "incident_class", "source", "severity",
     "plan_mode", "audit", "cheap_model", "strong_model", "plan_reason", "handoff_reason",
     "gather_steps", "conclude_steps", "strong_tool_calls", "concluded_by", "verdict",
-    "verdict_note", "actual_cost", "baseline_cost", "feedback",
+    "verdict_note", "actual_cost", "baseline_cost", "feedback", "baseline_model",
+)
+
+_TOTAL_FIELDS = (
+    "runs", "routed_runs", "actual_cost", "baseline_cost",
+    "reviewed", "confirmed", "refined", "overturned", "solo", "rescues",
 )
 
 
@@ -174,6 +180,50 @@ def org_runs(cursor, org_id: str, *, days: int, limit: int = RECORD_LIMIT) -> li
         (org_id, days, limit),
     )
     return [_run_dict(r) for r in cursor.fetchall()]
+
+
+def org_totals(cursor, org_id: str, *, days: int) -> dict[str, Any]:
+    """Counts and cost of every run in the period. ``org_runs`` stops at a row limit; this does not."""
+    from .record import FAILED_HANDOFFS
+
+    cursor.execute(
+        """
+        SELECT COUNT(*),
+               COUNT(cheap_model),
+               COALESCE(SUM(actual_cost), 0),
+               COALESCE(SUM(baseline_cost), 0),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND verdict IS NOT NULL),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND verdict = 'confirmed'),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND verdict = 'refined'),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND verdict = 'overturned'),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND concluded_by = 'cheap'),
+               COUNT(*) FILTER (WHERE cheap_model IS NOT NULL AND handoff_reason = ANY(%s))
+          FROM rca_routing_runs
+         WHERE org_id = %s AND created_at > NOW() - make_interval(days => %s)
+        """,
+        (sorted(FAILED_HANDOFFS), org_id, days),
+    )
+    totals = dict(zip(_TOTAL_FIELDS, cursor.fetchone()))
+    totals["actual_cost"] = float(totals["actual_cost"])
+    totals["baseline_cost"] = float(totals["baseline_cost"])
+    return totals
+
+
+@contextmanager
+def settings_lock(org_id: str):
+    """Hold the org's routing settings for a read-check-write.
+
+    Two saves at once would each read the stored settings, merge their own
+    change and write, and the second write would drop the first one's change.
+    The lock is per org and lasts until the block ends.
+    """
+    with _connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"model_routing:{org_id}",))
+        try:
+            yield
+        finally:
+            conn.rollback()
 
 
 def incident_run(cursor, org_id: str, incident_id: str) -> dict[str, Any] | None:
