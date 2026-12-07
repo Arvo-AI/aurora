@@ -31,7 +31,10 @@ export function monitorCommand(node, entry, rest, platform = process.platform) {
   if (platform !== 'win32') return `${quote(node)} ${quote(entry)} ${rest}`;
   const slashed = (value) => String(value).replace(/\\/g, '/');
   const program = /^[\w.:/~-]+$/.test(slashed(node)) ? slashed(node) : 'node';
-  return `${program} "${slashed(entry)}" ${rest}`;
+  // Double quotes, which cmd reads as well. A path with a `$` or a backtick
+  // gets single ones: PowerShell and Git Bash would expand it in double quotes.
+  const mark = /[$`]/.test(entry) ? "'" : '"';
+  return `${program} ${mark}${slashed(entry)}${mark} ${rest}`;
 }
 
 const manifest = async (folder) => {

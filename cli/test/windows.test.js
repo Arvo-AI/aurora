@@ -251,6 +251,8 @@ test('the monitor command starts with a bare word and uses forward slashes on Wi
   assert.equal(monitorCommand('D:\\app\\node.exe', entry, 'watch', 'win32'), `D:/app/node.exe ${slashed} watch`);
   // A path that needs quotes cannot come first: PowerShell reads a quoted first word as a value, not a program.
   assert.equal(monitorCommand('C:\\Program Files\\nodejs\\node.exe', entry, 'watch', 'win32'), `node ${slashed} watch`);
+  // A `$` in the path stays a `$`: single quotes are read as they are by PowerShell and by Git Bash.
+  assert.equal(monitorCommand('D:\\app\\node.exe', 'C:\\Users\\svc$build\\aurora.js', 'watch', 'win32'), "D:/app/node.exe 'C:/Users/svc$build/aurora.js' watch");
   // Elsewhere nothing changes.
   assert.equal(monitorCommand('/usr/local/bin/node', '/opt/a b/aurora.js', 'watch', 'darwin'), '"/usr/local/bin/node" "/opt/a b/aurora.js" watch');
 });

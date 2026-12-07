@@ -61,12 +61,18 @@ async function refreshInventory(api, config, env) {
   await writeState({ inventory_at: Date.now() }, env);
 }
 
-// When the config on disk was made. A new one is made whenever the token
-// changes, so this says which token an engine is answering for. Read from the
-// file, never the keychain. null with no config, undefined when unreadable.
-const configStamp = (env) => readFile(paths(env).config, 'utf8')
-  .then((text) => JSON.parse(text).created_at ?? null, (error) => (error.code === 'ENOENT' ? null : undefined))
+// The config as it is on disk now. Read from the file, never the keychain.
+// null with no config, undefined when unreadable.
+const onDisk = (env) => readFile(paths(env).config, 'utf8')
+  .then((text) => JSON.parse(text), (error) => (error.code === 'ENOENT' ? null : undefined))
   .catch(() => undefined);
+
+// When that config was made. A new one is made whenever the token changes, so
+// this says which token an engine is answering for.
+const configStamp = async (env) => {
+  const config = await onDisk(env);
+  return config ? config.created_at ?? null : config;
+};
 
 // Whether an engine on this laptop is being answered by Aurora right now, for
 // the config the laptop has now.
@@ -91,7 +97,8 @@ export async function runEngine({
 
   // An engine holds the config it started with. After setup with another token,
   // or an uninstall, that config is no longer this laptop's: stop, so the lock
-  // goes to the engine setup started for the new one.
+  // goes to the engine setup started for the new one. Setup with the same
+  // token may have changed what Aurora can read: that takes effect here, now.
   const stamp = config.created_at ?? null;
   const own = new AbortController();
   const { signal } = own;
@@ -99,8 +106,10 @@ export async function runEngine({
   session?.addEventListener('abort', end, { once: true });
   if (session?.aborted) end();
   const sameConfig = setInterval(async () => {
-    const now = await configStamp(env);
-    if (now !== undefined && now !== stamp) end();
+    const now = await onDisk(env);
+    if (now === undefined) return;
+    if ((now?.created_at ?? null) !== stamp) end();
+    else if (now?.scope) config.scope = now.scope;
   }, pace.configMs);
 
   const onClaimed = async () => {

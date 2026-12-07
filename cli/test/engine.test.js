@@ -163,6 +163,25 @@ test('an engine stops when setup has made a new config, and no longer counts as 
   });
 });
 
+test('a scope that setup narrowed reaches the engine that is already running, which keeps running', async () => {
+  await withHome(async (env) => {
+    await onDisk(env, 'first');
+    const controller = new AbortController();
+    const mine = { ...config, created_at: 'first' };
+    const done = runEngine({
+      config: mine, env, signal: controller.signal, collectFindings: async () => [], onFindings: () => {},
+      deps: { api: { poll: async () => ({ commands: [], poll_ms: 20 }), putInventory: async () => ({}) }, lead: PACE },
+    });
+    await until(() => answered(env), 'the laptop counts as connected');
+    // Setup again with the same token: the same config, with a tool left out.
+    await writeFile(paths(env).config, JSON.stringify({ version: 1, created_at: 'first', scope: { without: ['datadog'] } }));
+    await until(() => mine.scope.without?.includes('datadog'), 'commands are checked against the new scope');
+    assert.equal(await answered(env), true, 'the same engine is still the one connected');
+    controller.abort();
+    assert.deepEqual(await done, { stopped: 'aborted' });
+  });
+});
+
 test('the engine setup starts follows the nearest process still there, and stops when it is gone', async () => {
   await withHome(async (env) => {
     await writeFile(paths(env).config, JSON.stringify({ version: 1, token: 'placeholder', scope: {} }));
