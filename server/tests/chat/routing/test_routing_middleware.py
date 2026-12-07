@@ -401,3 +401,29 @@ def test_stuck_cheap_model_skips_the_review():
 
     assert trace.review == ""
     assert reviewer.requests == []
+
+
+@pytest.mark.parametrize("with_review", [False, True])
+def test_strong_model_outage_leaves_the_cheap_models_own_report(with_review):
+    # Seen on a live run: the provider answered 503 for the strong model on the
+    # review and on the takeover, and a finished investigation ended as an error.
+    down = RuntimeError("ServiceUnavailableException: Bedrock is unable to process your request")
+    cheap = scripted("cheap", [*GATHERED, say("FULL REPORT: worker is OOMKilled at 64Mi. Not reviewed.")])
+    reviewer = scripted("reviewer", [down]) if with_review else None
+    strong = scripted("strong", [down])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "FULL REPORT: worker is OOMKilled at 64Mi. Not reviewed."
+    assert (trace.concluded_by, trace.handoff_reason) == ("cheap", "strong_model_error")
+    asked = cheap.requests[-1]
+    assert "not available" in text_of(asked[-1:])
+    assert "DRAFT: worker is OOMKilled" in text_of(asked[-2:-1])
+    assert "OOMKilled: container worker exceeded memory limit 64Mi" in text_of(asked)
+
+
+def test_strong_model_failing_after_its_own_tool_calls_is_still_an_error():
+    cheap = scripted("cheap", list(GATHERED))
+    strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), RuntimeError("provider down")])
+    with pytest.raises(RuntimeError, match="provider down"):
+        run(plan(), cheap, strong)

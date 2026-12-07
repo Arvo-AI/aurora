@@ -28,7 +28,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from .config import RoutingSettings
 from .handoff import REVIEW_DIRECTIVE, build_handoff_messages, render_steps
 from .plan import Plan
-from .signals import cut_short, message_text, stuck_reason
+from .signals import cut_short, is_transport_error, message_text, stuck_reason
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,16 @@ GATHER_ADDENDUM = (
 # more round costs a fraction of a takeover. A second gap means the cheap
 # model is not getting there.
 MAX_FOLLOW_UPS = 1
+
+# Sent to the cheap model when the strong model cannot be reached at all. An
+# unreviewed report, marked as such on the incident, is worth more to the
+# person on call than a failed investigation.
+STRONG_UNAVAILABLE = (
+    "The model that reviews your work and writes the final report is not available right "
+    "now. Write the full final report yourself, as the system prompt first described, from "
+    "the evidence you gathered. This replaces the instruction to reply with a short hand-off "
+    "note. Say plainly what you could not verify. No tool calls."
+)
 FOLLOW_UP = (
     "A reviewer read your evidence and your note and is not convinced yet:\n\n{gap}\n\n"
     "Run the checks that settle this, then reply with an updated hand-off note and no tool call."
@@ -167,6 +177,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self._follow_up_messages: list[Any] = []
         self._review_thread: list[Any] = []
         self._gap = ""
+        self._latest_draft = ""
 
     # -- request shaping -------------------------------------------------
 
@@ -206,6 +217,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self._follow_up_messages = []
         self._review_thread = []
         self._gap = ""
+        self._latest_draft = ""
 
     def _budget_reason(self, messages: list[Any]) -> str | None:
         if self.trace.gather_steps >= self.settings.max_gather_steps:
@@ -320,9 +332,15 @@ class ModelRoutingMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        response = await handler(
-            self._for_phase(request, PHASE_CONCLUDE, self._conclude_messages(list(request.messages)))
-        )
+        try:
+            response = await handler(
+                self._for_phase(request, PHASE_CONCLUDE, self._conclude_messages(list(request.messages)))
+            )
+        except Exception as exc:
+            fallback = await self._cheap_conclusion(request, handler, exc)
+            if fallback is None:
+                raise
+            return fallback
         self.trace.conclude_steps += 1
         ai = _first_ai(response)
         if ai is not None:
@@ -331,6 +349,47 @@ class ModelRoutingMiddleware(AgentMiddleware):
             else:
                 self.trace.final = message_text(ai.content)
                 self.trace.concluded_by = "strong"
+        return response
+
+    async def _cheap_conclusion(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+        error: Exception,
+    ) -> ModelResponse | None:
+        """The cheap model's own report when the strong model never answered.
+
+        Only before the strong model has done anything: once it has made tool
+        calls, the conversation holds turns the cheap model cannot be shown.
+        Not for a dropped connection either: the agent runs the attempt again
+        and the strong model gets another chance. None means there is nothing
+        to fall back to and the error stands.
+        """
+        if not self._latest_draft or self.trace.conclude_steps or is_transport_error(error):
+            return None
+        logger.warning(
+            "[ModelRouting] strong model %s unavailable, %s writes the report unreviewed: %s",
+            self.plan.strong_model, self.plan.cheap_model, error,
+        )
+        messages = list(request.messages)
+        own = self._gather_messages(messages) or messages
+        ask = [*own, AIMessage(content=self._latest_draft), HumanMessage(content=STRONG_UNAVAILABLE)]
+        try:
+            response = await handler(
+                self._for_phase(request, PHASE_GATHER, ask).override(tools=[], tool_choice=None)
+            )
+        except Exception as exc:
+            logger.warning("[ModelRouting] cheap model could not write the report either: %s", exc)
+            return None
+        ai = _first_ai(response)
+        text = message_text(ai.content).strip() if ai is not None else ""
+        if not text or ai.tool_calls:
+            return None
+        self.trace.gather_steps += 1
+        self.trace.final = text
+        self.trace.concluded_by = "cheap"
+        self.trace.handoff_reason = "strong_model_error"
+        self.trace.events.append("strong_unavailable:cheap_concluded")
         return response
 
     async def awrap_model_call(
@@ -378,6 +437,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
 
         # The record scores the cheap model on what it concluded unaided.
         self.trace.draft = self.trace.draft or text
+        self._latest_draft = text
         if not self.plan.strong_concludes:
             self.trace.final = text
             self.trace.concluded_by = "cheap"

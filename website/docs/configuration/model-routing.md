@@ -22,6 +22,8 @@ Routing applies to incident investigations started by an alert or by **Trigger R
 
 The review is one call on about half the tokens of a takeover, since the agent prompt and tool definitions are left out. Each model keeps its own prompt cache, so the one round trip back to the cheap model reads both caches instead of paying for the context again. After a takeover the run stays on the strong model.
 
+If the strong model cannot be reached at all (the provider keeps failing after its retries), the cheap model writes the full report from its own evidence. The incident says the conclusion was not reviewed, and the run does not count for or against the cheap model unless someone rates it.
+
 The strong model skips the review and takes over when the cheap model:
 
 | Trigger | Default |

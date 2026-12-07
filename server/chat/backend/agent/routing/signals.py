@@ -13,6 +13,18 @@ ERROR_STREAK = 4
 _ERROR_PREFIXES = ("error", "traceback", "exception", "failed:")
 
 
+# Errors the agent's own retry loop answers by running the attempt again.
+_TRANSPORT_ERRORS = (
+    "ReadError", "ConnectError", "Timeout", "RemoteProtocolError",
+    "incomplete chunked read", "peer closed connection",
+)
+
+
+def is_transport_error(error: Exception) -> bool:
+    text = f"{type(error).__name__}: {error}"
+    return any(marker in text for marker in _TRANSPORT_ERRORS)
+
+
 _LENGTH_STOPS = frozenset({"max_tokens", "length", "model_length"})
 
 
