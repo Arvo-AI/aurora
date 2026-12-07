@@ -1013,6 +1013,9 @@ class Agent:
                     # Retry logic for network errors
                     for attempt in range(3):
                         try:
+                            if attempt and routing_middleware is not None:
+                                # The retry starts from the original input again.
+                                routing_middleware.restart()
                             # --- Await the guardrails task that was fired concurrently ---
                             from chat.backend.agent.workflow import _guardrail_task_var
                             _pending_rail = _guardrail_task_var.get()

@@ -33,6 +33,8 @@ def kubectl(command: str) -> str:
         return "OOMKilled: container worker exceeded memory limit 64Mi"
     if "broken" in command:
         return "Error: connection refused"
+    if "dump" in command:
+        return "x" * 66_000
     return f"output of {command}"
 
 
@@ -170,6 +172,50 @@ def test_prompt_budget_hands_over_before_the_expensive_tier():
     _, trace = run(plan(), cheap, strong, RoutingSettings(enabled=True, max_gather_prompt_tokens=90_000))
     assert trace.handoff_reason == "gather_prompt_budget"
     assert len(cheap.requests) == 1
+
+
+def test_prompt_budget_counts_tool_output_the_cheap_model_has_not_seen_yet():
+    # Reported on the PR: an 82K prompt plus a 22K tool result went to the
+    # cheap model as one 104K call with the limit at 90K.
+    cheap = scripted("cheap", [call("kubectl", "c1", command="dump everything")], prompt_tokens=82_000)
+    strong = scripted("strong", [say("Final.")])
+    _, trace = run(plan(), cheap, strong, RoutingSettings(enabled=True, max_gather_prompt_tokens=90_000))
+    assert trace.handoff_reason == "gather_prompt_budget"
+    assert len(cheap.requests) == 1
+
+
+def test_retried_attempt_gathers_again_and_the_strong_model_keeps_its_own_tool_results():
+    cheap = scripted("cheap", [
+        call("kubectl", "c1", command="get pods -n shop"),
+        say("Draft one."),
+        call("kubectl", "c2", command="get pods -n shop"),
+        say("Draft two."),
+    ])
+    strong = scripted("strong", [
+        RuntimeError("ReadError: peer closed connection"),
+        call("kubectl", "s1", command="logs worker -n shop --previous"),
+        say("Root cause: memory limit."),
+    ])
+    middleware = ModelRoutingMiddleware(
+        plan(),
+        RoutingSettings(enabled=True),
+        models={"gather": cheap, "conclude": strong},
+        system_prompts={"gather": "SYSTEM gather", "conclude": "SYSTEM conclude"},
+    )
+    graph = create_agent(model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[middleware])
+    start = {"messages": [HumanMessage(content=ALERT)]}
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(graph.ainvoke(start, config={"recursion_limit": 60}))
+    middleware.restart()
+    result = asyncio.run(graph.ainvoke(start, config={"recursion_limit": 60}))
+
+    assert result["messages"][-1].content == "Root cause: memory limit."
+    assert len(cheap.requests) == 4
+    last = strong.requests[-1]
+    assert "Draft two." in text_of(last[:2])
+    assert isinstance(last[-1], ToolMessage) and "OOMKilled" in last[-1].content
+    assert (middleware.trace.gather_steps, middleware.trace.strong_tool_calls) == (2, 1)
 
 
 def test_cheap_solo_never_calls_the_strong_model():

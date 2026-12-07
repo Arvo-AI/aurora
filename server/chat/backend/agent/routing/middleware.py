@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from .config import RoutingSettings
 from .handoff import build_handoff_messages
@@ -57,6 +57,7 @@ class RoutingTrace:
     final: str = ""
     concluded_by: str = ""
     last_gather_prompt_tokens: int = 0
+    last_gather_output_tokens: int = 0
     events: list[str] = field(default_factory=list)
 
 
@@ -65,6 +66,21 @@ def _first_ai(response: ModelResponse) -> AIMessage | None:
         if isinstance(message, AIMessage):
             return message
     return None
+
+
+# Tool output is dense (JSON, logs, ids): about three characters a token.
+# Counting low would let a prompt through the budget, so this rounds up.
+_CHARS_PER_TOKEN = 3
+
+
+def _pending_tokens(messages: list[Any]) -> int:
+    """Estimated size of the tool results the model has not been shown yet."""
+    chars = 0
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        chars += len(message_text(message.content))
+    return -(-chars // _CHARS_PER_TOKEN)
 
 
 def _as_system_message(value: Any) -> SystemMessage | None:
@@ -113,10 +129,30 @@ class ModelRoutingMiddleware(AgentMiddleware):
 
     # -- phase logic -----------------------------------------------------
 
-    def _budget_reason(self) -> str | None:
+    def restart(self) -> None:
+        """Start over for a retried attempt.
+
+        A retry runs the same graph again from the original input, so the
+        hand-off position and the dossier of the failed attempt describe
+        messages that no longer exist. What the failed attempt cost is already
+        on the usage ledger; the trace describes the attempt that finished.
+        """
+        events = [*self.trace.events, "restart"]
+        self.trace.__dict__.update(RoutingTrace(plan=self.plan, events=events).__dict__)
+        self._handoff_index = None
+        self._dossier_prefix = []
+
+    def _budget_reason(self, messages: list[Any]) -> str | None:
         if self.trace.gather_steps >= self.settings.max_gather_steps:
             return "gather_step_budget"
-        if self.trace.last_gather_prompt_tokens >= self.settings.max_gather_prompt_tokens:
+        # The next prompt is the last one, plus what the model answered, plus
+        # the tool results that came back since.
+        next_prompt = (
+            self.trace.last_gather_prompt_tokens
+            + self.trace.last_gather_output_tokens
+            + _pending_tokens(messages)
+        )
+        if self.trace.gather_steps and next_prompt >= self.settings.max_gather_prompt_tokens:
             return "gather_prompt_budget"
         return None
 
@@ -167,7 +203,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
         if self.trace.phase == PHASE_CONCLUDE:
             return await self._conclude(request, handler)
 
-        reason = self._budget_reason() or stuck_reason(request.messages)
+        reason = self._budget_reason(list(request.messages)) or stuck_reason(request.messages)
         if reason:
             return await self._hand_off(request, handler, reason, None)
 
@@ -183,6 +219,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
         ai = _first_ai(response)
         usage = getattr(ai, "usage_metadata", None) or {}
         self.trace.last_gather_prompt_tokens = int(usage.get("input_tokens") or 0)
+        self.trace.last_gather_output_tokens = int(usage.get("output_tokens") or 0)
 
         if ai is not None and ai.tool_calls:
             return response
