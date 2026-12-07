@@ -361,6 +361,26 @@ def test_second_gap_hands_the_tools_to_the_strong_model():
     assert not any("NEEDS_INVESTIGATION" in str(m.content) for m in messages)
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [{"stopReason": "max_tokens"}, {"stop_reason": "max_tokens"}, {"finish_reason": "length"}],
+)
+def test_review_report_cut_off_at_the_output_limit_is_not_a_sign_off(metadata):
+    # Reported on the PR: two of five live reviews stopped at 4,096 output
+    # tokens and the half-written report was stored as the final answer.
+    cheap = scripted("cheap", [call("kubectl", "c1", command="logs worker"), say("Draft: OOM.")])
+    cut = AIMessage(content="The verified root cause is", response_metadata=metadata)
+    reviewer = scripted("reviewer", [cut])
+    strong = scripted("strong", [say("Root cause: the 64Mi memory limit. Raise it to 256Mi.")])
+
+    messages, trace = run(plan(), cheap, strong, reviewer=reviewer)
+
+    assert messages[-1].content == "Root cause: the 64Mi memory limit. Raise it to 256Mi."
+    assert trace.final == "Root cause: the 64Mi memory limit. Raise it to 256Mi."
+    assert trace.review == "escalated"
+    assert "cut off" in text_of(strong.requests[0])
+
+
 def test_failed_review_call_falls_back_to_a_takeover():
     cheap = scripted("cheap", list(GATHERED))
     reviewer = scripted("reviewer", [RuntimeError("provider down")])

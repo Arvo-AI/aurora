@@ -429,6 +429,10 @@ def initialize_tables():
                         feedback_at TIMESTAMPTZ
                     );
 
+                    -- Columns added after the table first shipped.
+                    ALTER TABLE rca_routing_runs ADD COLUMN IF NOT EXISTS baseline_model VARCHAR(255),
+                        ADD COLUMN IF NOT EXISTS final_report TEXT;
+
                     CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_org_created
                         ON rca_routing_runs(org_id, created_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_incident

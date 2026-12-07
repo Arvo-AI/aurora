@@ -536,12 +536,16 @@ _REVIEWED_CONCLUSION_HEADER = (
     "=== REVIEWED CONCLUSION ===\n"
     "A second, stronger model reviewed the evidence and the notes above and wrote the "
     "conclusion below. Where the earlier notes disagree with it, the notes are wrong: "
-    "follow the conclusion below.\n\n"
+    "follow the conclusion below, including the order of its remediation steps and its "
+    "exact commands.\n\n"
 )
 
 
-def _fetch_reviewed_conclusion(user_id: str, incident_id: str) -> str:
-    """The strong model's report from a routed investigation, or "".
+def _fetch_reviewed_conclusion(user_id: str, incident_id: str, session_id: str) -> str:
+    """The strong model's report from this routed investigation, or "".
+
+    Looked up by the session being summarized: an incident can be investigated
+    more than once, and an earlier run's report says nothing about this one.
 
     The Thoughts stream holds the cheap model's draft next to the strong
     model's report with nothing to tell them apart, so the summarizer would
@@ -549,15 +553,16 @@ def _fetch_reviewed_conclusion(user_id: str, incident_id: str) -> str:
     """
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-            if not set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX):
+            org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            if not org_id:
                 return ""
             cursor.execute(
                 """
                 SELECT final_report FROM rca_routing_runs
-                WHERE incident_id = %s AND final_report IS NOT NULL
+                WHERE org_id = %s AND incident_id = %s AND session_id = %s
                 ORDER BY created_at DESC, id DESC LIMIT 1
                 """,
-                (incident_id,),
+                (org_id, incident_id, session_id),
             )
             row = cursor.fetchone()
     except Exception as e:
@@ -942,7 +947,7 @@ def generate_incident_summary_from_chat(
         # routinely promotes absence of evidence into a confident root cause.
         # Same code path applies to both single-agent and orchestrator runs.
         agent_reasoning = _fetch_agent_reasoning(user_id, incident_id)
-        reviewed_conclusion = _fetch_reviewed_conclusion(user_id, incident_id)
+        reviewed_conclusion = _fetch_reviewed_conclusion(user_id, incident_id, session_id)
         if reviewed_conclusion:
             agent_reasoning = f"{agent_reasoning}\n\n{reviewed_conclusion}".strip()
 

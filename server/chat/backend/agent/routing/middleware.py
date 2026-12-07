@@ -28,7 +28,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from .config import RoutingSettings
 from .handoff import REVIEW_DIRECTIVE, build_handoff_messages, render_steps
 from .plan import Plan
-from .signals import message_text, stuck_reason
+from .signals import cut_short, message_text, stuck_reason
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ PHASE_REVIEW = "review"
 PHASE_CONCLUDE = "conclude"
 
 NEEDS_INVESTIGATION = "NEEDS_INVESTIGATION"
+
+# Output limit for the review call. Some providers default to 4,096 tokens,
+# which a full report with commands and output can exceed.
+REVIEW_MAX_TOKENS = 12_000
 
 # The review reads about half the tokens of a takeover (no tool schemas, no
 # agent prompt) and makes one call. Most of a routed run's cost is the strong
@@ -164,16 +168,6 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self._review_thread: list[Any] = []
         self._gap = ""
 
-    def reset(self) -> None:
-        """Start over. The agent graph was restarted after a transport error."""
-        self.trace = RoutingTrace(plan=self.plan)
-        self._handoff_index = None
-        self._dossier_prefix = []
-        self._follow_up_at = None
-        self._follow_up_messages = []
-        self._review_thread = []
-        self._gap = ""
-
     # -- request shaping -------------------------------------------------
 
     def _for_phase(self, request: ModelRequest, phase: str, messages: list[Any] | None = None) -> ModelRequest:
@@ -208,6 +202,10 @@ class ModelRoutingMiddleware(AgentMiddleware):
         self.trace.__dict__.update(RoutingTrace(plan=self.plan, events=events).__dict__)
         self._handoff_index = None
         self._dossier_prefix = []
+        self._follow_up_at = None
+        self._follow_up_messages = []
+        self._review_thread = []
+        self._gap = ""
 
     def _budget_reason(self, messages: list[Any]) -> str | None:
         if self.trace.gather_steps >= self.settings.max_gather_steps:
@@ -285,7 +283,10 @@ class ModelRoutingMiddleware(AgentMiddleware):
         ai = _first_ai(response) if response is not None else None
         text = message_text(ai.content).strip() if ai is not None else ""
         asks = NEEDS_INVESTIGATION in text[:200]
-        if text and not ai.tool_calls and not asks:
+        # A report that ran into the output limit ends mid-sentence. It is not
+        # a sign-off: the takeover writes the report instead.
+        truncated = ai is not None and cut_short(ai)
+        if text and not ai.tool_calls and not asks and not truncated:
             self.trace.review = "accepted"
             self.trace.handoff_reason = "gather_complete"
             self.trace.conclude_steps += 1
@@ -295,7 +296,7 @@ class ModelRoutingMiddleware(AgentMiddleware):
             return response
 
         self._gap = text.split(NEEDS_INVESTIGATION, 1)[1].lstrip(": ").strip()[:2000] if asks else ""
-        if self._gap and self.trace.follow_ups < MAX_FOLLOW_UPS and not self._budget_reason():
+        if self._gap and self.trace.follow_ups < MAX_FOLLOW_UPS and not self._budget_reason(messages):
             self.trace.follow_ups += 1
             self.trace.events.append("review:follow_up")
             logger.info("[ModelRouting] review asks for more evidence: %s", self._gap[:200])
@@ -306,6 +307,8 @@ class ModelRoutingMiddleware(AgentMiddleware):
             ]
             return await self._gather_step(request, handler)
 
+        if truncated and not asks:
+            self._gap = "the review's report was cut off at the output limit; write it in full"
         self._gap = self._gap or "the review did not produce a report"
         self.trace.review = "escalated"
         self.trace.events.append("review:escalated")
