@@ -8,7 +8,7 @@ from typing import Any
 from . import store
 from .judge import judge_draft
 from .middleware import RoutingTrace
-from .plan import PlanMode
+from .plan import Plan, PlanMode
 from .savings import RunCost, run_cost
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,26 @@ def _concluded_by(trace: RoutingTrace) -> str | None:
     return None if trace.plan.routed else "strong"
 
 
+def _final_report(trace: RoutingTrace) -> str | None:
+    """The strong model's report, when it reviewed or replaced a cheap draft."""
+    if trace.concluded_by != "strong" or not trace.draft:
+        return None
+    return trace.final[:20000] or None
+
+
+def _cost(plan: Plan, user_id: str, session_id: str, usage_after_id: int) -> RunCost:
+    """What the run cost and what it would have cost unrouted. Zero when the usage cannot be read."""
+    try:
+        calls = store.run_usage(user_id, session_id, usage_after_id)
+    except Exception as exc:
+        logger.warning("[ModelRouting] cost lookup failed: %s", exc)
+        return RunCost(0.0, 0.0)
+    if plan.routed:
+        return run_cost(calls, plan.baseline_model or plan.strong_model)
+    spent = round(sum(c["estimated_cost"] for c in calls), 6)
+    return RunCost(spent, spent)
+
+
 def finalize(
     state: Any,
     trace: RoutingTrace,
@@ -57,16 +77,7 @@ def finalize(
         if completed and plan.routed:
             verdict, note = _verdict(trace, user_id, session_id, provider_mode)
 
-        cost = RunCost(0.0, 0.0)
-        try:
-            calls = store.run_usage(user_id, session_id, usage_after_id)
-            if plan.routed:
-                cost = run_cost(calls, plan.baseline_model or plan.strong_model)
-            else:
-                spent = round(sum(c["estimated_cost"] for c in calls), 6)
-                cost = RunCost(spent, spent)
-        except Exception as exc:
-            logger.warning("[ModelRouting] cost lookup failed: %s", exc)
+        cost = _cost(plan, user_id, session_id, usage_after_id)
 
         row = {
             "session_id": session_id,
@@ -87,14 +98,18 @@ def finalize(
             "concluded_by": _concluded_by(trace) if completed else None,
             "verdict": verdict,
             "verdict_note": note or None,
+            # Kept for the incident summary, which must follow the strong
+            # model's report where the cheap model's notes disagree with it.
+            "final_report": _final_report(trace) if completed else None,
             "actual_cost": cost.actual,
             "baseline_cost": cost.baseline,
         }
         if not store.insert_run(user_id, row):
             return None
         logger.info(
-            "[ModelRouting] session=%s mode=%s handoff=%s verdict=%s cost=$%.4f baseline=$%.4f",
-            session_id, plan.mode.value, trace.handoff_reason or "-", verdict or "-", cost.actual, cost.baseline,
+            "[ModelRouting] session=%s mode=%s handoff=%s review=%s verdict=%s cost=$%.4f baseline=$%.4f",
+            session_id, plan.mode.value, trace.handoff_reason or "-", trace.review or "-", verdict or "-",
+            cost.actual, cost.baseline,
         )
         return row
     except Exception as exc:

@@ -96,6 +96,9 @@ export function describeRun(run: RoutingRun): string {
   const cheap = shortModel(run.cheapModel);
   const strong = shortModel(run.strongModel);
   if (run.mode === 'strong_only' || !run.cheapModel) return `${strong} ran the whole investigation.`;
+  if (run.handoffReason === 'strong_model_error') {
+    return `${cheap} ran the whole investigation. ${strong} was unavailable, so the conclusion was not reviewed.`;
+  }
   if (run.concludedBy === 'cheap') return `${cheap} ran the whole investigation (${run.gatherSteps} steps).`;
   const why = HANDOFF_TEXT[run.handoffReason ?? ''] ?? 'handed over';
   const calls = run.strongToolCalls === 1 ? 'tool call' : 'tool calls';

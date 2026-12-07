@@ -31,6 +31,8 @@ _DIRECTIVE = (
     "Do not mention the hand-off, the draft or the other assistant in your answer."
 )
 
+REVIEW_DIRECTIVE = "Review the draft against the evidence above, as the system prompt describes."
+
 _NO_DRAFT = "The other assistant did not reach a conclusion ({reason})."
 
 
@@ -94,7 +96,9 @@ def _text_blocks(content: Any) -> list[dict] | None:
     return None
 
 
-def build_handoff_messages(messages: Sequence[Any], draft: str | None, reason: str) -> list[Any]:
+def build_handoff_messages(
+    messages: Sequence[Any], draft: str | None, reason: str, *, directive: str = _DIRECTIVE, gap: str = ""
+) -> list[Any]:
     """What the strong model is shown in place of the cheap model's turns.
 
     The alert and the dossier go out as one user message. Two user messages in
@@ -109,7 +113,9 @@ def build_handoff_messages(messages: Sequence[Any], draft: str | None, reason: s
         parts += ["<draft_conclusion>", draft, "</draft_conclusion>"]
     else:
         parts.append(_NO_DRAFT.format(reason=reason.replace("_", " ")))
-    parts.append(_DIRECTIVE)
+    if gap:
+        parts.append(f"A reviewer read the evidence and the draft and found this open: {gap}")
+    parts.append(directive)
     dossier = {"type": "text", "text": "\n\n".join(parts)}
 
     blocks: list[dict] = []
