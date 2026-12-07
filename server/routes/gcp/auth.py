@@ -1,10 +1,11 @@
 from flask import Blueprint, redirect, request, jsonify
-import urllib.parse, logging, json
+import secrets, logging, json
 from connectors.gcp_connector.auth.oauth import (
     get_auth_url,
     exchange_code_for_token,
 )
 from utils.auth.token_management import store_tokens_in_db
+from utils.auth.oauth2_state_cache import store_oauth2_state, retrieve_oauth2_state
 from connectors.gcp_connector.gcp_post_auth_tasks import gcp_post_auth_setup_task
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
@@ -30,12 +31,12 @@ def home():
 @gcp_auth_bp.route("/login", methods=["POST"])
 @require_permission("connectors", "write")
 def login(user_id):
-    """Send Google OAuth login URL with user_id and org_id encoded in state parameter."""
+    """Send Google OAuth login URL with a server-side, single-use state token."""
     logging.info("Logging user in.")
 
     org_id = get_org_id_from_request()
-    state_data = f"{user_id}|{org_id or ''}"
-    state = urllib.parse.quote(state_data)
+    state = secrets.token_urlsafe(32)
+    store_oauth2_state(state, user_id, "gcp", project_id=org_id)
     login_url = get_auth_url(state=state)
     return jsonify({"login_url": login_url})
 
@@ -54,13 +55,12 @@ def callback():
         return jsonify({"error": "Missing state parameter"}), 400
 
     try:
-        state_data = urllib.parse.unquote(state)
-        if '|' in state_data:
-            user_id, org_id = state_data.split('|', 1)
-            org_id = org_id or None
-        else:
-            user_id = state_data
-            org_id = None
+        state_data = retrieve_oauth2_state(state)
+        if not state_data or not state_data.get("user_id"):
+            logging.warning("GCP OAuth callback rejected invalid or expired state")
+            return redirect(f"{FRONTEND_URL}?login=failed")
+        user_id = state_data["user_id"]
+        org_id = state_data.get("project_id") or None
         from time import time  # local import to avoid global dependency loop
 
         token_data = exchange_code_for_token(code)
