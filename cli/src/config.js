@@ -6,7 +6,7 @@ import path from 'node:path';
 import { account, createSecrets, tokenStore } from './secret.js';
 
 export const DEFAULT_URL = 'https://aurora-ai.net';
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = '0.1.1';
 
 export function home(env = process.env) {
   return env.AURORA_HOME || path.join(os.homedir(), '.aurora');

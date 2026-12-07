@@ -7,11 +7,13 @@
 // the others stand by, show what the first one fetched, and take over when it
 // stops.
 
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createApi } from './api.js';
-import { apiUrl, patchConfig, readState, writeState } from './config.js';
+import { apiUrl, patchConfig, paths, readState, writeState } from './config.js';
 import { collect } from './inventory.js';
 import { BEAT_MS, STALE_MS, STAND_BY_MS, lead } from './lead.js';
+import { alive } from './parent.js';
 import { loop, sleep } from './runner.js';
 
 const FINDINGS_EVERY_MS = 30 * 1000;
@@ -59,18 +61,56 @@ async function refreshInventory(api, config, env) {
   await writeState({ inventory_at: Date.now() }, env);
 }
 
+// The config as it is on disk now. Read from the file, never the keychain.
+// null with no config, undefined when unreadable.
+const onDisk = (env) => readFile(paths(env).config, 'utf8')
+  .then((text) => JSON.parse(text), (error) => (error.code === 'ENOENT' ? null : undefined))
+  .catch(() => undefined);
+
+// When that config was made. A new one is made whenever the token changes, so
+// this says which token an engine is answering for.
+const configStamp = async (env) => {
+  const config = await onDisk(env);
+  return config ? config.created_at ?? null : config;
+};
+
+// Whether an engine on this laptop is being answered by Aurora right now, for
+// the config the laptop has now.
+export async function answered(env = process.env) {
+  const state = await readState(env);
+  return Date.now() - (state.last_poll_at || 0) < 60000 && alive(state.watch_pid)
+    && (state.poll_config === undefined || state.poll_config === await configStamp(env));
+}
+
 // Runs until `signal` aborts or Aurora says this laptop is no longer welcome.
 // `collectFindings` fetches what is new (findings.take or findings.hold) and
 // `onFindings` is told about each batch. It is given `api: null` while another
 // session's engine is the one talking to Aurora: then only what is already on
 // this laptop can be shown. Resolves with why it stopped.
 export async function runEngine({
-  config, env = process.env, signal, collectFindings, onFindings, deps = {},
+  config, env = process.env, signal: session, collectFindings, onFindings, deps = {},
 }) {
   const api = deps.api || createApi({ url: apiUrl(config, env), token: config.token });
   const runEnv = withSetupEnv(env, config);
-  const pace = { beatMs: BEAT_MS, staleMs: STALE_MS, standByMs: STAND_BY_MS, ...(deps.lead || {}) };
+  const pace = { beatMs: BEAT_MS, staleMs: STALE_MS, standByMs: STAND_BY_MS, configMs: 2000, ...(deps.lead || {}) };
   let leading = false;
+
+  // An engine holds the config it started with. After setup with another token,
+  // or an uninstall, that config is no longer this laptop's: stop, so the lock
+  // goes to the engine setup started for the new one. Setup with the same
+  // token may have changed what Aurora can read: that takes effect here, now.
+  const stamp = config.created_at ?? null;
+  const own = new AbortController();
+  const { signal } = own;
+  const end = () => own.abort();
+  session?.addEventListener('abort', end, { once: true });
+  if (session?.aborted) end();
+  const sameConfig = setInterval(async () => {
+    const now = await onDisk(env);
+    if (now === undefined) return;
+    if ((now?.created_at ?? null) !== stamp) end();
+    else if (now?.scope) config.scope = now.scope;
+  }, pace.configMs);
 
   const onClaimed = async () => {
     if (config.claimed) return;
@@ -112,7 +152,9 @@ export async function runEngine({
           env: runEnv,
           signal: mine.signal,
           deps: deps.runner || {},
-          onPoll: () => { writeState({ last_poll_at: Date.now(), watch_pid: process.pid }, env).catch(() => {}); },
+          onPoll: () => {
+            writeState({ last_poll_at: Date.now(), watch_pid: process.pid, poll_config: stamp }, env).catch(() => {});
+          },
         });
       } finally {
         leading = false;
@@ -128,5 +170,6 @@ export async function runEngine({
   } finally {
     clearTimeout(timers[0]);
     clearInterval(timers[1]);
+    clearInterval(sameConfig);
   }
 }

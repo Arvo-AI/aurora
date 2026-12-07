@@ -191,3 +191,10 @@ test('a tool that is found with nothing in scope says what was found and how to 
     'kubectl: found, but it has no context to use (set one up, then run aurora setup again)',
   ]);
 });
+
+test('setup says whether the laptop is connected now, and what to run when it is not', () => {
+  const result = { runs: [], idle: [], found: [], hinted: [], next: 'NEXT' };
+  assert.match(render({ ...result, running: true }), /This laptop is connected to Aurora now/);
+  assert.match(render({ ...result, running: false }), /has not heard from this laptop yet\. To connect it now, run `aurora watch`/);
+  assert.doesNotMatch(render(result), /connected to Aurora now|has not heard/);
+});

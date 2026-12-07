@@ -1,6 +1,6 @@
 {
   "name": "aurora-sre",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Aurora on your laptop: it watches production with the logins you already have, and tells you when something big breaks.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Arvo-AI/aurora/tree/main/cli",

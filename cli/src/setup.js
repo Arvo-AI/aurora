@@ -2,14 +2,17 @@
 // reach, picks a narrow scope, connects to Aurora, and connects Aurora to the
 // coding agents on this machine so it starts with each of their sessions.
 
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { ApiError, createApi } from './api.js';
 import { CLI_VERSION, DEFAULT_URL, apiUrl, readConfig, removeHome, writeConfig, writeState } from './config.js';
 import { decorate, defaultScope, describe, withNewTools } from './inventory.js';
 import { detect } from './detect.js';
 import * as agents from './agents.js';
-import { setupEnv } from './engine.js';
+import { answered, setupEnv } from './engine.js';
+import { AGENT, ancestors } from './parent.js';
 import * as plugin from './plugin.js';
+import { sleep } from './runner.js';
 
 const hasScopeFlags = (o) => Boolean(o.awsProfile || o.kubeContext || o.ghOwner || o.allAccounts
   || o.gcloudProject || o.azSubscription || typeof o.without === 'string');
@@ -97,6 +100,7 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
   const working = connected.filter((row) => row.ok).map((row) => row.label);
 
   const summary = describe(decorated, scope);
+  const sessions = [...(pluginPath ? ['Claude Code'] : []), ...working];
   return {
     ok: true,
     created,
@@ -113,13 +117,33 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
     ],
     mapping_started: Boolean(sent?.mapping_started),
     ...summary,
-    next: pluginPath
-      ? `Aurora starts with your next session in ${['Claude Code', ...working].join(', ')}`
-        + '. In Claude Code, /reload-plugins starts it now.'
-      : working.length
-        ? `Aurora starts with your next session in ${working.join(', ')}.`
-        : 'Run `aurora watch` to connect this laptop now.',
+    // Whether it is connected now is said by `running`, once setup has started
+    // the engine (connect, below).
+    next: sessions.length ? `From your next session in ${sessions.join(', ')} it starts by itself.` : '',
   };
+}
+
+// A coding agent starts Aurora when one of its sessions opens. The session
+// setup is run in opened before Aurora was there, so until the next one nothing
+// ran and the laptop was offline. So setup starts the engine itself: a process
+// of its own, which outlives this command and stops with that session
+// (watch.js). Resolves true once Aurora has answered this laptop.
+export async function connect(env = process.env, waitMs = 12000) {
+  // Already connected, by an open session's engine or an earlier setup.
+  if (await answered(env)) return true;
+  const above = await ancestors({ env });
+  const agent = above.find((entry) => AGENT.test(entry.name));
+  const follow = (agent ? [agent] : above.slice(0, 3)).map((entry) => entry.pid).join(',') || String(process.ppid);
+  // This Node and this file, started directly: no shell and no PATH lookup.
+  const child = spawn(process.execPath, [plugin.ENTRY, 'watch', '--follow', follow],
+    { detached: true, stdio: 'ignore', windowsHide: true, env });
+  child.on('error', () => {});
+  child.unref();
+  for (let waited = 0; waited < waitMs; waited += 250) {
+    await sleep(250);
+    if (await answered(env)) return true;
+  }
+  return false;
 }
 
 export function render(result) {
@@ -141,7 +165,9 @@ export function render(result) {
   if (!result.runs.length) {
     lines.push('Nothing is in scope, so Aurora cannot check anything yet.', '');
   }
-  lines.push(result.next);
+  if (result.running === true) lines.push('This laptop is connected to Aurora now, and stays connected while this session is open.');
+  if (result.running === false) lines.push('Aurora has not heard from this laptop yet. To connect it now, run `aurora watch` and leave it open.');
+  if (result.next) lines.push(result.next);
   const refused = (result.agents || []).filter((row) => !row.ok);
   for (const row of refused) {
     const detail = String(row.detail || 'it refused').replace(/[.\s]+$/, '');
