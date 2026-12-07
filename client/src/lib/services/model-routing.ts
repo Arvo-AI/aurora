@@ -98,7 +98,8 @@ export function describeRun(run: RoutingRun): string {
   if (run.mode === 'strong_only' || !run.cheapModel) return `${strong} ran the whole investigation.`;
   if (run.concludedBy === 'cheap') return `${cheap} ran the whole investigation (${run.gatherSteps} steps).`;
   const why = HANDOFF_TEXT[run.handoffReason ?? ''] ?? 'handed over';
-  const extra = run.strongToolCalls > 0 ? ` after ${run.strongToolCalls} more tool call${run.strongToolCalls === 1 ? '' : 's'}` : '';
+  const calls = run.strongToolCalls === 1 ? 'tool call' : 'tool calls';
+  const extra = run.strongToolCalls > 0 ? ` after ${run.strongToolCalls} more ${calls}` : '';
   return `${cheap} gathered evidence for ${run.gatherSteps} steps and ${why}. ${strong} concluded${extra}.`;
 }
 

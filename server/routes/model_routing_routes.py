@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 model_routing_bp = Blueprint("model_routing", __name__, url_prefix="/api/model-routing")
 _LOG_PREFIX = "[ModelRouting:api]"
 _MODEL_ID = re.compile(r"^[A-Za-z0-9._:/-]{3,200}$")
+_NO_ORG = "No organization"
 _SEVERITIES = {"critical", "high", "medium", "low", "info", "unknown"}
 
 
@@ -120,7 +121,7 @@ def validate_settings(body, allowed_models: list[str]) -> tuple[dict | None, str
         return None, "Expected a JSON object"
     unknown = set(body) - set(_SETTING_CHECKS)
     if unknown:
-        return None, f"Unknown setting: {sorted(unknown)[0]}"
+        return None, f"Unknown setting: {min(unknown)}"
     clean: dict = {}
     for key, value in body.items():
         error, cleaned = _SETTING_CHECKS[key](value, key, allowed_models)
@@ -179,15 +180,15 @@ def _overview(user_id: str, org_id: str, days: int) -> dict:
 def get_model_routing(user_id):
     org_id = get_org_id_from_request()
     if not org_id:
-        return jsonify({"error": "No organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
     try:
         days = max(1, min(90, int(request.args.get("days", 30))))
     except ValueError:
         days = 30
     try:
         return jsonify(_overview(user_id, org_id, days)), 200
-    except Exception as exc:
-        logger.error("%s overview failed: %s", _LOG_PREFIX, exc, exc_info=True)
+    except Exception:
+        logger.exception("%s overview failed", _LOG_PREFIX)
         return jsonify({"error": "Failed to load model routing"}), 500
 
 
@@ -196,7 +197,7 @@ def get_model_routing(user_id):
 def put_model_routing_settings(user_id):
     org_id = get_org_id_from_request()
     if not org_id:
-        return jsonify({"error": "No organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
     if settings_from_env().locked:
         return jsonify({"error": "Model routing is set by the operator of this install"}), 403
     clean, error = validate_settings(request.get_json(silent=True), selectable_models())
@@ -216,8 +217,8 @@ def put_model_routing_settings(user_id):
             store_org_preference(org_id, ORG_PREFERENCE_KEY, merged, strict=True)
         logger.info("%s settings updated org=%s by=%s keys=%s", _LOG_PREFIX, sanitize(org_id), sanitize(user_id), sorted(clean))
         return jsonify({"settings": candidate.to_public_dict()}), 200
-    except Exception as exc:
-        logger.error("%s settings update failed: %s", _LOG_PREFIX, exc, exc_info=True)
+    except Exception:
+        logger.exception("%s settings update failed", _LOG_PREFIX)
         return jsonify({"error": "Failed to save settings"}), 500
 
 
@@ -226,7 +227,7 @@ def put_model_routing_settings(user_id):
 def get_incident_routing(user_id, incident_id):
     org_id = get_org_id_from_request()
     if not org_id:
-        return jsonify({"error": "No organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", incident_id):
         return jsonify({"error": "Invalid incident id"}), 400
     try:
@@ -235,8 +236,8 @@ def get_incident_routing(user_id, incident_id):
             set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
             run = store.incident_run(cursor, org_id, incident_id)
         return jsonify({"run": report.public_run(run) if run else None}), 200
-    except Exception as exc:
-        logger.error("%s incident lookup failed: %s", _LOG_PREFIX, exc, exc_info=True)
+    except Exception:
+        logger.exception("%s incident lookup failed", _LOG_PREFIX)
         return jsonify({"error": "Failed to load routing for this incident"}), 500
 
 
@@ -245,7 +246,7 @@ def get_incident_routing(user_id, incident_id):
 def post_run_feedback(user_id, run_id):
     org_id = get_org_id_from_request()
     if not org_id:
-        return jsonify({"error": "No organization"}), 400
+        return jsonify({"error": _NO_ORG}), 400
     body = request.get_json(silent=True)
     feedback = body.get("feedback") if isinstance(body, dict) else "invalid"
     if feedback not in (FEEDBACK_RIGHT, FEEDBACK_WRONG, None):
@@ -259,6 +260,6 @@ def post_run_feedback(user_id, run_id):
         if not updated:
             return jsonify({"error": "Not found"}), 404
         return jsonify({"feedback": feedback}), 200
-    except Exception as exc:
-        logger.error("%s feedback failed: %s", _LOG_PREFIX, exc, exc_info=True)
+    except Exception:
+        logger.exception("%s feedback failed", _LOG_PREFIX)
         return jsonify({"error": "Failed to save feedback"}), 500

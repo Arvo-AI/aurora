@@ -264,7 +264,8 @@ def test_rca_triggered_by_hand_on_an_incident_is_routed(routing_on):
     plan, _ = planner.plan_for_state(
         _state(rca_context={"source": "chat"}), configured_model="anthropic/claude-opus-5.5", provider_mode="bedrock"
     )
-    assert plan is not None and plan.routed
+    assert plan is not None
+    assert plan.routed
 
 
 def test_routing_is_off_unless_enabled(monkeypatch):

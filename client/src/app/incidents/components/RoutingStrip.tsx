@@ -25,7 +25,7 @@ export default function RoutingStrip({ incidentId, canWrite }: Readonly<{ incide
   );
   const [pending, setPending] = useState(false);
   const run = data?.run;
-  if (!run || !run.concludedBy) return null;
+  if (!run?.concludedBy) return null;
 
   const rate = async (feedback: RoutingFeedback) => {
     setPending(true);

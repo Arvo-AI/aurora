@@ -49,7 +49,8 @@ def test_learned_lines_say_where_each_kind_of_alert_stands():
     assert by_class["grafana:oom"]["status"] == report.STATUS_SOLO
     assert by_class["grafana:latency"]["status"] == report.STATUS_REVIEWED
     assert by_class["grafana:dns"]["status"] == report.STATUS_OFF
-    assert by_class["grafana:oom"]["held"] == 8 and by_class["grafana:oom"]["scoredRuns"] == 8
+    assert by_class["grafana:oom"]["held"] == 8
+    assert by_class["grafana:oom"]["scoredRuns"] == 8
     assert by_class["grafana:oom"]["saved"] == pytest.approx(6.4)
     # With solo runs turned off for the org, nothing is reported as concluding alone.
     assert {line["status"] for line in report.learned(runs, allow_solo=False)} == {
@@ -92,7 +93,8 @@ def test_org_cannot_pick_a_strong_model_dearer_than_the_operators(routes, monkey
     monkeypatch.setattr(routes, "_configured_model", lambda: SONNET)
     assert routes.org_strong_models(offered) == [HAIKU, SONNET]
     clean, error = routes.validate_settings({"strongModel": OPUS}, offered)
-    assert clean is None and "operator" in error
+    assert clean is None
+    assert "operator" in error
     # The operator naming the larger model makes it available to the org.
     monkeypatch.setenv("MODEL_ROUTING_STRONG_MODEL", OPUS)
     assert routes.validate_settings({"strongModel": OPUS}, offered) == ({"strongModel": OPUS}, None)
@@ -115,7 +117,8 @@ def test_org_cannot_pick_a_strong_model_dearer_than_the_operators(routes, monkey
 )
 def test_settings_an_org_may_not_save(validate, body):
     clean, error = validate(body)
-    assert clean is None and error
+    assert clean is None
+    assert error
 
 
 def test_settings_an_org_may_save(validate):
