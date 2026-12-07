@@ -74,5 +74,6 @@ def plan_for_state(
         strong_model=tiers.strong,
         cheap_model=tiers.cheap[0],
         reason="cheap model gathers evidence, strong model concludes",
+        baseline_model=configured_model,
     )
     return plan, settings

@@ -14,26 +14,101 @@ from chat.backend.agent.routing.tiers import resolve_tiers
 ON = RoutingSettings(enabled=True)
 
 
-def test_install_running_rca_on_the_small_model_gets_the_large_one_for_conclusions():
-    tiers = resolve_tiers(ON, provider_mode="bedrock", configured_model="anthropic/claude-haiku-5.5", env={})
-    assert tiers.strong == "anthropic/claude-opus-5.5"
-    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+def _bedrock(model: str) -> str | None:
+    """What a Bedrock-only install would call for ``model``."""
+    prefix, _, name = model.partition("/")
+    if prefix == "bedrock":
+        return f"bedrock:{name}"
+    if prefix == "anthropic":
+        return "bedrock:us.anthropic." + name.replace(".", "-")
+    return None
+
+
+def _same(model: str) -> str:
+    return model
+
+
+def test_rca_already_on_the_small_model_is_not_moved_to_a_larger_one():
+    tiers = resolve_tiers(
+        ON, provider_mode="bedrock", configured_model="anthropic/claude-haiku-5.5", serving=_bedrock, env={}
+    )
+    assert not tiers.available
+    assert "claude-haiku-5.5" in tiers.unavailable_reason
+
+
+def test_native_spelling_of_the_small_model_is_recognised_as_the_small_model():
+    # Reported on the PR: with the native id as RCA_MODEL, Haiku ended up on
+    # both sides and reviewed its own work.
+    tiers = resolve_tiers(
+        ON,
+        provider_mode="bedrock",
+        configured_model="bedrock/us.anthropic.claude-haiku-5-5",
+        serving=_bedrock,
+        env={},
+    )
+    assert not tiers.available
+
+
+def test_a_larger_model_for_conclusions_is_the_operators_explicit_choice():
+    settings = RoutingSettings(enabled=True, strong_model="anthropic/claude-opus-5.5")
+    tiers = resolve_tiers(
+        settings,
+        provider_mode="bedrock",
+        configured_model="bedrock/us.anthropic.claude-haiku-5-5",
+        serving=_bedrock,
+        env={},
+    )
+    assert (tiers.strong, tiers.cheap) == ("anthropic/claude-opus-5.5", ("anthropic/claude-haiku-5.5",))
+
+
+def test_the_same_model_under_two_spellings_is_never_both_sides():
+    settings = RoutingSettings(
+        enabled=True,
+        strong_model="bedrock/us.anthropic.claude-haiku-5-5",
+        cheap_models=("anthropic/claude-haiku-5.5",),
+    )
+    tiers = resolve_tiers(
+        settings, provider_mode="bedrock", configured_model="anthropic/claude-opus-5.5", serving=_bedrock, env={}
+    )
+    assert tiers.cheap == ()
 
 
 def test_operators_own_large_model_stays_the_strong_side():
-    tiers = resolve_tiers(ON, provider_mode="bedrock", configured_model="anthropic/claude-sonnet-5", env={})
+    tiers = resolve_tiers(
+        ON, provider_mode="bedrock", configured_model="anthropic/claude-sonnet-5", serving=_bedrock, env={}
+    )
     assert tiers.strong == "anthropic/claude-sonnet-5"
     assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
 
 
+def test_strong_model_the_provider_cannot_serve_leaves_the_run_unrouted():
+    settings = RoutingSettings(enabled=True, strong_model="openai/gpt-5.6-sol")
+    tiers = resolve_tiers(
+        settings, provider_mode="bedrock", configured_model="anthropic/claude-opus-5.5", serving=_bedrock, env={}
+    )
+    assert not tiers.available and "openai/gpt-5.6-sol" in tiers.unavailable_reason
+
+
+def test_cheap_model_the_provider_cannot_serve_is_dropped():
+    settings = RoutingSettings(enabled=True, cheap_models=("openai/gpt-5.6-luna", "anthropic/claude-haiku-5.5"))
+    tiers = resolve_tiers(
+        settings, provider_mode="bedrock", configured_model="anthropic/claude-opus-5.5", serving=_bedrock, env={}
+    )
+    assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
+
+
 def test_vertex_install_stays_on_vertex():
-    tiers = resolve_tiers(ON, provider_mode="vertex", configured_model="vertex/gemini-4-neon", env={})
+    tiers = resolve_tiers(
+        ON, provider_mode="vertex", configured_model="vertex/gemini-4-neon", serving=_same, env={}
+    )
     assert tiers.strong.startswith("vertex/")
     assert tiers.cheap and all(m.startswith("vertex/") for m in tiers.cheap)
 
 
 def test_direct_mode_follows_the_configured_models_provider():
-    tiers = resolve_tiers(ON, provider_mode="direct", configured_model="openai/gpt-5.6-sol", env={})
+    tiers = resolve_tiers(
+        ON, provider_mode="direct", configured_model="openai/gpt-5.6-sol", serving=_same, env={}
+    )
     assert tiers.strong == "openai/gpt-5.6-sol"
     assert tiers.cheap == ("openai/gpt-5.6-luna",)
 
@@ -44,13 +119,17 @@ def test_candidate_that_is_not_clearly_cheaper_is_dropped():
         strong_model="anthropic/claude-sonnet-5",
         cheap_models=("anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5"),
     )
-    tiers = resolve_tiers(settings, provider_mode="anthropic", configured_model="anthropic/claude-sonnet-5", env={})
+    tiers = resolve_tiers(
+        settings, provider_mode="anthropic", configured_model="anthropic/claude-sonnet-5", serving=_same, env={}
+    )
     assert tiers.cheap == ("anthropic/claude-haiku-5.5",)
 
 
 def test_operator_listed_model_with_unknown_price_is_kept():
     settings = RoutingSettings(enabled=True, cheap_models=("thinkingmachines/inkling-2-mini",))
-    tiers = resolve_tiers(settings, provider_mode="openrouter", configured_model="anthropic/claude-opus-5.5", env={})
+    tiers = resolve_tiers(
+        settings, provider_mode="openrouter", configured_model="anthropic/claude-opus-5.5", serving=_same, env={}
+    )
     assert tiers.cheap == ("thinkingmachines/inkling-2-mini",)
 
 
@@ -59,7 +138,7 @@ def test_operator_listed_model_with_unknown_price_is_kept():
     [("ollama", "ollama/qwen2.5"), ("direct", "bedrock/some.gateway-model")],
 )
 def test_installs_with_nothing_to_route_to_are_left_alone(mode, model):
-    tiers = resolve_tiers(ON, provider_mode=mode, configured_model=model, env={})
+    tiers = resolve_tiers(ON, provider_mode=mode, configured_model=model, serving=_same, env={})
     assert not tiers.available and tiers.unavailable_reason
 
 
@@ -87,6 +166,9 @@ def _state(**overrides):
 @pytest.fixture
 def routing_on(monkeypatch):
     monkeypatch.setattr(planner, "load_settings", lambda org_id: ON)
+    monkeypatch.setattr(
+        planner, "resolve_tiers", lambda settings, **kw: resolve_tiers(settings, serving=_bedrock, **kw)
+    )
 
 
 def test_alert_investigation_is_routed(routing_on):
@@ -95,6 +177,7 @@ def test_alert_investigation_is_routed(routing_on):
     )
     assert plan.mode is PlanMode.GATHER_THEN_CONCLUDE
     assert (plan.cheap_model, plan.strong_model) == ("anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5")
+    assert plan.baseline_model == "anthropic/claude-opus-5.5"
     assert settings is ON
 
 

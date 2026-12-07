@@ -79,47 +79,92 @@ def _default_input_price(model: str) -> float | None:
     return float(row["input"]) if row else None
 
 
+def _registry_serving(mode: str) -> Callable[[str], str | None]:
+    """Model -> the id the install's provider would call, or None when the
+    provider this install is set to cannot serve it.
+
+    Under a forced provider mode the registry falls back to the model's own
+    provider for ids the forced one cannot serve. That fallback exists for
+    auxiliary calls; for routing it would send alert data to another provider.
+    """
+    mode = (mode or "direct").strip().lower()
+
+    def serving(model: str) -> str | None:
+        from chat.backend.agent.providers import get_registry
+
+        registry = get_registry()
+        try:
+            name = registry.resolve_provider_name(model, mode)
+        except (RuntimeError, ValueError):
+            return None
+        if mode not in ("direct", "auto", "openrouter") and name != mode:
+            return None
+        provider = registry.get_provider(name)
+        if provider is None:
+            return None
+        return f"{name}:{provider.get_native_model_name(model)}".lower()
+
+    return serving
+
+
 def resolve_tiers(
     settings: RoutingSettings,
     *,
     provider_mode: str | None = None,
     configured_model: str | None = None,
     input_price: Callable[[str], float | None] = _default_input_price,
+    serving: Callable[[str], str | None] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Tiers:
     """Pick the strong model and the cheap candidates for this install.
 
     ``configured_model`` is the model background RCA runs on without routing
-    (``RCA_MODEL``). When the operator already runs RCA on the provider's small
-    model, the provider's large model becomes the strong side.
+    (``RCA_MODEL``) and the default strong side. Routing on its defaults never
+    brings in a model larger than that one: when RCA already runs on the
+    provider's small model there is nothing to save, and a larger model for
+    conclusions is the operator's explicit choice (``strong_model``).
+
+    ``serving`` maps a model id to what the install's provider would call, or
+    None when that provider cannot serve it. Two spellings of one model (the
+    canonical id and the provider's native id) map to the same value.
     """
     env = os.environ if env is None else env
     mode = provider_mode if provider_mode is not None else env.get("LLM_PROVIDER_MODE")
     configured_model = (configured_model or "").strip()
     family = _family_for(mode or "", configured_model)
+    serving = serving or _registry_serving(mode or "")
 
     if (mode or "").strip().lower() == "ollama" or configured_model.startswith("ollama/"):
         return Tiers("", (), "Ollama serves local models at no token cost; routing has nothing to save.")
 
     default_strong, default_cheap = _FAMILY_DEFAULTS.get(family or "", ("", ()))
     cheap_pool = settings.cheap_models or default_cheap
+    served = {m: serving(m) for m in dict.fromkeys((*cheap_pool, settings.strong_model, configured_model)) if m}
 
     strong = settings.strong_model
+    if strong and served[strong] is None:
+        return Tiers("", (), f"{strong} is not served by this install's provider ({mode or 'direct'}).")
     if not strong:
-        strong = configured_model if configured_model and configured_model not in cheap_pool else default_strong
-        # The configured model is itself a small model (priced like the cheap
-        # pool): conclusions should come from the provider's large model.
-        if default_strong and strong != default_strong:
-            sp, dp = input_price(strong), input_price(default_strong)
-            if sp is not None and dp is not None and sp * MIN_PRICE_RATIO <= dp:
-                strong = default_strong
+        if configured_model and _is_small(configured_model, cheap_pool, default_strong, served, input_price):
+            return Tiers(
+                "",
+                (),
+                f"RCA already runs on {configured_model}, a small model, so routing has nothing to save. "
+                "Set a strong model to have a larger one write the conclusions, at a higher cost.",
+            )
+        strong = configured_model or default_strong
     if not strong:
         return Tiers("", (), "No strong model is known for this provider. Set one in the routing settings.")
 
     strong_price = input_price(strong)
+    strong_served = served.get(strong) or serving(strong)
     cheap: list[str] = []
     for candidate in cheap_pool:
-        if candidate == strong or candidate in cheap:
+        target = served[candidate]
+        if target is None:
+            logger.info("[ModelRouting] dropping %s: not served by provider mode %s", candidate, mode or "direct")
+            continue
+        if target == strong_served or candidate == strong or candidate in cheap:
             continue
         price = input_price(candidate)
         # Unknown price: the operator listed it on purpose, keep it. Known
@@ -135,3 +180,20 @@ def resolve_tiers(
     if not cheap:
         return Tiers(strong, (), f"No model clearly cheaper than {strong} is configured for this provider.")
     return Tiers(strong, tuple(cheap))
+
+
+def _is_small(
+    model: str,
+    cheap_pool: tuple[str, ...],
+    default_strong: str,
+    served: Mapping[str, str | None],
+    input_price: Callable[[str], float | None],
+) -> bool:
+    """True when ``model`` is one of the cheap candidates, or priced like one."""
+    target = served.get(model)
+    if model in cheap_pool or (target is not None and any(served.get(c) == target for c in cheap_pool)):
+        return True
+    if not default_strong or model == default_strong:
+        return False
+    price, large = input_price(model), input_price(default_strong)
+    return price is not None and large is not None and price * MIN_PRICE_RATIO <= large

@@ -26,6 +26,9 @@ class Plan:
     # One line a person can read on the incident: why this plan.
     reason: str = ""
     incident_class: str = ""
+    # The model this RCA would have run on with routing off. Savings are
+    # measured against it.
+    baseline_model: str = ""
 
     @property
     def routed(self) -> bool:
