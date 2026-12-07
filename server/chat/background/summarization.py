@@ -532,6 +532,45 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
 _REASONING_MAX_TOTAL_CHARS = 24000
 
 
+_REVIEWED_CONCLUSION_HEADER = (
+    "=== REVIEWED CONCLUSION ===\n"
+    "A second, stronger model reviewed the evidence and the notes above and wrote the "
+    "conclusion below. Where the earlier notes disagree with it, the notes are wrong: "
+    "follow the conclusion below, including the order of its remediation steps and its "
+    "exact commands.\n\n"
+)
+
+
+def _fetch_reviewed_conclusion(user_id: str, incident_id: str, session_id: str) -> str:
+    """The strong model's report from this routed investigation, or "".
+
+    Looked up by the session being summarized: an incident can be investigated
+    more than once, and an earlier run's report says nothing about this one.
+
+    The Thoughts stream holds the cheap model's draft next to the strong
+    model's report with nothing to tell them apart, so the summarizer would
+    repeat claims the review corrected.
+    """
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            if not org_id:
+                return ""
+            cursor.execute(
+                """
+                SELECT final_report FROM rca_routing_runs
+                WHERE org_id = %s AND incident_id = %s AND session_id = %s
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """,
+                (org_id, incident_id, session_id),
+            )
+            row = cursor.fetchone()
+    except Exception as e:
+        logger.warning(f"{_LOG_PREFIX} Failed to read reviewed conclusion for {incident_id}: {e}")
+        return ""
+    return _REVIEWED_CONCLUSION_HEADER + row[0] if row and row[0] else ""
+
+
 def _fetch_agent_reasoning(user_id: str, incident_id: str) -> str:
     """Return the agent's reasoning for an incident — the same stream of
     AI-authored text the UI's Thoughts panel renders.
@@ -908,6 +947,9 @@ def generate_incident_summary_from_chat(
         # routinely promotes absence of evidence into a confident root cause.
         # Same code path applies to both single-agent and orchestrator runs.
         agent_reasoning = _fetch_agent_reasoning(user_id, incident_id)
+        reviewed_conclusion = _fetch_reviewed_conclusion(user_id, incident_id, session_id)
+        if reviewed_conclusion:
+            agent_reasoning = f"{agent_reasoning}\n\n{reviewed_conclusion}".strip()
 
         # Build prompt - uses citations if available, otherwise falls back to transcript
         prompt = _build_summary_prompt_with_chat(

@@ -394,6 +394,50 @@ def initialize_tables():
                         PRIMARY KEY (org_id, repo_full_name)
                     );
                 """,
+                # One row per alert investigation model routing looked at: the plan,
+                # what happened, whether the strong model confirmed the cheap model's
+                # draft, and what the run cost against the strong model alone.
+                "rca_routing_runs": """
+                    CREATE TABLE IF NOT EXISTS rca_routing_runs (
+                        id BIGSERIAL PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(1000),
+                        session_id VARCHAR(50),
+                        incident_id UUID,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        incident_class TEXT NOT NULL DEFAULT '',
+                        source VARCHAR(50),
+                        severity VARCHAR(20),
+                        plan_mode VARCHAR(30) NOT NULL,
+                        audit BOOLEAN NOT NULL DEFAULT FALSE,
+                        cheap_model VARCHAR(255),
+                        strong_model VARCHAR(255) NOT NULL,
+                        baseline_model VARCHAR(255),
+                        plan_reason TEXT,
+                        handoff_reason VARCHAR(40),
+                        gather_steps INTEGER NOT NULL DEFAULT 0,
+                        conclude_steps INTEGER NOT NULL DEFAULT 0,
+                        strong_tool_calls INTEGER NOT NULL DEFAULT 0,
+                        concluded_by VARCHAR(10),
+                        verdict VARCHAR(12),
+                        verdict_note TEXT,
+                        final_report TEXT,
+                        actual_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
+                        baseline_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
+                        feedback VARCHAR(10),
+                        feedback_by VARCHAR(1000),
+                        feedback_at TIMESTAMPTZ
+                    );
+
+                    -- Columns added after the table first shipped.
+                    ALTER TABLE rca_routing_runs ADD COLUMN IF NOT EXISTS baseline_model VARCHAR(255),
+                        ADD COLUMN IF NOT EXISTS final_report TEXT;
+
+                    CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_org_created
+                        ON rca_routing_runs(org_id, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_incident
+                        ON rca_routing_runs(incident_id);
+                """,
                 "webhook_deliveries": """
                     CREATE TABLE IF NOT EXISTS webhook_deliveries (
                         id SERIAL PRIMARY KEY,
@@ -2138,6 +2182,7 @@ def initialize_tables():
             #   DEFINER function or BYPASSRLS role before RLS can be added
             rls_tables.append("workspaces")
             rls_tables.append("github_repo_exclusions")
+            rls_tables.append("rca_routing_runs")
             rls_tables.append("aurora_deployments")
             rls_tables.append("cloud_feed_metadata")
             rls_tables.append("cloud_ingestion_state")
