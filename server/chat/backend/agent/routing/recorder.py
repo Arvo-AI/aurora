@@ -8,7 +8,7 @@ from typing import Any
 from . import store
 from .judge import judge_draft
 from .middleware import RoutingTrace
-from .plan import PlanMode
+from .plan import Plan, PlanMode
 from .savings import RunCost, run_cost
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,19 @@ def _final_report(trace: RoutingTrace) -> str | None:
     return trace.final[:20000] or None
 
 
+def _cost(plan: Plan, user_id: str, session_id: str, usage_after_id: int) -> RunCost:
+    """What the run cost and what it would have cost unrouted. Zero when the usage cannot be read."""
+    try:
+        calls = store.run_usage(user_id, session_id, usage_after_id)
+    except Exception as exc:
+        logger.warning("[ModelRouting] cost lookup failed: %s", exc)
+        return RunCost(0.0, 0.0)
+    if plan.routed:
+        return run_cost(calls, plan.baseline_model or plan.strong_model)
+    spent = round(sum(c["estimated_cost"] for c in calls), 6)
+    return RunCost(spent, spent)
+
+
 def finalize(
     state: Any,
     trace: RoutingTrace,
@@ -64,16 +77,7 @@ def finalize(
         if completed and plan.routed:
             verdict, note = _verdict(trace, user_id, session_id, provider_mode)
 
-        cost = RunCost(0.0, 0.0)
-        try:
-            calls = store.run_usage(user_id, session_id, usage_after_id)
-            if plan.routed:
-                cost = run_cost(calls, plan.baseline_model or plan.strong_model)
-            else:
-                spent = round(sum(c["estimated_cost"] for c in calls), 6)
-                cost = RunCost(spent, spent)
-        except Exception as exc:
-            logger.warning("[ModelRouting] cost lookup failed: %s", exc)
+        cost = _cost(plan, user_id, session_id, usage_after_id)
 
         row = {
             "session_id": session_id,
