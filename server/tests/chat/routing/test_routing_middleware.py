@@ -425,5 +425,6 @@ def test_strong_model_outage_leaves_the_cheap_models_own_report(with_review):
 def test_strong_model_failing_after_its_own_tool_calls_is_still_an_error():
     cheap = scripted("cheap", list(GATHERED))
     strong = scripted("strong", [call("kubectl", "s1", command="get deploy worker"), RuntimeError("provider down")])
+    routed = plan()
     with pytest.raises(RuntimeError, match="provider down"):
-        run(plan(), cheap, strong)
+        run(routed, cheap, strong)
