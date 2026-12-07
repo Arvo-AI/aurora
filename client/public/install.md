@@ -78,7 +78,7 @@ Add that server to your own harness's user-level MCP settings, never to a file i
 
 ## 4. Connect it for this session
 
-Setup connects Aurora to the sessions that start from now on. The session you are in started before that. Check whether anything is running:
+Setup connects Aurora to the sessions that start from now on. The session you are in started before that: CLI 0.1.1 and later start Aurora for it too, earlier ones do not. Check whether it is running:
 
 ```
 aurora status --json

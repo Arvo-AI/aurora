@@ -117,10 +117,9 @@ export async function setup(options = {}, { env = process.env, deps = {} } = {})
     ],
     mapping_started: Boolean(sent?.mapping_started),
     ...summary,
-    // Nothing is running when setup ends: the session that ran it started
-    // before Aurora was connected to it.
-    next: 'Not connected yet: run `aurora watch` and leave it running to connect this laptop now.'
-      + (sessions.length ? ` From your next session in ${sessions.join(', ')} it starts by itself.` : ''),
+    // Whether it is connected now is said by `running`, once setup has started
+    // the engine (connect, below).
+    next: sessions.length ? `From your next session in ${sessions.join(', ')} it starts by itself.` : '',
   };
 }
 
@@ -168,7 +167,7 @@ export function render(result) {
   }
   if (result.running === true) lines.push('This laptop is connected to Aurora now, and stays connected while this session is open.');
   if (result.running === false) lines.push('Aurora has not heard from this laptop yet. To connect it now, run `aurora watch` and leave it open.');
-  lines.push(result.next);
+  if (result.next) lines.push(result.next);
   const refused = (result.agents || []).filter((row) => !row.ok);
   for (const row of refused) {
     const detail = String(row.detail || 'it refused').replace(/[.\s]+$/, '');

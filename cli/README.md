@@ -56,7 +56,7 @@ A finding is shown once, by whichever agent can show it first.
 - **Read or write your files.** A command cannot name a file to read (`kubectl -o jsonpath-file=`, `--template`, `file://`) or to write (the aws reads that save their answer to a file).
 - **See the rest of your environment.** A program Aurora starts gets its own configuration and the network settings, not the keys and tokens your coding agent was started with. The AWS profile is put in the command itself, and exported AWS keys are not passed on when a profile is in scope.
 - **Guess.** A command that the program could read differently from the rules is refused: the command words come first, a one-letter flag stands by itself (`-n kube-system`, never `-nkube-system`), and a profile, context or repository is named once.
-- **Run when you are not there.** It runs only while a coding-agent session is open. Nothing is registered with the operating system and nothing is added to your shell startup files.
+- **Run when you are not there.** It runs only while a coding-agent session is open, or the terminal you typed `aurora setup` in. Nothing is registered with the operating system and nothing is added to your shell startup files.
 
 Every command Aurora asked for, run or refused, is in `aurora log`. That file never leaves the machine.
 
@@ -139,7 +139,7 @@ This removes the accident, not a deliberate act: anything running as you can ask
 | `aurora uninstall` | Disconnect, take Aurora out of your coding agents, delete `~/.aurora`. |
 | `aurora mcp-config` | The one entry that connects a coding agent setup did not find. |
 
-`aurora mcp`, `aurora watch` and `aurora hook session-start` are started by your coding agent with each session. Right after setup nothing is running yet: run `aurora watch` and leave it open to connect the laptop before your next session.
+`aurora mcp`, `aurora watch` and `aurora hook session-start` are started by your coding agent with each session. For the session you run it in, `aurora setup` starts `aurora watch` itself. Run `aurora watch` yourself, and leave it open, only when `aurora status` says Aurora is not running.
 
 ## Accounts
 
