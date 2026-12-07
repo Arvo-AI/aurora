@@ -5,6 +5,7 @@ check may run, and when a run counts as healthy, can be tested on their own.
 """
 
 import json
+import os
 import re
 import logging
 from contextlib import contextmanager
@@ -101,6 +102,23 @@ def _own_context(user_id: str, session_id: str, provider: str):
             cloud_utils._set_ctx(field, value)
 
 
+def _release_terminal_pod(user_id: str, session_id: str) -> None:
+    """Delete the terminal pod a run used, when pod isolation gave it one.
+
+    A check's session is its own, so nothing else uses its pod, and a check that
+    runs more often than the idle timeout would hold that pod for as long as the
+    check exists: one pod per check. Deleting it here keeps the number of pods
+    to the checks running right now.
+    """
+    if os.getenv("ENABLE_POD_ISOLATION", "true") != "true":
+        return
+    try:
+        from utils.tools.tool_executor import get_tool_executor
+        get_tool_executor().release_pod(user_id, session_id)
+    except Exception as e:
+        logger.warning("Could not delete the terminal pod of %s (%s)", sanitize(session_id), type(e).__name__)
+
+
 # What laptop_exec answers when as many commands as a laptop takes are already
 # waiting on it (services.laptop.routing.BUSY). Nothing was sent.
 _LAPTOP_BUSY = "LAPTOP_BUSY"
@@ -134,11 +152,14 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
             raw = laptop_exec(command, user_id=user_id, session_id=session_id, timeout=timeout)
         else:
             from chat.backend.agent.tools.cloud_exec_tool import cloud_exec
-            raw = cloud_exec(
-                provider, command, user_id=user_id, session_id=session_id,
-                provider_preference=provider, timeout=timeout,
-                account_id=target or None,
-            )
+            try:
+                raw = cloud_exec(
+                    provider, command, user_id=user_id, session_id=session_id,
+                    provider_preference=provider, timeout=timeout,
+                    account_id=target or None,
+                )
+            finally:
+                _release_terminal_pod(user_id, session_id)
     try:
         result = json.loads(raw)
     except (TypeError, ValueError):

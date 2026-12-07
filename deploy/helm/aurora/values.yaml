@@ -528,15 +528,15 @@ config:
   # --- Pod Isolation Settings ---
   # When enabled, the chart automatically creates:
   #   - Terminal namespace (TERMINAL_NAMESPACE)
-  #   - RBAC Role/RoleBindings for server and chatbot to manage terminal pods
+  #   - RBAC Role/RoleBindings for server, chatbot and celery-worker to manage terminal pods
   #   - NetworkPolicy blocking terminal pods from accessing cluster services
   #     (Vault, Postgres, Redis, etc.) while allowing external internet
-  #   - K8s API tokens mounted on server/chatbot pods
+  #   - K8s API tokens mounted on server/chatbot/celery-worker pods
   # Optional additional hardening (manual):
   #   - Create RuntimeClass for gVisor/Kata sandboxing (set TERMINAL_RUNTIME_CLASS)
   #   - Taint nodes for untrusted workloads (set USE_UNTRUSTED_NODES)
   TERMINAL_NAMESPACE: "untrusted"            # Namespace for isolated terminal pods
-  TERMINAL_IMAGE: ""                         # Image for terminal pods (defaults to aurora-server)
+  TERMINAL_IMAGE: ""                         # Image for terminal pods (empty = the aurora-server image this release runs)
   TERMINAL_POD_TTL: "3600"                   # Terminal pod lifetime in seconds
   TERMINAL_RUNTIME_CLASS: ""                 # RuntimeClass: "" (default), "gvisor", "kata"
   CHATBOT_POD_TTL: "600"                     # Chatbot session pod lifetime

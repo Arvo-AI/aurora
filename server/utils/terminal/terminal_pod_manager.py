@@ -188,7 +188,9 @@ class TerminalPodManager:
         terminal_container = client.V1Container(
             name="terminal",
             image=self.image,
-            image_pull_policy="Never",  # Use local images (rebuild to update)
+            # A node that has never run this image has to be able to pull it.
+            # "Never" only worked where the image was loaded onto every node by hand.
+            image_pull_policy="IfNotPresent",
             command=container_command,
             env=env_vars,
             security_context=client.V1SecurityContext(
@@ -216,7 +218,9 @@ class TerminalPodManager:
                 run_as_non_root=True,
                 seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault")
             ),
-            runtime_class_name=os.environ.get("TERMINAL_RUNTIME_CLASS"),
+            # The chart ships TERMINAL_RUNTIME_CLASS="" for "cluster default".
+            # An empty name is not a RuntimeClass, so send none.
+            runtime_class_name=os.environ.get("TERMINAL_RUNTIME_CLASS") or None,
             containers=[terminal_container],
             volumes=[
                 client.V1Volume(
