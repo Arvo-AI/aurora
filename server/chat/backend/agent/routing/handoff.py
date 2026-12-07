@@ -49,6 +49,24 @@ def split_preamble(messages: Sequence[Any]) -> tuple[list[Any], list[Any]]:
     return list(messages), []
 
 
+def _render_step(message: AIMessage, number: int, results: dict[str, ToolMessage]) -> list[str]:
+    """One model turn: its note, then each tool call with what came back."""
+    lines = [f"### Step {number}"]
+    note = message_text(message.content).strip()
+    if note:
+        lines.append(f"Note: {note}")
+    for call in message.tool_calls or []:
+        lines.append(f"Call: {call.get('name')}({_render_args(call.get('args'))})")
+        result = results.get(call.get("id"))
+        if result is None:
+            lines.append("Result: (no result recorded)")
+            continue
+        body = message_text(result.content).strip() or "(empty output)"
+        lines.append(f"Result:\n{body}")
+    lines.append("")
+    return lines
+
+
 def render_steps(steps: Sequence[Any]) -> str:
     results = {
         m.tool_call_id: m for m in steps if isinstance(m, ToolMessage) and m.tool_call_id
@@ -56,29 +74,14 @@ def render_steps(steps: Sequence[Any]) -> str:
     lines: list[str] = []
     number = 0
     for message in steps:
+        text = message_text(message.content).strip() if isinstance(message, (AIMessage, HumanMessage)) else ""
         if isinstance(message, AIMessage):
-            note = message_text(message.content).strip()
-            calls = message.tool_calls or []
-            if not note and not calls:
-                continue
-            number += 1
-            lines.append(f"### Step {number}")
-            if note:
-                lines.append(f"Note: {note}")
-            for call in calls:
-                lines.append(f"Call: {call.get('name')}({_render_args(call.get('args'))})")
-                result = results.get(call.get("id"))
-                if result is None:
-                    lines.append("Result: (no result recorded)")
-                    continue
-                body = message_text(result.content).strip() or "(empty output)"
-                lines.append(f"Result:\n{body}")
-            lines.append("")
-        elif isinstance(message, HumanMessage):
+            if text or message.tool_calls:
+                number += 1
+                lines += _render_step(message, number, results)
+        elif text:
             # A message injected mid-run (a correlated alert, a person's note).
-            text = message_text(message.content).strip()
-            if text:
-                lines.append(f"### Message received during the investigation\n{text}\n")
+            lines.append(f"### Message received during the investigation\n{text}\n")
     return "\n".join(lines).strip()
 
 

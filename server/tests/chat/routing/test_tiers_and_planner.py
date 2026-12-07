@@ -86,7 +86,8 @@ def test_strong_model_the_provider_cannot_serve_leaves_the_run_unrouted():
     tiers = resolve_tiers(
         settings, provider_mode="bedrock", configured_model="anthropic/claude-opus-5.5", serving=_bedrock, env={}
     )
-    assert not tiers.available and "openai/gpt-5.6-sol" in tiers.unavailable_reason
+    assert not tiers.available
+    assert "openai/gpt-5.6-sol" in tiers.unavailable_reason
 
 
 def test_cheap_model_the_provider_cannot_serve_is_dropped():
@@ -102,7 +103,8 @@ def test_vertex_install_stays_on_vertex():
         ON, provider_mode="vertex", configured_model="vertex/gemini-4-neon", serving=_same, env={}
     )
     assert tiers.strong.startswith("vertex/")
-    assert tiers.cheap and all(m.startswith("vertex/") for m in tiers.cheap)
+    assert tiers.cheap
+    assert all(m.startswith("vertex/") for m in tiers.cheap)
 
 
 def test_direct_mode_follows_the_configured_models_provider():
@@ -139,13 +141,15 @@ def test_operator_listed_model_with_unknown_price_is_kept():
 )
 def test_installs_with_nothing_to_route_to_are_left_alone(mode, model):
     tiers = resolve_tiers(ON, provider_mode=mode, configured_model=model, serving=_same, env={})
-    assert not tiers.available and tiers.unavailable_reason
+    assert not tiers.available
+    assert tiers.unavailable_reason
 
 
 def test_org_settings_override_env_defaults_and_bad_values_are_clamped():
     base = settings_from_env({"MODEL_ROUTING": "true", "MODEL_ROUTING_MAX_GATHER_STEPS": "25"})
     merged = apply_overrides(base, {"enabled": False, "auditRate": 7, "cheapModels": ["a/b", " "], "junk": 1})
-    assert base.enabled and base.max_gather_steps == 25
+    assert base.enabled
+    assert base.max_gather_steps == 25
     assert merged.enabled is False
     assert merged.audit_rate == 1.0
     assert merged.cheap_models == ("a/b",)

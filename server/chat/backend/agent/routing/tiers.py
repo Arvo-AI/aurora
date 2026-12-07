@@ -129,37 +129,48 @@ def resolve_tiers(
     canonical id and the provider's native id) map to the same value.
     """
     env = os.environ if env is None else env
-    mode = provider_mode if provider_mode is not None else env.get("LLM_PROVIDER_MODE")
+    mode = (provider_mode if provider_mode is not None else env.get("LLM_PROVIDER_MODE")) or ""
     configured_model = (configured_model or "").strip()
-    family = _family_for(mode or "", configured_model)
-    serving = serving or _registry_serving(mode or "")
-
-    if (mode or "").strip().lower() == "ollama" or configured_model.startswith("ollama/"):
+    if mode.strip().lower() == "ollama" or configured_model.startswith("ollama/"):
         return Tiers("", (), "Ollama serves local models at no token cost; routing has nothing to save.")
 
-    default_strong, default_cheap = _FAMILY_DEFAULTS.get(family or "", ("", ()))
+    serving = serving or _registry_serving(mode)
+    family = _family_for(mode, configured_model) or ""
+    default_strong, default_cheap = _FAMILY_DEFAULTS.get(family, ("", ()))
     cheap_pool = settings.cheap_models or default_cheap
     served = {m: serving(m) for m in dict.fromkeys((*cheap_pool, settings.strong_model, configured_model)) if m}
 
-    strong = settings.strong_model
-    if strong and served[strong] is None:
-        return Tiers("", (), f"{strong} is not served by this install's provider ({mode or 'direct'}).")
+    strong, reason = _strong_side(
+        settings.strong_model, configured_model, cheap_pool, default_strong, served, input_price
+    )
     if not strong:
-        if configured_model and _is_small(configured_model, cheap_pool, default_strong, served, input_price):
-            return Tiers(
-                "",
-                (),
-                f"RCA already runs on {configured_model}, a small model, so routing has nothing to save. "
-                "Set a strong model to have a larger one write the conclusions, at a higher cost.",
-            )
-        strong = configured_model or default_strong
-    if not strong:
-        return Tiers("", (), "No strong model is known for this provider. Set one in the routing settings.")
-
+        return Tiers("", (), reason)
     cheap = _cheap_candidates(cheap_pool, strong, served.get(strong) or serving(strong), served, input_price)
     if not cheap:
         return Tiers(strong, (), f"No model clearly cheaper than {strong} is configured for this provider.")
     return Tiers(strong, tuple(cheap))
+
+
+def _strong_side(
+    explicit: str,
+    configured_model: str,
+    cheap_pool: tuple[str, ...],
+    default_strong: str,
+    served: Mapping[str, str | None],
+    input_price: Callable[[str], float | None],
+) -> tuple[str, str]:
+    """The strong model, or ``("", why there is none)``."""
+    if explicit:
+        if served[explicit] is None:
+            return "", f"{explicit} is not served by the provider this install is set to."
+        return explicit, ""
+    if configured_model and _is_small(configured_model, cheap_pool, default_strong, served, input_price):
+        return "", (
+            f"RCA already runs on {configured_model}, a small model, so routing has nothing to save. "
+            "Set a strong model to have a larger one write the conclusions, at a higher cost."
+        )
+    strong = configured_model or default_strong
+    return strong, "" if strong else "No strong model is known for this provider. Set one in the routing settings."
 
 
 def _cheap_candidates(

@@ -72,13 +72,15 @@ def test_cheap_gathers_and_strong_concludes_from_the_evidence():
 
     messages, trace = run(plan(), cheap, strong)
 
-    assert len(cheap.requests) == 3 and len(strong.requests) == 1
+    assert len(cheap.requests) == 3
+    assert len(strong.requests) == 1
     assert messages[-1].content == "Root cause: the worker's 64Mi memory limit is too low."
     # The draft is the cheap model's hand-off, not part of the transcript.
     assert not any(isinstance(m, AIMessage) and "Draft:" in str(m.content) for m in messages)
 
     shown = strong.requests[0]
-    assert isinstance(shown[0], SystemMessage) and shown[0].content == "SYSTEM conclude"
+    assert isinstance(shown[0], SystemMessage)
+    assert shown[0].content == "SYSTEM conclude"
     body = text_of(shown[1:])
     assert ALERT in body
     assert "logs worker -n shop --previous" in body
@@ -110,7 +112,8 @@ def test_strong_model_can_keep_investigating_and_its_prefix_stays_identical():
 
     messages, trace = run(plan(), cheap, strong)
 
-    assert len(cheap.requests) == 2 and len(strong.requests) == 3
+    assert len(cheap.requests) == 2
+    assert len(strong.requests) == 3
     assert trace.strong_tool_calls == 2
     assert messages[-1].content == "Root cause: memory limit."
     first, second, third = strong.requests
@@ -130,7 +133,8 @@ def test_repeating_the_same_call_hands_over_without_a_draft():
 
     messages, trace = run(plan(), cheap, strong)
 
-    assert len(cheap.requests) == 3 and len(strong.requests) == 1
+    assert len(cheap.requests) == 3
+    assert len(strong.requests) == 1
     assert trace.handoff_reason == "repeated_tool_call"
     assert "did not reach a conclusion" in text_of(strong.requests[0])
     assert messages[-1].content == "Final after loop."
@@ -205,8 +209,9 @@ def test_retried_attempt_gathers_again_and_the_strong_model_keeps_its_own_tool_r
     graph = create_agent(model=strong, tools=[kubectl], system_prompt="SYSTEM conclude", middleware=[middleware])
     start = {"messages": [HumanMessage(content=ALERT)]}
 
+    first_attempt = graph.ainvoke(start, config={"recursion_limit": 60})
     with pytest.raises(RuntimeError):
-        asyncio.run(graph.ainvoke(start, config={"recursion_limit": 60}))
+        asyncio.run(first_attempt)
     middleware.restart()
     result = asyncio.run(graph.ainvoke(start, config={"recursion_limit": 60}))
 
@@ -214,7 +219,8 @@ def test_retried_attempt_gathers_again_and_the_strong_model_keeps_its_own_tool_r
     assert len(cheap.requests) == 4
     last = strong.requests[-1]
     assert "Draft two." in text_of(last[:2])
-    assert isinstance(last[-1], ToolMessage) and "OOMKilled" in last[-1].content
+    assert isinstance(last[-1], ToolMessage)
+    assert "OOMKilled" in last[-1].content
     assert (middleware.trace.gather_steps, middleware.trace.strong_tool_calls) == (2, 1)
 
 
