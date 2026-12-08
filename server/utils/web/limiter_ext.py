@@ -1,6 +1,7 @@
 """Shared Flask-Limiter utilities."""
 
 import hashlib
+from ipaddress import ip_address, ip_network
 import logging
 import os
 from typing import Optional
@@ -22,14 +23,28 @@ from utils.log_sanitizer import sanitize
 
 
 def _get_remote_ip() -> str:
-    """Return best-effort client IP, accounting for reverse proxies."""
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip
-    return request.remote_addr or "unknown"
+    """Use forwarded addresses only behind operator-configured proxy networks."""
+    peer = request.remote_addr or "unknown"
+    configured = os.getenv("AUTH_TRUSTED_PROXY_CIDRS", "")
+    if not configured:
+        return peer
+    try:
+        trusted = [ip_network(value.strip()) for value in configured.split(",") if value.strip()]
+        address = ip_address(peer)
+        hops = request.headers.get("X-Forwarded-For", "").split(",")
+        if len(hops) > 16:
+            return peer
+        for hop in reversed(hops):
+            if not hop.strip() or not any(address in network for network in trusted):
+                break
+            address = ip_address(hop.strip())
+        return str(address)
+    except ValueError:
+        return peer
+
+
+def get_login_ip_key() -> str:
+    return f"ip:{_get_remote_ip()}"
 
 
 def get_rate_limit_key() -> str:
@@ -71,6 +86,8 @@ def get_public_auth_rate_limit_key() -> str:
 
 def is_rate_limit_exempt() -> bool:
     """Allow health checks, metrics, and trusted internal traffic to skip limits."""
+    if request.endpoint == "auth.login" or request.path.rstrip("/") == "/api/auth/login":
+        return False
     if _get_remote_ip() in {"127.0.0.1", "localhost", "::1"}:
         return True
 
