@@ -1,4 +1,10 @@
 {{- if .Values.ingress.enabled }}
+{{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
+{{- $mcp := .Values.ingress.publishMcp }}
+{{- $hosts := list .Values.ingress.hosts.api .Values.ingress.hosts.frontend .Values.ingress.hosts.ws }}
+{{- if and $mcp .Values.ingress.hosts.mcp }}{{- $hosts = append $hosts .Values.ingress.hosts.mcp }}{{- end }}
+{{- if ne (len $hosts) (len (uniq $hosts)) }}{{- fail "Public API, frontend, WebSocket and optional MCP hosts must be distinct" }}{{- end }}
+{{- include "aurora.validatePublicIngressAnnotations" (.Values.ingress.annotations | default dict) }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -34,7 +40,7 @@ spec:
         - {{ .Values.ingress.hosts.frontend | quote }}
         - {{ .Values.ingress.hosts.api | quote }}
         - {{ .Values.ingress.hosts.ws | quote }}
-        {{- if .Values.ingress.hosts.mcp }}
+        {{- if and $mcp .Values.ingress.hosts.mcp }}
         - {{ .Values.ingress.hosts.mcp | quote }}
         {{- end }}
       {{- if .Values.ingress.tls.certManager.enabled }}
@@ -59,20 +65,14 @@ spec:
     - host: {{ .Values.ingress.hosts.api | quote }}
       http:
         paths:
-          - path: /mcp
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "aurora.fullname" . }}-mcp
-                port:
-                  number: 8811
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "aurora.fullname" . }}-server
-                port:
-                  number: 5080
+          {{- range $routes.publicExact }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "server" "port" 5080) | nindent 10 }}
+          {{- end }}
+          {{- if $mcp }}
+          {{- range list "/mcp" "/mcp/" }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
+          {{- end }}
+          {{- end }}
     # WebSocket/Chatbot: ws.aurora.example.com
     - host: {{ .Values.ingress.hosts.ws | quote }}
       http:
@@ -84,17 +84,12 @@ spec:
                 name: {{ include "aurora.fullname" . }}-chatbot
                 port:
                   number: 5006
-    {{- if .Values.ingress.hosts.mcp }}
-    # MCP Server -- WARNING: pair with an auth proxy; unauthenticated access grants full platform control
+    {{- if and $mcp .Values.ingress.hosts.mcp }}
     - host: {{ .Values.ingress.hosts.mcp | quote }}
       http:
         paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "aurora.fullname" . }}-mcp
-                port:
-                  number: 8811
+          {{- range list "/mcp" "/mcp/" }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
+          {{- end }}
     {{- end }}
 {{- end }}
