@@ -80,7 +80,7 @@ export type ProxyBase = keyof typeof routes;
 
 export function isSafePathSegment(value: string): boolean {
   return value !== '' && value !== '.' && value !== '..' &&
-    !/[\/\\?#\p{Cc}\p{Cs}]|%[0-9a-f]{2}/iu.test(value);
+    !/[/\\?#\p{Cc}\p{Cs}]|%[0-9a-f]{2}/iu.test(value);
 }
 
 function matchesSegment(rule: string, value: string): boolean {

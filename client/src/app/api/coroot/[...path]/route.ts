@@ -45,6 +45,10 @@ async function proxyToBackend(request: NextRequest, { params }: { params: Promis
       clearTimeout(timeoutId);
     }
 
+    if (request.method === 'HEAD' || response.status === 204) {
+      return new NextResponse(null, { status: response.status });
+    }
+
     if (!response.ok) {
       const text = await response.text();
       console.error('[api/coroot] Backend request failed:', response.status);
