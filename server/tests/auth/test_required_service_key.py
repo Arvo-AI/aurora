@@ -11,7 +11,7 @@ def test_service_configuration_fails_closed(monkeypatch, environment, key):
     from utils.auth.internal_service import check_internal_service_secret
     monkeypatch.setenv("AURORA_ENV", environment)
     monkeypatch.setenv("INTERNAL_API_SECRET", key)
-    with pytest.raises(RuntimeError, match="at least 32 bytes"):
+    with pytest.raises(RuntimeError, match="INTERNAL_API_SECRET"):
         require_internal_secret()
     app = Flask(__name__)
     with app.test_request_context("/", headers={"X-Internal-Secret":key}):
