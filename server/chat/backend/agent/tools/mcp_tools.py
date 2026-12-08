@@ -17,6 +17,7 @@ import os
 import time
 import shutil
 import concurrent.futures
+import contextvars
 from functools import wraps
 from datetime import datetime
 from pydantic import BaseModel, Field
@@ -1040,7 +1041,7 @@ def run_async_in_thread(coro, timeout=60, raise_errors=False):
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        future = executor.submit(run_coro)
+        future = executor.submit(contextvars.copy_context().run, run_coro)
         try:
             return future.result(timeout=timeout)  # Configurable timeout
         except concurrent.futures.TimeoutError:
@@ -1467,7 +1468,8 @@ def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_too
                             server_type, actor_user_id,
                             original_tool_name, 
                             actual_kwargs
-                        )
+                        ),
+                        raise_errors=(server_type == "github"),
                     ) if run_async_in_thread else None
                     
                     # If AWS model is still initializing, retry with short backoff
