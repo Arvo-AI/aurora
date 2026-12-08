@@ -16,6 +16,8 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamablehttp_client
 
 from connectors.mcp_connector.net import assert_allowed_target
+from functools import partial
+from utils.web.outbound_async import mcp_http_client
 from connectors.mcp_connector.oauth import OAuthDiscoveryError, is_expired, refresh_token
 
 _T = TypeVar("_T")
@@ -186,10 +188,11 @@ async def _attempt(
 ) -> _T:
     """One handshake-and-run against the chosen transport."""
     headers = build_headers(auth)
+    factory = partial(mcp_http_client, endpoint=url)
     client = (
-        sse_client(url, headers=headers, timeout=HANDSHAKE_TIMEOUT)
+        sse_client(url, headers=headers, timeout=HANDSHAKE_TIMEOUT, httpx_client_factory=factory)
         if chosen == "sse"
-        else streamablehttp_client(url, headers=headers, timeout=HANDSHAKE_TIMEOUT)
+        else streamablehttp_client(url, headers=headers, timeout=HANDSHAKE_TIMEOUT, httpx_client_factory=factory)
     )
     try:
         async with client as streams:

@@ -507,10 +507,9 @@ config:
   RABBITMQ_SSL_VERIFY: "false" # "false" (default), "true", or path to a private CA bundle
   ELASTIC_SSL_VERIFY: "true" # "true" (default), "false", or path to a private CA bundle
   AURORA_VERIFY_CLI_IDENTITY: "false"
-  # Custom MCP servers: allow private/loopback MCP URLs (default for OSS Helm).
-  # Set "false" on multi-tenant SaaS so a tenant cannot SSRF Aurora toward
-  # internal services (metadata endpoints, Vault, the database, etc.).
-  MCP_ALLOW_PRIVATE_TARGETS: "true"
+  # Enable only on self-hosted installations that require private MCP servers.
+  MCP_ALLOW_PRIVATE_TARGETS: "false"
+  CONNECTOR_PRIVATE_HOSTS: ""  # Comma-separated exact names of operator-approved private connectors
   
   # --- Optional Features (enable as needed) ---
   ENABLE_POD_ISOLATION: "false"               # Isolate terminal commands in separate pods

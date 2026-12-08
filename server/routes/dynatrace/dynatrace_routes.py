@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import requests
+from utils.web.outbound import connector_request
 from flask import g
 from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
@@ -63,7 +64,7 @@ class DynatraceClient:
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         url = f"{self.environment_url}{path}"
         try:
-            resp = requests.request(method, url, headers=self.headers, timeout=DYNATRACE_TIMEOUT, **kwargs)
+            resp = connector_request(method, url, headers=self.headers, timeout=DYNATRACE_TIMEOUT, **kwargs)
             resp.raise_for_status()
             return resp
         except requests.exceptions.Timeout as exc:
