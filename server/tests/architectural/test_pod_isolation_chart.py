@@ -18,7 +18,7 @@ _TEMPLATES = Path(__file__).resolve().parents[3] / "deploy" / "helm" / "aurora" 
 # The chart is not part of the server image, where this suite also runs.
 pytestmark = pytest.mark.skipif(not _TEMPLATES.is_dir(), reason="Helm chart not present")
 
-_ISOLATION_ON = '{{ eq .Values.config.ENABLE_POD_ISOLATION "true" }}'
+_ISOLATION_ON = '{{ include "aurora.podIsolationEnabled" . }}'
 
 # service account suffix -> deployment template
 _COMMAND_RUNNERS = {

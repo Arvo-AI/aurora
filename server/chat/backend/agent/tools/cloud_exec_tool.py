@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from utils.terminal.isolation import pod_isolation_enabled
 import re
 import shlex
 import shutil
@@ -20,7 +21,7 @@ from pathlib import Path
 # The server container (Dockerfile) creates 'app' at /home/app.
 # In local dev (no pod isolation), use the actual process home so cloud CLIs
 # can write config/cache files (.kube, .azure, .config/gcloud, etc.).
-_POD_ISOLATION = os.getenv("ENABLE_POD_ISOLATION", "true") == "true"
+_POD_ISOLATION = pod_isolation_enabled()
 _ISOLATED_HOME = "/home/appuser" if _POD_ISOLATION else str(Path.home())
 
 from utils.auth.cloud_auth import generate_contextual_access_token

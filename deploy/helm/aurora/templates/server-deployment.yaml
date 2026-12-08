@@ -32,7 +32,7 @@ spec:
     spec:
       serviceAccountName: {{ include "aurora.fullname" . }}-server
       # Pod isolation requires K8s API access to create terminal pods
-      automountServiceAccountToken: {{ eq .Values.config.ENABLE_POD_ISOLATION "true" }}
+      automountServiceAccountToken: {{ include "aurora.podIsolationEnabled" . }}
       securityContext:
         {{- include "aurora.podSecurityContext" (dict "service" "server" "global" $ "defaults" (dict "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000)) | nindent 8 }}
       {{- include "aurora.imagePullSecrets" (dict "image" "server" "global" $) | nindent 6 }}

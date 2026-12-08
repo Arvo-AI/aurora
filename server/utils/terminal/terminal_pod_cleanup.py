@@ -86,10 +86,10 @@ class TerminalPodCleaner:
 @celery_app.task(name='utils.terminal.terminal_pod_cleanup.cleanup_terminal_pods_task')
 def cleanup_terminal_pods_task():
     """Celery periodic task for cleaning up idle terminal pods."""
-    import os
+    from utils.terminal.isolation import pod_isolation_enabled
     
     # Only run if pod isolation is enabled
-    if os.getenv('ENABLE_POD_ISOLATION', 'false').lower() != 'true':
+    if not pod_isolation_enabled():
         logger.debug("Pod isolation disabled, skipping terminal pod cleanup")
         return {'skipped': True, 'reason': 'pod_isolation_disabled'}
     

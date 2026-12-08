@@ -8,6 +8,8 @@ import json
 import os
 import re
 import logging
+
+from utils.terminal.isolation import pod_isolation_enabled
 from contextlib import contextmanager
 
 from services.detection import PROVIDER_LAPTOP, PROVIDER_ONPREM_KUBECTL, STATUS_ERROR
@@ -110,7 +112,7 @@ def _release_terminal_pod(user_id: str, session_id: str) -> None:
     check exists: one pod per check. Deleting it here keeps the number of pods
     to the checks running right now.
     """
-    if os.getenv("ENABLE_POD_ISOLATION", "true") != "true":
+    if not pod_isolation_enabled():
         return
     try:
         from utils.tools.tool_executor import get_tool_executor
