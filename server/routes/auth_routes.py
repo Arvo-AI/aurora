@@ -17,7 +17,7 @@ from utils.auth.rbac_decorators import require_auth_only
 from utils.auth import normalize_email
 from utils.auth.saml_sso import org_requires_sso
 from utils.log_sanitizer import sanitize
-from utils.web.limiter_ext import get_public_auth_rate_limit_key, limiter
+from utils.web.limiter_ext import get_login_ip_key, get_public_auth_rate_limit_key, limiter
 import os
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
@@ -616,6 +616,9 @@ def exchange_handoff():
 
 
 @auth_bp.route('/login', methods=['POST'])
+@limiter.limit("120 per minute;1200 per hour", key_func=get_login_ip_key)
+@limiter.limit("5 per 5 minutes;15 per hour", key_func=get_public_auth_rate_limit_key,
+               deduct_when=lambda response: response.status_code == 401)
 def login():
     """Authenticate user with email and password."""
     try:
