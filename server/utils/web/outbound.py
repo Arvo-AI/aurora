@@ -1,5 +1,6 @@
 """Destination policy for HTTP connections to user-configured servers."""
 import ipaddress
+from contextvars import ContextVar
 import os
 import socket
 from urllib.parse import urljoin, urlsplit
@@ -8,8 +9,9 @@ import requests
 from urllib3 import connectionpool
 from urllib3.connection import HTTPConnection, HTTPSConnection
 
+_public_only = ContextVar("connector_public_only", default=False)
 _PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
-_TRANSITION = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")))
+_TRANSITION = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "fec0::/10")))
 
 
 def origin(url):
@@ -47,7 +49,7 @@ def allowed_private_host(host):
 
 class _CheckedConnection:
     def _new_conn(self):
-        address = checked_address(self.host, self.port, private=allowed_private_host(self.host))
+        address = checked_address(self.host, self.port, private=not _public_only.get() and allowed_private_host(self.host))
         # urllib3 retains its error mapping and uses the original name for TLS once the socket is open.
         host = self._dns_host
         try:
@@ -102,3 +104,12 @@ class ConnectorSession(requests.Session):
 def connector_request(method, url, **kwargs):
     with ConnectorSession() as session:
         return session.request(method, url, **kwargs)
+
+
+def public_request(method, url, **kwargs):
+    """Public content must stay public even when a connector has an approved private host."""
+    mode = _public_only.set(True)
+    try:
+        return connector_request(method, url, **kwargs)
+    finally:
+        _public_only.reset(mode)
