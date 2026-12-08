@@ -52,6 +52,7 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
     """
     start_time = time.perf_counter()
 
+    explicit_org = org_id
     if not org_id:
         try:
             from utils.auth.stateless_auth import resolve_org_id
@@ -87,7 +88,7 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
         with db_pool.get_admin_connection() as conn:
             cursor = conn.cursor()
             
-            resolved_org_id = set_rls_context(cursor, conn, user_id, log_prefix="[STORE-TOKENS]")
+            resolved_org_id = set_rls_context(cursor, conn, user_id, org_id=explicit_org, log_prefix="[STORE-TOKENS]")
             if resolved_org_id:
                 request_org_id = resolved_org_id
 

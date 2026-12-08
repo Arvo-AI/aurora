@@ -25,10 +25,13 @@ Example:
 import json
 import logging
 import os
+import secrets
 import time
 from typing import Dict, Optional, Any
 
 import redis
+from flask import current_app
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 from utils.cache.redis_client import get_redis_ssl_kwargs
 from utils.log_sanitizer import sanitize
@@ -126,6 +129,72 @@ def store_oauth2_state(
         raise
 
 
+def _take_state_value(key: str):
+    try:
+        # Try GETDEL (Redis 6.2+) - atomic get-and-delete
+        return redis_client.getdel(key)
+    except redis.exceptions.ResponseError:
+        # Fallback for Redis < 6.2: use pipeline for atomicity
+        logger.debug("GETDEL not available, using GET+DEL pipeline")
+        pipe = redis_client.pipeline()
+        pipe.get(key)
+        pipe.delete(key)
+        results = pipe.execute()
+        return results[0]
+
+
+_CONNECT_TTL = 600
+
+
+def _connect_signer(provider: str) -> URLSafeTimedSerializer:
+    key = os.environ.get("FLASK_SECRET_KEY") or current_app.secret_key
+    if not key:
+        raise RuntimeError("Connector state signing key is missing")
+    return URLSafeTimedSerializer(key, salt=f"connector-state:{provider}")
+
+
+def issue_connector_state(provider: str, user_id: str, org_id: str) -> str:
+    """Sign a provider-specific nonce. The identities stay in the server-side record."""
+    if not user_id or not org_id:
+        raise ValueError("Connector authorization requires a user and organization")
+    nonce = secrets.token_urlsafe(32)
+    signed = _connect_signer(provider).dumps(nonce)
+    redis_client.setex(f"oauth2:connect:{provider}:{nonce}", _CONNECT_TTL,
+                       json.dumps([user_id, org_id]))
+    return signed
+
+
+def consume_connector_state(provider: str, signed: str):
+    if not signed or len(signed) > 512:
+        return None
+    try:
+        nonce = _connect_signer(provider).loads(signed, max_age=_CONNECT_TTL)
+    except BadData:
+        return None
+    if not isinstance(nonce, str):
+        return None
+    record = _take_state_value(f"oauth2:connect:{provider}:{nonce}")
+    if not record:
+        return None
+    owner = json.loads(record)
+    if not isinstance(owner, list) or len(owner) != 2 or not all(isinstance(v, str) and v for v in owner):
+        return None
+    return tuple(owner)
+
+
+def authorized_connector_owner(provider: str, signed: str):
+    from utils.auth.enforcer import enforce_with_reload
+    from utils.auth.stateless_auth import get_org_id_for_user
+
+    owner = consume_connector_state(provider, signed)
+    if owner:
+        user_id, org_id = owner
+        if (get_org_id_for_user(user_id, fresh=True) == org_id
+                and enforce_with_reload(user_id, org_id, "connectors", "write")):
+            return owner
+    return None
+
+
 def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
     """
     Retrieve and delete OAuth2 state (atomic single-use).
@@ -149,17 +218,7 @@ def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
     """
     key = f"oauth2:state:{state}"
 
-    try:
-        # Try GETDEL (Redis 6.2+) - atomic get-and-delete
-        value = redis_client.getdel(key)
-    except redis.exceptions.ResponseError:
-        # Fallback for Redis < 6.2: use pipeline for atomicity
-        logger.debug("GETDEL not available, using GET+DEL pipeline")
-        pipe = redis_client.pipeline()
-        pipe.get(key)
-        pipe.delete(key)
-        results = pipe.execute()
-        value = results[0]
+    value = _take_state_value(key)
 
     if not value:
         logger.warning(f"State token not found in Redis: {sanitize(state)[:10]}... (expired or invalid)")

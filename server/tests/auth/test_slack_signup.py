@@ -4,9 +4,7 @@ Pins the security contract:
 
 - The flow is OFF unless ``HOSTED_SIGNUP_ENABLED=true`` and Slack OAuth
   credentials exist.
-- The in-app connect flow (state = bare user id) shares ``/slack/callback``
-  and must never be routed into signup; a forged/expired signup state falls
-  through to the in-app path, which provisions nothing.
+- In-app connection and website signup share a callback and have separate signed state.
 - An installer already connected to Aurora is logged into THAT account; an
   email-only match redirects to sign-in; a workspace owned by another org is
   never connected to a second one (the installer joins that org instead).
@@ -154,9 +152,10 @@ class TestCallbackDispatch:
     def test_in_app_state_never_enters_signup(self, slack_app):
         app, mod, routes = slack_app
         with patch.object(mod, "handle_signup_callback") as signup, \
+             patch.object(routes, "authorized_connector_owner", return_value=("user-123", "org-1")), \
              patch.object(routes, "exchange_code_for_token", return_value=_TOKEN_DATA), \
              patch.object(routes, "complete_slack_connection", return_value=None) as connect:
-            resp = app.test_client().get("/slack/callback?code=c&state=user-123")
+            resp = app.test_client().get("/slack/callback?code=c&state=fixture-connect-state")
         signup.assert_not_called()
         assert connect.call_args.args[0] == "user-123"
         assert "/slack/manage?slack_auth=success" in resp.location
