@@ -173,5 +173,5 @@ def test_the_websocket_refuses_to_continue_someone_elses_chat():
 
     source = (Path(__file__).resolve().parents[2] / "main_chatbot.py").read_text()
     assert "SELECT incident_id, user_id FROM chat_sessions WHERE id = %s AND org_id = %s" in source
-    assert "if row and not row[0] and row[1] != user_id:" in source
+    assert "if not row or (not row[0] and row[1] != user_id):" in source
     assert '"data": {"text": CHAT_ACCESS_DENIED}' in source
