@@ -68,3 +68,15 @@ test('only a single same-origin slash correction can receive the credential a se
   assert.equal((await fetchBackend(url, options, send)).status, 502);
   assert.equal(destinations.length, 2);
 });
+
+test('pathname controls remain data only inside an independently constructed query', async () => {
+  const { hasUnsafePathname } = await import('../src/lib/backend-path');
+  for (const component of ['report#draft', 'file?preview', 'literal%value']) {
+    assert.equal(isSafePathSegment(component), false);
+    assert.equal(hasUnsafePathname('/fixtures/' + encodeURIComponent(component)), true);
+  }
+  assert.equal(hasUnsafePathname('/fixtures/' + encodeURIComponent('team space')), false);
+  const result = buildBackendUrl(base, '/items/' + encodeURIComponent('team space') + '/status', new URLSearchParams({ q: 'a?b#c' }))!;
+  assert.equal(result.pathname, '/internal/items/team%20space/status');
+  assert.equal(result.searchParams.get('q'), 'a?b#c');
+});

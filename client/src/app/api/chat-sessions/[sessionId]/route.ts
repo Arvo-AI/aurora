@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser, makeAuthenticatedRequest } from '@/lib/auth-helper';
 
@@ -17,6 +18,7 @@ export async function GET(
     }
 
     const { sessionId } = await params;
+    if (!isSafePathSegment(sessionId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     
     const response = await makeAuthenticatedRequest(
       `${API_BASE_URL}/chat_api/sessions/${sessionId}`,
@@ -66,6 +68,7 @@ export async function PUT(
     }
 
     const { sessionId } = await params;
+    if (!isSafePathSegment(sessionId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const body = await request.json();
     const { title, messages, uiState } = body;
 
@@ -125,6 +128,7 @@ export async function DELETE(
     }
 
     const { sessionId } = await params;
+    if (!isSafePathSegment(sessionId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     const response = await makeAuthenticatedRequest(
       `${API_BASE_URL}/chat_api/sessions/${sessionId}`,

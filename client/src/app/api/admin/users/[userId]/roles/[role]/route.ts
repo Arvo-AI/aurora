@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
@@ -13,6 +14,7 @@ export async function DELETE(
     if (authResult instanceof NextResponse) return authResult;
 
     const { userId, role } = await params;
+    if (![userId, role].every(isSafePathSegment)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const response = await fetchFromBackend(`${API_BASE_URL}/api/admin/users/${userId}/roles/${role}`, {
       method: 'DELETE',
       headers: { ...authResult.headers },

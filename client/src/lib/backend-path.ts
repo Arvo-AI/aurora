@@ -40,20 +40,14 @@ function decodeOnce(text: string): string {
   });
 }
 
-/**
- * True when `path`, as written or after any number of percent-decodings,
- * contains a "." or ".." segment. A query string after the path is ignored.
- *
- * Fails closed: a path still changing after MAX_DECODE_ROUNDS decodings is
- * treated as unsafe.
- */
-export function hasDotSegment(path: string): boolean {
+/** Validate only the pathname. Callers pass the query separately. */
+export function hasUnsafePathname(path: string): boolean {
   let current = path;
   for (let round = 0; round <= MAX_DECODE_ROUNDS; round++) {
-    if (hasDotSegmentAsWritten(current)) return true;
+    if (/[?#\\]/.test(current) || hasDotSegmentAsWritten(current)) return true;
 
     const decoded = decodeOnce(current);
-    if (decoded === current) return false;
+    if (decoded === current) return current.includes('%');
     current = decoded;
   }
   return true;

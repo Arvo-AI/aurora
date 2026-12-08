@@ -1,14 +1,17 @@
 import { isSafePathSegment } from './proxy-routes';
-import { hasDotSegment } from './backend-path';
+import { hasUnsafePathname } from './backend-path';
 import { env } from './server-env';
 
 /** The origin comes only from deployment configuration. Query values are never parsed as path components. */
 export function buildBackendUrl(base: string, path: string, query: URLSearchParams): URL | null {
-  if (!path.startsWith('/') || path.startsWith('//') || hasDotSegment(path)) return null;
+  if (!path.startsWith('/') || path.startsWith('//') || hasUnsafePathname(path)) return null;
   const parts = path.slice(1).split('/');
   if (parts.at(-1) === '') parts.pop();
+  let encoded: string[];
   try {
-    if (!parts.every(part => isSafePathSegment(decodeURIComponent(part)))) return null;
+    const decoded = parts.map(decodeURIComponent);
+    if (!decoded.every(isSafePathSegment)) return null;
+    encoded = decoded.map(encodeURIComponent);
   } catch {
     return null;
   }
@@ -16,7 +19,11 @@ export function buildBackendUrl(base: string, path: string, query: URLSearchPara
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('Invalid BACKEND_URL');
   }
-  url.pathname = url.pathname.replace(/\/$/, '') + path;
+  const prefix = url.pathname.replace(/\/$/, '') + '/';
+  const trailing = encoded.length && path.endsWith('/') ? '/' : '';
+  const expected = prefix + encoded.join('/') + trailing;
+  url.pathname = expected;
+  if (url.pathname !== expected || !url.pathname.startsWith(prefix)) return null;
   url.search = query.toString();
   return url;
 }

@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
@@ -16,6 +17,7 @@ export async function GET(
 
     const { headers: authHeaders } = authResult
     const { id } = await params
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/ssh-keys/${id}`, {
       method: 'GET',
@@ -55,6 +57,7 @@ export async function PATCH(
 
     const { headers: authHeaders } = authResult
     const { id } = await params
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const body = await request.json()
 
     const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/ssh-keys/${id}`, {
@@ -99,6 +102,7 @@ export async function DELETE(
 
     const { headers: authHeaders } = authResult
     const { id } = await params
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/ssh-keys/${id}`, {
       method: 'DELETE',
