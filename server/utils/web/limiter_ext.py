@@ -63,6 +63,11 @@ def _get_remote_ip() -> str:
         return peer
 
 
+def get_login_address() -> str:
+    """The address a sign-in came from, as far as the configured proxies vouch for it."""
+    return _get_remote_ip()
+
+
 def get_login_ip_key() -> str:
     if _verified_frontend() and not request.headers.get("X-Forwarded-For"):
         # A direct development frontend has no authenticated browser address.
