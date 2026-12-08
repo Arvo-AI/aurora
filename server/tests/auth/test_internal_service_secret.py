@@ -1,3 +1,4 @@
+import secrets
 import pytest
 from flask import Flask, g, request
 
@@ -7,7 +8,7 @@ from utils.auth.internal_service import check_internal_service_secret
 @pytest.fixture
 def app():
     app = Flask(__name__)
-    app.config["TEST_SERVICE_KEY"] = "fixture-current"
+    app.config["TEST_SERVICE_KEY"] = secrets.token_urlsafe(32)
 
     @app.before_request
     def authenticate():
@@ -37,7 +38,7 @@ def test_protected_routes_reject_missing_and_obsolete_keys(app, key):
 @pytest.mark.parametrize("method,path", [("GET", "/private"), ("GET", "/public"), ("OPTIONS", "/private")])
 def test_handlers_cannot_read_the_secret_after_authentication(app, method, path):
     response = app.test_client().open(path, method=method, headers={
-        "X-Internal-Secret": "fixture-current", "X-User-ID": "fixture-user",
+        "X-Internal-Secret": app.config["TEST_SERVICE_KEY"], "X-User-ID": "fixture-user",
     })
     assert response.status_code == 200
     assert response.get_json() == {
@@ -45,9 +46,8 @@ def test_handlers_cannot_read_the_secret_after_authentication(app, method, path)
     }
 
 
-def test_local_dev_and_public_routes_preserve_header_presence_only(app):
+def test_unconfigured_service_cannot_accept_protected_requests(app):
     assert app.test_client().get("/public").get_json()["present_at_entry"] is False
     app.config["TEST_SERVICE_KEY"] = ""
     result = app.test_client().get("/private", headers={"X-Internal-Secret": "unused"})
-    assert result.status_code == 200
-    assert result.get_json()["present_after_auth"] is False
+    assert result.status_code == 403

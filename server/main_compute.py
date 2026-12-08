@@ -20,6 +20,7 @@ import os
 import sys
 import secrets
 from flask import Flask, request, jsonify
+from utils.auth.internal_key import require_internal_secret
 from utils.auth.internal_service import bind_request_organization, check_internal_service_secret
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -209,14 +210,7 @@ CORS(app, origins=FRONTEND_URL, supports_credentials=True,
 # Ensures requests originate from the Next.js frontend (or another trusted
 # internal service) rather than from an unauthenticated external caller.
 
-_INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "")
-_AURORA_ENV = os.getenv("AURORA_ENV", "production")
-
-if _AURORA_ENV != "dev" and not _INTERNAL_API_SECRET:
-    raise RuntimeError(
-        "FATAL: INTERNAL_API_SECRET is not set and AURORA_ENV='%s' (non-dev). "
-        "Refusing to start without authentication secrets in production." % _AURORA_ENV
-    )
+_INTERNAL_API_SECRET = require_internal_secret()
 
 _OPEN_PATHS = frozenset(
     ("/api/auth/login", "/api/auth/register", "/api/auth/handoff")
@@ -299,9 +293,8 @@ _OPEN_PREFIXES = (
 def verify_internal_api_secret():
     """Reject requests that don't carry a valid INTERNAL_API_SECRET header.
 
-    Skipped when the secret is not configured (backward-compatible default)
-    and for open endpoints (login, register, health) and external-facing
-    webhook/callback/event endpoints called by third-party services.
+    Public sign-in, health and provider callbacks remain reachable after startup
+    validates the service credential. Public requests discard unverified identity.
     """
     path = request.path
     exempt = request.method == "OPTIONS" or path in _OPEN_PATHS or any(

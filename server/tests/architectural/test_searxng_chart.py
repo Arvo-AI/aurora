@@ -1,4 +1,5 @@
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 
@@ -13,7 +14,8 @@ def render(template, *options):
     if not helm:
         pytest.skip("Helm CLI is required for rendered chart assertions")
     output = subprocess.check_output([helm, "template", "test", str(CHART), "-s", "templates/" + template,
-                                      "--set-string", "secrets.websocket.existingSecret=test-chat", *options])
+                                      "--set-string", "secrets.websocket.existingSecret=test-chat", "--set-string",
+                                      "secrets.app.INTERNAL_API_SECRET="+secrets.token_urlsafe(32), *options])
     return [doc for doc in yaml.safe_load_all(output) if doc]
 
 

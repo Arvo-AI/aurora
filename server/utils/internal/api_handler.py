@@ -1,6 +1,6 @@
 """Internal API handler for chatbot service HTTP endpoints."""
 import asyncio
-import hmac
+from utils.auth.internal_key import matches_internal_secret
 import json
 import logging
 import os
@@ -52,7 +52,7 @@ async def _handle_kubectl_execute(headers, body, writer):
     """Handle internal kubectl execution endpoint."""
     internal_secret = os.getenv('INTERNAL_API_SECRET') or ''
     provided = headers.get('x-internal-secret') or ''
-    if internal_secret and not hmac.compare_digest(internal_secret, provided):
+    if not matches_internal_secret(internal_secret, provided):
         await _send_json_response(writer, {"error": "Unauthorized"}, status="403 Forbidden")
         return
     

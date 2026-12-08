@@ -1,7 +1,7 @@
 """Shared Flask-Limiter utilities."""
 
 import hashlib
-import hmac
+from utils.auth.internal_key import matches_internal_secret
 from functools import lru_cache
 from ipaddress import ip_address, ip_network
 import logging
@@ -39,7 +39,7 @@ def _verified_frontend():
         return verified
     supplied = request.headers.get("X-Internal-Secret", "")
     expected = os.environ.get("INTERNAL_API_SECRET", "")
-    return bool(supplied and expected and hmac.compare_digest(supplied.encode(), expected.encode()))
+    return matches_internal_secret(expected, supplied)
 
 
 def _get_remote_ip() -> str:

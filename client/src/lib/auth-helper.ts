@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { env } from './server-env'
 import { auth } from '@/auth'
 import { fetchFromBackend } from './backend-url'
 
@@ -9,15 +10,6 @@ export interface AuthResult {
   headers: Record<string, string>
 }
 
-const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET || ''
-
-if (!INTERNAL_API_SECRET) {
-  console.warn('[auth-helper] INTERNAL_API_SECRET not set — requests to Flask will fail if the server requires it')
-}
-
-/**
- * Get authenticated user from Auth.js session
- */
 export async function getAuthenticatedUser(): Promise<AuthResult | NextResponse> {  
   const session = await auth()
   
@@ -33,9 +25,7 @@ export async function getAuthenticatedUser(): Promise<AuthResult | NextResponse>
     headers['X-Org-ID'] = session.orgId
   }
 
-  if (INTERNAL_API_SECRET) {
-    headers['X-Internal-Secret'] = INTERNAL_API_SECRET
-  }
+  headers['X-Internal-Secret'] = env.INTERNAL_API_SECRET
 
   return {
     userId: session.userId,
