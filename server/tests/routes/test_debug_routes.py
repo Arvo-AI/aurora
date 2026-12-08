@@ -22,6 +22,17 @@ PROXY_HEADERS = {
 HEADER_VALUES = (SECRET, "caller-token-value", "caller-cookie-value", "org-456")
 
 
+@pytest.mark.parametrize("environment", ["production", "staging", "", "dev"])
+def test_debug_routes_are_only_registered_in_dev(environment):
+    from routes.debug import register_debug_routes
+
+    app = Flask(__name__)
+    register_debug_routes(app, environment)
+    routes = {rule.rule for rule in app.url_map.iter_rules()}
+    expected = {"/debug/user-info", "/test-endpoint"} if environment == "dev" else set()
+    assert routes & {"/debug/user-info", "/test-endpoint"} == expected
+
+
 @pytest.fixture
 def client():
     from routes.debug.debug_routes import debug_util_bp
