@@ -17,6 +17,7 @@ import contextvars
 import logging
 import os
 import time
+from utils.auth.service_tokens import token_digest
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import unquote
 
@@ -74,28 +75,11 @@ class BearerTokenMiddleware:
 _pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
 _last_used_cache: Dict[str, float] = {}
 
-# token → (resolved_at_monotonic, user_id, org_id, access). Avoids a Postgres SELECT
-# on every list_tools / call_tool request.
-_TOKEN_READ_TTL = 60.0
-_token_read_cache: Dict[str, tuple] = {}
-
-# Hard ceiling on both caches. The TTL only controls re-reads, not eviction;
-# without a bound, rotated/expired tokens would accumulate forever. We never
-# expect more than a few hundred distinct active MCP tokens per process.
+# Throttle last-used writes by digest. Authorization is checked on each request.
 _TOKEN_CACHE_MAX = 1024
 
 
 def _prune_token_caches() -> None:
-    """Evict the oldest entries once either cache exceeds _TOKEN_CACHE_MAX.
-
-    Both caches are keyed by token; we drop the bottom half (by recency) so
-    pruning is amortized O(N/2) per insert rather than O(1) per insert.
-    """
-    if len(_token_read_cache) > _TOKEN_CACHE_MAX:
-        # _token_read_cache value tuple = (resolved_at_monotonic, user_id, org_id, access)
-        cutoff = sorted(_token_read_cache.items(), key=lambda kv: kv[1][0])
-        for tok, _ in cutoff[: len(cutoff) // 2]:
-            _token_read_cache.pop(tok, None)
     if len(_last_used_cache) > _TOKEN_CACHE_MAX:
         cutoff = sorted(_last_used_cache.items(), key=lambda kv: kv[1])
         for tok, _ in cutoff[: len(cutoff) // 2]:
@@ -135,15 +119,9 @@ def _resolve_token_access(token: str) -> Tuple[str, str, str]:
     'full' or 'read_only'; read-only is capped at the viewer role by the API.
     A token whose owner has been removed from the org does not resolve.
 
-    Result is cached for _TOKEN_READ_TTL seconds. Revocations therefore take
-    up to that long to be observed by the MCP process — acceptable for a
-    bearer-token gating path used several times per MCP request.
     """
     now = time.monotonic()
-    cached = _token_read_cache.get(token)
-    if cached is not None and now - cached[0] < _TOKEN_READ_TTL:
-        return cached[1], cached[2], cached[3]
-
+    digest = token_digest(token)
     pool = _get_pool()
     conn = pool.getconn()
     ok = False
@@ -153,22 +131,21 @@ def _resolve_token_access(token: str) -> Tuple[str, str, str]:
             cur.execute(
                 "SELECT t.user_id, t.org_id, t.access FROM mcp_tokens t "
                 "WHERE t.token = %s AND t.status = 'active' "
-                "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
+                "AND t.expires_at > NOW() "
                 "AND EXISTS (SELECT 1 FROM users u "
                 "WHERE u.id = t.user_id AND u.org_id = t.org_id)",
-                (token,),
+                (digest,),
             )
 
             row = cur.fetchone()
             if not row:
                 raise ValueError("Invalid, expired, or revoked MCP token")
-            if now - _last_used_cache.get(token, 0) > 60:
-                cur.execute("UPDATE mcp_tokens SET last_used_at = NOW() WHERE token = %s", (token,))
-                _last_used_cache[token] = now
+            if now - _last_used_cache.get(digest, 0) > 60:
+                cur.execute("UPDATE mcp_tokens SET last_used_at = NOW() WHERE token = %s", (digest,))
+                _last_used_cache[digest] = now
         conn.commit()
         ok = True
         access = row[2] or "full"
-        _token_read_cache[token] = (now, row[0], row[1], access)
         _prune_token_caches()
         return row[0], row[1], access
     finally:

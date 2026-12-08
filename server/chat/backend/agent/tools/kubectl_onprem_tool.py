@@ -185,7 +185,7 @@ def is_kubectl_onprem_connected(user_id: str) -> bool:
                     SELECT COUNT(*) FROM (
                         SELECT 1 FROM active_kubectl_connections c
                             JOIN kubectl_agent_tokens t ON c.token = t.token
-                            WHERE (t.user_id = %s OR t.org_id = %s) AND c.status = 'active'
+                            WHERE (t.user_id = %s OR t.org_id = %s) AND t.expires_at > NOW() AND t.status = 'active' AND c.status = 'active'
                         UNION ALL
                         SELECT 1 FROM kubeconfig_clusters
                             WHERE org_id = %s AND is_active = TRUE
