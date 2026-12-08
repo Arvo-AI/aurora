@@ -6,11 +6,15 @@ The Arvo AI team takes security bugs in Aurora seriously. We appreciate your eff
 
 ### How to Report a Security Vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+**Please do not report security vulnerabilities through public GitHub issues or pull requests.**
 
-Instead, please report them via email to:
+Instead, please report them privately on GitHub:
 
-**info@arvoai.ca**
+**https://github.com/Arvo-AI/aurora/security/advisories/new**
+
+(The "Report a vulnerability" button on the repository's Security tab.) The report is visible only to you and the maintainers.
+
+If you cannot use GitHub, email **info@arvoai.ca**.
 
 Include the following information in your report:
 
@@ -43,7 +47,7 @@ After you submit a report, you can expect:
 
 ## Contact
 
-For security concerns, please email: **info@arvoai.ca**
+For security concerns, use the private report link above or email: **info@arvoai.ca**
 
 For general questions, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
