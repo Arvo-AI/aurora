@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -11,7 +12,7 @@ export async function DELETE(
   if (authResult instanceof NextResponse) return authResult
 
   const { userId } = await params
-  const response = await fetch(`${API_BASE_URL}/api/orgs/members/${userId}`, {
+  const response = await fetchFromBackend(`${API_BASE_URL}/api/orgs/members/${userId}`, {
     method: 'DELETE',
     headers: authResult.headers,
   })

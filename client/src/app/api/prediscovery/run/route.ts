@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -11,7 +12,7 @@ export async function POST() {
   const authResult = await getAuthenticatedUser();
   if (authResult instanceof NextResponse) return authResult;
 
-  const response = await fetch(`${API_BASE_URL}/api/prediscovery/run`, {
+  const response = await fetchFromBackend(`${API_BASE_URL}/api/prediscovery/run`, {
     method: 'POST',
     headers: authResult.headers,
   });

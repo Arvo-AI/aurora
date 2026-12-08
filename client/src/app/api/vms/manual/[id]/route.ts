@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 import { env } from '@/lib/server-env'
@@ -18,7 +19,7 @@ export async function PUT(
     const encodedId = encodeURIComponent(id)
     const body = await request.json()
 
-    const backendResp = await fetch(`${env.BACKEND_URL}/api/vms/manual/${encodedId}`, {
+    const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/vms/manual/${encodedId}`, {
       method: 'PUT',
       headers: {
         ...authHeaders,
@@ -53,7 +54,7 @@ export async function DELETE(
     const { id } = await params
     const encodedId = encodeURIComponent(id)
 
-    const backendResp = await fetch(`${env.BACKEND_URL}/api/vms/manual/${encodedId}`, {
+    const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/vms/manual/${encodedId}`, {
       method: 'DELETE',
       headers: authHeaders,
     })

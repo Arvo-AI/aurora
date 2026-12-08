@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
 
     let response: Response;
     try {
-      response = await fetch(target, {
+      response = await fetchFromBackend(target, {
         method: 'GET',
         headers: authHeaders,
         credentials: 'include',

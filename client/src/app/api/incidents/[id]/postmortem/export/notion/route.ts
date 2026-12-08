@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -41,7 +42,7 @@ export async function POST(
 
     let response: Response;
     try {
-      response = await fetch(
+      response = await fetchFromBackend(
         `${API_BASE_URL}/api/incidents/${encodeURIComponent(id)}/postmortem/export/notion`,
         {
           method: 'POST',

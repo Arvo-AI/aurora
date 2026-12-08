@@ -1,3 +1,4 @@
+import { fetchFromBackend } from "@/lib/backend-url";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-helper";
 
@@ -8,7 +9,7 @@ export async function PUT(req: NextRequest) {
   const authResult = await getAuthenticatedUser();
   if (authResult instanceof NextResponse) return authResult;
   const body = await req.json();
-  const res = await fetch(`${API_BASE_URL}/api/org/command-policy-toggle`, {
+  const res = await fetchFromBackend(`${API_BASE_URL}/api/org/command-policy-toggle`, {
     method: "PUT",
     headers: { ...authResult.headers, "Content-Type": "application/json" },
     body: JSON.stringify(body),

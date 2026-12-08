@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -7,7 +8,7 @@ export async function GET() {
   const authResult = await getAuthenticatedUser()
   if (authResult instanceof NextResponse) return authResult
 
-  const response = await fetch(`${API_BASE_URL}/api/orgs/stats`, {
+  const response = await fetchFromBackend(`${API_BASE_URL}/api/orgs/stats`, {
     headers: authResult.headers,
     cache: 'no-store',
   })

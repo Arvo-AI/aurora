@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -11,7 +12,7 @@ export async function GET(request: NextRequest) {
     const { headers: authHeaders } = authResult;
     const params = request.nextUrl.searchParams.toString();
     const url = `${API_BASE_URL}/api/monitor/tools/stats${params ? `?${params}` : ''}`;
-    const response = await fetch(url, { method: 'GET', headers: authHeaders, credentials: 'include', cache: 'no-store' });
+    const response = await fetchFromBackend(url, { method: 'GET', headers: authHeaders, credentials: 'include', cache: 'no-store' });
     if (!response.ok) {
       const text = await response.text();
       return NextResponse.json({ error: text || 'Failed to fetch tool stats' }, { status: response.status });

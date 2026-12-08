@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const queryString = searchParams.toString();
 
-    const response = await fetch(`${API_BASE_URL}/netdata/alerts${queryString ? `?${queryString}` : ''}`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/netdata/alerts${queryString ? `?${queryString}` : ''}`, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',

@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 import { isOvhEnabled } from '@/lib/feature-flags';
@@ -28,7 +29,7 @@ export async function GET() {
     const { userId, headers: authHeaders } = authResult;
 
     // Get provider preferences from backend database
-    const response = await fetch(`${API_BASE_URL}/api/user-preferences?key=provider_preferences`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/user-preferences?key=provider_preferences`, {
       method: 'GET',
       headers: authHeaders,
     });
@@ -129,7 +130,7 @@ export async function POST(request: NextRequest) {
       finalProviders = providers;
     } else {
       // Get current preferences first
-      const currentResponse = await fetch(`${API_BASE_URL}/api/user-preferences?key=provider_preferences`, {
+      const currentResponse = await fetchFromBackend(`${API_BASE_URL}/api/user-preferences?key=provider_preferences`, {
         method: 'GET',
         headers: authHeaders,
       });
@@ -160,7 +161,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Store preferences in backend database
-    const response = await fetch(`${API_BASE_URL}/api/user-preferences`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/user-preferences`, {
       method: 'POST',
       headers: {
         ...authHeaders,
@@ -187,7 +188,7 @@ export async function POST(request: NextRequest) {
       const unselectedProviders = allProviders.filter(p => !finalProviders.includes(p));
       
       if (unselectedProviders.length > 0) {
-        await fetch(`${API_BASE_URL}/api/user-preferences`, {
+        await fetchFromBackend(`${API_BASE_URL}/api/user-preferences`, {
           method: 'POST',
           headers: {
             ...authHeaders,

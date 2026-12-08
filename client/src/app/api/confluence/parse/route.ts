@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -20,7 +21,7 @@ export async function POST(request: NextRequest) {
 
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/confluence/parse`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/confluence/parse`, {
         method: 'POST',
         headers: {
           ...authHeaders,

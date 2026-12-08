@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -34,7 +35,7 @@ async function handleRequest(request: NextRequest, method: string) {
       options.cache = 'no-store';
     }
 
-    const response = await fetch(`${API_BASE_URL}/pagerduty`, options);
+    const response = await fetchFromBackend(`${API_BASE_URL}/pagerduty`, options);
 
     if (!response.ok) {
       let errorMessage = 'PagerDuty API request failed';

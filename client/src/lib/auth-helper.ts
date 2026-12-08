@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
+import { fetchFromBackend } from './backend-url'
 
 export interface AuthResult {
   userId: string
@@ -66,14 +67,14 @@ export async function makeAuthenticatedRequest(
   }
 
   try {
-    return await fetch(url, {
+    const headers = new Headers(options.headers)
+    for (const [name, value] of Object.entries(additionalHeaders)) headers.set(name, value)
+    for (const name of ['X-User-ID', 'X-Org-ID', 'X-Internal-Secret']) headers.delete(name)
+    for (const [name, value] of Object.entries(authResult.headers)) headers.set(name, value)
+    return await fetchFromBackend(url, {
       ...options,
       signal: controller.signal,
-      headers: {
-        ...options.headers,
-        ...authResult.headers,
-        ...additionalHeaders,
-      }
+      headers,
     })
   } finally {
     clearTimeout(timeout)
