@@ -1,0 +1,97 @@
+"""Validate portable kubeconfigs before storage and select a pinned endpoint before use."""
+import ipaddress
+import socket
+from urllib.parse import urlsplit, urlunsplit
+
+import yaml
+
+MAX_BYTES = 500 * 1024
+_FIELDS = {
+    "cluster": {"server", "certificate-authority-data", "tls-server-name", "disable-compression",
+                "insecure-skip-tls-verify"},
+    "context": {"cluster", "user", "namespace"},
+    "user": {"token", "username", "password", "client-certificate-data", "client-key-data"},
+}
+
+
+def public_server(url):
+    if not isinstance(url, str) or any(ord(ch) <= 32 or ch in "\\%?#" for ch in url):
+        raise ValueError("Invalid cluster server URL")
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+        raise ValueError("Use an HTTPS cluster endpoint without embedded credentials")
+    host, port = parsed.hostname, parsed.port or 443
+    try:
+        records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("Cannot resolve the cluster endpoint") from exc
+    addresses = [ipaddress.ip_address(r[4][0]) for r in records]
+    for ip in addresses:
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise ValueError("The cluster endpoint must resolve only to public addresses")
+        if ip.version == 6 and (ip not in ipaddress.ip_network("2000::/3") or ip.sixtofour or ip.teredo):
+            raise ValueError("The cluster endpoint must use public unicast addresses")
+    if not addresses:
+        raise ValueError("Cannot resolve the cluster endpoint")
+    ip = addresses[0]
+    authority = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+    return host, urlunsplit(("https", authority, parsed.path, "", ""))
+
+
+def _entries(data, kind):
+    rows = data.get(kind + "s")
+    if not isinstance(rows, list) or len(rows) > 128:
+        raise ValueError(f"Invalid {kind} list")
+    entries = {}
+    for entry in rows:
+        if not isinstance(entry, dict) or set(entry) != {"name", kind}:
+            raise ValueError(f"Invalid {kind} entry")
+        name, fields = entry["name"], entry[kind]
+        if not isinstance(name, str) or not name or name in entries:
+            raise ValueError(f"Invalid or duplicate {kind} name")
+        if not isinstance(fields, dict) or fields.keys() - _FIELDS[kind]:
+            raise ValueError(f"Unsupported {kind} setting. Use inline credentials and certificate data")
+        for key, value in fields.items():
+            if key in ("disable-compression", "insecure-skip-tls-verify"):
+                if type(value) is not bool or (key == "insecure-skip-tls-verify" and value):
+                    raise ValueError("Cluster TLS verification must remain enabled")
+            elif not isinstance(value, str) or "\0" in value:
+                raise ValueError(f"Invalid {kind} setting")
+        entries[name] = dict(fields)
+    return entries
+
+
+def parse_config(content, selected_context=None):
+    if not isinstance(content, str) or len(content.encode()) > MAX_BYTES:
+        raise ValueError("Invalid kubeconfig size")
+    try:
+        data = yaml.safe_load(content)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise ValueError("Invalid kubeconfig YAML") from exc
+    if not isinstance(data, dict) or data.get("kind", "Config") != "Config" or data.get("apiVersion", "v1") != "v1":
+        raise ValueError("Expected a v1 kubeconfig")
+    clusters, users, contexts = (_entries(data, kind) for kind in ("cluster", "user", "context"))
+    if not contexts:
+        raise ValueError("No contexts supplied")
+    for ctx in contexts.values():
+        if ctx.get("cluster") not in clusters or (ctx.get("user") and ctx["user"] not in users):
+            raise ValueError("Context references an unknown cluster or user")
+    current = selected_context or data.get("current-context", "")
+    if current and (not isinstance(current, str) or current not in contexts):
+        raise ValueError("Unknown kubeconfig context")
+    if selected_context is not None:
+        if not selected_context:
+            raise ValueError("Cluster context is required")
+        ctx = contexts[selected_context]
+        contexts = {selected_context: ctx}
+        clusters = {ctx["cluster"]: clusters[ctx["cluster"]]}
+        users = {ctx["user"]: users[ctx["user"]]} if ctx.get("user") else {}
+    for cluster in clusters.values():
+        hostname, pinned = public_server(cluster.get("server"))
+        if selected_context is not None:
+            cluster["server"] = pinned
+            cluster["tls-server-name"] = cluster.get("tls-server-name") or hostname
+    result = {"apiVersion": "v1", "kind": "Config", "current-context": current}
+    for kind, entries in (("cluster", clusters), ("user", users), ("context", contexts)):
+        result[kind + "s"] = [{"name": name, kind: fields} for name, fields in entries.items()]
+    return result
