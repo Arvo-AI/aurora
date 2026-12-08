@@ -33,18 +33,10 @@ def call_github_mcp_sync(
     Returns:
         Dict containing either the result or an error key
     """
-    from .mcp_tools import _mcp_manager, run_async_in_thread
-
-    async def _async_call():
-        await _mcp_manager.initialize_mcp_server("github", user_id)
-        return await _mcp_manager.call_mcp_tool(
-            server_type="github",
-            tool_name=tool_name,
-            arguments=arguments
-        )
+    from .mcp_tools import call_user_mcp_tool, run_async_in_thread
 
     try:
-        result = run_async_in_thread(_async_call(), timeout=timeout)
+        result = run_async_in_thread(call_user_mcp_tool("github", user_id, tool_name, arguments), timeout=timeout)
         if result is not None:
             return result
         return {"error": "No response from MCP"}

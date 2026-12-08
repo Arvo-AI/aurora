@@ -5,6 +5,7 @@ This module handles all MCP server connections, tool discovery, and execution.
 Extracted from cloud_tools.py to improve code organization and maintainability.
 """
 
+from contextlib import asynccontextmanager
 from typing import Any, Dict, Optional, List, Callable
 import threading
 import json
@@ -99,7 +100,8 @@ def summarize_mcp_tool_action(tool_name: str, kwargs: dict) -> str:
 class RealMCPServerManager:
     """Manages connections to real MCP servers via stdio transport."""
     
-    def __init__(self):
+    def __init__(self, *, github_owner=None):
+        self.github_owner = github_owner
         self.server_processes = {}
         self.server_sessions = {}
         self.message_id = 1
@@ -147,6 +149,8 @@ class RealMCPServerManager:
             
     async def start_mcp_server(self, server_type: str, user_credentials: Dict = None) -> Optional[subprocess.Popen]:
         """Start a real MCP server process."""
+        if server_type == "github" and not self.github_owner:
+            return None
         # AWS MCP server disabled - dependency conflicts with boto3/rsa versions
         if server_type == "aws":
             logging.info("AWS MCP server is disabled")
@@ -228,7 +232,7 @@ class RealMCPServerManager:
                 github_binary = shutil.which("github-mcp-server") or "/usr/local/bin/github-mcp-server"
                 github_token = ""
                 if user_credentials and "github" in user_credentials:
-                    github_token = str(user_credentials["github"].get("access_token", ""))
+                    github_token = user_credentials["github"].get("access_token") or ""
                 
                 if not github_token:
                     logging.error(" GitHub token is required for GitHub MCP server")
@@ -303,7 +307,7 @@ output = json
                 # GitHub credentials passed as env vars to the native binary
                 elif server_type == "github":
                     if "github" in user_credentials:
-                        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = str(user_credentials["github"].get("access_token", ""))
+                        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = user_credentials["github"].get("access_token") or ""
                         env["GITHUB_TOOLSETS"] = "all"
                     # github-mcp-server reads GITHUB_HOST (not GITHUB_API_URL) to
                     # target GitHub Enterprise; unset means github.com.
@@ -317,16 +321,18 @@ output = json
             # Popen object is still used with its synchronous stdin/stdout
             # pipes in send_mcp_message, so we keep subprocess.Popen here rather
             # than switching to asyncio.create_subprocess_exec.
-            process = await asyncio.to_thread(
-                subprocess.Popen,
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-                text=True,
-                bufsize=1,
-            )
+            spawn = asyncio.create_task(asyncio.to_thread(
+                subprocess.Popen, cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env, text=True, bufsize=1,
+            ))
+            try:
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                process = await spawn
+                process.kill()
+                await asyncio.to_thread(process.wait)
+                raise
+            self.server_processes[server_type] = process
 
             # Give the process a moment to start
             startup_wait = 0.5
@@ -337,12 +343,11 @@ output = json
                 # Process has already exited
                 stdout, stderr = process.communicate()
                 logging.error(f" MCP server {server_type} failed to start. Exit code: {process.returncode}")
-                logging.error(f"Stdout: {stdout}")
-                logging.error(f"Stderr: {stderr}")
+                if server_type != "github":
+                    logging.error(f"Stdout: {stdout}")
+                    logging.error(f"Stderr: {stderr}")
                 return None
             
-            # Store the process
-            self.server_processes[server_type] = process
             
             return process
             
@@ -445,6 +450,8 @@ output = json
         Uses the same threading lock as send_mcp_message to prevent restarting
         the server while requests are in flight.
         """
+        if server_type == "github" and (not user_id or user_id != self.github_owner):
+            return False
         # AWS MCP server disabled - dependency conflicts with boto3/rsa versions
         if server_type == "aws":
             logging.info("AWS MCP server is disabled")
@@ -735,7 +742,15 @@ output = json
                 return {}
             
             # Get user credentials from Aurora's database
-            credentials = get_user_cloud_credentials(user_id)
+            if server_type == "github":
+                from utils.auth.stateless_auth import get_org_id_for_user
+                from utils.auth.token_management import get_token_data
+                org = get_org_id_for_user(user_id, fresh=True)
+                if not org or user_id != self.github_owner:
+                    return {}
+                credentials = {"github": get_token_data(user_id, "github", org_id=org, raise_on_error=True) or {}}
+            else:
+                credentials = get_user_cloud_credentials(user_id)
             if not credentials:
                 # App-mode github users have no entries in user_tokens.
                 # Don't bail here — the github branch below will mint an
@@ -818,8 +833,34 @@ output = json
             logging.error(f" Error getting credentials for {server_type} MCP server: {str(e)}")
             return {}
 
-# Global MCP server manager
+# This manager is shared only for servers without GitHub credentials.
 _mcp_manager = RealMCPServerManager()
+
+
+@asynccontextmanager
+async def user_mcp_session(server_type, user_id):
+    if server_type == "github":
+        from utils.auth.connector_access import may_use
+        if not user_id or not may_use(user_id, "github"):
+            raise PermissionError("GitHub connection is unavailable to this account")
+        manager = RealMCPServerManager(github_owner=user_id)
+    else:
+        manager = _mcp_manager
+    try:
+        if not await manager.initialize_mcp_server(server_type, user_id):
+            raise RuntimeError("MCP server could not be initialized")
+        yield manager
+    finally:
+        if manager is not _mcp_manager:
+            manager.cleanup()
+
+
+async def call_user_mcp_tool(server_type, user_id, tool_name, arguments):
+    if server_type != "github":
+        return await _mcp_manager.call_mcp_tool(server_type, tool_name, arguments)
+    async with user_mcp_session(server_type, user_id) as manager:
+        return await manager.call_mcp_tool(server_type, tool_name, arguments)
+
 
 # Cache for user credentials to avoid repeated database calls
 _user_credentials_cache = {}
@@ -1145,19 +1186,11 @@ async def get_real_mcp_tools_for_user(user_id: str) -> List:
             """Initialize a single MCP server and return its tools."""
             try:
                 logging.info(f"Initializing {server_type} MCP server...")
-                success = await _mcp_manager.initialize_mcp_server(server_type, user_id)
-                if success:
-                    tools = await _mcp_manager.list_mcp_tools(server_type)
-                    if tools:
-                        # Add server_type to each tool for later identification
-                        for tool in tools:
-                            tool['server_type'] = server_type
-                        logging.info(f" Added {len(tools)} tools from {server_type} MCP server")
-                        return tools
-                    else:
-                        logging.warning(f" No tools found from {server_type} MCP server")
-                else:
-                    logging.warning(f" Failed to initialize {server_type} MCP server, continuing with native tools")
+                async with user_mcp_session(server_type, user_id) as manager:
+                    tools = await manager.list_mcp_tools(server_type)
+                    for tool in tools:
+                        tool["server_type"] = server_type
+                    return tools
             except Exception as e:
                 logging.error(f" Error with {server_type} MCP server: {str(e)}")
             return []
@@ -1186,7 +1219,7 @@ async def get_real_mcp_tools_for_user(user_id: str) -> List:
         logging.error(f" Error getting real MCP tools for user {user_id}: {str(e)}")
         return []
 
-def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_tool_start=None, send_tool_completion=None, send_tool_error=None, run_async_in_thread=None) -> List:
+def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_tool_start=None, send_tool_completion=None, send_tool_error=None, run_async_in_thread=None, *, actor_user_id=None) -> List:
     """Convert MCP tool definitions to LangChain tools."""
     tools = []
     
@@ -1430,8 +1463,8 @@ def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_too
                     
                     # Run the async call in a separate thread
                     result = run_async_in_thread(
-                        _mcp_manager.call_mcp_tool(
-                            server_type, 
+                        call_user_mcp_tool(
+                            server_type, actor_user_id,
                             original_tool_name, 
                             actual_kwargs
                         )
