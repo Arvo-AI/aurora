@@ -368,3 +368,8 @@ Floor a duration at the investigation timeout. Pass
 {{ $configured }}
 {{- end -}}
 {{- end -}}
+
+{{/* Unset and unrecognized values retain terminal isolation. */}}
+{{- define "aurora.podIsolationEnabled" -}}
+{{- ne (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "false" -}}
+{{- end -}}

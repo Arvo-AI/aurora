@@ -4,7 +4,7 @@
 # Created when ENABLE_POD_ISOLATION is true
 # Provides namespace, RBAC, and network isolation for terminal pods
 # ------------------------------------------------------------------------------
-{{- if eq .Values.config.ENABLE_POD_ISOLATION "true" }}
+{{- if eq (include "aurora.podIsolationEnabled" .) "true" }}
 
 # Terminal namespace for isolated pods
 apiVersion: v1

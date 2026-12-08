@@ -1,0 +1,27 @@
+from unittest.mock import Mock
+import pytest
+
+
+@pytest.mark.parametrize(("text","expected"), [(None,True), ("",True), ("TrUe",True), ("disabled",True), (" FALSE ",False)])
+def test_isolation_needs_explicit_opt_out(monkeypatch, text, expected):
+    from utils.terminal.isolation import pod_isolation_enabled
+    if text is None:
+        monkeypatch.delenv("ENABLE_POD_ISOLATION", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_POD_ISOLATION", text)
+    assert pod_isolation_enabled() is expected
+
+
+def test_local_ssh_uses_configless_argv_and_an_explicit_environment(monkeypatch):
+    from chat.backend.agent.tools import tailscale_ssh_tool as ssh
+    import subprocess
+    import json
+    monkeypatch.setenv("AURORA_FIXTURE_PRIVATE", "fixture")
+    monkeypatch.setenv("ENABLE_POD_ISOLATION", "false")
+    run = Mock(return_value=Mock(returncode=0, stdout="ok", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert json.loads(ssh._execute_ssh_local("fixture.example", "status", "member", 10, "fixture"))["success"]
+    args, kwargs = run.call_args
+    assert args[0][:3] == ["ssh", "-F", "/dev/null"]
+    assert "--" in args[0] and args[0][-2:] == ["member@fixture.example", "status"]
+    assert "env" in kwargs and "AURORA_FIXTURE_PRIVATE" not in kwargs["env"]

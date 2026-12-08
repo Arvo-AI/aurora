@@ -12,6 +12,9 @@ In local dev: Uses direct SSH execution with stored keys
 """
 
 import hashlib
+import ipaddress
+import base64
+from utils.terminal.isolation import pod_isolation_enabled
 import json
 import logging
 import os
@@ -31,9 +34,46 @@ def is_tailscale_connected(user_id: str) -> bool:
     return bool(auth_key or token_data.get("ssh_private_key"))
 
 
-def _is_pod_isolation_enabled() -> bool:
-    """Check if pod isolation is enabled (K8s mode vs local dev)."""
-    return os.getenv('ENABLE_POD_ISOLATION', 'true').lower() == 'true'
+def _valid_destination(host, user):
+    if not isinstance(host, str) or not isinstance(user, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}", user):
+        return False
+    if "%" in host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                   for label in host.rstrip(".").split("."))
+
+
+def _ssh_argv(host, user, command, key_path, *, in_pod=False):
+    if not _valid_destination(host, user):
+        raise ValueError("Invalid SSH destination")
+    proxy = "tailscale --socket=/tmp/tailscaled.sock nc %h %p" if in_pod else "none"
+    return ["ssh", "-F", "/dev/null", "-i", key_path, "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ProxyCommand=" + proxy,
+            "--", f"{user}@{host}", command]
+
+
+def _ssh_env():
+    return {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"}
+
+
+def _pod_input(manager, name, script, value, timeout):
+    """Send private input through stdin instead of the Kubernetes exec request URL."""
+    from kubernetes.stream import stream
+    ws = stream(manager.core_v1.connect_get_namespaced_pod_exec, name, manager.namespace,
+                container="terminal", command=["/bin/sh", "-c", script], stdin=True,
+                stderr=True, stdout=True, tty=False, _preload_content=False)
+    try:
+        ws.write_stdin(value + "\n")
+        ws.run_forever(timeout=timeout)
+        if ws.is_open() or ws.returncode != 0:
+            raise RuntimeError("Terminal setup did not complete")
+    finally:
+        ws.close()
 
 
 def _execute_ssh_local(
@@ -62,39 +102,25 @@ def _execute_ssh_local(
     import subprocess
     import tempfile
 
-    # Write SSH key to temp file if provided
+    if pod_isolation_enabled() or not ssh_private_key or not _valid_destination(device_hostname, ssh_user):
+        return json.dumps({"success": False, "error": "Local SSH is unavailable"})
     key_file = None
-    if ssh_private_key:
-        try:
-            key_file = tempfile.NamedTemporaryFile(mode='w', suffix='_aurora_key', delete=False)
+    try:
+        key_file = tempfile.NamedTemporaryFile(mode="w", suffix="_aurora_key", delete=False)
+        with key_file:
             key_file.write(ssh_private_key)
-            key_file.close()
-            os.chmod(key_file.name, 0o600)
-        except Exception as e:
-            logger.warning(f"Failed to write SSH key to temp file: {e}")
-            key_file = None
-
-    # Build SSH command
-    ssh_cmd = ["ssh"]
-
-    if key_file:
-        ssh_cmd.extend(["-i", key_file.name])
-
-    ssh_cmd.extend([
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "BatchMode=yes",  # Fail immediately if password is required
-        "-o", "ConnectTimeout=10",
-        f"{ssh_user}@{device_hostname}",
-        command
-    ])
+    except OSError:
+        if key_file:
+            os.unlink(key_file.name)
+        return json.dumps({"success": False, "error": "SSH identity could not be prepared"})
+    ssh_cmd = _ssh_argv(device_hostname, ssh_user, command, key_file.name)
 
     try:
         result = subprocess.run(
             ssh_cmd,
             capture_output=True,
             text=True,
-            timeout=timeout
+            timeout=timeout, env=_ssh_env()
         )
 
         output = result.stdout if result.returncode == 0 else (result.stderr or result.stdout)
@@ -221,11 +247,8 @@ def tailscale_ssh(
             "error": "Device hostname is required"
         })
 
-    if not re.match(r'^[A-Za-z0-9._:\-]+$', device_hostname):
-        return json.dumps({
-            "success": False,
-            "error": "Invalid device hostname"
-        })
+    if not _valid_destination(device_hostname, ssh_user):
+        return json.dumps({"success": False, "error": "Invalid SSH destination"})
 
     if not command or not command.strip():
         return json.dumps({
@@ -245,10 +268,6 @@ def tailscale_ssh(
             "code": gate.code,
             "provider": "tailscale_ssh",
         })
-
-    # Validate SSH user (basic sanitization)
-    if not ssh_user or (not ssh_user.isalnum() and ssh_user not in ["root"]):
-        ssh_user = "root"
 
     # Get stored SSH key for authentication
     from utils.auth.token_management import get_token_data, store_tokens_in_db
@@ -279,7 +298,7 @@ def tailscale_ssh(
             logger.error(f"Failed to generate SSH keys: {key_gen_error}")
 
     # LOCAL DEV MODE: Use direct SSH execution
-    if not _is_pod_isolation_enabled():
+    if not pod_isolation_enabled():
         if not ssh_private_key:
             return json.dumps({
                 "success": False,
@@ -294,7 +313,7 @@ def tailscale_ssh(
             try:
                 ts_status = sp.run(
                     ["tailscale", "--socket=/tmp/tailscaled.sock", "status", "--json"],
-                    capture_output=True, text=True, timeout=5
+                    capture_output=True, text=True, env=_ssh_env(), timeout=5
                 )
                 if ts_status.returncode != 0:
                     tailscale_auth_key = token_data.get("tailscale_auth_key") if token_data else None
@@ -304,10 +323,10 @@ def tailscale_ssh(
                         sp.run(
                             ["tailscale", "--socket=/tmp/tailscaled.sock", "up",
                              f"--authkey={tailscale_auth_key}", f"--hostname={aurora_hostname}"],
-                            capture_output=True, text=True, timeout=30
+                            capture_output=True, text=True, env=_ssh_env(), timeout=30
                         )
             except (FileNotFoundError, sp.TimeoutExpired, Exception) as e:
-                logger.warning(f"Tailscale join failed in local mode: {e}. Continuing with SSH via host network.")
+                logger.warning("Local Tailscale connection unavailable (%s)", type(e).__name__)
 
         return _execute_ssh_local(device_hostname, command, ssh_user, timeout, ssh_private_key)
 
@@ -334,7 +353,7 @@ def tailscale_ssh(
             from kubernetes.client.rest import ApiException
             manager = TerminalPodManager()
         except ValueError:
-            return _execute_ssh_local(device_hostname, command, ssh_user, timeout, ssh_private_key)
+            return json.dumps({"success": False, "error": "Isolated terminal unavailable"})
 
         pod_name = manager.generate_pod_name(user_id, session_id)
 
@@ -378,26 +397,11 @@ def tailscale_ssh(
         from kubernetes.stream import stream
 
         # Write SSH private key to pod
-        key_write_cmd = f"""
-mkdir -p /tmp/.ssh &&
-cat > /tmp/.ssh/aurora_key << 'AURORA_SSH_KEY_EOF'
-{ssh_private_key}
-AURORA_SSH_KEY_EOF
-chmod 600 /tmp/.ssh/aurora_key
-"""
+        key_write_cmd = ("set -eu; umask 077; mkdir -p /tmp/.ssh; IFS= read -r key; "
+                         "printf '%s' \"$key\" | base64 -d > /tmp/.ssh/aurora_key")
         try:
             manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
-            stream(
-                manager.core_v1.connect_get_namespaced_pod_exec,
-                pod_name,
-                manager.namespace,
-                command=["/bin/bash", "-c", key_write_cmd],
-                container="terminal",
-                stderr=True,
-                stdin=False,
-                stdout=True,
-                tty=False
-            )
+            _pod_input(manager, pod_name, key_write_cmd, base64.b64encode(ssh_private_key.encode()).decode(), 20)
         except Exception as key_error:
             logger.error(f"Failed to write SSH key to pod: {key_error}")
             return json.dumps({
@@ -427,29 +431,20 @@ chmod 600 /tmp/.ssh/aurora_key
 
             # Use restored state path if state was restored, otherwise use temp path
             tailscale_join_cmd = f"""
+IFS= read -r tskey || exit 1
 if ! timeout 5 tailscale --socket=/tmp/tailscaled.sock status 2>/dev/null | grep -q "100\\."; then
     if ! pgrep -x tailscaled > /dev/null; then
         mkdir -p /home/appuser/.local/share/tailscale
         tailscaled --state={state_path} --socket=/tmp/tailscaled.sock --tun=userspace-networking --statedir=/home/appuser/.local/share/tailscale > /dev/null 2>&1 &
         sleep 2
     fi
-    timeout 30 tailscale --socket=/tmp/tailscaled.sock up --authkey={tailscale_auth_key} --hostname={aurora_hostname} --accept-routes 2>&1 || true
+    timeout 30 tailscale --socket=/tmp/tailscaled.sock up --authkey="$tskey" --hostname={aurora_hostname} --accept-routes 2>&1 || true
     sleep 1
 fi
 """
             try:
                 manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
-                stream(
-                    manager.core_v1.connect_get_namespaced_pod_exec,
-                    pod_name,
-                    manager.namespace,
-                    command=["/bin/bash", "-c", tailscale_join_cmd],
-                    container="terminal",
-                    stderr=True,
-                    stdin=False,
-                    stdout=True,
-                    tty=False
-                )
+                _pod_input(manager, pod_name, tailscale_join_cmd, tailscale_auth_key, 45)
             except Exception as e:
                 logger.warning(f"Tailscale join failed in pod: {e}. Continuing - device may be reachable if already on tailnet.")
 
@@ -458,16 +453,7 @@ fi
         # In K8s, Tailscale runs with --tun=userspace-networking which doesn't create
         # a kernel tun device. Direct SSH to 100.x.x.x IPs fails because the kernel
         # can't route to them. ProxyCommand routes traffic through Tailscale's tunnel.
-        escaped_command = command.replace("'", "'\\''")
-        ssh_cmd = (
-            f"ssh -i /tmp/.ssh/aurora_key "
-            f"-o StrictHostKeyChecking=no "
-            f"-o UserKnownHostsFile=/dev/null "
-            f"-o BatchMode=yes "
-            f"-o ConnectTimeout=30 "
-            f"-o ProxyCommand='tailscale --socket=/tmp/tailscaled.sock nc %h %p' "
-            f"{ssh_user}@{device_hostname} '{escaped_command}'"
-        )
+        ssh_cmd = _ssh_argv(device_hostname, ssh_user, command, "/tmp/.ssh/aurora_key", in_pod=True)
 
         try:
             manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
@@ -475,7 +461,7 @@ fi
                 manager.core_v1.connect_get_namespaced_pod_exec,
                 pod_name,
                 manager.namespace,
-                command=["/bin/bash", "-c", ssh_cmd],
+                command=ssh_cmd,
                 container="terminal",
                 stderr=True,
                 stdin=False,
