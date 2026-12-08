@@ -1,12 +1,14 @@
 """Shared Flask-Limiter utilities."""
 
 import hashlib
+import hmac
+from functools import lru_cache
 from ipaddress import ip_address, ip_network
 import logging
 import os
 from typing import Optional
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from flask_limiter import Limiter
 
 from config.rate_limiting import (
@@ -22,6 +24,24 @@ from utils.cache.redis_client import get_redis_ssl_kwargs
 from utils.log_sanitizer import sanitize
 
 
+@lru_cache(maxsize=8)
+def _trusted_networks(configured):
+    networks = tuple(ip_network(value.strip()) for value in configured.split(",") if value.strip())
+    if any(network.prefixlen == 0 for network in networks):
+        raise ValueError("AUTH_TRUSTED_PROXY_CIDRS must be limited to trusted proxy networks")
+    return networks
+
+
+def _verified_frontend():
+    # Flask-Limiter may resolve its key before the service authentication hook.
+    verified = getattr(g, "internal_service_verified", None)
+    if verified is not None:
+        return verified
+    supplied = request.headers.get("X-Internal-Secret", "")
+    expected = os.environ.get("INTERNAL_API_SECRET", "")
+    return bool(supplied and expected and hmac.compare_digest(supplied.encode(), expected.encode()))
+
+
 def _get_remote_ip() -> str:
     """Use forwarded addresses only behind operator-configured proxy networks."""
     peer = request.remote_addr or "unknown"
@@ -29,7 +49,7 @@ def _get_remote_ip() -> str:
     if not configured:
         return peer
     try:
-        trusted = [ip_network(value.strip()) for value in configured.split(",") if value.strip()]
+        trusted = _trusted_networks(configured)
         address = ip_address(peer)
         hops = request.headers.get("X-Forwarded-For", "").split(",")
         if len(hops) > 16:
@@ -44,13 +64,16 @@ def _get_remote_ip() -> str:
 
 
 def get_login_ip_key() -> str:
+    if _verified_frontend() and not request.headers.get("X-Forwarded-For"):
+        # A direct development frontend has no authenticated browser address.
+        return "frontend:" + get_public_auth_rate_limit_key()
     return f"ip:{_get_remote_ip()}"
 
 
 def get_rate_limit_key() -> str:
     """Use the user id when available, otherwise fall back to the caller IP."""
     user_id = get_user_id_from_request()
-    if user_id and user_id != "anonymous":
+    if user_id and user_id != "anonymous" and _verified_frontend():
         return f"user:{user_id}"
     return f"ip:{_get_remote_ip()}"
 
