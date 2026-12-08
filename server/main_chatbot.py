@@ -955,7 +955,7 @@ async def handle_connection(websocket) -> None:
                 }))
                 continue
 
-            logger.debug(f"Received message from client {client_id}: {message}")
+            logger.debug("Received message on socket %s", client_id)
             data = json.loads(message)
 
             # Handle connection initialization for the websocket
@@ -965,51 +965,30 @@ async def handle_connection(websocket) -> None:
                 )
                 continue
             
-            # Handle confirmation responses - WebSocket Connection Refresh Feature
-            # When a user reconnects and sends a confirmation response, we update the workflow's
-            # WebSocket connection to use the new connection instead of the old closed one.
             if data.get('type') == 'confirmation_response':
-                logger.info(f"WEBSOCKET: Received confirmation response via connection {client_id}: {data.get('confirmation_id')}")
-
-                # Extract user_id and session_id from confirmation response
-                response_user_id = data.get('user_id')
-                response_session_id = data.get('session_id')
-
-                # Register this connection if we have user_id and session_id
-                if response_user_id and response_session_id:
-                    from chat.backend.agent.tools.cloud_tools import register_websocket_connection
-                    # Create a simple sender function for this connection
-                    async def confirmation_sender(data):
-                        try:
-                            await websocket.send(json.dumps(data))
-                            return True
-                        except Exception as e:
-                            logger.warning(f"WEBSOCKET: Error sending confirmation response: {e}")
-                            return False
-
-                    register_websocket_connection(response_user_id, response_session_id, confirmation_sender, asyncio.get_event_loop(), client_id)
-                    logger.info(f"WEBSOCKET: Registered connection {client_id} for confirmation response (user: {response_user_id}, session: {response_session_id})")
-
-                    # Create a new websocket_sender for the Agent to use the new connection
-                    if agent and hasattr(agent, 'update_websocket_sender'):
-                        new_websocket_sender = create_websocket_sender(websocket, response_user_id, response_session_id)
-                        agent.update_websocket_sender(new_websocket_sender, asyncio.get_event_loop())
-
-                await handle_websocket_confirmation_response(data)
-
+                target = data.get('session_id')
+                accepted = await handle_websocket_confirmation_response(
+                    data, user_id=token_user_id, session_id=target,
+                    bind_sender=lambda: create_websocket_sender(websocket, token_user_id, target),
+                )
+                if not accepted:
+                    await websocket.send(json.dumps({"type": "error", "data": {"text": "Confirmation unavailable."}}))
                 continue
-            
+
             # Handle control messages (like cancel)
             if data.get('type') == 'control':
                 if data.get('action') == 'cancel':
                     logger.debug(f"Cancel request received from client {client_id}")
-                    # Extract identifiers carried by the control message (defensive – may be absent)
-                    session_id = data.get('session_id')
-                    user_id = data.get('user_id')
-
-                    # Cancel any pending confirmations to unblock waiting threads
+                    target = data.get('session_id')
+                    if not isinstance(target, str) or not target or data.get('user_id') not in (None, token_user_id):
+                        await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
+                        continue
                     from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
-                    cancelled_count = cancel_pending_confirmations_for_session(session_id)
+                    cancelled_count = cancel_pending_confirmations_for_session(target, user_id=token_user_id)
+                    if target not in session_tasks and not cancelled_count:
+                        await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
+                        continue
+                    session_id, user_id = target, token_user_id
                     if cancelled_count > 0:
                         logger.info(f"Cancelled {cancelled_count} pending confirmation(s) for session {session_id}")
 
@@ -1102,6 +1081,9 @@ async def handle_connection(websocket) -> None:
                                     else:
                                         logger.warning(f"Failed to save partial streamed text after early cancellation for session {session_id}")
                 
+                else:
+                    continue
+
                 # Send END status to frontend after cancellation cleanup
                 try:
                     end_response = {
