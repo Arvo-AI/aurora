@@ -12,14 +12,12 @@ from azure.identity import ClientSecretCredential
 
 load_dotenv()
 
-def azure_login(data=None):
+def azure_login(user_id: str, org_id: str):
     """Handle Azure login with service principal credentials."""
     try:
-        # Get data from parameter or request
-        if data is None:
-            data = request.get_json()
-            
-        user_id = data.get("userId")
+        if not user_id or not org_id:
+            return jsonify({"error": "An authenticated organization is required"}), 403
+        data = request.get_json()
         # Service principal flow
         # Map the frontend parameter names to what we expect
         tenant_id = data.get("tenantId") or data.get("tenant")  # Support both formats
@@ -119,7 +117,8 @@ def azure_login(data=None):
             store_tokens_in_db(
                 user_id, 
                 token_data, 
-                "azure", 
+                "azure",
+                org_id=org_id,
                 subscription_name=stored_subscription_name,
                 subscription_id=stored_subscription_id,
                 schedule_prediscovery=True,
