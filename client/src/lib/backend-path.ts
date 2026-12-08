@@ -22,7 +22,7 @@ function hasDotSegmentAsWritten(text: string): boolean {
   // Trailing spaces and control characters, dropped with a loop: a regex ending
   // in `+$` rescans a long run of them from every position.
   let end = untrimmed.length;
-  while (end > 0 && untrimmed.charCodeAt(end - 1) <= 0x20) end--;
+  while (end > 0 && (untrimmed.codePointAt(end - 1) ?? 0x21) <= 0x20) end--;
   const path = untrimmed.slice(0, end);
 
   return path.split(/[\\/]/).some((segment) => {
