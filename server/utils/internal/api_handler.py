@@ -133,19 +133,18 @@ def _get_kubeconfig_for_cluster(user_id: str, cluster_id: str):
 
 async def _execute_kubectl_with_kubeconfig(user_id, command, kubeconfig_yaml, context_name, timeout_seconds):
     from utils.kubectl.terminal_fallback import command_args, run_in_terminal
-    from utils.kubectl.uploaded_config import parse_config
+    from utils.kubectl.uploaded_config import check_config
 
     try:
         args = command_args(command)
     except ValueError as exc:
         return {'success': False, 'return_code': 1, 'error': str(exc)}
-    try:
-        # Revalidate legacy records and pin the address used by this invocation.
-        config = await asyncio.to_thread(parse_config, kubeconfig_yaml, context_name)
-    except ValueError as exc:
+    # Revalidate legacy records and pin the address used by this invocation.
+    config, refusal = await asyncio.to_thread(check_config, kubeconfig_yaml, context_name)
+    if refusal:
         # A kubeconfig saved before validation existed. The caller needs the reason to reconnect it.
         return {'success': False, 'return_code': 1,
-                'error': f"The saved kubeconfig for this cluster can no longer be used. {exc}"}
+                'error': f"The saved kubeconfig for this cluster can no longer be used. {refusal}"}
     timeout = max(1, min(int(timeout_seconds), 300))
     return await asyncio.to_thread(run_in_terminal, user_id, args, config, timeout)
 
