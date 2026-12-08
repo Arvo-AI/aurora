@@ -24,12 +24,46 @@ def check_internal_service_secret(expected: str, *, exempt: bool):
     return jsonify({"error": "Forbidden: invalid or missing X-Internal-Secret header"}), 403
 
 
+def read_account_state(cursor, user_id):
+    cursor.execute("SELECT u.org_id, o.name, COALESCE(u.email_verified, FALSE), "
+                   "COALESCE(u.must_change_password, FALSE), u.github_user_id IS NOT NULL "
+                   "FROM users u LEFT JOIN organizations o ON o.id=u.org_id WHERE u.id=%s", (user_id,))
+    return cursor.fetchone()
+
+
 def lookup_user_membership(user_id):
-    """Read the authoritative membership, preserving the distinction between no account and no org."""
     from utils.db.connection_pool import db_pool
     with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-        cursor.execute("SELECT org_id FROM users WHERE id = %s", (user_id,))
-        return cursor.fetchone()
+        return read_account_state(cursor, user_id)
+
+
+def required_account_step(member):
+    org, name, verified, change_password, github = member
+    if change_password and not github:
+        return "change_password"
+    if not verified:
+        return "verify_email"
+    if not org or not name or name.strip().lower() == "default organization":
+        return "setup_org"
+    return None
+
+
+def account_ready(user_id, org_id):
+    try:
+        member = lookup_user_membership(user_id)
+        return bool(member and member[0] == org_id and not required_account_step(member))
+    except Exception:
+        logger.exception("Unable to check account eligibility")
+        return False
+
+
+# /me refreshes signed browser claims. Each further exception is a step needed
+# to complete onboarding, identified by Flask's registered endpoint and method.
+_ACCOUNT_HELP = {("GET", "auth.get_current_user"), ("HEAD", "auth.get_current_user"),
+                 ("POST", "auth.change_password"), ("POST", "auth.verify_email"),
+                 ("POST", "auth.resend_verification")}
+_ORG_SETUP = {("POST", "auth.setup_org"), ("GET", "org.my_invitations"),
+              ("POST", "org.join_org"), ("POST", "org.decline_invitation")}
 
 
 def bind_request_organization(audit):
@@ -51,6 +85,10 @@ def bind_request_organization(audit):
     if claimed and actual != claimed:
         audit(user_id, actual, "tenant_mismatch", "org_id_mismatch", {"claimed_org": claimed})
         return jsonify({"error": "Forbidden - organization mismatch"}), 403
+    step = required_account_step(member)
+    route = (request.method, request.endpoint)
+    if step and route not in _ACCOUNT_HELP and not (step == "setup_org" and route in _ORG_SETUP):
+        return jsonify({"error": "Complete account setup to continue", "required_step": step}), 403
     g._org_id_resolved = actual or ""
     if actual:
         # Older handlers also read this header. Install the database-verified value.
