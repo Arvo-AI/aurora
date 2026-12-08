@@ -20,7 +20,7 @@ import os
 import sys
 import secrets
 from flask import Flask, request, jsonify
-from utils.auth.internal_service import check_internal_service_secret
+from utils.auth.internal_service import bind_request_organization, check_internal_service_secret
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 from utils.db.db_utils import ensure_database_exists, initialize_tables
@@ -310,6 +310,26 @@ def verify_internal_api_secret():
     )
     return check_internal_service_secret(_INTERNAL_API_SECRET, exempt=exempt)
 
+# ============================================================================
+# Tenant Isolation Middleware - Validates X-User-ID / X-Org-ID Pairing
+# ============================================================================
+
+def _audit_tenant_failure(user_id, org_id, action, reason, detail=None) -> None:
+    """Best-effort audit log for tenant isolation failures."""
+    try:
+        from routes.audit_routes import record_audit_event
+        payload = {"reason": reason, **(detail or {})}
+        record_audit_event(org_id or "", user_id or "", action, "auth", None, payload, request)
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Could not record tenant audit event", exc_info=True
+        )
+
+@app.before_request
+def enforce_user_org_binding():
+    return bind_request_organization(_audit_tenant_failure)
+
+
 @app.before_request
 def enforce_mcp_connector_access():
     """An MCP token reaches a connector only if its owner's role or team may."""
@@ -327,61 +347,6 @@ def enforce_mcp_connector_access():
         return jsonify({"error": denial}), 403
     return None
 
-
-# ============================================================================
-# Tenant Isolation Middleware - Validates X-User-ID / X-Org-ID Pairing
-# ============================================================================
-
-# Separate from _OPEN_PREFIXES: this only skips routes that carry identity headers before auth completes (login/register); webhook routes don't need listing here because they lack X-User-ID/X-Org-ID and the check below short-circuits on missing headers.
-_TENANT_OPEN_PREFIXES = ("/api/auth/login", "/api/auth/register", _HEALTH_PATH)
-
-
-def _audit_tenant_failure(user_id, org_id, action, reason, detail=None) -> None:
-    """Best-effort audit log for tenant isolation failures."""
-    try:
-        from routes.audit_routes import record_audit_event
-        payload = {"reason": reason, **(detail or {})}
-        record_audit_event(org_id or "", user_id or "", action, "auth", None, payload, request)
-    except Exception:
-        logging.getLogger(__name__).debug(
-            "Could not record tenant audit event", exc_info=True
-        )
-
-@app.before_request
-def enforce_user_org_binding():
-    """Reject requests where X-Org-ID doesn't match the user's actual org."""
-
-    # Skip verification for OPTIONS requests (CORS preflight)
-    if request.method == "OPTIONS":
-        return None
-
-    if any(request.path.startswith(p) for p in _TENANT_OPEN_PREFIXES):
-        return None
-
-    user_id = request.headers.get("X-User-ID")
-    claimed_org = request.headers.get("X-Org-ID")
-
-    if not user_id or not claimed_org:
-        return None
-
-    from utils.auth.stateless_auth import resolve_org_id
-    actual_org = resolve_org_id(user_id)
-
-    if not actual_org:
-        _audit_tenant_failure(user_id, None, "auth_failed", "unknown_user",
-                              {"claimed_org": claimed_org})
-        return jsonify({"error": "Unauthorized - unknown user"}), 401
-
-    if actual_org != claimed_org:
-        logging.getLogger(__name__).warning(
-            "Tenant mismatch: user=%s claimed_org=%s actual_org=%s",
-            sanitize(user_id), sanitize(claimed_org), sanitize(actual_org),
-        )
-        _audit_tenant_failure(user_id, actual_org, "tenant_mismatch", "org_id_mismatch",
-                              {"claimed_org": claimed_org, "actual_org": actual_org})
-        return jsonify({"error": "Forbidden - organization mismatch"}), 403
-
-    return None
 
 # ============================================================================
 # Register Blueprints - Organized by Domain
