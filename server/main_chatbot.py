@@ -19,6 +19,7 @@ import time
 import uuid
 import os
 import jwt as pyjwt
+from utils.auth.internal_key import require_internal_secret
 from utils.auth.chat_token import chat_signing_key, decode_ws_token
 from utils.kubectl.agent_ws_handler import handle_kubectl_agent
 from datetime import datetime
@@ -89,6 +90,7 @@ class RateLimiter:
 
 rate_limiter = RateLimiter(rate=5, per=60)
 
+require_internal_secret()
 _CHAT_SIGNING_KEY = chat_signing_key()
 
 

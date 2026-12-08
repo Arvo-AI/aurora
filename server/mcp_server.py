@@ -30,21 +30,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp.server.fastmcp import FastMCP
 
+from utils.auth.internal_key import require_internal_secret
+
 logger = logging.getLogger("aurora.mcp")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 API_BASE = os.environ.get("BACKEND_URL", "http://aurora-server:5080")
-_AURORA_ENV = os.environ.get("AURORA_ENV", "production")
-_INTERNAL_SECRET = os.environ.get("INTERNAL_API_SECRET", "")
-
-if not _INTERNAL_SECRET:
-    if _AURORA_ENV == "dev":
-        logger.warning("INTERNAL_API_SECRET not set (AURORA_ENV='dev') — MCP proxy auth disabled for local development")
-    else:
-        raise RuntimeError(
-            "FATAL: INTERNAL_API_SECRET is not set and AURORA_ENV='%s'. "
-            "Refusing to start MCP proxy without authentication secrets." % _AURORA_ENV
-        )
+_INTERNAL_SECRET = require_internal_secret()
 
 _current_bearer_token: contextvars.ContextVar[str] = contextvars.ContextVar("_current_bearer_token")
 
@@ -244,8 +236,7 @@ async def _api(
     if access != "full":
         # Anything but an explicit 'full' is treated as read-only.
         headers["X-Aurora-Access-Cap"] = "read_only"
-    if _INTERNAL_SECRET:
-        headers["X-Internal-Secret"] = _INTERNAL_SECRET
+    headers["X-Internal-Secret"] = _INTERNAL_SECRET
     client = _get_http_client()
     resp = await client.request(
         method, path, params=params, json=body, headers=headers,
