@@ -1,13 +1,14 @@
 import logging
 from typing import Tuple
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook, alert_headers
 from flask import Blueprint, jsonify, request
 
 from routes.grafana.tasks import process_grafana_alert
 from utils.db.connection_pool import db_pool
 from utils.web.public_url import external_backend_url
 from utils.log_sanitizer import sanitize
-from utils.auth.token_management import store_tokens_in_db
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, validate_user_exists, set_rls_context
 
@@ -56,6 +57,11 @@ def _set_grafana_active(user_id: str, active: bool) -> bool:
                     (active, *pred_params),
                 )
                 updated = cursor.rowcount > 0
+                if not active:
+                    cursor.execute(
+                        "DELETE FROM alert_webhook_bindings WHERE provider='grafana' AND org_id=%s",
+                        (org_id,),
+                    )
             conn.commit()
             return updated
     except Exception as exc:
@@ -96,11 +102,12 @@ def disconnect(user_id):
         return jsonify({"error": "Failed to disconnect Grafana"}), 500
 
 
-@grafana_bp.route("/alerts/webhook/<user_id>", methods=["POST"])
+@grafana_bp.route("/alerts/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("grafana")
 def alert_webhook(user_id: str):
     """Receive alert webhook from Grafana for a specific user.
 
-    Auto-creates or re-activates a connection record when needed.
+    The first authenticated delivery activates a connection prepared by an editor.
     Always stores the alert; skips RCA for connection webhooks.
     """
     if not user_id:
@@ -110,31 +117,13 @@ def alert_webhook(user_id: str):
     if not validate_user_exists(user_id):
         return jsonify({"error": "Unknown user"}), 404
 
-    row_exists, is_active = _has_grafana_row(user_id)
-
     payload = request.get_json(silent=True) or {}
-    skip_rca = False
-
-    if not row_exists or (row_exists and not is_active):
-        skip_rca = True
-        if not row_exists:
-            logger.info("[GRAFANA] Auto-connecting user %s via webhook", sanitize(user_id))
-            try:
-                store_tokens_in_db(user_id, {}, "grafana")
-            except Exception:
-                logger.exception("[GRAFANA] Failed to auto-connect user %s", sanitize(user_id))
-                return jsonify({"error": "Failed to create Grafana connection"}), 500
-        else:
-            reactivated = _set_grafana_active(user_id, True)
-            if not reactivated:
-                logger.warning("[GRAFANA] Failed to re-activate connection for user %s via webhook", sanitize(user_id))
-            else:
-                logger.info("[GRAFANA] Re-activated connection for user %s via webhook", sanitize(user_id))
+    skip_rca = g.first_alert_delivery
 
     logger.info("[GRAFANA] Received alert webhook for user %s: %s", sanitize(user_id), sanitize(payload.get("title", "unknown")))
 
     metadata = {
-        "headers": dict(request.headers),
+        "headers": alert_headers(),
         "remote_addr": request.remote_addr,
     }
 
@@ -224,29 +213,28 @@ def get_alerts(user_id):
 
 
 @grafana_bp.route("/alerts/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("grafana")
 def get_webhook_url(user_id):
     """Get the webhook URL that should be configured in Grafana.
 
     When credentials are org-shared, returns the URL belonging to the token
     owner so org members see the same webhook URL without needing their own row.
     """
-    from utils.secrets.secret_ref_utils import get_token_owner_id
-    webhook_owner_id = get_token_owner_id(user_id, "grafana")
-
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/grafana/alerts/webhook/{webhook_owner_id}"
+    webhook_url = f"{base_url}/grafana/alerts/webhook/{g.alert_webhook_token}"
 
     return jsonify({
         "webhookUrl": webhook_url,
+        "signingKey": g.alert_delivery_key,
         "instructions": [
             "1. Go to your Grafana instance",
             "2. Navigate to Alerts & IRM > Notification Configuration > Contact points",
             "3. Click New contact point",
             "4. Select 'Webhook' as the integration type",
             "5. Paste the webhook URL above into the URL field",
-            "6. Click Test to send a test notification",
+            "6. Enable HMAC Signature with the Aurora signing key and the default signature header, then send a test",
             "7. Save the contact point and add it to your notification policies"
         ]
     })

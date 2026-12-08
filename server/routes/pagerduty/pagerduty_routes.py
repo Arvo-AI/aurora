@@ -7,6 +7,8 @@ For webhook configuration, use the PagerDuty Webhook Subscriptions API.
 import json
 import logging
 import os
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook, alert_headers
 from flask import Blueprint, jsonify, request, redirect
 
 from utils.flags.feature_flags import is_pagerduty_oauth_enabled
@@ -362,27 +364,42 @@ def enable_incident_notes(user_id):
 
 
 @pagerduty_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("pagerduty")
 def get_webhook_url(user_id):
     """Get the webhook URL that should be configured in PagerDuty."""
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/pagerduty/webhook/{user_id}"
+    webhook_url = f"{base_url}/pagerduty/webhook/{g.alert_webhook_token}"
     
     return jsonify({
         "webhookUrl": webhook_url,
+        "signingKeyConfigured": bool(g.alert_delivery_key),
         "instructions": [
             "1. Go to your PagerDuty account",
             "2. Navigate to Integrations → Generic Webhooks (v3)",
             "3. Click 'New Webhook'",
             "4. Paste the webhook URL above",
             "5. Select the events you want to subscribe to (incident.triggered, incident.acknowledged, incident.resolved)",
-            "6. Save the webhook configuration"
+            "6. Save the subscription and enter its signing secret in Aurora before sending a test"
         ]
     })
 
 
-@pagerduty_bp.route("/webhook/<user_id>", methods=["POST"])
+@pagerduty_bp.route("/webhook-secret", methods=["PUT"])
+@require_permission("connectors", "write")
+def save_delivery_secret(user_id):
+    from utils.web.alert_webhook import provision
+    data = request.get_json(silent=True) or {}
+    key = data.get("webhookSecret") if isinstance(data, dict) else None
+    if not isinstance(key, str) or not 16 <= len(key.strip()) <= 1024:
+        return jsonify({"error": "A PagerDuty subscription signing secret is required"}), 400
+    provision("pagerduty", user_id, sender_secret=key.strip())
+    return jsonify({"success": True})
+
+
+@pagerduty_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("pagerduty")
 def webhook(user_id: str):
     """Receive V3 webhook events from PagerDuty."""
     if not user_id:
@@ -433,7 +450,7 @@ def webhook(user_id: str):
     # Enqueue for background processing
     from routes.pagerduty.tasks import process_pagerduty_event
     
-    metadata = {"headers": dict(request.headers), "remote_addr": request.remote_addr}
+    metadata = {"headers": alert_headers(), "remote_addr": request.remote_addr}
     process_pagerduty_event.delay(
         raw_payload=payload,
         event_data=event,

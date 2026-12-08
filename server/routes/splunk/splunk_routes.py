@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Optional
 
 import requests
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, revoke_account_route, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from routes.splunk.tasks import process_splunk_alert
@@ -330,6 +332,7 @@ def _disconnect(user_id, selector: Optional[str]):
                 return jsonify({"error": f"Unknown Splunk instance. Connected: {known}"}), 404
             remaining = [a for a in accounts if a["account_id"] != match["account_id"]]
             if remaining:
+                revoke_account_route("splunk", match["account_id"])
                 store_splunk_accounts(user_id, remaining)
                 logger.info(
                     "[SPLUNK] Removed one Splunk instance for user %s (%d remaining)",
@@ -362,7 +365,8 @@ def _disconnect(user_id, selector: Optional[str]):
         return jsonify({"error": "Failed to disconnect Splunk"}), 500
 
 
-@splunk_bp.route("/alerts/webhook/<user_id>", methods=["POST"])
+@splunk_bp.route("/alerts/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("splunk")
 def alert_webhook(user_id: str):
     """Receive alert webhook from Splunk for a specific user."""
     if not user_id:
@@ -377,17 +381,10 @@ def alert_webhook(user_id: str):
     payload = request.get_json(silent=True) or {}
     logger.info("[SPLUNK] Received alert webhook for user %s: %s", sanitize(user_id), sanitize(payload.get("search_name", "unknown")))
 
-    # Sanitize headers - redact sensitive values
-    sensitive_headers = {"authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key", "x-csrf-token"}
-    sanitized_headers = {}
-    for key, value in request.headers:
-        key_lower = key.lower()
-        if key_lower in sensitive_headers or "token" in key_lower or "secret" in key_lower:
-            sanitized_headers[key] = "<REDACTED>"
-        else:
-            sanitized_headers[key] = value
-
+    from utils.web.alert_webhook import alert_headers
+    sanitized_headers = alert_headers()
     metadata = {
+        "account": g.alert_webhook_scope,
         "headers": sanitized_headers,
         "remote_addr": request.remote_addr,
     }
@@ -478,15 +475,18 @@ def get_alerts(user_id):
 
 
 @splunk_bp.route("/alerts/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("splunk")
 def get_webhook_url(user_id):
     """Get the webhook URL that should be configured in Splunk."""
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/splunk/alerts/webhook/{user_id}"
+    webhook_url = f"{base_url}/splunk/alerts/webhook/{g.alert_webhook_token}"
 
     return jsonify({
         "webhookUrl": webhook_url,
+        "webhookEndpoints": [{"account": account, "url": f"{base_url}/splunk/alerts/webhook/{token}"}
+                             for account, token in g.alert_webhook_accounts.items()],
         "instructions": [
             "1. Go to your Splunk instance",
             "2. Navigate to Settings -> Searches, reports, and alerts",

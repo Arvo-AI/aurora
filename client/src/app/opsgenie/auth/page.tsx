@@ -44,9 +44,7 @@ export default function OpsGenieAuthPage() {
     try {
       const response = await opsgenieService.getWebhookUrl();
       setWebhookUrl(response.webhookUrl);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(CACHE_KEYS.WEBHOOK, response.webhookUrl);
-      }
+
     } catch (error: unknown) {
       console.error('[opsgenie] Failed to load webhook URL', error);
       toast({ title: 'Warning', description: 'Failed to load webhook URL. Check server configuration.', variant: 'destructive' });
@@ -78,7 +76,7 @@ export default function OpsGenieAuthPage() {
     try {
       if (!skipCache && typeof window !== 'undefined') {
         const cachedStatus = localStorage.getItem(CACHE_KEYS.STATUS);
-        const cachedWebhook = localStorage.getItem(CACHE_KEYS.WEBHOOK);
+        localStorage.removeItem(CACHE_KEYS.WEBHOOK);
 
         if (cachedStatus) {
           let parsedStatus: OpsGenieStatus;
@@ -92,9 +90,6 @@ export default function OpsGenieAuthPage() {
           updateLocalStorageConnection(parsedStatus?.connected ?? false);
           if (parsedStatus?.connected) {
             setRegion(parsedStatus.region || DEFAULT_REGION);
-            if (cachedWebhook) {
-              setWebhookUrl(cachedWebhook);
-            }
           }
 
           if (isInitialLoad) {

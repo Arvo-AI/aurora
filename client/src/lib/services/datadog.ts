@@ -38,6 +38,7 @@ export interface DatadogConnectPayload {
 
 export interface DatadogWebhookInfo {
   webhookUrl: string;
+  webhookEndpoints: Array<{ account: string; url: string }>;
   instructions: string[];
   perOrganization?: boolean;
 }

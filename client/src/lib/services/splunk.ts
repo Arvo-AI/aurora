@@ -55,6 +55,7 @@ export interface SplunkAlertsResponse {
 
 export interface SplunkWebhookUrlResponse {
   webhookUrl: string;
+  webhookEndpoints: Array<{ account: string; url: string }>;
   instructions: string[];
 }
 

@@ -47,7 +47,7 @@ function WebhookSecretField({
   return (
     <div>
       <Label htmlFor="webhook-secret" className="text-sm font-medium">
-        Webhook Signing Secret (recommended)
+        Webhook signing secret (required)
       </Label>
       {hasSecret && (
         <div className="mt-1 mb-2">

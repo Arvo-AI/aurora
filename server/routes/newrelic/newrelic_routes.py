@@ -10,6 +10,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from connectors.newrelic_connector.client import NewRelicClient, NewRelicAPIError
@@ -221,12 +223,13 @@ def disconnect(user_id):
 
 
 @newrelic_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("newrelic")
 def webhook_url(user_id):
     """Get the webhook URL to configure in New Relic."""
     base_url = external_backend_url()
 
-    url = f"{base_url}/newrelic/webhook/{user_id}"
+    url = f"{base_url}/newrelic/webhook/{g.alert_webhook_token}"
 
     instructions = [
         "1. In New Relic, navigate to Alerts → Destinations.",
@@ -350,7 +353,8 @@ def list_ingested_events(user_id):
 # ------------------------------------------------------------------
 
 
-@newrelic_bp.route("/webhook/<user_id>", methods=["POST"])
+@newrelic_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("newrelic")
 def webhook(user_id: str):
     """Receive alert notifications from New Relic and enqueue RCA processing."""
     if not user_id:

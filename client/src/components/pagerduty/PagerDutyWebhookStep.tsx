@@ -12,6 +12,9 @@ import { copyToClipboard } from "@/lib/utils";
 
 export function PagerDutyWebhookStep() {
   const { toast } = useToast();
+  const [signingSecret, setSigningSecret] = useState("");
+  const [keyConfigured, setKeyConfigured] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +54,7 @@ export function PagerDutyWebhookStep() {
       if (!response.ok) throw new Error('Failed to load webhook URL');
       const data = await response.json();
       setWebhookUrl(data.webhookUrl);
+      setKeyConfigured(Boolean(data.signingKeyConfigured));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load webhook');
     } finally {
@@ -156,7 +160,7 @@ export function PagerDutyWebhookStep() {
             <li>Go to <strong>PagerDuty → Integrations → Generic Webhooks (v3) → New Webhook</strong></li>
             <li>Paste the webhook URL above and set scope to <strong>Account</strong> or specific services</li>
             <li>Subscribe to events: <code className="bg-muted px-1 rounded">incident.triggered</code>, <code className="bg-muted px-1 rounded">incident.acknowledged</code>, <code className="bg-muted px-1 rounded">incident.resolved</code>, <code className="bg-muted px-1 rounded">incident.custom_field_values.updated</code></li>
-            <li>Click <strong>Add Webhook</strong> and <strong>send a test notification</strong> to verify the connection</li>
+            <li>Save the subscription, enter its signing secret below, then send a test notification</li>
           </ol>
           <a
             href="https://support.pagerduty.com/docs/webhooks"
@@ -167,6 +171,32 @@ export function PagerDutyWebhookStep() {
             PagerDuty Webhook Docs <ExternalLink className="w-3 h-3" />
           </a>
         </div>
+
+        <form className="space-y-2" onSubmit={async (event) => {
+          event.preventDefault();
+          setSavingKey(true);
+          try {
+            const response = await fetch('/api/pagerduty/webhook-secret', {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ webhookSecret: signingSecret }),
+            });
+            if (!response.ok) throw new Error();
+            setSigningSecret('');
+            setKeyConfigured(true);
+            toast({ title: 'Signing secret saved' });
+          } catch {
+            toast({ title: 'Could not save the signing secret', variant: 'destructive' });
+          } finally {
+            setSavingKey(false);
+          }
+        }}>
+          <label className="block text-sm">
+            {keyConfigured ? 'Replace the PagerDuty subscription signing secret' : 'PagerDuty subscription signing secret'}
+            <input className="block w-full rounded border p-2" type="password" autoComplete="off"
+              value={signingSecret} onChange={(event) => setSigningSecret(event.target.value)} />
+          </label>
+          <Button type="submit" disabled={savingKey || !signingSecret.trim()}>Save signing secret</Button>
+        </form>
 
         {/* Divider */}
         <div className="border-t pt-6 mt-6">

@@ -1,12 +1,11 @@
 """incident.io connector routes: connect, status, disconnect, webhook, alerts, settings."""
 
-import base64
-import hashlib
-import hmac
 import logging
 import re
 from typing import Any, Dict, Optional
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from routes.incidentio.incidentio_client import (
@@ -138,7 +137,8 @@ def disconnect(user_id):
         return jsonify({"error": "Failed to disconnect incident.io"}), 500
 
 
-@incidentio_bp.route("/alerts/webhook/<user_id>", methods=["POST"])
+@incidentio_bp.route("/alerts/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("incidentio")
 def alert_webhook(user_id: str):
     """Receive webhook events from incident.io."""
     if not user_id:
@@ -150,22 +150,6 @@ def alert_webhook(user_id: str):
     if not creds:
         logger.warning("[INCIDENTIO] Webhook with no connection: %s", log_uid)
         return jsonify({"error": "incident.io not connected for this user"}), 404
-
-    webhook_secret = creds.get("webhook_secret")
-    if webhook_secret:
-        msg_id = request.headers.get("webhook-id", "")
-        timestamp = request.headers.get("webhook-timestamp", "")
-        signature_header = request.headers.get("webhook-signature", "")
-        if not msg_id or not timestamp or not signature_header:
-            logger.warning("[INCIDENTIO] Webhook rejected: missing Svix headers: %s", log_uid)
-            return jsonify({"error": "Missing webhook signature headers"}), 401
-        to_sign = f"{msg_id}.{timestamp}.{request.get_data(as_text=True)}"
-        secret_bytes = base64.b64decode(webhook_secret.split("_")[-1]) if webhook_secret.startswith("whsec_") else webhook_secret.encode()
-        expected = base64.b64encode(hmac.new(secret_bytes, to_sign.encode(), hashlib.sha256).digest()).decode()
-        signatures = [s.split(",")[-1] for s in signature_header.split(" ")]
-        if not any(hmac.compare_digest(expected, s) for s in signatures):
-            logger.warning("[INCIDENTIO] Webhook rejected: invalid signature: %s", log_uid)
-            return jsonify({"error": "Invalid webhook signature"}), 401
 
     payload = request.get_json(silent=True) or {}
 
@@ -238,14 +222,15 @@ def get_alerts(user_id):
 
 
 @incidentio_bp.route("/alerts/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("incidentio")
 def get_webhook_url(user_id):
     """Return the webhook URL for this user's incident.io configuration."""
     base_url = external_backend_url()
     if not base_url:
         base_url = request.host_url.rstrip("/")
 
-    webhook_url = f"{base_url}/incidentio/alerts/webhook/{user_id}"
+    webhook_url = f"{base_url}/incidentio/alerts/webhook/{g.alert_webhook_token}"
 
     creds = _get_stored_credentials(user_id)
     has_secret = bool(creds and creds.get("webhook_secret"))

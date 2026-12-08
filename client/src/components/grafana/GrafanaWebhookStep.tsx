@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { WebhookSigningKey } from "@/components/connectors/WebhookSigningKey";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +12,7 @@ import { CheckCircle2, Copy, ExternalLink } from "lucide-react";
 interface GrafanaWebhookStepProps {
   status: GrafanaStatus;
   webhookUrl: string;
+  signingKey: string;
   copied: boolean;
   onCopy: () => void;
   onDisconnect: () => void;
@@ -20,6 +22,7 @@ interface GrafanaWebhookStepProps {
 export function GrafanaWebhookStep({
   status,
   webhookUrl,
+  signingKey,
   copied,
   onCopy,
   onDisconnect,
@@ -69,6 +72,7 @@ export function GrafanaWebhookStep({
             </div>
           </div>
 
+          <WebhookSigningKey signingKey={signingKey} instruction="In Grafana, enable HMAC Signature and paste this key using the default signature header." />
           <div className="bg-muted/50 rounded-lg p-4 text-sm">
             <p className="font-medium mb-2">Setup instructions:</p>
             <ol className="list-decimal list-inside space-y-1 text-muted-foreground">

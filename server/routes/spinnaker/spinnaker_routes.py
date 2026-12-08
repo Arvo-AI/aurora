@@ -4,6 +4,8 @@ import secrets
 import uuid
 from typing import Any, Dict, Optional
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from connectors.spinnaker_connector.client import (
@@ -14,7 +16,6 @@ from connectors.spinnaker_connector.client import (
     invalidate_spinnaker_client,
 )
 from utils.db.connection_pool import db_pool
-from utils.web.webhook_signature import SIGNATURE_HEADER, verify_webhook_signature
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.auth.token_management import get_token_data, store_tokens_in_db
 from utils.auth.rbac_decorators import require_permission
@@ -288,7 +289,8 @@ def application_health(user_id, app: str):
 # ------------------------------------------------------------------
 
 
-@spinnaker_bp.route("/webhook/<user_id>", methods=["POST"], strict_slashes=False)
+@spinnaker_bp.route("/webhook/<webhook_token>", methods=["POST"], strict_slashes=False)
+@require_alert_webhook("spinnaker")
 def deployment_webhook(user_id: str):
     """Receive a deployment event webhook from Spinnaker Echo.
 
@@ -308,14 +310,6 @@ def deployment_webhook(user_id: str):
     if not creds:
         logger.warning("[SPINNAKER] Webhook rejected: invalid or unconfigured user_id %s", sanitize(user_id)[:50])
         return jsonify({"error": "Invalid webhook configuration"}), 403
-
-    webhook_secret = creds.get("webhook_secret")
-    signature = request.headers.get(SIGNATURE_HEADER, "")
-
-    if webhook_secret and signature:
-        if not verify_webhook_signature(request.get_data(), signature, webhook_secret):
-            logger.warning("[SPINNAKER] Webhook rejected: invalid signature for user %s", sanitize(user_id)[:50])
-            return jsonify({"error": "Invalid webhook signature"}), 401
 
     payload = request.get_json(silent=True) or {}
 
@@ -357,14 +351,15 @@ def deployment_webhook(user_id: str):
 
 
 @spinnaker_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("spinnaker")
 def get_webhook_url(user_id):
     """Return the webhook URL and Spinnaker Echo config snippets."""
     backend_url = os.getenv("NEXT_PUBLIC_BACKEND_URL", "").rstrip("/")
     if not backend_url:
         backend_url = request.host_url.rstrip("/")
 
-    webhook_url = f"{backend_url}/spinnaker/webhook/{user_id}"
+    webhook_url = f"{backend_url}/spinnaker/webhook/{g.alert_webhook_token}"
 
     echo_config = f"""# Add to your Spinnaker Echo configuration (echo-local.yml):
 rest:
@@ -374,6 +369,7 @@ rest:
       url: "{webhook_url}"
       headers:
         Content-Type: application/json
+        Authorization: "Bearer {g.alert_delivery_key}"
       template: |-
         {{"application": "{{{{execution.application}}}}","pipeline": "{{{{execution.name}}}}","pipeline_name": "{{{{execution.name}}}}","execution_id": "{{{{execution.id}}}}","status": "{{{{execution.status}}}}","trigger_type": "{{{{execution.trigger.type}}}}","trigger_user": "{{{{execution.trigger.user}}}}","start_time": "{{{{execution.startTime}}}}","end_time": "{{{{execution.endTime}}}}"}}"""
 

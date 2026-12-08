@@ -1,15 +1,15 @@
 "use client";
 
+import { AccountWebhookUrls } from "@/components/connectors/AccountWebhookUrls";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, Copy, ExternalLink, Loader2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { splunkService, SplunkAccount, SplunkStatus, SplunkWebhookUrlResponse } from "@/lib/services/splunk";
-import { copyToClipboard } from "@/lib/utils";
 
 interface SplunkWebhookStepProps {
   status: SplunkStatus;
@@ -101,24 +101,7 @@ export function SplunkWebhookStep({ status, onDisconnect, loading }: SplunkWebho
     }
   };
 
-  const copyWebhookUrl = async () => {
-    if (!webhookData?.webhookUrl) return;
 
-    try {
-      await copyToClipboard(webhookData.webhookUrl);
-      toast({
-        title: "Copied",
-        description: "Webhook URL copied to clipboard",
-      });
-    } catch (error) {
-      console.error("Failed to copy to clipboard:", error);
-      toast({
-        title: "Copy failed",
-        description: "Could not copy to clipboard. Please copy manually.",
-        variant: "destructive",
-      });
-    }
-  };
 
   return (
     <Card>
@@ -209,17 +192,7 @@ export function SplunkWebhookStep({ status, onDisconnect, loading }: SplunkWebho
               </div>
             ) : webhookData ? (
               <div className="space-y-4">
-                <div>
-                  <span className="text-sm font-medium">Your Webhook URL</span>
-                  <div className="flex gap-2 mt-1">
-                    <code className="flex-1 p-2 bg-muted rounded text-xs break-all">
-                      {webhookData.webhookUrl}
-                    </code>
-                    <Button variant="outline" size="icon" onClick={copyWebhookUrl}>
-                      <Copy className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
+                <AccountWebhookUrls endpoints={webhookData.webhookEndpoints} />
 
                 <div className="bg-muted/50 rounded-lg p-4">
                   <p className="font-medium text-sm mb-3">Setup Instructions:</p>

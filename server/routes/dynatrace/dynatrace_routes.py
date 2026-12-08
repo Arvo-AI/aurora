@@ -5,6 +5,8 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import requests
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from routes.dynatrace.tasks import process_dynatrace_problem
@@ -162,7 +164,8 @@ def disconnect(user_id):
         return jsonify({"error": "Failed to disconnect Dynatrace"}), 500
 
 
-@dynatrace_bp.route("/webhook/<user_id>", methods=["POST"])
+@dynatrace_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("dynatrace")
 def webhook(user_id: str):
     creds = get_token_data(user_id, "dynatrace")
     if not creds:
@@ -232,12 +235,13 @@ def get_alerts(user_id):
 
 
 @dynatrace_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("dynatrace")
 def get_webhook_url(user_id):
     base_url = external_backend_url()
 
     return jsonify({
-        "webhookUrl": f"{base_url}/dynatrace/webhook/{user_id}",
+        "webhookUrl": f"{base_url}/dynatrace/webhook/{g.alert_webhook_token}",
         "suggestedPayload": json.dumps({
             "ProblemID": "{ProblemID}",
             "PID": "{PID}",

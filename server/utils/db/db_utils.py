@@ -308,6 +308,18 @@ def initialize_tables():
                         UNIQUE NULLS NOT DISTINCT (org_id, provider)
                     );
                 """,
+                "alert_webhook_bindings": """
+                    CREATE TABLE IF NOT EXISTS alert_webhook_bindings (
+                        connection_id INTEGER NOT NULL REFERENCES user_tokens(id) ON DELETE CASCADE,
+                        scope TEXT NOT NULL DEFAULT '',
+                        org_id VARCHAR(255) NOT NULL,
+                        owner_id VARCHAR(255) NOT NULL,
+                        provider VARCHAR(50) NOT NULL,
+                        token_digest CHAR(64) NOT NULL UNIQUE,
+                        secret_ref TEXT NOT NULL,
+                        PRIMARY KEY (connection_id, scope)
+                    );
+                """,
                 "connected_repos": """
                     CREATE TABLE IF NOT EXISTS connected_repos (
                         id SERIAL PRIMARY KEY,
@@ -2193,6 +2205,7 @@ def initialize_tables():
 
             # Add monitoring tables
             rls_tables.append("cloudwatch_alarms")
+            rls_tables.append("alert_webhook_bindings")
             rls_tables.append("grafana_alerts")
             rls_tables.append("datadog_events")
             rls_tables.append("netdata_alerts")
@@ -3907,6 +3920,15 @@ def initialize_tables():
 
             # Commit table creation and RLS before running migrations
             conn.commit()
+
+            # A delivery can look up only its own digest before its org is known.
+            cursor.execute("""
+                DROP POLICY IF EXISTS select_by_delivery_digest ON alert_webhook_bindings;
+                CREATE POLICY select_by_delivery_digest ON alert_webhook_bindings
+                FOR SELECT USING (
+                    token_digest = current_setting('myapp.alert_webhook_digest', true)
+                );
+            """)
 
             # The MCP server must resolve a bearer token to (user_id, org_id) before
             # it knows which org the request belongs to. This policy permits SELECT
