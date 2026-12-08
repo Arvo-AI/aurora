@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
+import { hasDotSegment } from '@/lib/backend-path';
 import { env } from '@/lib/server-env';
 
 const METHODS_WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -104,6 +105,13 @@ async function proxyToBackend(
   options: { timeoutMs?: number; passBody?: boolean } = {},
 ): Promise<NextResponse> {
   const { timeoutMs = 30_000, passBody = !METHODS_WITHOUT_BODY.has(method.toUpperCase()) } = options;
+
+  // fetch() resolves "." and ".." segments, so a path carrying one would reach a
+  // different backend route than this handler built, with this proxy's credentials.
+  if (hasDotSegment(backendPath)) {
+    console.warn(`[api/${errorLabel}] Refused a backend path that contains a dot segment`);
+    return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
+  }
 
   try {
     const { searchParams } = new URL(request.url);

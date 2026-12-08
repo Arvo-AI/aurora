@@ -1,6 +1,7 @@
 import { auth } from "@/auth"
 import { NextResponse } from "next/server"
 import { ROLE_ADMIN } from "@/lib/roles"
+import { hasDotSegment } from "@/lib/backend-path"
 
 // Public routes that don't require authentication
 const publicRoutes = [
@@ -48,6 +49,14 @@ function sanitizeResponse(response: NextResponse): NextResponse {
 
 export default auth((req) => {
   const { nextUrl } = req
+
+  // Route handlers put path parts into backend URLs, and a "." or ".." part
+  // (however it is encoded) would make that URL resolve to another backend route.
+  // No page or API path here legitimately contains one.
+  if (hasDotSegment(nextUrl.pathname)) {
+    return sanitizeResponse(NextResponse.json({ error: "Invalid path" }, { status: 400 }))
+  }
+
   const isLoggedIn = !!req.auth?.user?.id
   
   const isPublicRoute = publicRoutes.some(route =>
