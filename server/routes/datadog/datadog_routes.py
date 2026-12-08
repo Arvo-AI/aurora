@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import requests
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, revoke_account_route, setup_alert_webhook, alert_headers
 from flask import Blueprint, jsonify, request
 
 from routes.datadog.tasks import process_datadog_event
@@ -612,6 +614,7 @@ def disconnect(user_id):
             wanted = selector.strip().lower()
             remaining = [a for a in accounts if account_label(a).lower() != wanted]
             if remaining:
+                revoke_account_route("datadog", account_label(select_datadog_account(accounts, selector)))
                 _store_accounts(user_id, remaining)
                 logger.info("[DATADOG] Removed account %s for user %s (%d remaining)",
                             sanitize(selector), sanitize(user_id), len(remaining))
@@ -831,7 +834,8 @@ def list_ingested_events(user_id):
         return jsonify({"error": "Failed to load Datadog webhook events"}), 500
 
 
-@datadog_bp.route("/webhook/<user_id>", methods=["POST"])
+@datadog_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("datadog")
 def webhook(user_id: str):
     if not user_id:
         logger.warning("[DATADOG] Webhook received without user_id")
@@ -848,7 +852,8 @@ def webhook(user_id: str):
 
     payload = request.get_json(silent=True) or {}
     metadata = {
-        "headers": dict(request.headers),
+        "headers": alert_headers(),
+        "account": g.alert_webhook_scope,
         "remote_addr": request.remote_addr,
     }
     logger.info("[DATADOG] Received webhook for user %s type=%s", sanitize(user_id), sanitize(payload.get("event_type")))
@@ -858,11 +863,12 @@ def webhook(user_id: str):
 
 
 @datadog_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("datadog")
 def webhook_url(user_id):
     base_url = external_backend_url()
 
-    url = f"{base_url}/datadog/webhook/{user_id}"
+    url = f"{base_url}/datadog/webhook/{g.alert_webhook_token}"
 
     # The URL is per Aurora user, not per Datadog org, so a user with both a dev
     # and a prod Datadog connected must create this same webhook in each of them.
@@ -872,11 +878,13 @@ def webhook_url(user_id):
         "3. (Optional) Configure a custom payload to include monitor or event context.",
         "4. Add the webhook to your monitors or event rules.",
         "5. Save and test the webhook to verify connectivity.",
-        "6. Repeat these steps in every Datadog organization you connect to Aurora - this URL is shared across all of them.",
+        "6. Repeat these steps in every Datadog organization you connect to Aurora - use the matching URL for each organization.",
     ]
 
     return jsonify({
         "webhookUrl": url,
+        "webhookEndpoints": [{"account": account, "url": f"{base_url}/datadog/webhook/{token}"}
+                             for account, token in g.alert_webhook_accounts.items()],
         "instructions": instructions,
         "perOrganization": True,
     })

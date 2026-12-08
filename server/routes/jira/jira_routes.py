@@ -7,6 +7,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook
 from flask import Blueprint, jsonify, request
 
 from connectors.atlassian_auth.auth import refresh_access_token
@@ -597,7 +599,7 @@ def list_project_field_options(user_id, project_key):
 
 
 # ------------------------------------------------------------------
-# POST /jira/webhook/<user_id> — Jira automation webhook receiver
+# POST /jira/webhook/<webhook_token> — Jira automation webhook receiver
 # ------------------------------------------------------------------
 
 def _read_rca_settings(user_id: str) -> Tuple[str, List[Dict[str, Any]]]:
@@ -621,19 +623,19 @@ def _enqueue_webhook(decision: Dict[str, Any], payload: Dict[str, Any], user_id:
     process_jira_webhook.delay(payload=payload, user_id=user_id, jql_clauses=jql_clauses)
 
 
-@jira_bp.route("/webhook/<user_id>", methods=["POST"])
+@jira_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("jira")
 def webhook(user_id: str):
     """Receive a Jira webhook and trigger Aurora's RCA pipeline.
 
-    Configure in Jira under Settings > System > Webhooks, or via
-    Jira Automation rules that POST to this URL on issue creation.
+    Configure a signed admin webhook under Jira Settings > System > Webhooks.
     Accepts standard Jira webhook payloads (issue_created, issue_updated).
     """
     if not user_id:
         return jsonify({"error": "user_id is required"}), 400
 
     # Guard: only accept webhooks for users who actually have Jira connected.
-    # Without this, any POST to /jira/webhook/<user_id> would enqueue Celery
+    # Without this, any POST to /jira/webhook/<webhook_token> would enqueue Celery
     # work and dispatch an LLM-backed RCA for any (guessable) user_id — the
     # same connector-existence check the PagerDuty/OpsGenie handlers enforce.
     creds = get_token_data(user_id, "jira")
@@ -691,7 +693,8 @@ def webhook(user_id: str):
 # ------------------------------------------------------------------
 
 @jira_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("jira")
 def get_webhook_url(user_id):
     """Return the Jira webhook URL for the authenticated user."""
     import os
@@ -702,9 +705,10 @@ def get_webhook_url(user_id):
     tunneled = external_backend_url(backend_url)
     # Ngrok replaces localhost; otherwise prefer an explicit public API URL.
     base_url = tunneled if tunneled != backend_url else (public_url or backend_url)
-    url = f"{base_url}/jira/webhook/{user_id}"
+    url = f"{base_url}/jira/webhook/{g.alert_webhook_token}"
     # Recommended events, not an allowlist. Creates and updates start RCA when a filter matches.
     return jsonify({
         "webhook_url": url,
+        "signingKey": g.alert_delivery_key,
         "recommended_events": ["jira:issue_created", "jira:issue_updated"],
     })

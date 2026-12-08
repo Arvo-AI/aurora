@@ -1,5 +1,6 @@
 "use client";
 
+import { AccountWebhookUrls } from "@/components/connectors/AccountWebhookUrls";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -7,16 +8,14 @@ import type { DatadogStatus } from "@/lib/services/datadog";
 
 interface DatadogWebhookStepProps {
   status: DatadogStatus;
-  webhookUrl: string | null;
-  copied: boolean;
-  onCopy: () => void;
+  webhookEndpoints: Array<{ account: string; url: string }>;
   onDisconnect: () => Promise<void>;
   loading: boolean;
   /** Rendered above the webhook instructions: the connected-org list and add form. */
   children?: React.ReactNode;
 }
 
-export function DatadogWebhookStep({ status, webhookUrl, copied, onCopy, onDisconnect, loading, children }: DatadogWebhookStepProps) {
+export function DatadogWebhookStep({ status, webhookEndpoints, onDisconnect, loading, children }: DatadogWebhookStepProps) {
   const orgCount = status.accounts?.length ?? 1;
   const isMultiOrg = orgCount > 1;
 
@@ -29,25 +28,7 @@ export function DatadogWebhookStep({ status, webhookUrl, copied, onCopy, onDisco
       <CardContent className="space-y-6">
         {children}
 
-        {webhookUrl && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium">Webhook URL</p>
-              <Badge variant="outline">Per user &mdash; add to every organization</Badge>
-            </div>
-            <div className="flex flex-col md:flex-row md:items-center gap-3">
-              <code className="flex-1 px-3 py-2 rounded bg-muted text-xs break-all border">{webhookUrl}</code>
-              <Button variant={copied ? "secondary" : "default"} onClick={onCopy}>
-                {copied ? "Copied" : "Copy URL"}
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              This URL belongs to your Aurora account, not to a single Datadog organization. Create a webhook
-              pointing at it inside <strong>each</strong> organization you connect, otherwise alerts from the
-              others never reach Aurora.
-            </p>
-          </div>
-        )}
+        <AccountWebhookUrls endpoints={webhookEndpoints} />
 
         <div className="space-y-3">
           <p className="text-sm font-medium">
@@ -55,7 +36,7 @@ export function DatadogWebhookStep({ status, webhookUrl, copied, onCopy, onDisco
           </p>
           <ol className="list-decimal list-inside space-y-2 text-sm text-muted-foreground">
             <li>Go to <strong>Integrations</strong> and search up <strong>Webhooks</strong> integration by Datadog.</li>
-            <li>Create a webhook target using the URL above. Optionally set a shared secret for signing.</li>
+            <li>Create a webhook target using the URL for that organization.</li>
             <li>In any monitor notification, include <code className="bg-muted px-1 rounded">@webhook-{"<your_webhook_name>"}</code> so Datadog knows where to send alerts.</li>
             <li>Navigate to <strong>Monitors → New Monitor → Metric</strong>, set any test condition (e.g., system.cpu.idle &lt; 100), then in the "Notify your team" section add @webhook-&lt;your_webhook_name&gt; and click <strong>Test notifications</strong> to send a sample alert to Aurora.</li>
             <li>

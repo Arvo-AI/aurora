@@ -25,6 +25,7 @@ export default function GrafanaAuthPage() {
   const { toast } = useToast();
   const [status, setStatus] = useState<GrafanaStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [signingKey, setSigningKey] = useState("");
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -32,6 +33,7 @@ export default function GrafanaAuthPage() {
     try {
       const response = await grafanaService.getWebhookUrl();
       setWebhookUrl(response.webhookUrl);
+      setSigningKey(response.signingKey);
     } catch (err) {
       console.error("Failed to load webhook URL", err);
     }
@@ -142,6 +144,7 @@ export default function GrafanaAuthPage() {
           <GrafanaWebhookStep
             status={status}
             webhookUrl={webhookUrl}
+            signingKey={signingKey}
             copied={copied}
             onCopy={handleCopyWebhook}
             onDisconnect={handleDisconnect}

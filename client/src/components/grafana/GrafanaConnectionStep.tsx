@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { WebhookSigningKey } from "@/components/connectors/WebhookSigningKey";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,12 +17,13 @@ interface GrafanaConnectionStepProps {
 
 export function GrafanaConnectionStep({ onConnected }: GrafanaConnectionStepProps) {
   const { toast } = useToast();
+  const [signingKey, setSigningKey] = useState("");
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [polling, setPolling] = useState(false);
 
   useEffect(() => {
-    grafanaService.getWebhookUrl().then(res => setWebhookUrl(res.webhookUrl)).catch(() => {});
+    grafanaService.getWebhookUrl().then(res => { setWebhookUrl(res.webhookUrl); setSigningKey(res.signingKey); }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -69,7 +71,8 @@ export function GrafanaConnectionStep({ onConnected }: GrafanaConnectionStepProp
               </div>
             </div>
 
-            <div className="bg-muted/50 rounded-lg p-4 text-sm">
+            <WebhookSigningKey signingKey={signingKey} instruction="In Grafana, enable HMAC Signature and paste this key using the default signature header." />
+          <div className="bg-muted/50 rounded-lg p-4 text-sm">
               <p className="font-medium mb-2">Setup instructions:</p>
               <ol className="list-decimal list-inside space-y-1 text-muted-foreground">
                 <li>Go to <strong className="text-foreground">Alerts &amp; IRM &gt; Notification Configuration &gt; Contact points</strong> in Grafana</li>

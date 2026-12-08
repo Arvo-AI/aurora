@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 
 import requests
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook, alert_headers
 from flask import Blueprint, jsonify, request
 
 from routes.opsgenie.config import OPSGENIE_TIMEOUT, REGION_URLS
@@ -637,7 +639,8 @@ def disconnect(user_id):
         return jsonify({"error": "Failed to disconnect OpsGenie"}), 500
 
 
-@opsgenie_bp.route("/webhook/<user_id>", methods=["POST"])
+@opsgenie_bp.route("/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("opsgenie")
 def webhook(user_id: str):
     # Check if user has OpsGenie connected
     creds = get_token_data(user_id, "opsgenie")
@@ -647,7 +650,7 @@ def webhook(user_id: str):
 
     payload = request.get_json(silent=True) or {}
     metadata = {
-        "headers": dict(request.headers),
+        "headers": alert_headers(),
         "remote_addr": request.remote_addr,
     }
     logger.info("[OPSGENIE] Received webhook for user %s action=%s", sanitize(user_id), sanitize(payload.get("action")))
@@ -657,14 +660,15 @@ def webhook(user_id: str):
 
 
 @opsgenie_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("opsgenie")
 def webhook_url(user_id):
     base_url = external_backend_url()
 
     if not base_url:
         return jsonify({"error": "NEXT_PUBLIC_BACKEND_URL is not configured. Cannot generate webhook URL."}), 500
 
-    url = f"{base_url}/opsgenie/webhook/{user_id}"
+    url = f"{base_url}/opsgenie/webhook/{g.alert_webhook_token}"
 
     # Determine auth type for instructions
     creds = _get_stored_opsgenie_credentials(user_id)

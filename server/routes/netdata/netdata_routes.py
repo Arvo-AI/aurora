@@ -3,6 +3,8 @@
 import logging
 from typing import Any, Dict, Optional
 
+from flask import g
+from utils.web.alert_webhook import require_alert_webhook, setup_alert_webhook, alert_headers
 from flask import Blueprint, jsonify, request
 
 from routes.netdata.tasks import process_netdata_alert
@@ -127,7 +129,8 @@ def disconnect(user_id):
         return jsonify({"error": "Failed to disconnect Netdata"}), 500
 
 
-@netdata_bp.route("/alerts/webhook/<user_id>", methods=["POST"])
+@netdata_bp.route("/alerts/webhook/<webhook_token>", methods=["POST"])
+@require_alert_webhook("netdata")
 def alert_webhook(user_id: str):
     """Receive alert webhook from Netdata."""
     if not user_id:
@@ -156,7 +159,6 @@ def alert_webhook(user_id: str):
     # Netdata sends it as "token" in test notifications
     token = payload.get("token")
     if token:
-        logger.debug("[NETDATA] Extracted token: %s...", token[:20])
         try:
             with db_pool.get_admin_connection() as conn:
                 cursor = conn.cursor()
@@ -172,9 +174,9 @@ def alert_webhook(user_id: str):
                 conn.commit()
             logger.info("[NETDATA] Stored verification token in DB")
         except Exception as e:
-            logger.error(f"[NETDATA] Failed to store verification token: {e}")
+            logger.error("[NETDATA] Failed to store verification token (%s)", type(e).__name__)
 
-    metadata = {"headers": dict(request.headers), "remote_addr": request.remote_addr}
+    metadata = {"headers": alert_headers(), "remote_addr": request.remote_addr}
     process_netdata_alert.delay(payload, metadata, user_id)
     return jsonify({"received": True})
 
@@ -261,12 +263,13 @@ def get_alerts(user_id):
 
 
 @netdata_bp.route("/alerts/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")
+@setup_alert_webhook("netdata")
 def get_webhook_url(user_id):
     """Get the webhook URL and verification token for Netdata configuration."""
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/netdata/alerts/webhook/{user_id}"
+    webhook_url = f"{base_url}/netdata/alerts/webhook/{g.alert_webhook_token}"
     
     # Get verification token from DB
     verification_token = None

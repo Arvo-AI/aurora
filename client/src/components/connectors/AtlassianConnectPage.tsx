@@ -1,5 +1,6 @@
 "use client";
 
+import { WebhookSigningKey } from "@/components/connectors/WebhookSigningKey";
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import { Loader2, CheckCircle, ExternalLink, PenLine, FilePlus2, AlertTriangle, Copy, Webhook } from "lucide-react";
@@ -67,6 +68,7 @@ export function AtlassianConnectPage({ product, sibling }: AtlassianConnectPageP
   const [settingsFailed, setSettingsFailed] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [oauthConfigError, setOauthConfigError] = useState(false);
+  const [signingKey, setSigningKey] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [webhookCopied, setWebhookCopied] = useState(false);
 
@@ -107,6 +109,7 @@ export function AtlassianConnectPage({ product, sibling }: AtlassianConnectPageP
       if (res.ok) {
         const data = await res.json();
         if (data.webhook_url) setWebhookUrl(data.webhook_url);
+        setSigningKey(data.signingKey || '');
       }
     } catch { /* silent */ }
   };
@@ -484,6 +487,7 @@ export function AtlassianConnectPage({ product, sibling }: AtlassianConnectPageP
                     </Button>
                   </div>
                 )}
+                {signingKey && <WebhookSigningKey signingKey={signingKey} instruction="In Jira System settings, open the admin webhook and paste this signing secret." />}
                 {renderRcaSettings()}
               </CardContent>
             </Card>

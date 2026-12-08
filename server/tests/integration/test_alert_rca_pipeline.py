@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sys
 import time
 import unittest
@@ -129,7 +130,7 @@ class AlertPipeline(unittest.TestCase):
         from routes.incidentio import incidentio_routes as incidentio
         from routes.sentry import sentry_routes as sentry
         from tasks.slack_source_reply import retry_due_source_replies
-        with patch.dict(os.environ, INTERNAL_API_SECRET="integration-test-only"):
+        with patch.dict(os.environ, INTERNAL_API_SECRET=secrets.token_urlsafe(32), CHAT_WS_SIGNING_KEY=secrets.token_urlsafe(32)):
             from main_chatbot import process_workflow_async
 
         org, user = str(uuid4()), str(uuid4())
@@ -493,7 +494,11 @@ class AlertPipeline(unittest.TestCase):
             self.assertCountEqual(replies, expected)
 
             secret = "incidentio-test-secret"
-            replace("routes.incidentio.incidentio_routes.get_token_data", return_value={"webhook_secret": secret})
+            from utils.auth.token_management import store_tokens_in_db
+            from utils.web.alert_webhook import provision
+            with application.test_request_context(headers={"X-User-ID": user, "X-Org-ID": org}):
+                store_tokens_in_db(user, {"webhook_secret": secret}, "incidentio", org_id=org, schedule_prediscovery=False)
+                hook_token = provision("incidentio", user)["token"]
             native_postback = replace("utils.notifications.incidentio_notification_service.send_incidentio_incident_update")
             base = "https://app.incident.io/acme"
             for topic_name, webhook_object, slack_url in (
@@ -511,7 +516,7 @@ class AlertPipeline(unittest.TestCase):
                 body = json.dumps({"event_type": topic_name, topic_name: webhook_object}).encode()
                 msg_id, timestamp = str(uuid4()), str(int(time.time()))
                 signature = hmac.new(secret.encode(), f"{msg_id}.{timestamp}.".encode() + body, hashlib.sha256).digest()
-                response = http.post(f"/incidentio/alerts/webhook/{user}", data=body, content_type="application/json",
+                response = http.post(f"/incidentio/alerts/webhook/{hook_token}", data=body, content_type="application/json",
                                      headers={"webhook-id": msg_id, "webhook-timestamp": timestamp,
                                               "webhook-signature": "v1," + base64.b64encode(signature).decode()})
                 self.assertEqual(response.status_code, 200)

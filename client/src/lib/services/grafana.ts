@@ -45,6 +45,7 @@ export interface GrafanaAlertsResponse {
 }
 
 export interface WebhookUrlResponse {
+  signingKey: string;
   webhookUrl: string;
   instructions: string[];
 }

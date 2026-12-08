@@ -27,7 +27,7 @@ export default function DatadogAuthPage() {
   const [status, setStatus] = useState<DatadogStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [webhookEndpoints, setWebhookEndpoints] = useState<Array<{ account: string; url: string }>>([]);
   const [isInitialLoad, setIsInitialLoad] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
   const [removingLabel, setRemovingLabel] = useState<string | null>(null);
@@ -48,9 +48,8 @@ export default function DatadogAuthPage() {
     try {
       const response = await datadogService.getWebhookUrl();
       setWebhookUrl(response.webhookUrl);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(CACHE_KEYS.WEBHOOK, response.webhookUrl);
-      }
+      setWebhookEndpoints(response.webhookEndpoints);
+
     } catch (error: unknown) {
       console.error('[datadog] Failed to load webhook URL', error);
     }
@@ -83,7 +82,7 @@ export default function DatadogAuthPage() {
     try {
       if (!skipCache && typeof window !== 'undefined') {
         const cachedStatus = localStorage.getItem(CACHE_KEYS.STATUS);
-        const cachedWebhook = localStorage.getItem(CACHE_KEYS.WEBHOOK);
+        localStorage.removeItem(CACHE_KEYS.WEBHOOK);
 
         if (cachedStatus) {
           const parsedStatus = JSON.parse(cachedStatus) as DatadogStatus;
@@ -94,9 +93,6 @@ export default function DatadogAuthPage() {
           updateLocalStorageConnection(parsedStatus?.connected ?? false);
           if (parsedStatus?.connected) {
             setSite(parsedStatus.site || DEFAULT_SITE);
-            if (cachedWebhook) {
-              setWebhookUrl(cachedWebhook);
-            }
           }
 
           if (isInitialLoad) {
@@ -286,14 +282,6 @@ export default function DatadogAuthPage() {
     }
   };
 
-  const handleCopyWebhook = () => {
-    if (!webhookUrl) return;
-    copyToClipboard(webhookUrl);
-    setCopied(true);
-    toast({ title: 'Copied', description: 'Webhook URL copied to clipboard' });
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   const isConnected = Boolean(status?.connected);
   // Fall back to a synthetic single entry so a legacy status payload (no accounts
   // array) still renders one row rather than an empty list.
@@ -360,9 +348,7 @@ export default function DatadogAuthPage() {
         ) : status && webhookUrl ? (
           <DatadogWebhookStep
             status={status}
-            webhookUrl={webhookUrl}
-            copied={copied}
-            onCopy={handleCopyWebhook}
+            webhookEndpoints={webhookEndpoints}
             onDisconnect={handleDisconnect}
             loading={loading}
           >
