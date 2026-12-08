@@ -43,10 +43,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # DNS, to the cluster's own DNS pods by name. The port-only rule below is
-    # not enough on EKS with the VPC CNI policy engine: the cluster DNS address
-    # sits inside the private ranges excluded further down, the exclusion wins,
-    # and nothing in the pod resolves a hostname.
+    # Resolve hostnames through the cluster DNS pods.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -59,13 +56,7 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
-    # Allow DNS resolution (required for external hostnames)
-    - ports:
-        - port: 53
-          protocol: UDP
-        - port: 53
-          protocol: TCP
-    # Allow external internet access, but block all private/cluster IPs
+    # Permit public TCP/UDP services outside port 53.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -73,6 +64,13 @@ spec:
               - 10.0.0.0/8       # Private class A (includes most cluster networks)
               - 172.16.0.0/12    # Private class B (includes Docker default)
               - 192.168.0.0/16   # Private class C
+              - 169.254.0.0/16   # Link-local services and metadata
+              - 100.64.0.0/10    # Shared address space, including tailnets
+      ports:
+        - { protocol: TCP, port: 1, endPort: 52 }
+        - { protocol: TCP, port: 54, endPort: 65535 }
+        - { protocol: UDP, port: 1, endPort: 52 }
+        - { protocol: UDP, port: 54, endPort: 65535 }
 ---
 # Role granting terminal pod management permissions
 apiVersion: rbac.authorization.k8s.io/v1
