@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, Optional
 
 import requests
+from utils.web.outbound import ConnectorSession, connector_request
 from flask import Blueprint, jsonify, request
 
 from routes.datadog.datadog_routes import account_label
@@ -86,7 +87,7 @@ def _check_datadog(creds: Dict[str, Any]) -> Dict[str, Any]:
             continue
         base_url = account.get("base_url", "https://api.datadoghq.com")
         try:
-            r = requests.get(
+            r = connector_request("GET",
                 f"{base_url}/api/v1/validate",
                 headers={"DD-API-KEY": api_key, "DD-APPLICATION-KEY": app_key},
                 timeout=HTTP_TIMEOUT,
@@ -113,7 +114,7 @@ def _check_ci_provider(creds: Dict[str, Any]) -> Dict[str, Any]:
     if not base_url or not username or not api_token:
         return {"connected": False}
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{base_url}/api/json",
             auth=(username, api_token),
             timeout=HTTP_TIMEOUT,
@@ -150,7 +151,7 @@ def _probe_splunk(item: Dict[str, Any]):
     api_token = item.get("api_token")
     base_url = item.get("base_url")
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{base_url}/services/server/info?output_mode=json",
             headers={"Authorization": f"Bearer {api_token}"},
             timeout=HTTP_TIMEOUT,
@@ -185,19 +186,19 @@ def _check_elastic(creds: Dict[str, Any]) -> Dict[str, Any]:
     headers = {"Authorization": f"ApiKey {api_key}"}
     try:
         # _authenticate works with any valid key; GET / needs cluster 'monitor'.
-        r = requests.get(
+        r = connector_request("GET",
             f"{es_url.rstrip('/')}/_security/_authenticate",
             headers=headers, timeout=HTTP_TIMEOUT, verify=ELASTIC_SSL_VERIFY, allow_redirects=False,
         )
         if r.status_code in (403, 404):
-            r = requests.get(
+            r = connector_request("GET",
                 f"{es_url.rstrip('/')}/",
                 headers=headers, timeout=HTTP_TIMEOUT, verify=ELASTIC_SSL_VERIFY, allow_redirects=False,
             )
         r.raise_for_status()
         info: Dict[str, Any] = {}
         try:
-            probe = requests.get(
+            probe = connector_request("GET",
                 f"{es_url.rstrip('/')}/",
                 headers=headers, timeout=HTTP_TIMEOUT, verify=ELASTIC_SSL_VERIFY, allow_redirects=False,
             )
@@ -224,14 +225,14 @@ def _check_coroot(creds: Dict[str, Any]) -> Dict[str, Any]:
     if not url:
         return {"connected": False}
     try:
-        session = requests.Session()
-        if email and password:
-            session.post(
-                f"{url}/api/login",
-                json={"email": email, "password": password},
-                timeout=HTTP_TIMEOUT,
-            )
-        r = session.get(f"{url}/api/projects", timeout=HTTP_TIMEOUT)
+        with ConnectorSession() as session:
+            if email and password:
+                session.post(
+                    f"{url}/api/login",
+                    json={"email": email, "password": password},
+                    timeout=HTTP_TIMEOUT,
+                )
+            r = session.get(f"{url}/api/projects", timeout=HTTP_TIMEOUT)
         r.raise_for_status()
         return {"connected": True, "url": url}
     except Exception:
@@ -375,7 +376,7 @@ def _check_slack(creds: Dict[str, Any]) -> Dict[str, Any]:
     if not access_token:
         return {"connected": False}
     try:
-        r = requests.post(
+        r = connector_request("POST",
             "https://slack.com/api/auth.test",
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=HTTP_TIMEOUT,
@@ -567,7 +568,7 @@ def _check_ovh(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"connected": False}
 
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{api_base_url}/cloud/project",
             headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
             timeout=HTTP_TIMEOUT,
@@ -724,7 +725,7 @@ def _check_opsgenie(creds: Dict[str, Any]) -> Dict[str, Any]:
         headers = {"Authorization": f"Basic {encoded}", "Accept": "application/json"}
 
         try:
-            r = requests.get(url, headers=headers, params={"limit": 1}, timeout=HTTP_TIMEOUT)
+            r = connector_request("GET", url, headers=headers, params={"limit": 1}, timeout=HTTP_TIMEOUT)
             if r.ok:
                 return {
                     "connected": True,
@@ -742,7 +743,7 @@ def _check_opsgenie(creds: Dict[str, Any]) -> Dict[str, Any]:
     region = creds.get("region", "us")
     base_url = "https://api.eu.opsgenie.com" if region == "eu" else "https://api.opsgenie.com"
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{base_url}/v2/account",
             headers={"Authorization": f"GenieKey {api_key}"},
             timeout=HTTP_TIMEOUT,
@@ -841,7 +842,7 @@ def _check_newrelic(creds: Dict[str, Any]) -> Dict[str, Any]:
     region = creds.get("region", "us")
     endpoint = "https://api.eu.newrelic.com/graphql" if region == "eu" else "https://api.newrelic.com/graphql"
     try:
-        r = requests.post(
+        r = connector_request("POST",
             endpoint,
             json={"query": "{ actor { user { email } } }"},
             headers={"Content-Type": "application/json", "API-Key": api_key},
@@ -872,7 +873,7 @@ def _check_sentry(creds: Dict[str, Any]) -> Dict[str, Any]:
     region = (creds.get("region") or "us").strip().lower()
     base_url = "https://de.sentry.io" if region == "eu" else "https://sentry.io"
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{base_url}/api/0/organizations/{org_slug}/",
             headers={"Authorization": f"Bearer {auth_token}", "Accept": "application/json"},
             timeout=HTTP_TIMEOUT,
@@ -918,7 +919,7 @@ def _check_gitlab(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"connected": False}
     base_url = creds.get("base_url", "https://gitlab.com").rstrip("/")
     try:
-        r = requests.get(
+        r = connector_request("GET",
             f"{base_url}/api/v4/user",
             headers={"PRIVATE-TOKEN": access_token},
             timeout=HTTP_TIMEOUT,

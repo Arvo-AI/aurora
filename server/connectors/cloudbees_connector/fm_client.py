@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
+from utils.web.outbound_httpx import connector_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,8 @@ class CloudBeesFMClient:
 
     def _get_http_client(self) -> httpx.Client:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.Client(
+            self._http_client = connector_http_client(
+                self.base_url,
                 headers={
                     "Authorization": f"Bearer {self.api_token}",
                     "Accept": "application/json",
