@@ -112,11 +112,6 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return [
-      // Only rewrite /azure/ routes - all /api/ routes are handled by Next.js API routes which proxy to backend
-      {
-        source: "/azure/:path*",
-        destination: `${backendUrl}/azure/:path*`,
-      },
       {
         source: "/google-chat/events",
         destination: `${backendUrl}/google-chat/events`,
