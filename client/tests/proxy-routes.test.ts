@@ -76,6 +76,9 @@ test('pathname controls remain data only inside an independently constructed que
     assert.equal(hasUnsafePathname('/fixtures/' + encodeURIComponent(component)), true);
   }
   assert.equal(hasUnsafePathname('/fixtures/' + encodeURIComponent('team space')), false);
+  // Trailing spaces and control characters are trimmed before the last part is read.
+  assert.equal(hasUnsafePathname('/fixtures/..\u0000 '), true);
+  assert.equal(hasUnsafePathname('/fixtures/' + '\u0001'.repeat(50000) + 'x'), false);
   const result = buildBackendUrl(base, '/items/' + encodeURIComponent('team space') + '/status', new URLSearchParams({ q: 'a?b#c' }))!;
   assert.equal(result.pathname, '/internal/items/team%20space/status');
   assert.equal(result.searchParams.get('q'), 'a?b#c');
