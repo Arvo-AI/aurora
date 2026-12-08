@@ -34,6 +34,30 @@ def test_upload_accepts_only_inline_configuration(section, key):
     assert _validate_kubeconfig(json.dumps(config))[1]
 
 
+def eks_style():
+    config = sample()
+    config["users"][0]["user"] = {"exec": {
+        "apiVersion": "client.authentication.k8s.io/v1beta1", "command": "/usr/local/bin/aws",
+        "args": ["eks", "get-token", "--cluster-name", "sample"]}}
+    return config
+
+
+def test_helper_kubeconfig_is_refused_with_the_program_and_the_way_out():
+    error = _validate_kubeconfig(json.dumps(eks_style()))[1]
+    assert "`aws`" in error and "cluster agent" in error
+
+
+def test_saved_helper_kubeconfig_reports_why_and_starts_no_terminal(monkeypatch):
+    from utils.internal import api_handler
+    from utils.kubectl import terminal_fallback
+    run = Mock()
+    monkeypatch.setattr(terminal_fallback, "run_in_terminal", run)
+    result = asyncio.run(api_handler._execute_kubectl_with_kubeconfig(
+        "fixture-user", "get pods", json.dumps(eks_style()), "sample", 30))
+    assert result["success"] is False and "helper program" in result["error"]
+    run.assert_not_called()
+
+
 def test_mixed_resolution_is_refused(monkeypatch):
     def answers(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, 443))

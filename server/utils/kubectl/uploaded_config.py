@@ -12,6 +12,29 @@ _FIELDS = {
     "context": {"cluster", "user", "namespace"},
     "user": {"token", "username", "password", "client-certificate-data", "client-key-data"},
 }
+# Settings that read a file or run a program on the machine the kubeconfig came from.
+_LOCAL_FILES = {"tokenFile", "client-certificate", "client-key", "certificate-authority"}
+_HELPERS = {"exec", "auth-provider"}
+_AGENT_HINT = "Connect this cluster with the Aurora cluster agent, or upload a kubeconfig that holds a service-account token"
+
+
+def _refusal(kind, name, fields):
+    """Say which setting is refused and what to do about it."""
+    extra = {str(key) for key in fields} - _FIELDS[kind]
+    helper = sorted(extra & _HELPERS)
+    if helper:
+        settings = fields.get(helper[0])
+        program = settings.get("command") if isinstance(settings, dict) else None
+        ran = f" (`{program.rsplit('/', 1)[-1][:40]}`)" if isinstance(program, str) and program else ""
+        return (f"User '{name}' signs in by running a helper program{ran}, the default for EKS, GKE and AKS. "
+                f"Aurora does not run programs named in an uploaded kubeconfig. {_AGENT_HINT}.")
+    files = sorted(extra & _LOCAL_FILES)
+    if files:
+        return (f"The {kind} '{name}' points to a file on your machine ({files[0]}). "
+                "Run `kubectl config view --flatten --minify` to inline certificates, "
+                "and use a token value in place of a token file.")
+    return (f"Unsupported {kind} setting '{sorted(extra)[0]}' on '{name}'. "
+            "Use inline credentials and certificate data.")
 
 
 def public_server(url):
@@ -28,7 +51,8 @@ def public_server(url):
     addresses = [ipaddress.ip_address(r[4][0]) for r in records]
     for ip in addresses:
         if not ip.is_global or ip.is_multicast or ip.is_reserved:
-            raise ValueError("The cluster endpoint must resolve only to public addresses")
+            raise ValueError("The cluster endpoint must resolve only to public addresses. "
+                             "A private cluster needs the Aurora cluster agent")
         if ip.version == 6 and (ip not in ipaddress.ip_network("2000::/3") or ip.sixtofour or ip.teredo):
             raise ValueError("The cluster endpoint must use public unicast addresses")
     if not addresses:
@@ -49,8 +73,10 @@ def _entries(data, kind):
         name, fields = entry["name"], entry[kind]
         if not isinstance(name, str) or not name or name in entries:
             raise ValueError(f"Invalid or duplicate {kind} name")
-        if not isinstance(fields, dict) or fields.keys() - _FIELDS[kind]:
-            raise ValueError(f"Unsupported {kind} setting. Use inline credentials and certificate data")
+        if not isinstance(fields, dict):
+            raise ValueError(f"Invalid {kind} entry")
+        if fields.keys() - _FIELDS[kind]:
+            raise ValueError(_refusal(kind, name, fields))
         for key, value in fields.items():
             if key in ("disable-compression", "insecure-skip-tls-verify"):
                 if type(value) is not bool or (key == "insecure-skip-tls-verify" and value):
