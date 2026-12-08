@@ -373,3 +373,20 @@ Floor a duration at the investigation timeout. Pass
 {{- define "aurora.podIsolationEnabled" -}}
 {{- ne (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "false" -}}
 {{- end -}}
+
+{{/* The chart routes only these service paths on public API hosts. */}}
+{{- define "aurora.publicServicePath" -}}
+- path: {{ .path | quote }}
+  pathType: {{ .kind }}
+  backend:
+    service:
+      name: {{ include "aurora.fullname" .root }}-{{ .service }}
+      port:
+        number: {{ .port }}
+{{- end }}
+
+{{- define "aurora.validatePublicIngressAnnotations" -}}
+{{- if or (hasKey . "nginx.ingress.kubernetes.io/rewrite-target") (eq (lower (toString (get . "nginx.ingress.kubernetes.io/use-regex"))) "true") }}
+{{- fail "Public API ingress requires literal path matching, including other ingress rules on its host" }}
+{{- end }}
+{{- end }}
