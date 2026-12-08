@@ -29,10 +29,11 @@ def test_membership_uses_database_before_applying_claim(monkeypatch, stored, cla
     lookup = Mock(return_value=stored)
     def audited_lookup(user):
         assert "X-Org-ID" not in request.headers
-        return lookup(user)
+        member = lookup(user)
+        return (member[0], "Fixture" if member[0] else None, True, False, False) if member else None
     monkeypatch.setattr(internal_service, "lookup_user_membership", audited_lookup)
     app.before_request(lambda: internal_service.bind_request_organization(Mock()))
-    @app.get("/sample")
+    @app.get("/sample", endpoint="auth.get_current_user")
     def sample():
         return g._org_id_resolved or ""
     headers = {"X-User-ID": "fixture-user"}
