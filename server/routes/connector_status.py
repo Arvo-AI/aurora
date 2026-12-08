@@ -1232,7 +1232,7 @@ def _check_kubectl(user_id: str, org_id: str) -> Dict[str, Any]:
                     SELECT COUNT(*) FROM (
                         SELECT 1 FROM active_kubectl_connections ac
                             JOIN kubectl_agent_tokens kat ON ac.token = kat.token
-                            WHERE (kat.user_id = %s OR kat.org_id = %s) AND ac.status = 'active'
+                            WHERE (kat.user_id = %s OR kat.org_id = %s) AND kat.expires_at > NOW() AND kat.status = 'active' AND ac.status = 'active'
                         UNION ALL
                         SELECT 1 FROM kubeconfig_clusters
                             WHERE org_id = %s AND is_active = TRUE
