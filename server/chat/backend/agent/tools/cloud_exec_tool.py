@@ -626,9 +626,15 @@ def setup_gcp_environment_isolated(user_id: str, selected_project_id: str | None
             "CLOUDSDK_AUTH_ACCESS_TOKEN": access_token,
             "GOOGLE_CLOUD_PROJECT": project_id,
             "CLOUDSDK_CONFIG": cloudsdk_config_dir,
+            # The properties file above is on this service's own disk. With pod
+            # isolation the command runs in another pod that never sees it, so
+            # the account and project travel as environment too.
+            "CLOUDSDK_CORE_ACCOUNT": account_identity,
             # Expose the temp dir path so callers can clean up after use.
             "_gcloud_tmpdir": cloudsdk_config_dir,
         }
+        if project_id:
+            isolated_env["CLOUDSDK_CORE_PROJECT"] = project_id
         if is_sa_mode:
             # Point gcloud at a concrete ADC source so it doesn't fall through
             # to GCE metadata-server probing when the access token hits a 403

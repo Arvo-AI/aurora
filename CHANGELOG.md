@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.34] - 2026-12-07
+
+### Fixed
+- Pod isolation (`ENABLE_POD_ISOLATION=true`) can run commands on a real
+  cluster. With it on, a command runs only in a terminal pod, and these kept
+  that pod from starting, taking a command, or reaching a cloud API:
+  - The celery worker had no access to create terminal pods, so background
+    investigations and checks lost every cloud command. It now gets the same
+    access as the server and chatbot.
+  - The Role allowed `create` on `pods/exec` but not the `get` the Python
+    client uses, and no `patch` on pods.
+  - An empty `TERMINAL_IMAGE` was passed through instead of resolving to the
+    server image.
+  - The pod was sent an empty runtime class name, which the API server
+    rejects, with a `Never` pull policy.
+  - On EKS with the VPC CNI policy engine no hostname resolved inside the pod:
+    the network policy's private-range exclusion won over its port-only DNS
+    rule. The policy now also allows DNS to the cluster's DNS pods by name.
+  - `gcloud` found no account or project, which were only in a file on the
+    calling service's disk. Both now travel as environment too.
+  - Each check kept its own terminal pod for as long as it ran more often than
+    the idle timeout: one pod per check. A check's pod is now deleted when its
+    run ends.
+
+  With isolation off, nothing changes except that `gcloud` is also given its
+  account and project as environment. With it on, an upgrade restarts the
+  worker with a service-account token mounted.
+- Laptop CLI: `aurora setup` connects the laptop itself, instead of leaving it
+  offline until the next coding-agent session, and the Claude Code monitor
+  command it writes on Windows parses in PowerShell (#908). The install script
+  now asks for CLI 0.1.1.
+
 ## [1.5.33] - 2026-12-07
 
 ### Added

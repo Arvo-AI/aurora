@@ -187,6 +187,15 @@ class ToolExecutor:
             logger.error(f"Unexpected error during command execution: {e}")
             return 126, "", str(e)
 
+    def release_pod(self, user_id: str, session_id: str) -> None:
+        """Delete a session's terminal pod now instead of leaving it to the idle cleanup."""
+        pod_name = self.pod_manager.generate_pod_name(user_id, session_id)
+        try:
+            self.core_v1.delete_namespaced_pod(pod_name, self.namespace, grace_period_seconds=0)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
 
 # Global singleton
 _tool_executor = None

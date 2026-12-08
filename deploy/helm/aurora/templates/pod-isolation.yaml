@@ -43,6 +43,22 @@ spec:
   policyTypes:
     - Egress
   egress:
+    # DNS, to the cluster's own DNS pods by name. The port-only rule below is
+    # not enough on EKS with the VPC CNI policy engine: the cluster DNS address
+    # sits inside the private ranges excluded further down, the exclusion wins,
+    # and nothing in the pod resolves a hostname.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
     # Allow DNS resolution (required for external hostnames)
     - ports:
         - port: 53
@@ -67,12 +83,17 @@ metadata:
   labels:
     {{- include "aurora.labels" . | nindent 4 }}
 rules:
+  # patch: each command stamps last-activity-at on its pod, which the idle
+  # cleanup reads. Without it every pod looks idle from the moment it starts.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["create", "get", "list", "watch", "delete"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  # get: the Python client opens exec as a WebSocket GET, which the API server
+  # authorizes as "get". create: kubectl's POST, and what newer API servers
+  # also require for a WebSocket exec.
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["create"]
+    verbs: ["create", "get"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -105,6 +126,24 @@ metadata:
 subjects:
   - kind: ServiceAccount
     name: {{ include "aurora.fullname" . }}-chatbot
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "aurora.fullname" . }}-terminal-manager
+---
+# Bind the role to celery-worker ServiceAccount (background investigations run
+# their commands from the worker, and so does the idle-pod cleanup task)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "aurora.fullname" . }}-celery-worker-terminal
+  namespace: {{ .Values.config.TERMINAL_NAMESPACE }}
+  labels:
+    {{- include "aurora.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "aurora.fullname" . }}-celery-worker
     namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
