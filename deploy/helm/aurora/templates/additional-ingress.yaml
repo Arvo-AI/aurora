@@ -1,9 +1,14 @@
 {{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
 {{- $server := printf "%s-server" (include "aurora.fullname" .) }}
 {{- $mcp := printf "%s-mcp" (include "aurora.fullname" .) }}
+{{- $restrict := include "aurora.restrictApiPaths" . }}
 {{- range .Values.ingress.additional }}
-{{- $class := .className | default $.Values.ingress.className }}
-{{- $annotations := mergeOverwrite (deepCopy ($.Values.ingress.annotations | default dict)) (.annotations | default dict) }}
+{{- /* With the path list off, an additional ingress is rendered exactly as written, with no checks. */}}
+{{- $class := .className }}
+{{- $annotations := .annotations }}
+{{- if $restrict }}
+{{- $class = .className | default $.Values.ingress.className }}
+{{- $annotations = mergeOverwrite (deepCopy ($.Values.ingress.annotations | default dict)) (.annotations | default dict) }}
 {{- range .rules }}
   {{- $reservedHost := or (eq .host $.Values.ingress.hosts.api) (and $.Values.ingress.hosts.mcp (eq .host $.Values.ingress.hosts.mcp)) }}
   {{- range .http.paths }}
@@ -22,6 +27,7 @@
       {{- end }}
     {{- end }}
   {{- end }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Helm: `config.ENABLE_POD_ISOLATION` now defaults to `"true"`, so agent
+  commands run in separate terminal pods unless you set it to `"false"`.
+  Docker Compose keeps it off, since it has no Kubernetes to start those pods
+  in. If your values file sets the key, your value still wins.
+- Helm: the API host (`ingress.hosts.api`) now routes only a fixed list of
+  paths: health checks, setup script downloads, sign-in callbacks and
+  webhooks. Set `ingress.restrictApiPaths: false` to keep the earlier ingress,
+  where every path on the API host reaches the backend.
+- Helm: with the path list on, the MCP server is reachable from outside the
+  cluster only when `ingress.publishMcp: true`. Turn it on before upgrading if
+  MCP clients connect from outside. See
+  [Kubernetes deployment](website/docs/deployment/kubernetes.md#api-host-paths).
+
 ## [1.5.34] - 2026-12-07
 
 ### Fixed

@@ -87,3 +87,30 @@ def test_maintenance_annotations_and_tls_cover_all_api_rules():
     for doc in api_docs:
         assert doc["metadata"]["annotations"]["nginx.ingress.kubernetes.io/server-snippet"]=="return 503;"
         assert any(t["secretName"]=="fixture-tls" and "api.aurora.example.com" in t["hosts"] for t in doc["spec"]["tls"])
+
+
+@pytest.mark.parametrize("off", [("--set", "ingress.restrictApiPaths=false"), ("--set-string", "ingress.restrictApiPaths=false")])
+def test_turning_the_path_list_off_restores_the_earlier_ingress(off):
+    """One setting keeps an install on the ingress it had: no path list, no host, annotation or additional-rule checks."""
+    docs = render(*off, "--set-string", "ingress.hosts.mcp=mcp.fixture.test",
+                  "--set-string", "ingress.hosts.frontend=api.aurora.example.com",
+                  "--set-json", 'ingress.annotations={"nginx.ingress.kubernetes.io/use-regex":"true"}',
+                  "--set-json", 'ingress.additional=[{"name":"alternate","rules":[{"host":"alt.fixture.test",'
+                  '"http":{"paths":[{"path":"/","backend":{"service":"fixture-aurora-oss-server","port":5080}}]}}]}]')
+    names = {d["metadata"]["name"] for d in docs}
+    assert "fixture-aurora-oss-callbacks" not in names and "fixture-aurora-oss-alternate" in names
+    main = next(d for d in docs if d["metadata"]["name"] == "fixture-aurora-oss-ingress")
+    routed = {(rule["host"], item["path"], item["pathType"], item["backend"]["service"]["name"].rsplit("-", 1)[-1])
+              for rule in main["spec"]["rules"] for item in rule["http"]["paths"]}
+    assert ("api.aurora.example.com", "/", "Prefix", "server") in routed
+    assert ("api.aurora.example.com", "/mcp", "Prefix", "mcp") in routed
+    assert ("mcp.fixture.test", "/", "Prefix", "mcp") in routed
+    assert not any(kind == "Exact" for _, _, kind, _ in routed)
+    alternate = next(d for d in docs if d["metadata"]["name"] == "fixture-aurora-oss-alternate")
+    assert "annotations" not in alternate["metadata"] and "ingressClassName" not in alternate["spec"]
+
+
+def test_the_path_list_is_on_unless_turned_off():
+    values = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert values["ingress"]["restrictApiPaths"] is True and values["ingress"]["publishMcp"] is False
+    render("--set-string", "ingress.hosts.frontend=api.aurora.example.com", success=False)

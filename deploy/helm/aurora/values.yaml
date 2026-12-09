@@ -978,7 +978,17 @@ persistence:
 #   api.aurora.example.com → API Server
 #   ws.aurora.example.com  → WebSocket Server
 ingress:
-  # Expose the authenticated MCP handler on configured public hosts only after opting in.
+  # Route only the listed public paths on the API host: health checks, setup script
+  # downloads, sign-in callbacks and webhooks (deploy/helm/aurora/files/public-api-routes.yaml).
+  # Everything else is reached through the frontend host.
+  # Set to false to keep the ingress this chart rendered before: every path on the API
+  # host goes to the backend, /mcp goes to the MCP server, and no checks are made on
+  # hosts, annotations or additional ingress rules. Use false when your own ingress
+  # rules or host layout cannot take the path list.
+  restrictApiPaths: true
+  # With restrictApiPaths on, the MCP server is reachable from outside only when this is
+  # true (at /mcp on the API host, and on hosts.mcp when set). Turn it on if MCP clients
+  # connect from outside the cluster. Ignored when restrictApiPaths is false.
   publishMcp: false
   enabled: true
   className: "nginx"   # Your ingress controller class (e.g., nginx, traefik, alb, haproxy)

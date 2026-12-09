@@ -1,4 +1,4 @@
-{{- if .Values.ingress.enabled }}
+{{- if and .Values.ingress.enabled (include "aurora.restrictApiPaths" .) }}
 {{- $root := . }}
 {{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
 {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}

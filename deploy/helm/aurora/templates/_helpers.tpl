@@ -374,6 +374,11 @@ Floor a duration at the investigation timeout. Pass
 {{- ne (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "false" -}}
 {{- end -}}
 
+{{/* Non-empty unless ingress.restrictApiPaths is set to false (boolean or string). */}}
+{{- define "aurora.restrictApiPaths" -}}
+{{- if ne (lower (toString .Values.ingress.restrictApiPaths)) "false" }}true{{- end }}
+{{- end }}
+
 {{/* The chart routes only these service paths on public API hosts. */}}
 {{- define "aurora.publicServicePath" -}}
 - path: {{ .path | quote }}

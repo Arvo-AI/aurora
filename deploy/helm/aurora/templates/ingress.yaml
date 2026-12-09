@@ -1,10 +1,15 @@
 {{- if .Values.ingress.enabled }}
 {{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
+{{- $restrict := include "aurora.restrictApiPaths" . }}
 {{- $mcp := .Values.ingress.publishMcp }}
+{{- /* With the path list off, the MCP host is routed whenever it is set, as it was before the list existed. */}}
+{{- $mcpHost := and .Values.ingress.hosts.mcp (or $mcp (not $restrict)) }}
+{{- if $restrict }}
 {{- $hosts := list .Values.ingress.hosts.api .Values.ingress.hosts.frontend .Values.ingress.hosts.ws }}
-{{- if and $mcp .Values.ingress.hosts.mcp }}{{- $hosts = append $hosts .Values.ingress.hosts.mcp }}{{- end }}
-{{- if ne (len $hosts) (len (uniq $hosts)) }}{{- fail "Public API, frontend, WebSocket and optional MCP hosts must be distinct" }}{{- end }}
+{{- if $mcpHost }}{{- $hosts = append $hosts .Values.ingress.hosts.mcp }}{{- end }}
+{{- if ne (len $hosts) (len (uniq $hosts)) }}{{- fail "Public API, frontend, WebSocket and optional MCP hosts must be distinct (or set ingress.restrictApiPaths=false)" }}{{- end }}
 {{- include "aurora.validatePublicIngressAnnotations" (.Values.ingress.annotations | default dict) }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -40,7 +45,7 @@ spec:
         - {{ .Values.ingress.hosts.frontend | quote }}
         - {{ .Values.ingress.hosts.api | quote }}
         - {{ .Values.ingress.hosts.ws | quote }}
-        {{- if and $mcp .Values.ingress.hosts.mcp }}
+        {{- if $mcpHost }}
         - {{ .Values.ingress.hosts.mcp | quote }}
         {{- end }}
       {{- if .Values.ingress.tls.certManager.enabled }}
@@ -65,6 +70,7 @@ spec:
     - host: {{ .Values.ingress.hosts.api | quote }}
       http:
         paths:
+          {{- if $restrict }}
           {{- range $routes.publicExact }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "server" "port" 5080) | nindent 10 }}
           {{- end }}
@@ -72,6 +78,10 @@ spec:
           {{- range list "/mcp" "/mcp/" }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- end }}
+          {{- end }}
+          {{- else }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/mcp" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/" "kind" "Prefix" "service" "server" "port" 5080) | nindent 10 }}
           {{- end }}
     # WebSocket/Chatbot: ws.aurora.example.com
     - host: {{ .Values.ingress.hosts.ws | quote }}
@@ -84,12 +94,16 @@ spec:
                 name: {{ include "aurora.fullname" . }}-chatbot
                 port:
                   number: 5006
-    {{- if and $mcp .Values.ingress.hosts.mcp }}
+    {{- if $mcpHost }}
     - host: {{ .Values.ingress.hosts.mcp | quote }}
       http:
         paths:
+          {{- if $restrict }}
           {{- range list "/mcp" "/mcp/" }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
+          {{- end }}
+          {{- else }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- end }}
     {{- end }}
 {{- end }}
