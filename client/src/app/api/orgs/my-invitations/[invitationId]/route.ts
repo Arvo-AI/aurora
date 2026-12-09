@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -25,7 +26,7 @@ export async function POST(
   }
 
   if (action === 'accept') {
-    const response = await fetch(`${API_BASE_URL}/api/orgs/join`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/orgs/join`, {
       method: 'POST',
       headers: { ...authResult.headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ invitation_id: invitationId }),
@@ -34,7 +35,7 @@ export async function POST(
     return NextResponse.json(data, { status: response.status })
   }
 
-  const response = await fetch(
+  const response = await fetchFromBackend(
     `${API_BASE_URL}/api/orgs/my-invitations/${invitationId}/decline`,
     {
       method: 'POST',

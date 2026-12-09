@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -14,7 +15,7 @@ export async function POST(request: NextRequest) {
     const { headers: authHeaders } = authResult
     const body = await request.json()
 
-    const backendResp = await fetch(`${API_BASE_URL}/api/kubectl/tokens`, {
+    const backendResp = await fetchFromBackend(`${API_BASE_URL}/api/kubectl/tokens`, {
       method: 'POST',
       headers: {
         ...authHeaders,
@@ -49,7 +50,7 @@ export async function GET() {
 
     const { headers: authHeaders } = authResult
 
-    const backendResp = await fetch(`${API_BASE_URL}/api/kubectl/tokens`, {
+    const backendResp = await fetchFromBackend(`${API_BASE_URL}/api/kubectl/tokens`, {
       method: 'GET',
       headers: authHeaders,
     })

@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -13,7 +14,7 @@ export async function GET() {
 
     const { headers: authHeaders } = authResult;
 
-    const response = await fetch(`${API_BASE_URL}/tailscale_api/tailscale/status`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/tailscale_api/tailscale/status`, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',

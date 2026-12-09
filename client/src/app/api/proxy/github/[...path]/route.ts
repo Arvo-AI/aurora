@@ -11,7 +11,7 @@ async function handler(
   if (!backendPath) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
-  return forwardRequest(request, request.method, backendPath, 'github', { redirect: 'error' });
+  return forwardRequest(request, request.method, backendPath, 'github');
 }
 
 export { handler as GET, handler as POST, handler as PUT, handler as DELETE };

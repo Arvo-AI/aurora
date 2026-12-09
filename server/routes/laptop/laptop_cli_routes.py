@@ -42,7 +42,7 @@ def _install_key() -> str:
 def _refuse_identity_headers():
     if not runner_enabled():
         return jsonify({"error": "The laptop runner is turned off on this install."}), 404
-    if any(request.headers.get(name) for name in _IDENTITY_HEADERS):
+    if getattr(g, "had_internal_secret_header", False) or any(request.headers.get(name) for name in _IDENTITY_HEADERS):
         return jsonify({"error": "Identity headers are not accepted on this endpoint."}), 400
     return None
 

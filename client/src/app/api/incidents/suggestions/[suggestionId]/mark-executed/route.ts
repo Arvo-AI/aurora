@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -28,7 +29,7 @@ export async function POST(
       body = undefined;
     }
 
-    const response = await fetch(
+    const response = await fetchFromBackend(
       `${API_BASE_URL}/api/incidents/suggestions/${suggestionId}/mark-executed`,
       {
         method: 'POST',

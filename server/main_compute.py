@@ -18,9 +18,9 @@ deny_same_uid_proc_access()
 import logging
 import os
 import sys
-import hmac
 import secrets
 from flask import Flask, request, jsonify
+from utils.auth.internal_service import check_internal_service_secret
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 from utils.db.db_utils import ensure_database_exists, initialize_tables
@@ -303,31 +303,12 @@ def verify_internal_api_secret():
     and for open endpoints (login, register, health) and external-facing
     webhook/callback/event endpoints called by third-party services.
     """
-    if not _INTERNAL_API_SECRET:
-        return None
-
-    if request.method == "OPTIONS":
-        return None
-
-    if request.path in _OPEN_PATHS:
-        return None
-
     path = request.path
-    if any(
+    exempt = request.method == "OPTIONS" or path in _OPEN_PATHS or any(
         path == prefix or path.startswith(prefix + '/') or (prefix.endswith('/') and path.startswith(prefix))
         for prefix in _OPEN_PREFIXES
-    ):
-        return None
-
-    provided = request.headers.get("X-Internal-Secret", "")
-    if not provided or not hmac.compare_digest(provided, _INTERNAL_API_SECRET):
-        logger.warning(
-            "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",
-            request.method, request.path, request.remote_addr,
-        )
-        return jsonify({"error": "Forbidden: invalid or missing X-Internal-Secret header"}), 403
-
-    return None
+    )
+    return check_internal_service_secret(_INTERNAL_API_SECRET, exempt=exempt)
 
 @app.before_request
 def enforce_mcp_connector_access():

@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -17,7 +18,7 @@ export async function DELETE(
     const { headers: authHeaders } = authResult
     const { clusterId } = params
 
-    const backendResp = await fetch(`${API_BASE_URL}/api/kubectl/connections/${clusterId}`, {
+    const backendResp = await fetchFromBackend(`${API_BASE_URL}/api/kubectl/connections/${clusterId}`, {
       method: 'DELETE',
       headers: authHeaders,
     })

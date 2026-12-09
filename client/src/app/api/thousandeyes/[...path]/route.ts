@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
+import { buildBackendUrl, fetchBackend } from '@/lib/backend-url';
+import { resolveProxyRoute } from '@/lib/proxy-routes';
 
 const API_BASE_URL = process.env.BACKEND_URL;
 const FETCH_TIMEOUT_MS = 15000;
@@ -16,7 +18,10 @@ async function proxyToBackend(request: NextRequest, { params }: { params: Promis
     }
 
     const { path } = await params;
-    const subPath = path.join('/');
+    const backendPath = resolveProxyRoute('/thousandeyes', request.method, path);
+    if (!backendPath) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    const backendUrl = buildBackendUrl(API_BASE_URL, backendPath, request.nextUrl.searchParams);
+    if (!backendUrl) return NextResponse.json({ error: 'Invalid backend path' }, { status: 400 });
     const { headers: authHeaders } = authResult;
 
     const controller = new AbortController();
@@ -33,17 +38,16 @@ async function proxyToBackend(request: NextRequest, { params }: { params: Promis
       if (body) fetchOptions.body = body;
     }
 
-    const backendUrl = `${API_BASE_URL}/thousandeyes/${subPath}${request.nextUrl.search}`;
     let response: Response;
     try {
-      response = await fetch(backendUrl, fetchOptions);
+      response = await fetchBackend(backendUrl, fetchOptions);
     } finally {
       clearTimeout(timeoutId);
     }
 
     if (!response.ok) {
       const text = await response.text();
-      console.error(`[api/thousandeyes/${subPath}] Backend error:`, text);
+      console.error('[api/thousandeyes] Backend request failed:', response.status);
       let errorMessage: string;
       try {
         const parsed = JSON.parse(text);

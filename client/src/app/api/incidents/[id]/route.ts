@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -28,7 +29,7 @@ export async function GET(
     const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/incidents/${id}`, {
+      const response = await fetchFromBackend(`${API_BASE_URL}/api/incidents/${id}`, {
         method: 'GET',
         headers: authHeaders,
         credentials: 'include',
@@ -84,7 +85,7 @@ export async function PATCH(
     const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/incidents/${id}`, {
+      const response = await fetchFromBackend(`${API_BASE_URL}/api/incidents/${id}`, {
         method: 'PATCH',
         headers: {
           ...authHeaders,

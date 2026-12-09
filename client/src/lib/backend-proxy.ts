@@ -1,19 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
-import { hasDotSegment } from '@/lib/backend-path';
 import { env } from '@/lib/server-env';
+import { buildBackendUrl, fetchBackend } from './backend-url';
+import { resolveProxyRoute, type ProxyBase } from './proxy-routes';
 
 const METHODS_WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-interface ProxyOptions {
-  timeoutMs?: number;
-  passBody?: boolean;
-  redirect?: RequestRedirect;
-}
-
-function buildUrl(backendPath: string, qs?: string): string {
-  return qs ? `${env.BACKEND_URL}${backendPath}?${qs}` : `${env.BACKEND_URL}${backendPath}`;
-}
 
 // Extract and forward the request body; multipart is streamed, everything else buffered as text.
 async function prepareBody(
@@ -108,20 +99,14 @@ async function proxyToBackend(
   backendPath: string,
   errorLabel: string,
   baseHeaders: Record<string, string>,
-  options: ProxyOptions = {},
+  options: { timeoutMs?: number; passBody?: boolean } = {},
 ): Promise<NextResponse> {
   const { timeoutMs = 30_000, passBody = !METHODS_WITHOUT_BODY.has(method.toUpperCase()) } = options;
 
-  // fetch() resolves "." and ".." segments, so a path carrying one would reach a
-  // different backend route than this handler built, with this proxy's credentials.
-  if (hasDotSegment(backendPath)) {
-    console.warn(`[api/${errorLabel}] Refused a backend path that contains a dot segment`);
-    return NextResponse.json({ error: 'Invalid path' }, { status: 400 });
-  }
-
   try {
     const { searchParams } = new URL(request.url);
-    const url = buildUrl(backendPath, searchParams.toString());
+    const url = buildBackendUrl(env.BACKEND_URL, backendPath, searchParams);
+    if (!url) return NextResponse.json({ error: 'Invalid backend path' }, { status: 400 });
 
     const headers: Record<string, string> = { ...baseHeaders };
     if (env.INTERNAL_API_SECRET) {
@@ -139,13 +124,12 @@ async function proxyToBackend(
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchBackend(url, {
         method,
         headers,
         body,
         credentials: 'include',
         cache: 'no-store',
-        redirect: options.redirect,
         signal: controller.signal,
         ...(useDuplex ? { duplex: 'half' as const } : {}),
       } as RequestInit);
@@ -176,12 +160,24 @@ export async function forwardRequest(
   method: string,
   backendPath: string,
   errorLabel: string,
-  options: ProxyOptions = {},
+  options: { timeoutMs?: number; passBody?: boolean } = {},
 ): Promise<NextResponse> {
   const authResult = await getAuthenticatedUser();
   if (authResult instanceof NextResponse) return authResult;
 
   return proxyToBackend(request, method, backendPath, errorLabel, authResult.headers, options);
+}
+
+export async function forwardScopedRequest(
+  request: NextRequest,
+  base: ProxyBase,
+  segments: readonly string[] | undefined,
+  errorLabel: string,
+  options: { timeoutMs?: number; passBody?: boolean } = {},
+): Promise<NextResponse> {
+  const path = resolveProxyRoute(base, request.method, segments);
+  if (!path) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  return forwardRequest(request, request.method, path, errorLabel, options);
 }
 
 /**
@@ -201,7 +197,7 @@ export async function forwardPublicRequest(
   method: string,
   backendPath: string,
   errorLabel: string,
-  options: ProxyOptions = {},
+  options: { timeoutMs?: number; passBody?: boolean } = {},
 ): Promise<NextResponse> {
   return proxyToBackend(request, method, backendPath, errorLabel, {}, options);
 }

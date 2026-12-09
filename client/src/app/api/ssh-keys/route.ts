@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 import { env } from '@/lib/server-env'
@@ -12,7 +13,7 @@ export async function GET() {
 
     const { headers: authHeaders } = authResult
 
-    const backendResp = await fetch(`${env.BACKEND_URL}/api/ssh-keys`, {
+    const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/ssh-keys`, {
       method: 'GET',
       headers: authHeaders,
     })
@@ -47,7 +48,7 @@ export async function POST(request: NextRequest) {
 
     const { headers: authHeaders } = authResult
 
-    const backendResp = await fetch(`${env.BACKEND_URL}/api/ssh-keys`, {
+    const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/ssh-keys`, {
       method: 'POST',
       headers: {
         ...authHeaders,

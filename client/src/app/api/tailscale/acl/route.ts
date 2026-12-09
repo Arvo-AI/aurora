@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
       ? `${API_BASE_URL}/tailscale_api/tailscale/acl?tailnet=${encodeURIComponent(tailnet)}`
       : `${API_BASE_URL}/tailscale_api/tailscale/acl`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',
@@ -56,7 +57,7 @@ export async function PUT(request: NextRequest) {
       ? `${API_BASE_URL}/tailscale_api/tailscale/acl?tailnet=${encodeURIComponent(tailnet)}`
       : `${API_BASE_URL}/tailscale_api/tailscale/acl`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'PUT',
       headers: {
         ...authHeaders,
