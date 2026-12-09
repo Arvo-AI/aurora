@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 import { isAdmin } from '@/lib/roles';
+import { fetchFromBackend } from '@/lib/backend-url';
 
 const API_BASE_URL = process.env.BACKEND_URL;
 
@@ -16,11 +17,10 @@ export async function proxyModelRouting(
     const { headers: authHeaders, role } = authResult;
     if (init.adminOnly && !isAdmin(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-    const response = await fetch(`${API_BASE_URL}/api/model-routing${path}`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/model-routing${path}`, {
       method: init.method,
       headers: init.body === undefined ? authHeaders : { ...authHeaders, 'Content-Type': 'application/json' },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      credentials: 'include',
       cache: 'no-store',
     });
     const payload = await response.json().catch(() => ({ error: 'Unexpected response' }));
