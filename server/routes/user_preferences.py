@@ -4,14 +4,12 @@ from flask import Blueprint, request, jsonify
 from utils.auth.stateless_auth import (
     store_user_preference,
     get_user_preference,
-    get_credentials_from_db,
     get_org_id_from_request,
     get_org_id_for_user,
     store_org_preference,
     get_org_preference,
     set_rls_context,
 )
-from utils.log_sanitizer import sanitize
 from utils.notifications.slack_alert_match import SOURCE_REPLY_PREFERENCES
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.enforcer import enforce_with_reload
@@ -146,18 +144,6 @@ def clear_session(user_id):
             cursor.close()
         if 'conn' in locals() and conn:
             conn.close()
-
-@user_preferences_bp.route('/api/credentials/<provider>', methods=['GET'])
-@require_permission("user_preferences", "read")
-def get_credentials(user_id, provider):
-    """Get provider credentials from database."""
-    credentials = get_credentials_from_db(user_id, provider)
-    if credentials:
-        logger.info(f"Retrieved {sanitize(provider)} credentials for user {sanitize(user_id)}")
-        return jsonify(credentials)
-    else:
-        logger.warning(f"No {sanitize(provider)} credentials found for user {sanitize(user_id)}")
-        return jsonify({"error": f"No {provider} credentials found"}), 404
 
 @user_preferences_bp.route('/api/user-preferences/batch', methods=['GET'])
 @require_permission("user_preferences", "read")
