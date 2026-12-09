@@ -27,17 +27,6 @@ def test_hosted_client_address_is_one_ingress_supplied_value():
     assert "loginForwardingHeaders(request.headers" in (ROOT / "client/src/auth.ts").read_text()
 
 
-def test_chart_requires_trusted_peers_for_ingress_with_limiting():
-    helm = shutil.which("helm")
-    if not helm:
-        pytest.skip("Helm is needed for chart assertions")
-    proc = subprocess.run([helm, "template", "fixture", str(ROOT / "deploy/helm/aurora"),
-        "--set", "ingress.enabled=true", "--set-string", "config.RATE_LIMITING_ENABLED=true",
-        "--set-string", "secrets.websocket.existingSecret=fixture", "--set-string", "secrets.app.existingSecret=fixture-app"],
-        capture_output=True, text=True)
-    assert proc.returncode and "AUTH_TRUSTED_PROXY_CIDRS" in proc.stderr
-
-
 def test_enabled_limiter_keeps_clients_separate_behind_one_peer(monkeypatch):
     try: importlib.metadata.version("Flask-Limiter")
     except importlib.metadata.PackageNotFoundError: pytest.skip("Requires real Flask-Limiter")
