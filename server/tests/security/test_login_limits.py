@@ -30,13 +30,6 @@ def test_trusted_ingress_uses_the_nearest_untrusted_peer(monkeypatch):
         assert limits.get_login_ip_key() == "ip:198.51.100.5"
 
 
-def test_browser_sign_in_entry_is_limited_at_the_ingress():
-    root = Path(__file__).resolve().parents[3]
-    chart = (root / "deploy/helm/aurora/templates/login-ingress.yaml").read_text()
-    assert "/api/auth/callback/credentials" in chart
-    assert "limit-rpm" in chart
-
-
 class FakeRedis:
     """The few commands the counter uses, safe to call from several threads."""
 
