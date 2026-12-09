@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
@@ -16,6 +17,7 @@ export async function PUT(
 
     const { headers: authHeaders } = authResult
     const { id } = await params
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const encodedId = encodeURIComponent(id)
     const body = await request.json()
 
@@ -52,6 +54,7 @@ export async function DELETE(
 
     const { headers: authHeaders } = authResult
     const { id } = await params
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const encodedId = encodeURIComponent(id)
 
     const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/vms/manual/${encodedId}`, {

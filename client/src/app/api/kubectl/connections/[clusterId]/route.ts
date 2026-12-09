@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
@@ -6,7 +7,7 @@ const API_BASE_URL = process.env.BACKEND_URL
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { clusterId: string } }
+  { params }: { params: Promise<{ clusterId: string }> }
 ) {
   try {
     const authResult = await getAuthenticatedUser()
@@ -16,7 +17,8 @@ export async function DELETE(
     }
 
     const { headers: authHeaders } = authResult
-    const { clusterId } = params
+    const { clusterId } = await params
+    if (!isSafePathSegment(clusterId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     const backendResp = await fetchFromBackend(`${API_BASE_URL}/api/kubectl/connections/${clusterId}`, {
       method: 'DELETE',

@@ -770,10 +770,6 @@ app.register_blueprint(graph_bp)
 from routes.prediscovery import bp as prediscovery_bp
 app.register_blueprint(prediscovery_bp, url_prefix="/api/prediscovery")
 
-# ---- Debug Routes ----
-from routes.debug import register_debug_routes
-register_debug_routes(app, _AURORA_ENV)
-
 # --- Onboarding Routes ---
 from routes.onboarding_routes import onboarding_bp
 app.register_blueprint(onboarding_bp, url_prefix="/api/onboarding")

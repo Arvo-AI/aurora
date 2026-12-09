@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
@@ -14,6 +15,7 @@ export async function GET(
 
     const { headers: authHeaders } = authResult;
     const { sessionId } = await params;
+    if (!isSafePathSegment(sessionId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     const response = await fetchFromBackend(
       `${API_BASE_URL}/api/llm-usage/session/${sessionId}`,

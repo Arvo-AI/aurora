@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { NextRequest } from 'next/server';
 import { forwardRequest } from '@/lib/backend-proxy';
 
@@ -6,6 +7,7 @@ export async function GET(
   { params }: { params: Promise<{ sid: string }> }
 ) {
   const { sid } = await params;
+  if (!isSafePathSegment(sid)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
   const jobPath = `/splunk/search/jobs/${encodeURIComponent(sid)}`;
   // results=true is the results endpoint. The job URL only returns status.
   const path = request.nextUrl.searchParams.get('results') === 'true'
@@ -19,6 +21,7 @@ export async function DELETE(
   { params }: { params: Promise<{ sid: string }> }
 ) {
   const { sid } = await params;
+  if (!isSafePathSegment(sid)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
   return forwardRequest(
     request,
     'DELETE',
