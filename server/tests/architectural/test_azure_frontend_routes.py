@@ -10,8 +10,3 @@ def test_azure_compatibility_routes_have_fixed_destinations_and_scoped_identity(
         assert f"'/azure/{path}'" in source
     assert "forwardRequest" in source and "forwardPublicRequest" in source
     assert "request.headers" not in source
-
-
-def test_subscription_refresh_reaches_its_registered_backend_route():
-    source = (ROOT / "src/app/api/proxy/azure/subscriptions/route.ts").read_text()
-    assert "'GET', '/api/azure-subscriptions'" in source

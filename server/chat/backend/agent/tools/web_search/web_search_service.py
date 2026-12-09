@@ -426,7 +426,7 @@ class WebSearchService:
             logger.debug(f"SearXNG request: {search_url} with params: {params}")
 
             timeout = aiohttp.ClientTimeout(total=30, sock_read=30)
-            async with self.session.get(search_url, params=params, timeout=timeout, allow_redirects=False) as response:
+            async with self.session.get(search_url, params=params, timeout=timeout) as response:
                 if response.status == 200:
                     data = await response.json()
 

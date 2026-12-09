@@ -9,7 +9,7 @@ the caller passes ``trusted=True`` for known-safe internal operations.
 
 import logging
 import os
-from utils.terminal.isolation import pod_isolation_enabled, terminal_environment
+from utils.terminal.isolation import pod_isolation_enabled
 import re
 import shlex
 import subprocess
@@ -129,7 +129,7 @@ def _terminal_run(
                 shell=shell if isinstance(cmd, str) else False,
                 timeout=timeout or 300,
                 cwd=cwd,
-                env=env if env is not None else terminal_environment(),
+                env=env,  # Use env directly (already contains PATH, HOME, etc.)
                 **kwargs
             )
             

@@ -17,8 +17,6 @@ def mcp_http_client(*, endpoint=None, **kwargs):
         async def handle_async_request(self, request):
             url = str(request.url)
             _, host, port = origin(url)
-            if endpoint and origin(endpoint) != origin(url):
-                raise ValueError("MCP transport redirected outside its configured origin")
             allowed = mcp_private_targets()
             address = await asyncio.to_thread(checked_address, host, port, private=allowed, shared=allowed)
             pinned = httpx.Request(request.method, request.url.copy_with(host=address), headers=request.headers,
