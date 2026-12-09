@@ -95,7 +95,7 @@ export default function ManageKubectlClustersPage() {
     })),
   ];
 
-  const reload = () => { reloadAgents(); reloadKubeconfigs(); };
+  const reload = () => { void reloadAgents(); void reloadKubeconfigs(); };
 
   const handleDisconnect = (cluster: ConnectedCluster) => {
     setClusterToDelete(cluster);
