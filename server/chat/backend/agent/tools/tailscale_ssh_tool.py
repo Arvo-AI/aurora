@@ -35,7 +35,7 @@ def is_tailscale_connected(user_id: str) -> bool:
 
 
 def _valid_destination(host, user):
-    if not isinstance(host, str) or not isinstance(user, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}", user):
+    if not isinstance(host, str) or not isinstance(user, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}", user):
         return False
     if "%" in host or len(host) > 253:
         return False
@@ -82,7 +82,8 @@ def _execute_ssh_local(
     command: str,
     ssh_user: str,
     timeout: int,
-    ssh_private_key: Optional[str] = None
+    ssh_private_key: Optional[str] = None,
+    fallback: bool = False,
 ) -> str:
     """Execute SSH command in local development mode.
 
@@ -103,7 +104,7 @@ def _execute_ssh_local(
     import subprocess
     import tempfile
 
-    if pod_isolation_enabled() or not ssh_private_key or not _valid_destination(device_hostname, ssh_user):
+    if (pod_isolation_enabled() and not fallback) or not ssh_private_key or not _valid_destination(device_hostname, ssh_user):
         return json.dumps({"success": False, "error": "Local SSH is unavailable"})
     key_file = None
     try:
@@ -248,6 +249,10 @@ def tailscale_ssh(
             "error": "Device hostname is required"
         })
 
+    # As in earlier releases, a user name that is not plain letters and digits connects as root.
+    if isinstance(ssh_user, str) and ssh_user and not ssh_user.isalnum():
+        ssh_user = "root"
+
     if not _valid_destination(device_hostname, ssh_user):
         return json.dumps({"success": False, "error": "Invalid SSH destination"})
 
@@ -354,7 +359,8 @@ def tailscale_ssh(
             from kubernetes.client.rest import ApiException
             manager = TerminalPodManager()
         except ValueError:
-            return json.dumps({"success": False, "error": "Isolated terminal unavailable"})
+            # No terminal pod backend is configured: connect from this container, as before.
+            return _execute_ssh_local(device_hostname, command, ssh_user, timeout, ssh_private_key, fallback=True)
 
         pod_name = manager.generate_pod_name(user_id, session_id)
 

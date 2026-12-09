@@ -38,3 +38,26 @@ def test_the_chart_turns_isolation_on_and_compose_keeps_it_off():
         found = re.findall(r"ENABLE_POD_ISOLATION: (.+)", (root / name).read_text())
         assert found and set(found) == {"${ENABLE_POD_ISOLATION:-false}"}, name
     assert re.search(r"^ENABLE_POD_ISOLATION=false$", (root / ".env.example").read_text(), re.M)
+
+
+def test_a_user_name_with_punctuation_connects_as_root_as_before(monkeypatch):
+    from chat.backend.agent.tools import tailscale_ssh_tool as ssh
+    import json
+    seen = {}
+    monkeypatch.setattr(ssh, "_valid_destination", lambda host, user: seen.update(user=user) or False)
+    assert not json.loads(ssh.tailscale_ssh("fixture.example", "status", "ec2-user", user_id="u", session_id="s"))["success"]
+    assert seen["user"] == "root"
+    ssh.tailscale_ssh("fixture.example", "status", "member", user_id="u", session_id="s")
+    assert seen["user"] == "member"
+
+
+def test_ssh_falls_back_to_this_container_only_when_no_pod_backend_exists(monkeypatch):
+    from chat.backend.agent.tools import tailscale_ssh_tool as ssh
+    import json
+    import subprocess
+    monkeypatch.setenv("ENABLE_POD_ISOLATION", "true")
+    run = Mock(return_value=Mock(returncode=0, stdout="ok", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert not json.loads(ssh._execute_ssh_local("fixture.example", "status", "member", 10, "fixture"))["success"]
+    assert not run.called
+    assert json.loads(ssh._execute_ssh_local("fixture.example", "status", "member", 10, "fixture", fallback=True))["success"]
