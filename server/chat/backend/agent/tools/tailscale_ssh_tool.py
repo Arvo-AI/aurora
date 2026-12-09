@@ -460,7 +460,7 @@ fi
         # In K8s, Tailscale runs with --tun=userspace-networking which doesn't create
         # a kernel tun device. Direct SSH to 100.x.x.x IPs fails because the kernel
         # can't route to them. ProxyCommand routes traffic through Tailscale's tunnel.
-        ssh_cmd = _ssh_argv(device_hostname, ssh_user, command, "/tmp/.ssh/aurora_key", in_pod=True)
+        ssh_cmd = _ssh_argv(device_hostname, ssh_user, command, "/tmp/.ssh/aurora_key", in_pod=True)  # NOSONAR - inside the user's own sandbox pod, in a directory created with umask 077
 
         try:
             manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)

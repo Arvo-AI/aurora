@@ -59,7 +59,7 @@ export default function ManageKubectlClustersPage() {
     })),
   ];
 
-  const reload = () => { reloadAgents(); };
+  const reload = () => { void reloadAgents(); };
 
   const handleDisconnect = (cluster: ConnectedCluster) => {
     setClusterToDelete(cluster);

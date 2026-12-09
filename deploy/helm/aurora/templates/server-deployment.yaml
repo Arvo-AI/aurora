@@ -30,7 +30,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/part-of: aurora
     spec:
-      serviceAccountName: {{ include "aurora.fullname" . }}-server
+      serviceAccountName: {{ include "aurora.fullname" . }}-server # NOSONAR - bound to a Role in pod-isolation.yaml when isolation is on, token not mounted otherwise
       # Pod isolation requires K8s API access to create terminal pods
       automountServiceAccountToken: {{ include "aurora.podIsolationEnabled" . }}
       securityContext:

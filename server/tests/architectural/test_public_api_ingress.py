@@ -86,7 +86,7 @@ def test_maintenance_annotations_and_tls_cover_all_api_rules():
     assert len(api_docs)==2
     for doc in api_docs:
         assert doc["metadata"]["annotations"]["nginx.ingress.kubernetes.io/server-snippet"]=="return 503;"
-        assert any(t["secretName"]=="fixture-tls" and "api.aurora.example.com" in t["hosts"] for t in doc["spec"]["tls"])
+        assert any(t["secretName"]=="fixture-tls" and any(h=="api.aurora.example.com" for h in t["hosts"]) for t in doc["spec"]["tls"])
 
 
 @pytest.mark.parametrize("off", [("--set", "ingress.restrictApiPaths=false"), ("--set-string", "ingress.restrictApiPaths=false")])

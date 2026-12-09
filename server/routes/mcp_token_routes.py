@@ -44,8 +44,8 @@ def create_mcp_token(user_id):
             return jsonify({'error': "access must be 'full' or 'read_only'"}), 400
         try:
             expires_at = token_expiry(data.get('expires_days'))
-        except ValueError as exc:
-            return jsonify({'error': str(exc)}), 400
+        except ValueError:
+            return jsonify({'error': 'expires_days must be a positive integer in a valid range'}), 400
         token = _generate_token()
         org_id = get_org_id_from_request()
         if not org_id:
