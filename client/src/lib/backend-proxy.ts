@@ -5,6 +5,12 @@ import { env } from '@/lib/server-env';
 
 const METHODS_WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+interface ProxyOptions {
+  timeoutMs?: number;
+  passBody?: boolean;
+  redirect?: RequestRedirect;
+}
+
 function buildUrl(backendPath: string, qs?: string): string {
   return qs ? `${env.BACKEND_URL}${backendPath}?${qs}` : `${env.BACKEND_URL}${backendPath}`;
 }
@@ -102,7 +108,7 @@ async function proxyToBackend(
   backendPath: string,
   errorLabel: string,
   baseHeaders: Record<string, string>,
-  options: { timeoutMs?: number; passBody?: boolean } = {},
+  options: ProxyOptions = {},
 ): Promise<NextResponse> {
   const { timeoutMs = 30_000, passBody = !METHODS_WITHOUT_BODY.has(method.toUpperCase()) } = options;
 
@@ -139,6 +145,7 @@ async function proxyToBackend(
         body,
         credentials: 'include',
         cache: 'no-store',
+        redirect: options.redirect,
         signal: controller.signal,
         ...(useDuplex ? { duplex: 'half' as const } : {}),
       } as RequestInit);
@@ -169,7 +176,7 @@ export async function forwardRequest(
   method: string,
   backendPath: string,
   errorLabel: string,
-  options: { timeoutMs?: number; passBody?: boolean } = {},
+  options: ProxyOptions = {},
 ): Promise<NextResponse> {
   const authResult = await getAuthenticatedUser();
   if (authResult instanceof NextResponse) return authResult;
@@ -194,7 +201,7 @@ export async function forwardPublicRequest(
   method: string,
   backendPath: string,
   errorLabel: string,
-  options: { timeoutMs?: number; passBody?: boolean } = {},
+  options: ProxyOptions = {},
 ): Promise<NextResponse> {
   return proxyToBackend(request, method, backendPath, errorLabel, {}, options);
 }
