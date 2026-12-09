@@ -184,7 +184,7 @@ def is_kubectl_onprem_connected(user_id: str) -> bool:
                 cursor.execute("""
                     SELECT COUNT(*) FROM active_kubectl_connections c
                         JOIN kubectl_agent_tokens t ON c.token = t.token
-                        WHERE (t.user_id = %s OR t.org_id = %s) AND t.expires_at > NOW() AND t.status = 'active' AND c.status = 'active'
+                        WHERE (t.user_id = %s OR t.org_id = %s) AND (t.expires_at IS NULL OR t.expires_at > NOW()) AND t.status = 'active' AND c.status = 'active'
                 """, (user_id, org_id))
                 count = cursor.fetchone()[0]
                 return count > 0

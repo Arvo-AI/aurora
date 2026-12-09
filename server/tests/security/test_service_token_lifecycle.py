@@ -1,4 +1,4 @@
-"""Service credentials have a one-way lookup key and a bounded lifetime."""
+"""Service credentials have a one-way lookup key. A lifetime is optional."""
 from datetime import datetime, timedelta, timezone
 import secrets
 import pytest
@@ -11,8 +11,10 @@ def test_storage_keys_and_default_lifetime():
     assert digest.startswith("sha256:") and len(digest) == 71
     assert token_digest(digest) != digest and token_digest(token) == digest
     now = datetime.now(timezone.utc)
-    assert now + timedelta(days=89) < token_expiry(None) <= now + timedelta(days=90, seconds=2)
-    for days in (0, -1, 366, False, 1.5):
+    assert token_expiry(None) is None
+    assert now + timedelta(days=29) < token_expiry(30) <= now + timedelta(days=30, seconds=2)
+    assert now + timedelta(days=365) < token_expiry("366") <= now + timedelta(days=366, seconds=2)
+    for days in (0, -1, False, 1.5, "", "x", 10**9):
         with pytest.raises(ValueError):
             token_expiry(days)
 
@@ -29,7 +31,8 @@ def test_legacy_credential_migration(db_session):
         cur.execute("INSERT INTO active_kubectl_connections VALUES (%s)", (raw_agent,))
         migrate_tokens(cur)
         migrate_tokens(cur)
-        cur.execute("SELECT token = %s, expires_at BETWEEN NOW()+INTERVAL '89 days' AND NOW()+INTERVAL '91 days' FROM mcp_tokens", (token_digest(raw_mcp),))
+        # A token that had no expiry before the upgrade still has none after it.
+        cur.execute("SELECT token = %s, expires_at IS NULL FROM mcp_tokens", (token_digest(raw_mcp),))
         assert cur.fetchone() == (True, True)
         cur.execute("SELECT a.token = %s, a.expires_at BETWEEN NOW() AND NOW()+INTERVAL '2 days' FROM kubectl_agent_tokens a JOIN active_kubectl_connections c USING(token)", (token_digest(raw_agent),))
         assert cur.fetchone() == (True, True)

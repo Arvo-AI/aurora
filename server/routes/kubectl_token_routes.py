@@ -116,7 +116,7 @@ def list_connections(user_id):
             conn.commit()
             query = """SELECT c.cluster_id, c.connected_at, c.last_heartbeat, c.agent_version, c.status, t.cluster_name
                        FROM active_kubectl_connections c JOIN kubectl_agent_tokens t ON c.token = t.token
-                       WHERE t.org_id = %s AND t.status = 'active' AND t.expires_at > NOW()""" + (" AND c.token = %s" if token_filter else "") + " ORDER BY c.connected_at DESC"
+                       WHERE t.org_id = %s AND t.status = 'active' AND (t.expires_at IS NULL OR t.expires_at > NOW())""" + (" AND c.token = %s" if token_filter else "") + " ORDER BY c.connected_at DESC"
             cursor.execute(query, (org_id, token_digest(token_filter)) if token_filter else (org_id,))
             connections = cursor.fetchall()
             cursor.close()

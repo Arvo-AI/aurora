@@ -188,7 +188,8 @@ def test_admin_sees_every_token_in_the_org_with_its_owner(client, db):
     assert by_name["admin laptop"]["is_mine"] is True
     from utils.auth.service_tokens import token_digest
     with db.cursor() as cur:
-        cur.execute("SELECT token = %s, expires_at > NOW() FROM mcp_tokens WHERE id = %s",
+        # Created without a lifetime, so it does not expire.
+        cur.execute("SELECT token = %s, expires_at IS NULL FROM mcp_tokens WHERE id = %s",
                     (token_digest(created["token"]), created["id"]))
         assert cur.fetchone() == (True, True)
     # The secret is shown once, at creation, to its owner only.

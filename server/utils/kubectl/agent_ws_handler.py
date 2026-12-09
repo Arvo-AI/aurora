@@ -33,7 +33,7 @@ def _active_agent(cluster_id, digest):
         with conn.cursor() as cur:
             cur.execute("SET LOCAL myapp.kubectl_token_resolve = 'true'")
             cur.execute("SELECT 1 FROM active_kubectl_connections c JOIN kubectl_agent_tokens t USING (token) "
-                        "WHERE c.cluster_id=%s AND t.token=%s AND t.status='active' AND t.expires_at > NOW()",
+                        "WHERE c.cluster_id=%s AND t.token=%s AND t.status='active' AND (t.expires_at IS NULL OR t.expires_at > NOW())",
                         (cluster_id, digest))
             return bool(cur.fetchone())
     finally:
@@ -61,7 +61,7 @@ def get_agent_websocket_by_cluster(user_id: str, cluster_identifier: str):
             SELECT c.cluster_id, t.org_id, t.token
             FROM active_kubectl_connections c
             JOIN kubectl_agent_tokens t ON c.token = t.token
-            WHERE c.cluster_id = %s AND c.status = 'active' AND t.status='active' AND t.expires_at > NOW()
+            WHERE c.cluster_id = %s AND c.status = 'active' AND t.status='active' AND (t.expires_at IS NULL OR t.expires_at > NOW())
         """, (cluster_identifier,))
         result = cursor.fetchone()
         
@@ -114,7 +114,7 @@ async def handle_kubectl_agent(websocket) -> None:
             # select_by_token_resolve policy (same pattern as mcp_tokens).
             cursor.execute("SET LOCAL myapp.kubectl_token_resolve = 'true'")
             cursor.execute("SELECT cluster_name, user_id, org_id FROM kubectl_agent_tokens "
-                           "WHERE token = %s AND status = 'active' AND expires_at > NOW() FOR UPDATE", (digest,))
+                           "WHERE token = %s AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE", (digest,))
             result = cursor.fetchone()
             if not result:
                 await websocket.close(code=1008, reason="Invalid or expired token")

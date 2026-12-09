@@ -1232,7 +1232,7 @@ def _check_kubectl(user_id: str, org_id: str) -> Dict[str, Any]:
                 cursor.execute("""
                     SELECT COUNT(*) FROM active_kubectl_connections ac
                         JOIN kubectl_agent_tokens kat ON ac.token = kat.token
-                        WHERE (kat.user_id = %s OR kat.org_id = %s) AND kat.expires_at > NOW() AND kat.status = 'active' AND ac.status = 'active'
+                        WHERE (kat.user_id = %s OR kat.org_id = %s) AND (kat.expires_at IS NULL OR kat.expires_at > NOW()) AND kat.status = 'active' AND ac.status = 'active'
                 """, (user_id, org_id))
                 count = cursor.fetchone()[0]
         return {"connected": count > 0}

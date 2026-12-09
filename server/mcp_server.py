@@ -124,7 +124,7 @@ def _resolve_token_access(token: str) -> Tuple[str, str, str]:
             cur.execute(
                 "SELECT t.user_id, t.org_id, t.access FROM mcp_tokens t "
                 "WHERE t.token = %s AND t.status = 'active' "
-                "AND t.expires_at > NOW() "
+                "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
                 "AND EXISTS (SELECT 1 FROM users u "
                 "WHERE u.id = t.user_id AND u.org_id = t.org_id)",
                 (digest,),
