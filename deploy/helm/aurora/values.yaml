@@ -978,6 +978,8 @@ persistence:
 #   api.aurora.example.com → API Server
 #   ws.aurora.example.com  → WebSocket Server
 ingress:
+  # Expose the authenticated MCP handler on configured public hosts only after opting in.
+  publishMcp: false
   enabled: true
   className: "nginx"   # Your ingress controller class (e.g., nginx, traefik, alb, haproxy)
 
@@ -1070,8 +1072,8 @@ ingress:
     #     - host: "api-external.example.com"
     #       http:
     #         paths:
-    #           - path: /
-    #             pathType: Prefix
+    #           - path: /github/webhook
+    #             pathType: Exact
     #             backend:
     #               service: aurora-oss-server
     #               port: 5080

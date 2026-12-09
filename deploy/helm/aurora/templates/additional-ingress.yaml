@@ -1,4 +1,28 @@
+{{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
+{{- $server := printf "%s-server" (include "aurora.fullname" .) }}
+{{- $mcp := printf "%s-mcp" (include "aurora.fullname" .) }}
 {{- range .Values.ingress.additional }}
+{{- $class := .className | default $.Values.ingress.className }}
+{{- $annotations := mergeOverwrite (deepCopy ($.Values.ingress.annotations | default dict)) (.annotations | default dict) }}
+{{- range .rules }}
+  {{- $reservedHost := or (eq .host $.Values.ingress.hosts.api) (and $.Values.ingress.hosts.mcp (eq .host $.Values.ingress.hosts.mcp)) }}
+  {{- range .http.paths }}
+    {{- $kind := .pathType | default "Prefix" }}
+    {{- $backend := .backend.service }}
+    {{- if or $reservedHost (eq $backend $server) (eq $backend $mcp) }}
+      {{- include "aurora.validatePublicIngressAnnotations" $annotations }}
+      {{- $public := and (eq $kind "Exact") (has .path $routes.publicExact) }}
+      {{- $sensitive := or (and (eq $kind "Exact") (has .path $routes.callbackExact)) (and (eq $kind "Prefix") (has .path $routes.callbackPrefix)) }}
+      {{- if eq $backend $server }}
+        {{- if or (ne (int .backend.port) 5080) (not (or $public $sensitive)) }}{{- fail "Additional backend ingress must use an approved public API path, match type and port" }}{{- end }}
+        {{- if and $sensitive (eq $class "nginx") }}{{- $_ := set $annotations "nginx.ingress.kubernetes.io/enable-access-log" "false" }}{{- end }}
+      {{- else if eq $backend $mcp }}
+        {{- if not (and $.Values.ingress.publishMcp (eq $kind "Exact") (has .path (list "/mcp" "/mcp/")) (eq (int .backend.port) 8811)) }}{{- fail "Additional MCP ingress requires explicit publication of the exact MCP handler" }}{{- end }}
+      {{- else }}{{- fail "Additional ingress on a public API host must use its approved backend" }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -6,12 +30,12 @@ metadata:
   name: {{ include "aurora.fullname" $ }}-{{ required ".ingress.additional[].name is required" .name }}
   labels:
     {{- include "aurora.labels" $ | nindent 4 }}
-  {{- with .annotations }}
+  {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- with .className }}
+  {{- with $class }}
   ingressClassName: {{ . }}
   {{- end }}
   {{- with .tls }}
