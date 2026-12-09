@@ -17,8 +17,7 @@ def mcp_http_client(*, endpoint=None, **kwargs):
         async def handle_async_request(self, request):
             url = str(request.url)
             _, host, port = origin(url)
-            allowed = mcp_private_targets()
-            address = await asyncio.to_thread(checked_address, host, port, private=allowed, shared=allowed)
+            address = await asyncio.to_thread(checked_address, host, port, internal=mcp_private_targets())
             pinned = httpx.Request(request.method, request.url.copy_with(host=address), headers=request.headers,
                                    stream=request.stream, extensions={**request.extensions, "sni_hostname": host})
             return await super().handle_async_request(pinned)

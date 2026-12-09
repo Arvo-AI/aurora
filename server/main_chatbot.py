@@ -987,8 +987,13 @@ async def handle_connection(websocket) -> None:
                 if data.get('action') == 'cancel':
                     logger.debug(f"Cancel request received from client {client_id}")
                     target = data.get('session_id')
-                    if not isinstance(target, str) or not target or data.get('user_id') not in (None, token_user_id):
+                    if data.get('user_id') not in (None, token_user_id):
                         await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
+                        continue
+                    if not isinstance(target, str) or not target:
+                        # No session named, so nothing to stop: answer END, as before.
+                        await websocket.send(json.dumps({"type": "status", "data": {"status": "END"},
+                                                         "isComplete": True, "session_id": None}))
                         continue
                     from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
                     cancelled_count = cancel_pending_confirmations_for_session(target, user_id=token_user_id)
@@ -1088,7 +1093,7 @@ async def handle_connection(websocket) -> None:
                                         logger.warning(f"Failed to save partial streamed text after early cancellation for session {session_id}")
                 
                 else:
-                    continue
+                    session_id = data.get('session_id')  # any other control message is answered END, as before
 
                 # Send END status to frontend after cancellation cleanup
                 try:

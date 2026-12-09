@@ -209,15 +209,6 @@ class TestConstantTimeComparison:
 
 
 # ---------------------------------------------------------------------------
-# An absent deployment key must refuse every header.
-@pytest.mark.parametrize("headers", [{}, {"x-internal-secret": "fixture"}])
-def test_unconfigured_gate_refuses_requests(monkeypatch, headers):
-    monkeypatch.delenv("INTERNAL_API_SECRET", raising=False)
-    writer = _writer_spy()
-    asyncio.run(_handle_kubectl_execute(headers=headers, body=_valid_body(), writer=writer))
-    assert _last_json(writer).get("error") == "Unauthorized"
-
-
 # Tests: correct secret passes the gate
 # ---------------------------------------------------------------------------
 

@@ -16,5 +16,4 @@ def allow_private_targets() -> bool:
 
 def assert_allowed_target(url: str) -> None:
     _, host, port = origin(url)
-    allowed = allow_private_targets()
-    checked_address(host, port, private=allowed, shared=allowed)
+    checked_address(host, port, internal=allow_private_targets())

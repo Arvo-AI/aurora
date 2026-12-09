@@ -27,11 +27,12 @@ def origin(url):
     return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
-def checked_address(host, port, *, private=False, shared=False, any_address=False):
+def checked_address(host, port, *, private=False, shared=False, any_address=False, internal=False):
     """Resolve once and return the address to connect to.
 
     any_address is how a connector behaves where the operator allowed private targets:
-    no address is refused, as before the check existed.
+    no address is refused, as before the check existed. internal is a custom MCP server
+    where private targets are allowed: only the classes refused before are refused.
     """
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -45,6 +46,11 @@ def checked_address(host, port, *, private=False, shared=False, any_address=Fals
     for address in addresses:
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
+        if internal:
+            if (address.is_loopback or address.is_link_local or address.is_reserved
+                    or address.is_multicast or address.is_unspecified):
+                raise requests.exceptions.InvalidURL("Endpoint resolves to a non-public address")
+            continue
         public = (address.is_global and not address.is_multicast and not address.is_reserved
                   and not any(address in network for network in _TRANSITION))
         allowed = (_PRIVATE if private else ()) + (_SHARED if shared else ())

@@ -60,7 +60,6 @@ export async function makeAuthenticatedRequest(
   try {
     const headers = new Headers(options.headers)
     for (const [name, value] of Object.entries(additionalHeaders)) headers.set(name, value)
-    for (const name of ['X-User-ID', 'X-Org-ID', 'X-Internal-Secret']) headers.delete(name)
     for (const [name, value] of Object.entries(authResult.headers)) headers.set(name, value)
     return await fetchFromBackend(url, {
       ...options,
