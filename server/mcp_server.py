@@ -18,6 +18,7 @@ import logging
 import os
 import time
 from utils.auth.service_tokens import token_digest
+from utils.auth.internal_service import read_account_state, required_account_step
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import unquote
 
@@ -140,6 +141,9 @@ def _resolve_token_access(token: str) -> Tuple[str, str, str]:
             row = cur.fetchone()
             if not row:
                 raise ValueError("Invalid, expired, or revoked MCP token")
+            member = read_account_state(cur, row[0])
+            if not member or member[0] != row[1] or required_account_step(member):
+                raise ValueError("Account setup required")
             if now - _last_used_cache.get(digest, 0) > 60:
                 cur.execute("UPDATE mcp_tokens SET last_used_at = NOW() WHERE token = %s", (digest,))
                 _last_used_cache[digest] = now

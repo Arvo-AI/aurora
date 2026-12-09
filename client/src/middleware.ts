@@ -100,8 +100,7 @@ export default auth((req) => {
 
   // Force email verification: redirect to /sign-in?mode=verify-email if not verified
   const isVerifyEmailRoute = nextUrl.pathname.startsWith('/sign-in') && nextUrl.searchParams.get('mode') === 'verify-email'
-  const emailVerifiedCookie = req.cookies.get('aurora-email-verified')?.value === req.auth?.user?.id
-  if (isLoggedIn && req.auth?.user?.emailVerified === false && !emailVerifiedCookie
+  if (isLoggedIn && req.auth?.user?.emailVerified === false
       && !isVerifyEmailRoute && !isChangePasswordRoute && !isApiRoute) {
     return sanitizeResponse(NextResponse.redirect(new URL("/sign-in?mode=verify-email", nextUrl)))
   }

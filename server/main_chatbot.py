@@ -53,6 +53,7 @@ from chat.backend.agent.tools.cloud_tools import register_websocket_connection, 
 from chat.backend.agent.access import ModeAccessController
 from utils.text.text_utils import clean_markdown
 from utils.internal.api_handler import handle_http_request
+from utils.auth.internal_service import account_ready
 from utils.auth.stateless_auth import validate_user_exists, get_org_id_for_user, set_rls_context
 
 
@@ -111,7 +112,7 @@ def _validate_ws_token(websocket) -> dict | None:
         uid, org = payload.get("userId"), payload.get("orgId")
         if not isinstance(uid, str) or not isinstance(org, str) or not org:
             return None
-        if get_org_id_for_user(uid, fresh=True) != org:
+        if not account_ready(uid, org):
             return None
 
         jti = payload.get("jti")
@@ -957,6 +958,10 @@ async def handle_connection(websocket) -> None:
 
             logger.debug("Received message on socket %s", client_id)
             data = json.loads(message)
+
+            if not await asyncio.to_thread(account_ready, token_user_id, token_payload["orgId"]):
+                await websocket.close(code=1008, reason="Account setup required")
+                return
 
             # Handle connection initialization for the websocket
             if data.get('type') == 'init':
