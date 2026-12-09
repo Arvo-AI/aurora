@@ -21,14 +21,34 @@ interface AgentConnection {
   status: 'active' | 'stale';
 }
 
+interface KubeconfigCluster {
+  cluster_id: string;
+  cluster_name: string;
+  context_name: string;
+  server_url?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 type ConnectedCluster = {
   cluster_id: string;
   cluster_name: string;
+  source: 'agent' | 'kubeconfig';
   status: string;
   connected_at: string;
   last_heartbeat?: string;
   agent_version?: string;
+  context_name?: string;
+  server_url?: string;
 };
+
+// Kubeconfig upload is off unless the operator turned it on. The backend then has no such route.
+async function kubeconfigFetcher(key: string, signal: AbortSignal): Promise<{ clusters: KubeconfigCluster[] }> {
+  const res = await fetch(key, { signal });
+  if (res.status === 404) return { clusters: [] };
+  if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+  return res.json();
+}
 
 export default function ManageKubectlClustersPage() {
   const router = useRouter();
@@ -46,20 +66,36 @@ export default function ManageKubectlClustersPage() {
     { staleTime: 10_000, retryCount: 2, revalidateOnFocus: true },
   );
 
-  const loading = agentLoading;
+  const { data: kubeconfigData, isLoading: kcLoading, mutate: reloadKubeconfigs } = useQuery<{ clusters: KubeconfigCluster[] }>(
+    '/api/kubeconfig/clusters',
+    kubeconfigFetcher,
+    { staleTime: 10_000, retryCount: 2, revalidateOnFocus: true },
+  );
+
+  const loading = agentLoading || kcLoading;
 
   const clusters: ConnectedCluster[] = [
     ...(agentData?.connections ?? []).map(c => ({
       cluster_id: c.cluster_id,
       cluster_name: c.cluster_name,
+      source: 'agent' as const,
       status: c.status,
       connected_at: c.connected_at,
       last_heartbeat: c.last_heartbeat,
       agent_version: c.agent_version,
     })),
+    ...(kubeconfigData?.clusters ?? []).map(c => ({
+      cluster_id: c.cluster_id,
+      cluster_name: c.cluster_name,
+      source: 'kubeconfig' as const,
+      status: 'active',
+      connected_at: c.created_at,
+      context_name: c.context_name,
+      server_url: c.server_url,
+    })),
   ];
 
-  const reload = () => { reloadAgents(); };
+  const reload = () => { reloadAgents(); reloadKubeconfigs(); };
 
   const handleDisconnect = (cluster: ConnectedCluster) => {
     setClusterToDelete(cluster);
@@ -72,11 +108,17 @@ export default function ManageKubectlClustersPage() {
       setDisconnecting(clusterToDelete.cluster_id);
       setShowDeleteConfirm(false);
 
-      const res = await fetch(`/api/kubectl/connections/${clusterToDelete.cluster_id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to disconnect');
-      const data = await res.json();
-      if (data.delete_command) { setDeleteCommand(data.delete_command); setShowCommandDialog(true); }
-      toast({ title: "Token revoked", description: `${clusterToDelete.cluster_name} disconnected` });
+      if (clusterToDelete.source === 'agent') {
+        const res = await fetch(`/api/kubectl/connections/${clusterToDelete.cluster_id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to disconnect');
+        const data = await res.json();
+        if (data.delete_command) { setDeleteCommand(data.delete_command); setShowCommandDialog(true); }
+        toast({ title: "Token revoked", description: `${clusterToDelete.cluster_name} disconnected` });
+      } else {
+        const res = await fetch(`/api/kubeconfig/${clusterToDelete.cluster_id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to remove');
+        toast({ title: "Cluster removed", description: `${clusterToDelete.cluster_name} kubeconfig removed` });
+      }
 
       reload();
       const remaining = clusters.filter(c => c.cluster_id !== clusterToDelete.cluster_id);
@@ -165,8 +207,12 @@ export default function ManageKubectlClustersPage() {
             {!loading && clusters.length > 0 && (
               <div className="space-y-3">
                 {clusters.map((cluster) => {
-                  const badgeClass = cluster.status === 'active' ? 'border-green-700 text-green-400' : 'border-red-700 text-red-400';
-                  const badgeLabel = cluster.status === 'active' ? 'Active' : 'Stale';
+                  let badgeClass = 'border-blue-700 text-blue-400';
+                  let badgeLabel = 'Uploaded';
+                  if (cluster.source === 'agent') {
+                    badgeClass = cluster.status === 'active' ? 'border-green-700 text-green-400' : 'border-red-700 text-red-400';
+                    badgeLabel = cluster.status === 'active' ? 'Active' : 'Stale';
+                  }
                   return (
                   <div key={cluster.cluster_id} className="flex items-center justify-between p-4 bg-zinc-900 border border-zinc-800 rounded-lg">
                     <div className="flex-1 min-w-0">
@@ -176,7 +222,7 @@ export default function ManageKubectlClustersPage() {
                           {badgeLabel}
                         </Badge>
                         <Badge variant="secondary" className="text-[10px] bg-zinc-800 text-zinc-400">
-                          Agent
+                          {cluster.source === 'agent' ? 'Agent' : 'Kubeconfig'}
                         </Badge>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-sm text-zinc-400">
@@ -187,12 +233,18 @@ export default function ManageKubectlClustersPage() {
                         <div>
                           <span className="text-zinc-500">Connected:</span>{' '}{formatDate(cluster.connected_at)}
                         </div>
-                        {cluster.last_heartbeat && (
+                        {cluster.source === 'agent' && cluster.last_heartbeat && (
                           <div><span className="text-zinc-500">Heartbeat:</span>{' '}{formatTimeAgo(cluster.last_heartbeat)}</div>
+                        )}
+                        {cluster.source === 'kubeconfig' && cluster.server_url && (
+                          <div><span className="text-zinc-500">Server:</span>{' '}<code className="text-xs">{cluster.server_url}</code></div>
                         )}
                       </div>
                       {cluster.agent_version && (
                         <div className="mt-1 text-xs text-zinc-500">Agent version: {cluster.agent_version}</div>
+                      )}
+                      {cluster.context_name && (
+                        <div className="mt-1 text-xs text-zinc-500">Context: {cluster.context_name}</div>
                       )}
                     </div>
                     <div className="flex gap-2 ml-4">
@@ -223,7 +275,10 @@ export default function ManageKubectlClustersPage() {
             <AlertDialogHeader>
               <AlertDialogTitle className="text-white">Remove Cluster?</AlertDialogTitle>
               <AlertDialogDescription className="text-zinc-400">
-                This will revoke the token for <span className="font-semibold text-zinc-300">{clusterToDelete?.cluster_name}</span> and disconnect the agent.
+                {clusterToDelete?.source === 'agent'
+                  ? <>This will revoke the token for <span className="font-semibold text-zinc-300">{clusterToDelete?.cluster_name}</span> and disconnect the agent.</>
+                  : <>This will remove the kubeconfig for <span className="font-semibold text-zinc-300">{clusterToDelete?.cluster_name}</span>.</>
+                }
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

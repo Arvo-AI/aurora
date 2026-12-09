@@ -502,6 +502,8 @@ config:
 
   # --- Security ---
   # Set only the ingress and frontend proxy peer networks behind an edge that replaces client IP headers.
+  # With rate limiting on and these two unset, the backend sees every browser sign-in as coming from
+  # the frontend, so failed sign-ins are limited per account only (100 an hour), not per address.
   AUTH_TRUSTED_PROXY_CIDRS: ""
   AUTH_TRUST_INGRESS_CLIENT_IP: "false"
   RATE_LIMITING_ENABLED: "false"
@@ -514,12 +516,16 @@ config:
   # Set "false" on a multi-tenant deployment so a tenant cannot aim Aurora at
   # internal services. Loopback and link-local addresses are refused either way.
   MCP_ALLOW_PRIVATE_TARGETS: "true"
-  # Connectors refuse a server address on a private network unless it is allowed here.
-  # With "true" no address is refused, as before.
-  # "true" allows every private address: use it when everyone who can add a connector
-  # belongs to the organization that runs this install.
-  CONNECTOR_ALLOW_PRIVATE_TARGETS: "false"
-  CONNECTOR_PRIVATE_HOSTS: ""  # Or allow only these: comma-separated exact host names
+  # Connectors (Jenkins, Splunk, Jira, Elastic and others) may use a server address on a
+  # private network: a self-hosted install usually runs inside the network its tools are on.
+  # Set "false" on a multi-tenant deployment, where someone who can add a connector does not
+  # belong to the organization that runs the install. Loopback and link-local addresses are
+  # refused either way.
+  CONNECTOR_ALLOW_PRIVATE_TARGETS: "true"
+  CONNECTOR_PRIVATE_HOSTS: ""  # With "false" above, allow only these: comma-separated exact host names
+  # Connect a cluster by uploading a kubeconfig. Off by default: clusters connect through the
+  # cluster agent. Needs ENABLE_POD_ISOLATION "true": a saved kubeconfig is used only from a terminal pod.
+  KUBECONFIG_UPLOAD_ENABLED: "false"
   
   # --- Optional Features (enable as needed) ---
   ENABLE_POD_ISOLATION: "true"               # Isolate terminal commands in separate pods
@@ -559,6 +565,17 @@ config:
   
   # --- Development (optional) ---
   NGROK_URL: ""
+
+# ------------------------------------------------------------------------------
+# Terminal pod network policy (applies when config.ENABLE_POD_ISOLATION is "true")
+# ------------------------------------------------------------------------------
+# Terminal pods may send DNS queries only to the cluster's DNS pods: the pods
+# labelled k8s-app=kube-dns in kube-system. If your cluster's DNS is something
+# else (OpenShift, or a node-local DNS cache on a link-local address), commands
+# cannot resolve host names until you set allowDnsToAnyAddress to true, which
+# allows port 53 to every address.
+terminalNetworkPolicy:
+  allowDnsToAnyAddress: false
 
 # ------------------------------------------------------------------------------
 # SSL/TLS Certificate Mounting
@@ -995,10 +1012,11 @@ ingress:
   # hosts, annotations or additional ingress rules. Use false when your own ingress
   # rules or host layout cannot take the path list.
   restrictApiPaths: true
-  # With restrictApiPaths on, the MCP server is reachable from outside only when this is
-  # true (at /mcp on the API host, and on hosts.mcp when set). Turn it on if MCP clients
-  # connect from outside the cluster. Ignored when restrictApiPaths is false.
-  publishMcp: false
+  # The MCP server is reachable from outside (at /mcp on the API host, and on hosts.mcp
+  # when set), as in earlier releases: clients such as Claude Desktop and Cursor connect
+  # there, and every request needs an MCP token. Set to false to stop routing it when no
+  # MCP client connects from outside the cluster. Ignored when restrictApiPaths is false.
+  publishMcp: true
   enabled: true
   className: "nginx"   # Your ingress controller class (e.g., nginx, traefik, alb, haproxy)
 

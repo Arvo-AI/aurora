@@ -170,7 +170,7 @@ def on_prem_kubectl(
 
 
 def is_kubectl_onprem_connected(user_id: str) -> bool:
-    """Check if the org has an active cluster agent connection."""
+    """Check if the org has an active cluster agent connection, or an uploaded kubeconfig where uploads are on."""
     if not user_id:
         return False
     try:
@@ -187,6 +187,11 @@ def is_kubectl_onprem_connected(user_id: str) -> bool:
                         WHERE (t.user_id = %s OR t.org_id = %s) AND c.status = 'active'
                 """, (user_id, org_id))
                 count = cursor.fetchone()[0]
+                from utils.kubectl.uploaded_config import upload_enabled
+                if not count and upload_enabled():
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM kubeconfig_clusters WHERE org_id = %s AND is_active = TRUE", (org_id,))
+                    count = cursor.fetchone()[0]
                 return count > 0
     except Exception:
         logger.debug("kubectl on-prem connection check failed for user %s", user_id)

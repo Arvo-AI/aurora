@@ -9,6 +9,11 @@ their own address uses up their own allowance, not the account owner's. A
 second, higher count across all addresses bounds guessing spread over many of
 them; once it is reached, only addresses that have signed in to the account
 before may keep trying.
+
+Without a proxy that vouches for the address, every browser sign-in arrives
+from the frontend's address and the pair would be the account alone: five wrong
+passwords from anyone would keep the owner out. There only the count across
+all addresses applies, to everyone.
 """
 import hashlib
 import logging
@@ -27,11 +32,11 @@ KNOWN_ADDRESS_TTL = 30 * 24 * 3600
 class Attempt:
     """One sign-in try. Call failed() or succeeded(); close() hands back a try that did neither."""
 
-    def __init__(self, client=None, account="", address=""):
+    def __init__(self, client=None, account="", address="", vouched=True):
         self._client = client
-        self._known_key = f"login:known:{account}:{address}"
+        self._known_key = f"login:known:{account}:{address}" if vouched else None
         self._counters = [(f"login:fail:{account}:{address}:{window}", window, limit)
-                          for window, limit in PAIR_LIMITS]
+                          for window, limit in PAIR_LIMITS] if vouched else []
         self._account_counter = (f"login:fail:{account}:all", ACCOUNT_WINDOW, ACCOUNT_LIMIT)
         self._reserved = False
         self.refused = False
@@ -56,7 +61,7 @@ class Attempt:
     def _reserve(self):
         exceeded = [key for key, window, limit in self._counters if self._count(key, window) > limit]
         key, window, limit = self._account_counter
-        if self._count(key, window) > limit and not self._client.exists(self._known_key):
+        if self._count(key, window) > limit and not (self._known_key and self._client.exists(self._known_key)):
             exceeded.append(key)
         self._reserved = True
         if exceeded:
@@ -77,14 +82,16 @@ class Attempt:
     def succeeded(self):
         if self._client is None:
             return
-        self._guard(lambda: (self._release(), self._client.set(self._known_key, "1", ex=KNOWN_ADDRESS_TTL)))
+        self._guard(self._release)
+        if self._known_key:
+            self._guard(lambda: self._client.set(self._known_key, "1", ex=KNOWN_ADDRESS_TTL))
 
     def close(self):
         if self._client is not None:
             self._guard(self._release)
 
 
-def begin(email: str, address: str) -> Attempt:
+def begin(email: str, address: str, vouched: bool = True) -> Attempt:
     # Same switch as the request limits, read when called so it follows the environment.
     if os.getenv("RATE_LIMITING_ENABLED", "true").lower() != "true":
         return Attempt()
@@ -92,4 +99,4 @@ def begin(email: str, address: str) -> Attempt:
     if client is None:
         return Attempt()
     account = hashlib.sha256(email.encode()).hexdigest()[:32]
-    return Attempt(client, account, address)
+    return Attempt(client, account, address, vouched)

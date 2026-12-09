@@ -18,7 +18,8 @@ from utils.auth import normalize_email
 from utils.auth.saml_sso import org_requires_sso
 from utils.log_sanitizer import sanitize
 from utils.auth import login_attempts
-from utils.web.limiter_ext import get_login_address, get_login_ip_key, get_public_auth_rate_limit_key, limiter
+from utils.web.limiter_ext import (get_login_address, get_login_ip_key, get_public_auth_rate_limit_key, limiter,
+                                   login_address_vouched)
 import os
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
@@ -634,8 +635,9 @@ def login():
         if not email or not password:
             return jsonify({"error": "Email and password are required"}), 400
 
-        # Failed tries are counted per account and address, before the password is checked.
-        attempt = login_attempts.begin(email, get_login_address())
+        # Failed tries are counted before the password is checked: per account and address
+        # where a proxy vouches for the address, per account alone where none does.
+        attempt = login_attempts.begin(email, get_login_address(), login_address_vouched())
         if attempt.refused:
             response = jsonify({"error": "Too many sign-in attempts. Try again later."})
             response.headers["Retry-After"] = str(attempt.retry_after)

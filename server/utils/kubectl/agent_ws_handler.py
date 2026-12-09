@@ -28,6 +28,19 @@ def _execute_query(query, params):
             cursor.close()
         conn.close()
 
+def _token_active(digest) -> bool:
+    """True while the token an agent connected with is neither revoked nor expired."""
+    conn = connect_to_db_as_admin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL myapp.kubectl_token_resolve = 'true'")
+            cur.execute("SELECT 1 FROM kubectl_agent_tokens WHERE token = %s AND status = 'active' "
+                        "AND (expires_at IS NULL OR expires_at > NOW())", (digest,))
+            return bool(cur.fetchone())
+    finally:
+        conn.close()
+
+
 def get_agent_websocket_by_cluster(user_id: str, cluster_identifier: str):
     """
     Get websocket for cluster by cluster_id.
@@ -37,7 +50,9 @@ def get_agent_websocket_by_cluster(user_id: str, cluster_identifier: str):
         cluster_identifier: The cluster_id
     
     Returns:
-        WebSocket connection or None if not found/unauthorized
+        WebSocket connection or None if not found/unauthorized. A cluster whose
+        token has been revoked or has expired is not found, so no command is sent
+        to an agent that connected before its token was withdrawn.
     """
     conn = connect_to_db_as_admin()
     try:
@@ -50,6 +65,7 @@ def get_agent_websocket_by_cluster(user_id: str, cluster_identifier: str):
             FROM active_kubectl_connections c
             JOIN kubectl_agent_tokens t ON c.token = t.token
             WHERE c.cluster_id = %s AND c.status = 'active'
+              AND t.status = 'active' AND (t.expires_at IS NULL OR t.expires_at > NOW())
         """, (cluster_identifier,))
         result = cursor.fetchone()
         
@@ -134,6 +150,11 @@ async def handle_kubectl_agent(websocket) -> None:
                 message = json.loads(message_text)
                 msg_type = message.get('type')
                 if msg_type == 'heartbeat':
+                    if not _token_active(token):
+                        # Revoked or expired since it connected: the connection ends here, not at the next reconnect.
+                        logger.info(f"kubectl agent token no longer active, closing: {cluster_name} ({cluster_id})")
+                        await websocket.close(code=1008, reason="Token revoked or expired")
+                        return
                     _execute_query("UPDATE active_kubectl_connections SET last_heartbeat = NOW(), status = 'active' WHERE cluster_id = %s", (cluster_id,))
                     await websocket.send(json.dumps({'type': 'heartbeat_ack'}))
                 elif msg_type == 'register':

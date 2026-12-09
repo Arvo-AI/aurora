@@ -57,9 +57,9 @@ def account_ready(user_id, org_id):
     try:
         member = lookup_user_membership(user_id)
     except Exception:
-        # A lookup that fails does not end the chat; the message is handled as it was before this check.
+        # Without an answer the account is not let through: a lookup that fails must not open the gate.
         logger.exception("Unable to check account eligibility")
-        return True
+        return False
     return bool(member and member[0] == org_id and not required_account_step(member))
 
 
@@ -73,7 +73,7 @@ _ORG_SETUP = {("POST", "auth.setup_org"), ("GET", "org.my_invitations"),
 
 
 def _as_claimed(claimed):
-    # Without a membership answer the request carries on with the organization its caller named.
+    # A service request that names an organization and no user carries on with that organization.
     if claimed:
         request.environ["HTTP_X_ORG_ID"] = claimed
         g._org_id_resolved = claimed
@@ -90,8 +90,11 @@ def bind_request_organization(audit):
     try:
         member = lookup_user_membership(user_id)
     except Exception:
+        # Without a membership answer the request is refused, not served under the organization it named.
         logger.exception("Unable to verify account membership")
-        return _as_claimed(claimed)
+        response = jsonify({"error": "Account check is temporarily unavailable. Try again shortly."})
+        response.headers["Retry-After"] = "5"
+        return response, 503
     if member is None:
         if not claimed:
             return None

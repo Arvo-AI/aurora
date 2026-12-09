@@ -51,13 +51,22 @@ def test_a_user_name_with_punctuation_connects_as_root_as_before(monkeypatch):
     assert seen["user"] == "member"
 
 
-def test_ssh_falls_back_to_this_container_only_when_no_pod_backend_exists(monkeypatch):
+def test_with_isolation_on_ssh_never_runs_from_this_container(monkeypatch):
+    """A terminal pod setting that is missing refuses the command, as it does for every other terminal command."""
     from chat.backend.agent.tools import tailscale_ssh_tool as ssh
+    from utils.terminal import terminal_pod_manager
     import json
     import subprocess
     monkeypatch.setenv("ENABLE_POD_ISOLATION", "true")
     run = Mock(return_value=Mock(returncode=0, stdout="ok", stderr=""))
     monkeypatch.setattr(subprocess, "run", run)
     assert not json.loads(ssh._execute_ssh_local("fixture.example", "status", "member", 10, "fixture"))["success"]
+    monkeypatch.setattr(terminal_pod_manager, "TerminalPodManager",
+                        Mock(side_effect=ValueError("TERMINAL_NAMESPACE environment variable must be set")))
+    from utils.auth import command_gate, token_management
+    monkeypatch.setattr(command_gate, "gate_command", lambda **kw: Mock(allowed=True))
+    monkeypatch.setattr(token_management, "get_token_data", lambda *a, **k: {
+        "tailscale_auth_key": "fixture", "ssh_private_key": "fixture", "ssh_public_key": "fixture"})
+    result = json.loads(ssh.tailscale_ssh("fixture.example", "status", "member", user_id="u", session_id="s"))
+    assert not result["success"]
     assert not run.called
-    assert json.loads(ssh._execute_ssh_local("fixture.example", "status", "member", 10, "fixture", fallback=True))["success"]

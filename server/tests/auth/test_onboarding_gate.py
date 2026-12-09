@@ -26,6 +26,23 @@ def test_backend_checks_account_before_serving_resources(monkeypatch, flags, end
     response = app.test_client().open("/resource", method=method, headers={"X-User-ID": "actor"})
     assert response.status_code == expected
 
+def test_a_membership_lookup_that_fails_refuses_the_request_and_the_chat(monkeypatch):
+    """No answer is not a yes: the request is not served under the organization it named."""
+    import flask
+    from utils.auth import internal_service as gate
+    for key in ("request", "g", "jsonify"):
+        monkeypatch.setattr(gate, key, getattr(flask, key))
+    app = flask.Flask(__name__)
+    monkeypatch.setattr(gate, "lookup_user_membership", Mock(side_effect=RuntimeError("database unavailable")))
+    app.before_request(lambda: gate.bind_request_organization(Mock()))
+    served = []
+    app.add_url_rule("/resource", "org.get_org_stats", lambda: served.append(1) or "ok")
+    response = app.test_client().get("/resource", headers={"X-User-ID": "actor", "X-Org-ID": "claimed-org"})
+    assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+    assert not served
+    assert gate.account_ready("actor", "claimed-org") is False
+
+
 def test_account_transitions_on_postgres(db_session):
     from utils.auth.internal_service import read_account_state, required_account_step
     with db_session.cursor() as cur:

@@ -411,6 +411,16 @@ app.register_blueprint(gitlab_bp, url_prefix="/gitlab")
 from routes.kubectl_token_routes import kubectl_token_bp
 app.register_blueprint(kubectl_token_bp)
 
+# --- Kubeconfig Upload Routes (KUBECONFIG_UPLOAD_ENABLED, off by default) ---
+from utils.kubectl.uploaded_config import upload_enabled as _kubeconfig_upload_enabled
+if _kubeconfig_upload_enabled():
+    from routes.kubeconfig.kubeconfig_routes import kubeconfig_bp
+    app.register_blueprint(kubeconfig_bp)
+elif os.getenv("KUBECONFIG_UPLOAD_ENABLED", "false").strip().lower() == "true":
+    logging.getLogger(__name__).warning(
+        "KUBECONFIG_UPLOAD_ENABLED is true but ENABLE_POD_ISOLATION is not: kubeconfig upload stays off. "
+        "An uploaded kubeconfig runs only in a terminal pod."
+    )
 
 # --- MCP API Token Routes ---
 from routes.mcp_token_routes import mcp_token_bp

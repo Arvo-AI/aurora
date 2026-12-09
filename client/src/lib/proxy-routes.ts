@@ -4,6 +4,7 @@ const bases = [
   '/flyio_api/flyio', '/ovh_api/ovh', '/scaleway_api/scaleway', '/api/memory', '/api/rca-emails',
   '/api/rca-phones', '/api/onboarding', '/api/org/teams', '/api/org/connector-access', '/mcp/servers',
   '/slack/channels', '/teams/channels', '/coroot', '/thousandeyes', '/rabbitmq', '/spinnaker',
+  '/api/kubeconfig',
 ] as const;
 
 export type ProxyBase = typeof bases[number];

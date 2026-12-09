@@ -57,30 +57,53 @@ def _get_remote_ip() -> str:
     return request.remote_addr or "unknown"
 
 
-def _vouched_address() -> str:
-    """Use forwarded addresses only behind operator-configured proxy networks."""
-    peer = request.remote_addr or "unknown"
+def _peer() -> str:
+    """The address that opened the connection to this server.
+
+    main_compute wraps the app in ProxyFix, which replaces request.remote_addr with the
+    last X-Forwarded-For entry whoever sent it. The check below is about who is
+    connected, so it reads the address ProxyFix set aside.
+    """
+    original = request.environ.get("werkzeug.proxy_fix.orig") or {}
+    return original.get("REMOTE_ADDR") or request.remote_addr or "unknown"
+
+
+def _vouched() -> tuple:
+    """The caller's address, and whether a configured proxy network forwarded it."""
+    peer = _peer()
     configured = os.getenv("AUTH_TRUSTED_PROXY_CIDRS", "")
     if not configured:
-        return peer
+        return peer, False
     try:
         trusted = _trusted_networks(configured)
         address = ip_address(peer)
         hops = request.headers.get("X-Forwarded-For", "").split(",")
         if len(hops) > 16:
-            return peer
+            return peer, False
+        forwarded = False
         for hop in reversed(hops):
             if not hop.strip() or not any(address in network for network in trusted):
                 break
             address = ip_address(hop.strip())
-        return str(address)
+            forwarded = True
+        return str(address), forwarded
     except ValueError:
-        return peer
+        return peer, False
+
+
+def _vouched_address() -> str:
+    """Use forwarded addresses only behind operator-configured proxy networks."""
+    return _vouched()[0]
 
 
 def get_login_address() -> str:
     """The address a sign-in came from, as far as the configured proxies vouch for it."""
     return _vouched_address()
+
+
+def login_address_vouched() -> bool:
+    """False when the sign-in address is only the peer that connected, which is the frontend for every browser."""
+    return _vouched()[1]
 
 
 def get_login_ip_key() -> str:
@@ -200,6 +223,12 @@ def _exempt_rate_limited_requests() -> bool:
 
 def register_rate_limit_handlers(app) -> None:
     """Attach a JSON 429 handler to the Flask app."""
+    if RATE_LIMITING_ENABLED and not os.getenv("AUTH_TRUSTED_PROXY_CIDRS", "").strip():
+        logging.getLogger(__name__).warning(
+            "AUTH_TRUSTED_PROXY_CIDRS is empty, so the backend cannot tell where a sign-in came from: "
+            "failed sign-ins are limited per account only. Set AUTH_TRUSTED_PROXY_CIDRS and "
+            "AUTH_TRUST_INGRESS_CLIENT_IP=true to also limit them per address."
+        )
 
     @app.errorhandler(429)
     def _ratelimit_handler(exc):  # type: ignore[unused-variable]

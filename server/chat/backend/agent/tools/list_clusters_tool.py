@@ -25,20 +25,32 @@ def get_connected_clusters(**kwargs) -> str:
     try:
         from utils.db.connection_pool import db_pool
         from utils.auth.stateless_auth import set_rls_context, resolve_org_id
+        from utils.kubectl.uploaded_config import upload_enabled
 
         org_id = resolve_org_id(user_id)
         with db_pool.get_user_connection() as conn:
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, log_prefix="[KubectlClusters:list]")
+                uploaded, params = "", (user_id, org_id)
+                if upload_enabled():
+                    uploaded = """
+                    UNION ALL
+
+                    SELECT cluster_id, cluster_name, created_at, updated_at,
+                           NULL, context_name, NULL, 'kubeconfig' AS source
+                    FROM kubeconfig_clusters
+                    WHERE org_id = %s AND is_active = TRUE
+"""
+                    params += (org_id,)
                 cur.execute("""
                     SELECT c.cluster_id, t.cluster_name, c.connected_at, c.last_heartbeat,
                            c.agent_version, c.k8s_context, t.notes, 'agent' AS source
                     FROM active_kubectl_connections c
                     JOIN kubectl_agent_tokens t ON c.token = t.token
                     WHERE (t.user_id = %s OR t.org_id = %s) AND c.status = 'active'
-
+""" + uploaded + """
                     ORDER BY 2
-                """, (user_id, org_id))
+                """, params)
                 rows = cur.fetchall()
 
         if not rows:

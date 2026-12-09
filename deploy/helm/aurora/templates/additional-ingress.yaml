@@ -20,7 +20,6 @@
       {{- $sensitive := or (and (eq $kind "Exact") (has .path $routes.callbackExact)) (and (eq $kind "Prefix") (has .path $routes.callbackPrefix)) }}
       {{- if eq $backend $server }}
         {{- if or (ne (int .backend.port) 5080) (not (or $public $sensitive)) }}{{- fail "Additional backend ingress must use an approved public API path, match type and port" }}{{- end }}
-        {{- if and $sensitive (eq $class "nginx") }}{{- $_ := set $annotations "nginx.ingress.kubernetes.io/enable-access-log" "false" }}{{- end }}
       {{- else if eq $backend $mcp }}
         {{- if not (and $.Values.ingress.publishMcp (eq $kind "Exact") (has .path (list "/mcp" "/mcp/")) (eq (int .backend.port) 8811)) }}{{- fail "Additional MCP ingress requires explicit publication of the exact MCP handler" }}{{- end }}
       {{- else }}{{- fail "Additional ingress on a public API host must use its approved backend" }}

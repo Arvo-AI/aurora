@@ -15,6 +15,9 @@ _PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.
 # It opens together with the private ranges for custom MCP servers.
 _SHARED = (ipaddress.ip_network("100.64.0.0/10"),)
 _TRANSITION = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "fec0::/10")))
+# Refused even where private targets are allowed: the IPv6 instance metadata address, which sits
+# inside the private range, and 6to4, which can carry a link-local IPv4 address.
+_NEVER_PRIVATE = tuple(map(ipaddress.ip_network, ("fd00:ec2::254/128", "2002::/16")))
 
 
 def origin(url):
@@ -30,9 +33,10 @@ def origin(url):
 def checked_address(host, port, *, private=False, shared=False, any_address=False, internal=False):
     """Resolve once and return the address to connect to.
 
-    any_address is how a connector behaves where the operator allowed private targets:
-    no address is refused, as before the check existed. internal is a custom MCP server
-    where private targets are allowed: only the classes refused before are refused.
+    any_address is a connector where the operator allowed private targets, and internal is a
+    custom MCP server where private targets are allowed. Both reach the private and shared
+    ranges. Loopback, link-local (the instance metadata address included), reserved,
+    multicast and unspecified addresses are refused in every mode.
     """
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -41,14 +45,13 @@ def checked_address(host, port, *, private=False, shared=False, any_address=Fals
         raise requests.exceptions.InvalidURL("Could not resolve the endpoint") from exc
     if not addresses:
         raise requests.exceptions.InvalidURL("Endpoint has no address")
-    if any_address:
-        return str(addresses[0])
     for address in addresses:
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
-        if internal:
+        if internal or any_address:
             if (address.is_loopback or address.is_link_local or address.is_reserved
-                    or address.is_multicast or address.is_unspecified):
+                    or address.is_multicast or address.is_unspecified
+                    or any(address in network for network in _NEVER_PRIVATE)):
                 raise requests.exceptions.InvalidURL("Endpoint resolves to a non-public address")
             continue
         public = (address.is_global and not address.is_multicast and not address.is_reserved

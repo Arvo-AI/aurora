@@ -460,14 +460,14 @@ The chart then renders the ingress it rendered before the list existed: every pa
 
 ### MCP Ingress {#mcp-ingress}
 
-The MCP server runs on port 8811. It is reachable from outside the cluster only when you publish it:
+The MCP server runs on port 8811. It is served at `https://api.<domain>/mcp`, and on `ingress.hosts.mcp` when that is set. Every request needs an MCP token. If no MCP client connects from outside the cluster, stop routing it:
 
 ```yaml
 ingress:
-  publishMcp: true
+  publishMcp: false
 ```
 
-It is then served at `https://api.<domain>/mcp`, and on `ingress.hosts.mcp` when that is set. Turn this on if MCP clients connect from outside the cluster. With `ingress.restrictApiPaths: false` the earlier behaviour applies and `/mcp` is always routed. For local-only access:
+With `ingress.restrictApiPaths: false` the earlier behaviour applies and `/mcp` is always routed. For local-only access:
 
 ```bash
 kubectl port-forward svc/aurora-oss-mcp 8811:8811 -n aurora-oss

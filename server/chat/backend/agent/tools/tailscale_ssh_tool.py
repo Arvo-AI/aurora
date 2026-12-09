@@ -83,7 +83,6 @@ def _execute_ssh_local(
     ssh_user: str,
     timeout: int,
     ssh_private_key: Optional[str] = None,
-    fallback: bool = False,
 ) -> str:
     """Execute SSH command in local development mode.
 
@@ -104,7 +103,7 @@ def _execute_ssh_local(
     import subprocess
     import tempfile
 
-    if (pod_isolation_enabled() and not fallback) or not ssh_private_key or not _valid_destination(device_hostname, ssh_user):
+    if pod_isolation_enabled() or not ssh_private_key or not _valid_destination(device_hostname, ssh_user):
         return json.dumps({"success": False, "error": "Local SSH is unavailable"})
     key_file = None
     try:
@@ -353,14 +352,12 @@ def tailscale_ssh(
                 "error": "SSH keys not found. Please reconnect your Tailscale account to generate new keys."
             })
 
-        # Get terminal pod for this session
-        try:
-            from utils.terminal.terminal_pod_manager import TerminalPodManager
-            from kubernetes.client.rest import ApiException
-            manager = TerminalPodManager()
-        except ValueError:
-            # No terminal pod backend is configured: connect from this container, as before.
-            return _execute_ssh_local(device_hostname, command, ssh_user, timeout, ssh_private_key, fallback=True)
+        # Get terminal pod for this session. Isolation is on here, so a terminal pod
+        # setting that is missing refuses the command, as it does for every other
+        # terminal command, instead of connecting from this container.
+        from utils.terminal.terminal_pod_manager import TerminalPodManager
+        from kubernetes.client.rest import ApiException
+        manager = TerminalPodManager()
 
         pod_name = manager.generate_pod_name(user_id, session_id)
 

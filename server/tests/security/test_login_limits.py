@@ -45,6 +45,25 @@ def test_trusted_ingress_uses_the_nearest_untrusted_peer(monkeypatch):
         assert limits.get_login_ip_key() == "ip:198.51.100.5"
 
 
+def test_an_address_counts_as_vouched_only_when_a_named_proxy_forwarded_it(monkeypatch):
+    limits = importlib.import_module("utils.web.limiter_ext")
+    app = Flask(__name__)
+    forwarded = {"headers": {"X-Forwarded-For": "198.51.100.5"}, "environ_base": {"REMOTE_ADDR": "192.0.2.7"}}
+    monkeypatch.delenv("AUTH_TRUSTED_PROXY_CIDRS", raising=False)
+    with app.test_request_context("/api/auth/login", **forwarded):
+        assert (limits.get_login_address(), limits.login_address_vouched()) == ("192.0.2.7", False)
+    monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "192.0.2.0/24")
+    with app.test_request_context("/api/auth/login", **forwarded):
+        assert (limits.get_login_address(), limits.login_address_vouched()) == ("198.51.100.5", True)
+    # The frontend connected but passed no browser address on: still the frontend's own address.
+    with app.test_request_context("/api/auth/login", environ_base={"REMOTE_ADDR": "192.0.2.7"}):
+        assert (limits.get_login_address(), limits.login_address_vouched()) == ("192.0.2.7", False)
+    # A peer outside the named networks is not believed.
+    monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "203.0.113.0/24")
+    with app.test_request_context("/api/auth/login", **forwarded):
+        assert (limits.get_login_address(), limits.login_address_vouched()) == ("192.0.2.7", False)
+
+
 class FakeRedis:
     """The few commands the counter uses, safe to call from several threads."""
 
@@ -73,6 +92,25 @@ class FakeRedis:
     def set(self, key, value, ex=None):
         self.values[key] = value
         self.expiry[key] = ex
+
+
+def test_the_vouching_check_sees_the_real_peer_behind_the_proxy_header_middleware(monkeypatch):
+    """main_compute wraps the app in ProxyFix, which swaps remote_addr for the forwarded address before any view runs."""
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    from utils.web import limiter_ext
+    monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "10.0.0.0/24")
+    app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)   # as in main_compute
+    app.add_url_rule("/", view_func=lambda: {"seen": list(limiter_ext._vouched())})
+    client = app.test_client()
+    def seen(peer, forwarded=None):
+        headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+        return tuple(client.get("/", environ_base={"REMOTE_ADDR": peer}, headers=headers).get_json()["seen"])
+    # The frontend, inside the named network, forwards a browser address: counted per address.
+    assert seen("10.0.0.5", "203.0.113.7") == ("203.0.113.7", True)
+    # A caller outside it sends the same header: the header is ignored and its own address is used.
+    assert seen("198.51.100.9", "203.0.113.7") == ("198.51.100.9", False)
+    assert seen("10.0.0.5") == ("10.0.0.5", False)
 
 
 @pytest.fixture
@@ -129,3 +167,34 @@ def test_a_try_that_errors_is_handed_back(attempts):
         attempt = attempts.begin("owner@example.test", "203.0.113.4")
         assert not attempt.refused
         attempt.close()
+
+
+FRONTEND = "10.0.0.8"   # every browser sign-in arrives from here when no proxy vouches for an address
+
+
+def unvouched_wrong_password(attempts, email):
+    attempt = attempts.begin(email, FRONTEND, vouched=False)
+    if not attempt.refused:
+        attempt.failed()
+    attempt.close()
+    return not attempt.refused
+
+
+def test_without_a_vouched_address_a_few_wrong_passwords_do_not_lock_the_owner_out(attempts):
+    for _ in range(40):
+        assert unvouched_wrong_password(attempts, "owner@example.test")
+    owner = attempts.begin("owner@example.test", FRONTEND, vouched=False)
+    assert not owner.refused
+    owner.succeeded()
+
+
+def test_without_a_vouched_address_guessing_stops_at_the_account_limit_for_everyone(attempts):
+    owner = attempts.begin("owner@example.test", FRONTEND, vouched=False)
+    owner.succeeded()   # signing in from the shared address earns no exemption
+    with ThreadPoolExecutor(max_workers=25) as pool:
+        allowed = list(pool.map(lambda _: unvouched_wrong_password(attempts, "owner@example.test"),
+                                range(attempts.ACCOUNT_LIMIT + 40)))
+    assert sum(allowed) == attempts.ACCOUNT_LIMIT
+    refused = attempts.begin("owner@example.test", FRONTEND, vouched=False)
+    assert refused.refused and refused.retry_after >= 1
+    assert not attempts.begin("other@example.test", FRONTEND, vouched=False).refused

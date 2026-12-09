@@ -93,3 +93,24 @@ def test_terminal_pods_are_allowed_to_reach_the_cluster_dns_by_name():
     dns_rule = policy.split("ipBlock", 1)[0]
     assert "kubernetes.io/metadata.name: kube-system" in dns_rule
     assert "k8s-app: kube-dns" in dns_rule
+
+
+def test_terminal_pods_reach_dns_only_at_the_cluster_dns_unless_the_operator_opens_it():
+    policy = _read("pod-isolation.yaml")
+    egress = policy[policy.index("  egress:"):policy.index("# Role granting terminal pod management permissions")]
+    # The only rule with no destination is the port 53 one, and it sits behind the setting.
+    open_rule = re.search(
+        r"\{\{- if \(\.Values\.terminalNetworkPolicy \| default dict\)\.allowDnsToAnyAddress \}\}(.*?)\{\{- end \}\}",
+        egress, re.S)
+    assert open_rule and re.search(r"^    - ports:", open_rule.group(1), re.M)
+    assert not re.search(r"^    - ports:", egress.replace(open_rule.group(0), ""), re.M)
+    assert "k8s-app: kube-dns" in egress
+    values = (_TEMPLATES.parent / "values.yaml").read_text()
+    assert re.search(r"^terminalNetworkPolicy:\n  allowDnsToAnyAddress: false$", values, re.M)
+
+
+def test_terminal_pods_cannot_reach_private_link_local_or_shared_addresses():
+    policy = _read("pod-isolation.yaml")
+    excepted = set(re.findall(r"^\s+- (\d+\.\d+\.\d+\.\d+/\d+)", policy[policy.index("except:"):], re.M))
+    assert {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"} <= excepted
+

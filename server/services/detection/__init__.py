@@ -48,7 +48,7 @@ MAX_INTERVAL_SECONDS = 7 * 24 * 3600
 # Where a check came from. Answers "why are you watching this?".
 ORIGIN_KINDS = ("incident", "miss", "graph", "explore", "gap", "person")
 
-# A cluster connected by the cluster agent, reached through on_prem_kubectl.
+# A cluster connected by agent or kubeconfig, reached through on_prem_kubectl.
 PROVIDER_ONPREM_KUBECTL = "onprem_kubectl"
 # A command run on a connected engineer's laptop, reached through laptop_exec.
 # It can only run while a laptop is online, and is skipped, not failed, otherwise.

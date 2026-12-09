@@ -33,7 +33,8 @@ def test_api_host_routes_and_mcp_are_bounded(publish):
                 if rule["host"]=="api.aurora.example.com":
                     api[(item["path"],item["pathType"])]=target
                     if "webhook" in item["path"] or "callback" in item["path"]:
-                        assert d["metadata"]["annotations"]["nginx.ingress.kubernetes.io/enable-access-log"]=="false"
+                        # Requests to webhooks and callbacks stay in the ingress access log.
+                        assert "nginx.ingress.kubernetes.io/enable-access-log" not in d["metadata"].get("annotations", {})
                 if rule["host"]=="mcp.fixture.test":
                     mcp.add((item["path"],item["pathType"]))
     assert ("/","Prefix") not in api
@@ -112,5 +113,7 @@ def test_turning_the_path_list_off_restores_the_earlier_ingress(off):
 
 def test_the_path_list_is_on_unless_turned_off():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
-    assert values["ingress"]["restrictApiPaths"] is True and values["ingress"]["publishMcp"] is False
+    assert values["ingress"]["restrictApiPaths"] is True
+    # MCP clients outside the cluster keep working after an upgrade.
+    assert values["ingress"]["publishMcp"] is True
     render("--set-string", "ingress.hosts.frontend=api.aurora.example.com", success=False)

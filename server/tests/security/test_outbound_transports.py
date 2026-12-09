@@ -25,7 +25,8 @@ def test_mcp_private_targets_follow_the_setting(monkeypatch, address):
         assert_allowed_target("https://mcp.internal.example/mcp")
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.169.254", "::1", "fe80::1", "0.0.0.0"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.169.254", "::1", "fe80::1", "0.0.0.0",
+                                     "fd00:ec2::254", "2002:a9fe:a9fe::1"])
 def test_mcp_never_reaches_loopback_or_link_local(monkeypatch, address):
     from connectors.mcp_connector.net import assert_allowed_target
     from requests.exceptions import InvalidURL
@@ -184,16 +185,18 @@ def test_one_setting_allows_every_private_connector_address(monkeypatch, value):
         assert _connect(monkeypatch, outbound.PublicHTTPConnection) == (ip, 443)
 
 
-@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "100.64.0.1"])
-def test_with_the_setting_on_a_connector_reaches_any_address_as_before(monkeypatch, ip):
+@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "::1", "fe80::1", "0.0.0.0",
+                                "fd00:ec2::254", "2002:a9fe:a9fe::1"])
+def test_with_the_setting_on_a_connector_still_cannot_reach_loopback_or_link_local(monkeypatch, ip):
+    """Allowing private targets opens private networks, not this host or the instance metadata address."""
     from utils.web import outbound
-    monkeypatch.delenv("CONNECTOR_PRIVATE_HOSTS", raising=False)
     _resolve_to(monkeypatch, ip)
-    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false")
-    with pytest.raises(ValueError):
-        _connect(monkeypatch, outbound.PublicHTTPSConnection)
-    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
-    assert _connect(monkeypatch, outbound.PublicHTTPSConnection) == (ip, 443)
+    for hosts in ("", "internal.example"):
+        monkeypatch.setenv("CONNECTOR_PRIVATE_HOSTS", hosts)
+        for value in ("false", "true"):
+            monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", value)
+            with pytest.raises(ValueError):
+                _connect(monkeypatch, outbound.PublicHTTPSConnection)
 
 
 def test_fetched_content_reaches_private_addresses_only_with_the_one_setting(monkeypatch):
@@ -222,11 +225,15 @@ def test_the_setting_does_not_change_mcp_targets(monkeypatch):
     assert allow_private_targets()
 
 
-def test_every_deployment_file_carries_the_setting_off_by_default():
+def test_every_deployment_file_allows_private_connector_targets_and_an_unset_value_does_not(monkeypatch):
+    """Self-hosted installs keep their internal connectors. A deployment that sets nothing refuses them."""
     from pathlib import Path
     import yaml
+    from utils.web import outbound
     root = Path(__file__).resolve().parents[3]
     for name in ("docker-compose.yaml", "docker-compose.prod-local.yml", "docker-compose.airtight.yml"):
-        assert "CONNECTOR_ALLOW_PRIVATE_TARGETS: ${CONNECTOR_ALLOW_PRIVATE_TARGETS:-false}" in (root / name).read_text(), name
-    assert "\nCONNECTOR_ALLOW_PRIVATE_TARGETS=false\n" in (root / ".env.example").read_text()
-    assert yaml.safe_load((root / "deploy/helm/aurora/values.yaml").read_text())["config"]["CONNECTOR_ALLOW_PRIVATE_TARGETS"] == "false"
+        assert "CONNECTOR_ALLOW_PRIVATE_TARGETS: ${CONNECTOR_ALLOW_PRIVATE_TARGETS:-true}" in (root / name).read_text(), name
+    assert "\nCONNECTOR_ALLOW_PRIVATE_TARGETS=true\n" in (root / ".env.example").read_text()
+    assert yaml.safe_load((root / "deploy/helm/aurora/values.yaml").read_text())["config"]["CONNECTOR_ALLOW_PRIVATE_TARGETS"] == "true"
+    monkeypatch.delenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", raising=False)
+    assert not outbound.allow_private_targets()

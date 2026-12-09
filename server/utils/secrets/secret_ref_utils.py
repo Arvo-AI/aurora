@@ -75,7 +75,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "incidentio",  # incident.io connector tokens
     "servicenow",  # ServiceNow connector tokens
     "flyio",    # Fly.io connector tokens
-    "kubeconfig", # Files saved by the removed kubeconfig upload; kept so they can still be deleted
+    "kubeconfig", # Kubernetes kubeconfig uploads
     "mcp",      # Customer-registered MCP servers (list of servers in one blob)
 }
 

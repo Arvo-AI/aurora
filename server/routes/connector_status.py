@@ -1235,6 +1235,11 @@ def _check_kubectl(user_id: str, org_id: str) -> Dict[str, Any]:
                         WHERE (kat.user_id = %s OR kat.org_id = %s) AND (kat.expires_at IS NULL OR kat.expires_at > NOW()) AND kat.status = 'active' AND ac.status = 'active'
                 """, (user_id, org_id))
                 count = cursor.fetchone()[0]
+                from utils.kubectl.uploaded_config import upload_enabled
+                if not count and upload_enabled():
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM kubeconfig_clusters WHERE org_id = %s AND is_active = TRUE", (org_id,))
+                    count = cursor.fetchone()[0]
         return {"connected": count > 0}
     except Exception as e:
         logger.warning("[STATUS] kubectl check failed (user=%s, org=%s): %s", user_id, org_id, e, exc_info=True)

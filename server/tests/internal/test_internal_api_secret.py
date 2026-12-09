@@ -59,6 +59,9 @@ def _stub_ws_handler(monkeypatch):
     ws_handler_stub.get_agent_websocket_by_cluster.return_value = None
     monkeypatch.setitem(sys.modules, "websockets", MagicMock())
     monkeypatch.setitem(sys.modules, "utils.kubectl.agent_ws_handler", ws_handler_stub)
+    monkeypatch.setattr(
+        _api_handler_module, "_get_kubeconfig_for_cluster", lambda *a, **kw: None
+    )
 
 
 def _valid_body(user_id="u-1", cluster_id="cluster-1", command="kubectl get pods"):

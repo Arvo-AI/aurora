@@ -2,11 +2,8 @@
 {{- $root := . }}
 {{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
 {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
-{{- if eq .Values.ingress.className "nginx" }}
-{{- $_ := set $annotations "nginx.ingress.kubernetes.io/enable-access-log" "false" }}
-{{- if ne .Values.ingress.nginx.enabled false }}
+{{- if and (eq .Values.ingress.className "nginx") (ne .Values.ingress.nginx.enabled false) }}
 {{- $_ := set $annotations "nginx.ingress.kubernetes.io/proxy-body-size" (.Values.ingress.nginx.proxyBodySize | default "50m") }}
-{{- end }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
