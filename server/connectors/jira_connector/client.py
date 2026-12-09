@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+from utils.web.outbound import connector_request
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ class JiraClient:
         url = f"{self.api_base}{path}"
         headers = {"Authorization": self._auth_header, "Accept": "application/json"}
         try:
-            response = requests.request(
+            response = connector_request(
                 method,
                 url,
                 headers=headers,

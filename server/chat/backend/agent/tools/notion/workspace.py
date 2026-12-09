@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
+from utils.web.outbound import connector_request
 from pydantic import BaseModel, Field
 
 from .common import (
@@ -425,7 +426,7 @@ def _fetch_bytes(source: str) -> tuple[bytes, str]:
     if _looks_like_url(source):
         _assert_public_url(source)
         try:
-            head = requests.head(source, allow_redirects=False, timeout=30)
+            head = connector_request("HEAD", source, allow_redirects=False, timeout=30)
             if head.ok:
                 length_header = head.headers.get("Content-Length")
                 if length_header and length_header.isdigit():
@@ -436,7 +437,7 @@ def _fetch_bytes(source: str) -> tuple[bytes, str]:
         except requests.RequestException as exc:
             logger.debug("HEAD pre-check failed for %s: %s", source, exc)
 
-        resp = requests.get(
+        resp = connector_request("GET",
             source, stream=True, timeout=120, allow_redirects=False
         )
         resp.raise_for_status()

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
 import requests
+from utils.web.outbound import connector_request
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +240,7 @@ class ConfluenceClient:
     ) -> Dict[str, Any]:
         url = f"{self.api_base}{path}"
         try:
-            response = requests.request(
+            response = connector_request(
                 method,
                 url,
                 headers=self.headers,
@@ -260,7 +261,7 @@ class ConfluenceClient:
             raise ValueError("V2 API requires OAuth with cloud_id")
         url = f"{self.api_v2_base}{path}"
         try:
-            response = requests.request(
+            response = connector_request(
                 method,
                 url,
                 headers=self.headers,
@@ -282,7 +283,7 @@ class ConfluenceClient:
         url = f"{self.api_base}{path}"
         headers = {**self.headers, "Content-Type": "application/json"}
         try:
-            response = requests.post(
+            response = connector_request("POST",
                 url,
                 headers=headers,
                 json=json_body,

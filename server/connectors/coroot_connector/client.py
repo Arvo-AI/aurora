@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import requests
+from utils.web.outbound import ConnectorSession
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ class CorootClient:
         self.email = email
         self.password = password
         self.session_cookie: Optional[str] = None
-        self._session = requests.Session()
+        self._session = ConnectorSession()
 
     # ------------------------------------------------------------------
     # Authentication

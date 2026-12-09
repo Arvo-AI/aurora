@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 import requests
+from utils.web.outbound import ConnectorSession
 from requests.auth import HTTPBasicAuth
 
 from utils.log_sanitizer import sanitize
@@ -197,7 +198,7 @@ class SpinnakerClient:
         self.auth_type = auth_type
         self._user_id = user_id
         self._temp_files: List[str] = []
-        self._session = requests.Session()
+        self._session = ConnectorSession()
         self._session.headers.update({
             "Accept": "application/json",
             "Content-Type": "application/json",

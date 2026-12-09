@@ -638,7 +638,7 @@ Controls Aurora connecting **out** to MCP servers you register, which is the opp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_ALLOW_PRIVATE_TARGETS` | `true` (Compose, Helm, and when unset) | Allow registering MCP servers on private network addresses. Loopback and link-local addresses, including the cloud metadata endpoint `169.254.169.254`, are refused whatever this is set to. Default is on for self-hosted OSS. Set `false` on multi-tenant SaaS: with it on, anyone holding `connectors:write` can aim Aurora at private addresses it can reach. |
+| `MCP_ALLOW_PRIVATE_TARGETS` | `false` | Explicitly permit private MCP networks on self-hosted deployments. |
 
 The redirect URI Aurora presents to OAuth providers is derived from `FRONTEND_URL` as `<FRONTEND_URL>/mcp/callback`. Credentials go to the configured secrets backend, so there is no env var for them.
 

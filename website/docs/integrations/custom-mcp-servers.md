@@ -14,7 +14,7 @@ This page is about Aurora **calling out** to your MCP servers. If you want to dr
 
 - **Remote HTTP servers only.** Aurora connects over streamable HTTP or SSE. `stdio` servers (the kind that run as a local subprocess) are not supported, because Aurora runs in a container with no access to your machine.
 - The URL must be reachable from the Aurora server, not just from your laptop.
-- MCP URLs on private network addresses are allowed by default (Compose, Helm, and unset env). Loopback and link-local addresses are always refused. Multi-tenant SaaS should set `MCP_ALLOW_PRIVATE_TARGETS=false` — see [Private network targets](#private-network-targets).
+- By default, MCP connections require a publicly routable destination. See [Private network targets](#private-network-targets) for self-hosted configuration.
 - Servers are shared **across your whole organization** — see [Scope](#scope-and-permissions).
 
 ## Connect a server
@@ -117,13 +117,7 @@ Credentials — bearer tokens, custom header values, OAuth access and refresh to
 
 ## Private network targets
 
-Aurora resolves every MCP URL. Private addresses are rejected only when `MCP_ALLOW_PRIVATE_TARGETS` is `false`. Loopback and link-local addresses, including `169.254.169.254`, are rejected either way, so a hostname that also has a loopback record cannot slip through.
-
-Private MCP URLs are **allowed by default** (`MCP_ALLOW_PRIVATE_TARGETS=true` in Compose, Helm, and when the variable is unset). That matches most self-hosted installs, where MCP servers live on cluster-internal addresses.
-
-Set `MCP_ALLOW_PRIVATE_TARGETS=false` on **multi-tenant SaaS** (or anywhere you do not fully trust everyone with `connectors:write`): with private targets allowed, they can aim Aurora at private addresses your network can reach. Loopback and link-local stay blocked.
-
-The guard also covers OAuth metadata, registration and token endpoints, not just the MCP connection itself — otherwise a hostile server could redirect Aurora's token request to an internal address.
+Aurora validates DNS answers and connects to a validated address for each MCP transport and OAuth endpoint. Existing private MCP integrations on self-hosted installations need an explicit `MCP_ALLOW_PRIVATE_TARGETS=true` setting. This permits RFC 1918 and IPv6 unique-local networks across connections on that installation. Loopback, link-local and shared address space remain blocked.
 
 ## Troubleshooting
 
