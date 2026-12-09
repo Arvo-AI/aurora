@@ -131,17 +131,11 @@ def github_commit(
                 })
             
             # Call the MCP push_files tool
-            from .mcp_tools import RealMCPServerManager
-            mcp_manager = RealMCPServerManager()
-            
-            # Define async function to handle MCP operations
+            from .mcp_tools import call_user_mcp_tool
+
             async def run_mcp_operations():
-                # Initialize GitHub MCP server for the user
-                await mcp_manager.initialize_mcp_server("github", user_id)
-                
-                # Call the tool
-                return await mcp_manager.call_mcp_tool(
-                    server_type="github",
+                return await call_user_mcp_tool(
+                    server_type="github", user_id=user_id,
                     tool_name="push_files",
                     arguments={
                         "owner": owner,

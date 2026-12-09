@@ -3594,6 +3594,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 )
             mcp_tools = create_mcp_langchain_tools(
                 real_mcp_tools,
+                actor_user_id=user_id,
                 tool_capture=tool_capture,
                 send_tool_start=send_tool_start,
                 send_tool_completion=send_tool_completion,
