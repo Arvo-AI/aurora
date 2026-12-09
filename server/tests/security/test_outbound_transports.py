@@ -3,10 +3,47 @@ from unittest.mock import Mock
 import pytest
 
 
-def test_custom_mcp_targets_default_to_public(monkeypatch):
+def test_custom_mcp_targets_allow_private_addresses_unless_turned_off(monkeypatch):
+    """Self-hosted installs keep their private MCP servers without a new setting."""
     from connectors.mcp_connector.net import allow_private_targets
     monkeypatch.delenv("MCP_ALLOW_PRIVATE_TARGETS", raising=False)
+    assert allow_private_targets()
+    monkeypatch.setenv("MCP_ALLOW_PRIVATE_TARGETS", "false")
     assert not allow_private_targets()
+
+
+@pytest.mark.parametrize("address", ["10.1.2.3", "172.20.0.5", "192.168.1.9", "100.64.3.4", "fd00::5"])
+def test_mcp_private_targets_follow_the_setting(monkeypatch, address):
+    from connectors.mcp_connector.net import assert_allowed_target
+    from requests.exceptions import InvalidURL
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(family, socket.SOCK_STREAM, 6, "", (address, 443))])
+    monkeypatch.delenv("MCP_ALLOW_PRIVATE_TARGETS", raising=False)
+    assert_allowed_target("https://mcp.internal.example/mcp")
+    monkeypatch.setenv("MCP_ALLOW_PRIVATE_TARGETS", "false")
+    with pytest.raises(InvalidURL):
+        assert_allowed_target("https://mcp.internal.example/mcp")
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.169.254", "::1", "fe80::1", "0.0.0.0"])
+def test_mcp_never_reaches_loopback_or_link_local(monkeypatch, address):
+    from connectors.mcp_connector.net import assert_allowed_target
+    from requests.exceptions import InvalidURL
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(family, socket.SOCK_STREAM, 6, "", (address, 443))])
+    for value in ("true", "false"):
+        monkeypatch.setenv("MCP_ALLOW_PRIVATE_TARGETS", value)
+        with pytest.raises(InvalidURL):
+            assert_allowed_target("https://mcp.internal.example/mcp")
+
+
+def test_connectors_never_reach_the_shared_range(monkeypatch):
+    """The carrier-grade range is opened for custom MCP servers only."""
+    from utils.web.outbound import checked_address
+    from requests.exceptions import InvalidURL
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.3.4", 443))])
+    with pytest.raises(InvalidURL):
+        checked_address("jenkins.internal.example", 443, private=True)
 
 
 def test_dns_policy_checks_every_address_and_pins_the_connection(monkeypatch):
@@ -102,9 +139,12 @@ def test_public_content_stays_public_with_the_setting_on(monkeypatch):
 
 def test_the_setting_does_not_change_mcp_targets(monkeypatch):
     from connectors.mcp_connector.net import allow_private_targets
-    monkeypatch.delenv("MCP_ALLOW_PRIVATE_TARGETS", raising=False)
+    monkeypatch.setenv("MCP_ALLOW_PRIVATE_TARGETS", "false")
     monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
     assert not allow_private_targets()
+    monkeypatch.delenv("MCP_ALLOW_PRIVATE_TARGETS")
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false")
+    assert allow_private_targets()
 
 
 def test_every_deployment_file_carries_the_setting_off_by_default():

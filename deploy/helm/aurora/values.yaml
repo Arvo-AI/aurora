@@ -510,8 +510,10 @@ config:
   RABBITMQ_SSL_VERIFY: "false" # "false" (default), "true", or path to a private CA bundle
   ELASTIC_SSL_VERIFY: "true" # "true" (default), "false", or path to a private CA bundle
   AURORA_VERIFY_CLI_IDENTITY: "false"
-  # Enable only on self-hosted installations that require private MCP servers.
-  MCP_ALLOW_PRIVATE_TARGETS: "false"
+  # Custom MCP servers on private network addresses are allowed, as before.
+  # Set "false" on a multi-tenant deployment so a tenant cannot aim Aurora at
+  # internal services. Loopback and link-local addresses are refused either way.
+  MCP_ALLOW_PRIVATE_TARGETS: "true"
   # Connectors refuse a server address on a private network unless it is allowed here.
   # Loopback and link-local addresses are always refused.
   # "true" allows every private address: use it when everyone who can add a connector

@@ -16,7 +16,8 @@ def mcp_http_client(*, endpoint=None, **kwargs):
             _, host, port = origin(url)
             if endpoint and origin(endpoint) != origin(url):
                 raise ValueError("MCP transport redirected outside its configured origin")
-            address = await asyncio.to_thread(checked_address, host, port, private=allow_private_targets())
+            allowed = allow_private_targets()
+            address = await asyncio.to_thread(checked_address, host, port, private=allowed, shared=allowed)
             pinned = httpx.Request(request.method, request.url.copy_with(host=address), headers=request.headers,
                                    stream=request.stream, extensions={**request.extensions, "sni_hostname": host})
             return await super().handle_async_request(pinned)

@@ -11,6 +11,9 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 
 _public_only = ContextVar("connector_public_only", default=False)
 _PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+# Carrier-grade NAT space: overlay networks and some managed cluster networks hand it out.
+# Only custom MCP servers reach it, and only while private MCP targets are allowed.
+_SHARED = (ipaddress.ip_network("100.64.0.0/10"),)
 _TRANSITION = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "fec0::/10")))
 
 
@@ -24,7 +27,7 @@ def origin(url):
     return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
-def checked_address(host, port, *, private=False):
+def checked_address(host, port, *, private=False, shared=False):
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
@@ -37,7 +40,8 @@ def checked_address(host, port, *, private=False):
             address = address.ipv4_mapped
         public = (address.is_global and not address.is_multicast and not address.is_reserved
                   and not any(address in network for network in _TRANSITION))
-        if not public and not (private and any(address in network for network in _PRIVATE)):
+        allowed = (_PRIVATE if private else ()) + (_SHARED if shared else ())
+        if not public and not any(address in network for network in allowed):
             raise requests.exceptions.InvalidURL("Endpoint resolves to a non-public address")
     return str(addresses[0])
 

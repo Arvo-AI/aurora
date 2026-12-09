@@ -639,7 +639,7 @@ Controls Aurora connecting **out** to MCP servers you register, which is the opp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_ALLOW_PRIVATE_TARGETS` | `false` | Explicitly permit private MCP networks on self-hosted deployments. |
+| `MCP_ALLOW_PRIVATE_TARGETS` | `true` (Compose, Helm, and when unset) | Allow registering MCP servers on private network addresses. Loopback and link-local addresses, including the cloud metadata endpoint `169.254.169.254`, are refused whatever this is set to. Default is on for self-hosted OSS. Set `false` on multi-tenant SaaS: with it on, anyone holding `connectors:write` can aim Aurora at private addresses it can reach. |
 | `CONNECTOR_ALLOW_PRIVATE_TARGETS` | `false` | Connectors that take a server address (Jenkins, Splunk, Jira, Confluence, Elastic, RabbitMQ, Sentry and others) refuse one that resolves to a private network address. Set to `true` to allow every private address, when everyone who can add a connector belongs to the organization that runs the install. Loopback and link-local addresses stay refused. |
 | `CONNECTOR_PRIVATE_HOSTS` | empty | Allow only specific private connector hosts instead: exact host names, comma-separated. |
 
