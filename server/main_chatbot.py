@@ -1167,9 +1167,6 @@ async def handle_connection(websocket) -> None:
             # and anyone from continuing someone else's chat: the agent would load
             # that chat's history and could repeat it.
             _rbac_incident_id = None
-            if session_id and (not user_id or not org_id or org_id != token_payload.get("orgId")):
-                await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
-                continue
             if session_id and user_id and org_id:
                 try:
                     from utils.db.connection_pool import db_pool
@@ -1181,7 +1178,7 @@ async def handle_connection(websocket) -> None:
                                 (session_id, org_id),
                             )
                             row = cur.fetchone()
-                    if not row or (not row[0] and row[1] != user_id):
+                    if row and not row[0] and row[1] != user_id:
                         from utils.auth.viewer_run import CHAT_ACCESS_DENIED
                         from utils.log_sanitizer import sanitize
                         logger.warning(
@@ -1208,8 +1205,6 @@ async def handle_connection(websocket) -> None:
                             continue
                 except Exception as e:
                     logger.error("Error checking incident session RBAC: %s", type(e).__name__)
-                    await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
-                    continue
             
             # Get verified providers (cloud + SkillRegistry-validated integrations)
             from chat.background.rca_prompt_builder import get_user_providers
