@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.35] - 2026-12-09
+
 ### Changed
 - **Breaking:** kubeconfig upload is off unless you turn it on. Set
   `KUBECONFIG_UPLOAD_ENABLED=true` (Helm: `config.KUBECONFIG_UPLOAD_ENABLED`)
