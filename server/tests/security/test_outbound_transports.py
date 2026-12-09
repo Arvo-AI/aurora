@@ -37,13 +37,16 @@ def test_mcp_never_reaches_loopback_or_link_local(monkeypatch, address):
             assert_allowed_target("https://mcp.internal.example/mcp")
 
 
-def test_connectors_never_reach_the_shared_range(monkeypatch):
-    """The carrier-grade range is opened for custom MCP servers only."""
-    from utils.web.outbound import checked_address
-    from requests.exceptions import InvalidURL
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.3.4", 443))])
-    with pytest.raises(InvalidURL):
-        checked_address("jenkins.internal.example", 443, private=True)
+def test_the_shared_range_opens_only_with_the_private_ranges(monkeypatch):
+    """A connector on an overlay network (100.64.0.0/10) works once private targets are allowed."""
+    from utils.web import outbound
+    monkeypatch.delenv("CONNECTOR_PRIVATE_HOSTS", raising=False)
+    _resolve_to(monkeypatch, "100.64.3.4")
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false")
+    with pytest.raises(ValueError):
+        _connect(monkeypatch, outbound.PublicHTTPSConnection)
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
+    assert _connect(monkeypatch, outbound.PublicHTTPSConnection) == ("100.64.3.4", 443)
 
 
 def test_dns_policy_checks_every_address_and_pins_the_connection(monkeypatch):
@@ -78,6 +81,71 @@ def test_redirects_stay_within_the_authenticated_origin():
         response.headers["Location"] = "https://other.example/b"
         with pytest.raises(ValueError):
             session.get_redirect_target(response)
+
+
+def test_a_connector_follows_its_own_host_from_http_to_https():
+    from requests import Response
+    from utils.web.outbound import ConnectorSession
+    response = Response()
+    response.status_code = 301
+    response.url = "http://synthetic.example/a"
+    response.headers["Location"] = "https://synthetic.example/a"
+    with ConnectorSession() as session:
+        assert session.get_redirect_target(response) == "https://synthetic.example/a"
+        response.headers["Location"] = "https://other.example/a"
+        with pytest.raises(ValueError):
+            session.get_redirect_target(response)
+        response.url = "https://synthetic.example/a"
+        response.headers["Location"] = "http://synthetic.example/a"
+        with pytest.raises(ValueError):
+            session.get_redirect_target(response)
+
+
+def test_fetched_content_follows_redirects_and_each_hop_is_checked(monkeypatch):
+    from requests import Response
+    from utils.web import outbound
+    response = Response()
+    response.status_code = 302
+    response.url = "http://short.example/r"
+    response.headers["Location"] = "https://docs.example/runbook"
+    mode = outbound._public_only.set(True)
+    try:
+        with outbound.ConnectorSession() as session:
+            assert session.get_redirect_target(response) == "https://docs.example/runbook"
+        monkeypatch.delenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", raising=False)
+        _resolve_to(monkeypatch, "10.0.0.5")
+        with pytest.raises(ValueError):
+            _connect(monkeypatch, outbound.PublicHTTPSConnection, host="docs.example")
+    finally:
+        outbound._public_only.reset(mode)
+
+
+def test_the_container_environment_is_read_as_before(monkeypatch, tmp_path):
+    """An operator's proxy and CA bundle keep working; a caller cannot pick a proxy."""
+    from requests.exceptions import InvalidURL
+    from utils.web.outbound import ConnectorSession
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("fixture")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "direct.example")
+    with ConnectorSession() as session:
+        assert session.trust_env
+        settings = session.merge_environment_settings("https://synthetic.example/a", {}, None, None, None)
+        assert settings["verify"] == str(bundle)
+        assert settings["proxies"].get("https") == "http://proxy.example:3128"
+        direct = session.merge_environment_settings("https://direct.example/a", {}, None, None, None)
+        assert not direct["proxies"].get("https")
+        with pytest.raises(InvalidURL):
+            session.request("GET", "https://synthetic.example/a", proxies={"https": "http://chosen.example:8080"})
+    from utils.web.outbound import environment_proxy
+    assert environment_proxy("https://synthetic.example/a") == "http://proxy.example:3128"
+    assert not environment_proxy("https://direct.example/a")
+
+
+def test_an_address_with_a_user_name_is_accepted():
+    from utils.web.outbound import origin
+    assert origin("https://user:secret@synthetic.example/a") == ("https", "synthetic.example", 443)
 
 
 def _resolve_to(monkeypatch, ip):
@@ -116,7 +184,7 @@ def test_one_setting_allows_every_private_connector_address(monkeypatch, value):
         assert _connect(monkeypatch, outbound.PublicHTTPConnection) == (ip, 443)
 
 
-@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "0.0.0.0", "100.64.0.1"])
+@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "0.0.0.0"])
 def test_the_setting_never_opens_loopback_or_link_local(monkeypatch, ip):
     from utils.web import outbound
     monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
@@ -125,14 +193,18 @@ def test_the_setting_never_opens_loopback_or_link_local(monkeypatch, ip):
         _connect(monkeypatch, outbound.PublicHTTPSConnection)
 
 
-def test_public_content_stays_public_with_the_setting_on(monkeypatch):
+def test_fetched_content_reaches_private_addresses_only_with_the_one_setting(monkeypatch):
+    """A runbook on an internal wiki works where the operator allowed private targets, and nowhere else."""
     from utils.web import outbound
-    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
     _resolve_to(monkeypatch, "10.0.0.5")
     mode = outbound._public_only.set(True)
     try:
+        monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false")
+        monkeypatch.setenv("CONNECTOR_PRIVATE_HOSTS", "internal.example")
         with pytest.raises(ValueError):
             _connect(monkeypatch, outbound.PublicHTTPSConnection)
+        monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
+        assert _connect(monkeypatch, outbound.PublicHTTPSConnection) == ("10.0.0.5", 443)
     finally:
         outbound._public_only.reset(mode)
 
