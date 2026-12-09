@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place and is no longer read.
 
 ### Changed
+- Connectors that take a server address (Jenkins, Splunk, Jira, Confluence,
+  Elastic, RabbitMQ, Sentry and others) now refuse one that resolves to a
+  private network address. If your connectors point at internal hosts, set
+  `CONNECTOR_ALLOW_PRIVATE_TARGETS=true` before upgrading, or list the hosts
+  in `CONNECTOR_PRIVATE_HOSTS`. Loopback and link-local addresses are refused
+  either way.
 - Helm: `config.ENABLE_POD_ISOLATION` now defaults to `"true"`, so agent
   commands run in separate terminal pods unless you set it to `"false"`.
   Docker Compose keeps it off, since it has no Kubernetes to start those pods

@@ -512,7 +512,12 @@ config:
   AURORA_VERIFY_CLI_IDENTITY: "false"
   # Enable only on self-hosted installations that require private MCP servers.
   MCP_ALLOW_PRIVATE_TARGETS: "false"
-  CONNECTOR_PRIVATE_HOSTS: ""  # Comma-separated exact names of operator-approved private connectors
+  # Connectors refuse a server address on a private network unless it is allowed here.
+  # Loopback and link-local addresses are always refused.
+  # "true" allows every private address: use it when everyone who can add a connector
+  # belongs to the organization that runs this install.
+  CONNECTOR_ALLOW_PRIVATE_TARGETS: "false"
+  CONNECTOR_PRIVATE_HOSTS: ""  # Or allow only these: comma-separated exact host names
   
   # --- Optional Features (enable as needed) ---
   ENABLE_POD_ISOLATION: "true"               # Isolate terminal commands in separate pods

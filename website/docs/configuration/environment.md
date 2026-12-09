@@ -639,6 +639,8 @@ Controls Aurora connecting **out** to MCP servers you register, which is the opp
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_ALLOW_PRIVATE_TARGETS` | `false` | Explicitly permit private MCP networks on self-hosted deployments. |
+| `CONNECTOR_ALLOW_PRIVATE_TARGETS` | `false` | Connectors that take a server address (Jenkins, Splunk, Jira, Confluence, Elastic, RabbitMQ, Sentry and others) refuse one that resolves to a private network address. Set to `true` to allow every private address, when everyone who can add a connector belongs to the organization that runs the install. Loopback and link-local addresses stay refused. |
+| `CONNECTOR_PRIVATE_HOSTS` | empty | Allow only specific private connector hosts instead: exact host names, comma-separated. |
 
 The redirect URI Aurora presents to OAuth providers is derived from `FRONTEND_URL` as `<FRONTEND_URL>/mcp/callback`. Credentials go to the configured secrets backend, so there is no env var for them.
 

@@ -42,7 +42,14 @@ def checked_address(host, port, *, private=False):
     return str(addresses[0])
 
 
+def allow_private_targets():
+    """True when the operator has allowed every connector to use a private network address."""
+    return os.getenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false").strip().lower() == "true"
+
+
 def allowed_private_host(host):
+    if allow_private_targets():
+        return True
     configured = os.getenv("CONNECTOR_PRIVATE_HOSTS", "")
     return host.lower().rstrip(".") in {s.strip().lower().rstrip(".") for s in configured.split(",") if s.strip()}
 
