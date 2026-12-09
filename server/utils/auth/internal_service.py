@@ -1,8 +1,9 @@
 """Authenticate service requests without exposing the credential to Flask handlers."""
-import hmac
 import logging
 
 from flask import g, jsonify, request
+
+from utils.auth.internal_key import matches_internal_secret, valid_internal_secret
 
 logger = logging.getLogger(__name__)
 
@@ -11,12 +12,12 @@ def check_internal_service_secret(expected: str, *, exempt: bool):
     # Public webhooks can persist request metadata, so scrub exempt requests too.
     supplied = request.environ.pop("HTTP_X_INTERNAL_SECRET", "")
     g.had_internal_secret_header = bool(supplied)
-    verified = bool(expected and supplied and hmac.compare_digest(supplied.encode(), expected.encode()))
+    verified = matches_internal_secret(expected, supplied)
     g.internal_service_verified = verified
     if exempt and not verified:
         request.environ.pop("HTTP_X_USER_ID", None)
         request.environ.pop("HTTP_X_ORG_ID", None)
-    if exempt or not expected or verified:
+    if verified or (exempt and valid_internal_secret(expected)):
         return None
     logger.warning(
         "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",
