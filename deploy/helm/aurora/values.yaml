@@ -515,7 +515,7 @@ config:
   # internal services. Loopback and link-local addresses are refused either way.
   MCP_ALLOW_PRIVATE_TARGETS: "true"
   # Connectors refuse a server address on a private network unless it is allowed here.
-  # Loopback and link-local addresses are always refused.
+  # With "true" no address is refused, as before.
   # "true" allows every private address: use it when everyone who can add a connector
   # belongs to the organization that runs this install.
   CONNECTOR_ALLOW_PRIVATE_TARGETS: "false"

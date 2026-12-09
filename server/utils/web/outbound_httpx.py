@@ -18,7 +18,7 @@ def connector_http_client(base_url, **kwargs):
                     raise InvalidURL("Connector changed origin")
                 _, host, port = destination
                 allowed = allowed_private_host(host)
-                address = checked_address(host, port, private=allowed, shared=allowed)
+                address = checked_address(host, port, any_address=allowed)
             except (InvalidURL, ValueError) as exc:
                 raise httpx.ConnectError("Connector destination is unavailable", request=request) from exc
             pinned = httpx.Request(request.method, request.url.copy_with(host=address),

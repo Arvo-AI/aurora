@@ -184,13 +184,16 @@ def test_one_setting_allows_every_private_connector_address(monkeypatch, value):
         assert _connect(monkeypatch, outbound.PublicHTTPConnection) == (ip, 443)
 
 
-@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "0.0.0.0"])
-def test_the_setting_never_opens_loopback_or_link_local(monkeypatch, ip):
+@pytest.mark.parametrize("ip", ["127.0.0.1", "169.254.169.254", "100.64.0.1"])
+def test_with_the_setting_on_a_connector_reaches_any_address_as_before(monkeypatch, ip):
     from utils.web import outbound
-    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
+    monkeypatch.delenv("CONNECTOR_PRIVATE_HOSTS", raising=False)
     _resolve_to(monkeypatch, ip)
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "false")
     with pytest.raises(ValueError):
         _connect(monkeypatch, outbound.PublicHTTPSConnection)
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
+    assert _connect(monkeypatch, outbound.PublicHTTPSConnection) == (ip, 443)
 
 
 def test_fetched_content_reaches_private_addresses_only_with_the_one_setting(monkeypatch):

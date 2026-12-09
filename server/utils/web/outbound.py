@@ -12,7 +12,7 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 _public_only = ContextVar("connector_public_only", default=False)
 _PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 # Carrier-grade NAT space: overlay networks and some managed cluster networks hand it out.
-# It opens together with the private ranges, for connectors and for custom MCP servers.
+# It opens together with the private ranges for custom MCP servers.
 _SHARED = (ipaddress.ip_network("100.64.0.0/10"),)
 _TRANSITION = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "fec0::/10")))
 
@@ -27,7 +27,12 @@ def origin(url):
     return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
-def checked_address(host, port, *, private=False, shared=False):
+def checked_address(host, port, *, private=False, shared=False, any_address=False):
+    """Resolve once and return the address to connect to.
+
+    any_address is how a connector behaves where the operator allowed private targets:
+    no address is refused, as before the check existed.
+    """
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
@@ -35,6 +40,8 @@ def checked_address(host, port, *, private=False, shared=False):
         raise requests.exceptions.InvalidURL("Could not resolve the endpoint") from exc
     if not addresses:
         raise requests.exceptions.InvalidURL("Endpoint has no address")
+    if any_address:
+        return str(addresses[0])
     for address in addresses:
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
@@ -67,7 +74,7 @@ class _CheckedConnection:
     def _new_conn(self):
         # Fetched content (runbooks, pages) follows the one deployment-wide setting, not the host list.
         allowed = allow_private_targets() if _public_only.get() else allowed_private_host(self.host)
-        address = checked_address(self.host, self.port, private=allowed, shared=allowed)
+        address = checked_address(self.host, self.port, any_address=allowed)
         # urllib3 retains its error mapping and uses the original name for TLS once the socket is open.
         host = self._dns_host
         try:

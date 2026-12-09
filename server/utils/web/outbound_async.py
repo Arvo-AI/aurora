@@ -34,8 +34,7 @@ def mcp_http_client(*, endpoint=None, **kwargs):
 async def public_page(session, url, **kwargs):
     for _ in range(6):
         scheme, host, port = origin(url)
-        allowed = allow_private_targets()
-        address = await asyncio.to_thread(checked_address, host, port, private=allowed, shared=allowed)
+        address = await asyncio.to_thread(checked_address, host, port, any_address=allow_private_targets())
         parsed = urlsplit(url)
         authority = f"[{address}]" if ":" in address else address
         pinned = urlunsplit((scheme, f"{authority}:{port}", parsed.path, parsed.query, ""))
