@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import requests
+from utils.web.outbound import connector_request
 from flask import Blueprint, jsonify, request
 
 from routes.datadog.tasks import process_datadog_event
@@ -91,7 +92,7 @@ class DatadogClient:
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         url = f"{self.base_url}{path}"
         try:
-            response = requests.request(method, url, headers=self.headers, timeout=DATADOG_TIMEOUT, **kwargs)
+            response = connector_request(method, url, headers=self.headers, timeout=DATADOG_TIMEOUT, **kwargs)
         except requests.RequestException as exc:
             logger.error("[DATADOG] %s %s network error: %s", method, url, exc)
             raise DatadogAPIError("Unable to reach Datadog") from exc
