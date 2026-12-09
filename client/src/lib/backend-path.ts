@@ -16,10 +16,14 @@
 const MAX_DECODE_ROUNDS = 5;
 
 function hasDotSegmentAsWritten(text: string): boolean {
-  const path = text
+  const untrimmed = text
     .replace(/[\t\n\r]/g, '')
-    .split(/[?#]/)[0]
-    .replace(/[\u0000- ]+$/, '');
+    .split(/[?#]/)[0];
+  // Trailing spaces and control characters, dropped with a loop: a regex ending
+  // in `+$` rescans a long run of them from every position.
+  let end = untrimmed.length;
+  while (end > 0 && untrimmed.charCodeAt(end - 1) <= 0x20) end--;
+  const path = untrimmed.slice(0, end);
 
   return path.split(/[\\/]/).some((segment) => {
     const dots = segment.replace(/%2e/gi, '.');
