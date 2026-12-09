@@ -2,7 +2,7 @@ import hashlib
 import logging
 import json
 
-from utils.kubectl.uploaded_config import MAX_BYTES, parse_config
+from utils.kubectl.uploaded_config import MAX_BYTES, check_config
 from flask import Blueprint, jsonify, request
 
 from utils.auth.rbac_decorators import require_permission
@@ -30,10 +30,8 @@ def _make_vault_key(org_id: str, filename: str) -> str:
 
 
 def _validate_kubeconfig(content: str) -> tuple:
-    try:
-        return parse_config(content), None
-    except ValueError as exc:
-        return None, str(exc)
+    """Returns (parsed_dict, error_string). The error is the validator's own wording."""
+    return check_config(content)
 
 
 def _extract_contexts(parsed: dict) -> list:

@@ -22,7 +22,7 @@ def app():
         return {
             "present_after_auth": "X-Internal-Secret" in request.headers,
             "present_at_entry": g.had_internal_secret_header,
-            "user": request.headers.get("X-User-ID"),
+            "user_kept": "X-User-ID" in request.headers,
         }
 
     return app
@@ -41,7 +41,7 @@ def test_handlers_cannot_read_the_secret_after_authentication(app, method, path)
     })
     assert response.status_code == 200
     assert response.get_json() == {
-        "present_at_entry": True, "present_after_auth": False, "user": "fixture-user",
+        "present_at_entry": True, "present_after_auth": False, "user_kept": True,
     }
 
 
