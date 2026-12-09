@@ -32,7 +32,7 @@ def _query_kubectl_orgs(cur):
         FROM kubectl_agent_tokens t
         JOIN active_kubectl_connections c ON c.token = t.token
         JOIN users u ON u.org_id = t.org_id
-        WHERE t.status = 'active' AND c.status = 'active'
+        WHERE t.expires_at > NOW() AND t.status = 'active' AND c.status = 'active'
           AND t.org_id IS NOT NULL
         GROUP BY t.org_id, c.cluster_id, t.cluster_name
 
@@ -657,7 +657,7 @@ def run_user_discovery(self, user_id):
             SELECT c.cluster_id, t.cluster_name
             FROM active_kubectl_connections c
             JOIN kubectl_agent_tokens t ON c.token = t.token
-            WHERE (t.user_id = %s OR t.org_id = %s) AND t.status = 'active' AND c.status = 'active'
+            WHERE (t.user_id = %s OR t.org_id = %s) AND t.expires_at > NOW() AND t.status = 'active' AND c.status = 'active'
         """, (user_id, org_id))
         kubectl_rows = cur.fetchall()
 
