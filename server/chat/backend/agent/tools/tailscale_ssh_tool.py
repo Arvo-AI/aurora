@@ -340,7 +340,8 @@ def tailscale_ssh(
 
         # Check if pod exists, create if not
         try:
-            pod = manager.core_v1.read_namespaced_pod(pod_name, manager.namespace)
+            pod = manager.read_owned_pod(pod_name, user_id, session_id)
+            uid = pod.metadata.uid
             if pod.status.phase not in ["Running", "Pending"]:
                 logger.info(f"Terminal pod {pod_name} in phase {pod.status.phase}, recreating")
                 raise ApiException(status=404)
@@ -350,7 +351,8 @@ def tailscale_ssh(
                 success, pod_info = manager.create_tailscale_terminal_pod(
                     user_id, session_id, tailscale_auth_key
                 )
-                if not success:
+                uid = pod_info.get('uid')
+                if not success or not uid:
                     error_msg = pod_info.get('error', 'Failed to create SSH environment')
                     logger.error(f"Failed to create terminal pod: {error_msg}")
                     return json.dumps({
@@ -366,7 +368,7 @@ def tailscale_ssh(
                     "provider": "tailscale_ssh"
                 })
 
-        if not manager.wait_for_pod_ready(pod_name):
+        if not manager.wait_for_pod_ready(pod_name, user_id, session_id, uid=uid):
             return json.dumps({
                 "success": False,
                 "error": "SSH environment is starting up. Please try again in a moment.",
@@ -384,6 +386,7 @@ AURORA_SSH_KEY_EOF
 chmod 600 /tmp/.ssh/aurora_key
 """
         try:
+            manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
             stream(
                 manager.core_v1.connect_get_namespaced_pod_exec,
                 pod_name,
@@ -409,6 +412,7 @@ chmod 600 /tmp/.ssh/aurora_key
         if tailscale_auth_key:
             try:
                 from utils.terminal.terminal_tailscale_state import restore_tailscale_state
+                manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                 tailscale_state_restored = restore_tailscale_state(
                     manager.core_v1, pod_name, manager.namespace, user_id
                 )
@@ -434,6 +438,7 @@ if ! timeout 5 tailscale --socket=/tmp/tailscaled.sock status 2>/dev/null | grep
 fi
 """
             try:
+                manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                 stream(
                     manager.core_v1.connect_get_namespaced_pod_exec,
                     pod_name,
@@ -465,6 +470,7 @@ fi
         )
 
         try:
+            manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
             result = stream(
                 manager.core_v1.connect_get_namespaced_pod_exec,
                 pod_name,
@@ -498,6 +504,7 @@ fi
             if tailscale_auth_key:
                 try:
                     from utils.terminal.terminal_tailscale_state import save_tailscale_state
+                    manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                     save_tailscale_state(
                         manager.core_v1, pod_name, manager.namespace, user_id
                     )

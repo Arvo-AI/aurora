@@ -59,9 +59,10 @@ def run_in_terminal(user_id, argv, config, timeout):
     pod = manager.core_v1.create_namespaced_pod(manager.namespace, spec)
     delete = client.V1DeleteOptions(preconditions=client.V1Preconditions(uid=pod.metadata.uid))
     try:
-        if not manager.wait_for_pod_ready(name, timeout_seconds=60):
+        if not manager.wait_for_pod_ready(name, user_id, session, uid=pod.metadata.uid, timeout_seconds=60):
             raise TimeoutError("Terminal pod did not become ready")
         peer = urlsplit(config["clusters"][0]["cluster"]["server"]).netloc
+        manager.read_owned_pod(name, user_id, session, uid=pod.metadata.uid)
         ws = stream(manager.core_v1.connect_get_namespaced_pod_exec, name, manager.namespace,
                     container="terminal", command=["/bin/bash", "-c", _RUN, "kubectl", peer, *argv],
                     stdin=True, stdout=True, stderr=True, tty=False, _preload_content=False,

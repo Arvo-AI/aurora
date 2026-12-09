@@ -43,7 +43,8 @@ class TerminalPodCleaner:
                     # Delete failed/succeeded pods immediately
                     if phase in ['Failed', 'Succeeded', 'Unknown']:
                         if not dry_run:
-                            self.core_v1.delete_namespaced_pod(name, self.namespace, grace_period_seconds=30)
+                            self.core_v1.delete_namespaced_pod(name, self.namespace, body={
+                                "gracePeriodSeconds": 30, "preconditions": {"uid": pod.metadata.uid}})
                         logger.info(f"{'[DRY-RUN] ' if dry_run else ''}Deleted {name} (phase: {phase})")
                         stats['deleted'] += 1
                         continue
@@ -64,7 +65,8 @@ class TerminalPodCleaner:
                     # Delete if idle > TTL
                     if idle_time > ttl:
                         if not dry_run:
-                            self.core_v1.delete_namespaced_pod(name, self.namespace, grace_period_seconds=30)
+                            self.core_v1.delete_namespaced_pod(name, self.namespace, body={
+                                "gracePeriodSeconds": 30, "preconditions": {"uid": pod.metadata.uid}})
                         logger.info(f"{'[DRY-RUN] ' if dry_run else ''}Deleted {name} (idle: {idle_time}s > {ttl}s)")
                         stats['deleted'] += 1
                     else:

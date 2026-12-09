@@ -81,9 +81,10 @@ def test_a_session_can_give_its_pod_back_without_waiting_for_the_idle_cleanup(mo
     executor.pod_manager = MagicMock()
     executor.pod_manager.generate_pod_name.return_value = "terminal-conv-abc12345"
 
+    executor.pod_manager.read_owned_pod.return_value.metadata.uid = "pod-uid"
     executor.release_pod("user-1", "session-1")
     executor.core_v1.delete_namespaced_pod.assert_called_once_with(
-        "terminal-conv-abc12345", "untrusted", grace_period_seconds=0
+        "terminal-conv-abc12345", "untrusted", body={"gracePeriodSeconds": 0, "preconditions": {"uid": "pod-uid"}}
     )
 
     # A pod that is already gone is not an error; anything else is.
