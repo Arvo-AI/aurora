@@ -6,6 +6,9 @@ from utils.auth.token_management import get_token_data
 
 debug_util_bp = Blueprint("debug_util_bp", __name__)
 
+# These responses must never include request headers: a request that arrives
+# through the frontend proxy carries the internal API secret in one.
+
 
 @debug_util_bp.route("/debug/user-info", methods=["GET"])
 @require_auth_only
@@ -15,7 +18,6 @@ def debug_user_info(user_id):
             "time": datetime.now(timezone.utc).isoformat(),
             "user_id": user_id,
             "session_keys": list(session.keys()),
-            "request_headers": dict(request.headers),
             "request_args": dict(request.args),
         }
         token = get_token_data(user_id, "gcp") or {}
@@ -31,6 +33,5 @@ def test_endpoint():
     return jsonify({
         "message": "Test endpoint working",
         "method": request.method,
-        "headers": dict(request.headers),
         "args": dict(request.args),
     })
