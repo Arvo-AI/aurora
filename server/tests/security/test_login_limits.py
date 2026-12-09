@@ -1,6 +1,10 @@
 import hashlib
 import importlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 
 from flask import Flask
 
@@ -26,12 +30,94 @@ def test_trusted_ingress_uses_the_nearest_untrusted_peer(monkeypatch):
         assert limits.get_login_ip_key() == "ip:198.51.100.5"
 
 
-def test_login_has_independent_limits_including_browser_entry():
+def test_browser_sign_in_entry_is_limited_at_the_ingress():
     root = Path(__file__).resolve().parents[3]
-    auth = (root / "server/routes/auth_routes.py").read_text()
-    route = auth.split("@auth_bp.route('/login'", 1)[1].split("def login(", 1)[0]
-    assert "key_func=get_login_ip_key" in route
-    assert "key_func=get_public_auth_rate_limit_key" in route
-    assert "deduct_when" in route
     chart = (root / "deploy/helm/aurora/templates/login-ingress.yaml").read_text()
-    assert "/api/auth/callback/credentials" in chart and "limit-rpm" in chart
+    assert "/api/auth/callback/credentials" in chart
+    assert "limit-rpm" in chart
+
+
+class FakeRedis:
+    """The few commands the counter uses, safe to call from several threads."""
+
+    def __init__(self):
+        self.values, self.expiry, self.lock = {}, {}, threading.Lock()
+
+    def incr(self, key):
+        with self.lock:
+            self.values[key] = int(self.values.get(key, 0)) + 1
+            return self.values[key]
+
+    def decr(self, key):
+        with self.lock:
+            self.values[key] = int(self.values.get(key, 0)) - 1
+            return self.values[key]
+
+    def expire(self, key, seconds):
+        self.expiry[key] = seconds
+
+    def ttl(self, key):
+        return self.expiry.get(key, -1)
+
+    def exists(self, key):
+        return int(key in self.values)
+
+    def set(self, key, value, ex=None):
+        self.values[key] = value
+        self.expiry[key] = ex
+
+
+@pytest.fixture
+def attempts(monkeypatch):
+    module = importlib.import_module("utils.auth.login_attempts")
+    store = FakeRedis()
+    monkeypatch.setattr(module, "get_redis_client", lambda: store)
+    monkeypatch.setenv("RATE_LIMITING_ENABLED", "true")
+    return module
+
+
+def wrong_password(attempts, email, address):
+    attempt = attempts.begin(email, address)
+    if not attempt.refused:
+        attempt.failed()
+    attempt.close()
+    return not attempt.refused
+
+
+def test_parallel_wrong_passwords_cannot_exceed_the_allowance(attempts):
+    with ThreadPoolExecutor(max_workers=25) as pool:
+        allowed = list(pool.map(lambda _: wrong_password(attempts, "owner@example.test", "198.51.100.9"), range(60)))
+    assert sum(allowed) == 5
+
+
+def test_guessing_from_one_address_does_not_lock_out_the_owner(attempts):
+    for _ in range(40):
+        wrong_password(attempts, "owner@example.test", "198.51.100.9")
+    assert attempts.begin("owner@example.test", "198.51.100.9").refused
+    owner = attempts.begin("owner@example.test", "203.0.113.4")
+    assert not owner.refused
+    assert owner.retry_after == 0
+
+
+def test_successful_sign_ins_are_not_counted(attempts):
+    for _ in range(30):
+        attempt = attempts.begin("owner@example.test", "203.0.113.4")
+        assert not attempt.refused
+        attempt.succeeded()
+        attempt.close()
+
+
+def test_spread_out_guessing_is_capped_but_a_known_address_still_gets_in(attempts):
+    owner = attempts.begin("owner@example.test", "203.0.113.4")
+    owner.succeeded()
+    for n in range(attempts.ACCOUNT_LIMIT):
+        assert wrong_password(attempts, "owner@example.test", f"198.51.100.{n}")
+    assert attempts.begin("owner@example.test", "192.0.2.77").refused
+    assert not attempts.begin("owner@example.test", "203.0.113.4").refused
+
+
+def test_a_try_that_errors_is_handed_back(attempts):
+    for _ in range(30):
+        attempt = attempts.begin("owner@example.test", "203.0.113.4")
+        assert not attempt.refused
+        attempt.close()
