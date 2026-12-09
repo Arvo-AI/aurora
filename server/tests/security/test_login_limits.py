@@ -101,11 +101,20 @@ def test_the_vouching_check_sees_the_real_peer_behind_the_proxy_header_middlewar
     monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "10.0.0.0/24")
     app = Flask(__name__)
     app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)   # as in main_compute
-    app.add_url_rule("/", view_func=lambda: {"seen": list(limiter_ext._vouched())})
+    results = []
+
+    def view():
+        # Kept out of the response body: the view only records what the check saw.
+        results.append(limiter_ext._vouched())
+        return "", 204
+
+    app.add_url_rule("/", view_func=view)
     client = app.test_client()
+
     def seen(peer, forwarded=None):
         headers = {"X-Forwarded-For": forwarded} if forwarded else {}
-        return tuple(client.get("/", environ_base={"REMOTE_ADDR": peer}, headers=headers).get_json()["seen"])
+        client.get("/", environ_base={"REMOTE_ADDR": peer}, headers=headers)
+        return tuple(results.pop())
     # The frontend, inside the named network, forwards a browser address: counted per address.
     assert seen("10.0.0.5", "203.0.113.7") == ("203.0.113.7", True)
     # A caller outside it sends the same header: the header is ignored and its own address is used.
