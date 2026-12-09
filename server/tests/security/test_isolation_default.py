@@ -25,3 +25,16 @@ def test_local_ssh_uses_configless_argv_and_an_explicit_environment(monkeypatch)
     assert args[0][:3] == ["ssh", "-F", "/dev/null"]
     assert "--" in args[0] and args[0][-2:] == ["member@fixture.example", "status"]
     assert "env" in kwargs and "AURORA_FIXTURE_PRIVATE" not in kwargs["env"]
+
+
+def test_the_chart_turns_isolation_on_and_compose_keeps_it_off():
+    """Kubernetes installs get terminal pods by default. Compose has no cluster to start them in."""
+    from pathlib import Path
+    import re
+    import yaml
+    root = Path(__file__).resolve().parents[3]
+    assert yaml.safe_load((root / "deploy/helm/aurora/values.yaml").read_text())["config"]["ENABLE_POD_ISOLATION"] == "true"
+    for name in ("docker-compose.yaml", "docker-compose.prod-local.yml", "docker-compose.airtight.yml"):
+        found = re.findall(r"ENABLE_POD_ISOLATION: (.+)", (root / name).read_text())
+        assert found and set(found) == {"${ENABLE_POD_ISOLATION:-false}"}, name
+    assert re.search(r"^ENABLE_POD_ISOLATION=false$", (root / ".env.example").read_text(), re.M)

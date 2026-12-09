@@ -156,7 +156,7 @@ With Helm, set `secrets.app.INTERNAL_API_SECRET`, or add the key to the secret n
 
 ### "Commands run in isolated terminal pods ... cannot reach a Kubernetes API"
 
-Agent commands fail with this message when `ENABLE_POD_ISOLATION` is on, which is now the default, and Aurora is not running on Kubernetes.
+Agent commands fail with this message when `ENABLE_POD_ISOLATION` is on and Aurora is not running on Kubernetes. The Helm chart turns it on by default; Docker Compose keeps it off, but the setting counts as on for any value other than `false`, including when it is left out of a hand-written environment.
 
 - **Docker Compose:** set `ENABLE_POD_ISOLATION=false` in `.env` and restart. Commands then run inside the Aurora containers. Use this only when one team uses the install.
 - **Kubernetes:** set `config.ENABLE_POD_ISOLATION: "true"` in your Helm values and upgrade, so the chart creates the service-account access and the terminal namespace.

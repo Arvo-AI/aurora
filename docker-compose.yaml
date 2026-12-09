@@ -156,7 +156,7 @@ x-common-env: &common-env
   BEDROCK_PROFILE: ${BEDROCK_PROFILE:-}
 
   # Pod Isolation
-  ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-true}
+  ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-false}
 
 
   # Feature Flags (single NEXT_PUBLIC_ENABLE_* vars for both backend and frontend)
@@ -533,7 +533,7 @@ services:
 
       # Pod & MCP Settings
       CHATBOT_POD_TTL: ${CHATBOT_POD_TTL}
-      ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-true}
+      ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-false}
       TERMINAL_NAMESPACE: ${TERMINAL_NAMESPACE}
       TERMINAL_IMAGE: ${TERMINAL_IMAGE}
       TERMINAL_POD_TTL: ${TERMINAL_POD_TTL}

@@ -614,7 +614,7 @@ Optional. Leave empty to keep texting off. See
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ENABLE_POD_ISOLATION` | `true` | Run agent commands in separate terminal pods. Needs Kubernetes. On Docker Compose set it to `false`, which runs commands inside the Aurora containers and suits an install used by one team only. |
+| `ENABLE_POD_ISOLATION` | `true` on Kubernetes (Helm chart), `false` on Docker Compose | Run agent commands in separate terminal pods. Needs Kubernetes, so Docker Compose keeps it `false` and runs commands inside the Aurora containers, which suits an install used by one team only. Anything other than `false` counts as on. |
 | `TERMINAL_NAMESPACE` | - | Namespace for terminal pods |
 | `TERMINAL_IMAGE` | - | Container image for terminals |
 | `TERMINAL_POD_TTL` | - | Pod time-to-live |
