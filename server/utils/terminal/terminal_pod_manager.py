@@ -20,6 +20,15 @@ from utils.terminal.terminal_storage_sync import restore_terraform_files_from_st
 logger = logging.getLogger(__name__)
 
 
+NO_KUBERNETES_API = (
+    "Commands run in isolated terminal pods (ENABLE_POD_ISOLATION is not \"false\"), but this service "
+    "cannot reach a Kubernetes API. On Kubernetes, set config.ENABLE_POD_ISOLATION to \"true\" in the "
+    "Helm values so the chart gives the server, chatbot and worker the access they need. Docker Compose "
+    "has no Kubernetes: set ENABLE_POD_ISOLATION=false in .env to run commands inside the Aurora "
+    "containers, which suits an install used by one team only."
+)
+
+
 class TerminalPodManager:
     """Manages terminal pods for isolated tool execution."""
     
@@ -34,7 +43,7 @@ class TerminalPodManager:
                 logger.info("Loaded kubeconfig from local environment")
             except config.ConfigException as e:
                 logger.error(f"Failed to load Kubernetes config: {e}")
-                raise
+                raise RuntimeError(NO_KUBERNETES_API) from e
         
         self.core_v1 = client.CoreV1Api()
         

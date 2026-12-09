@@ -20,7 +20,7 @@ export const env = {
   get BACKEND_URL() { return required('BACKEND_URL'); },
   get INTERNAL_API_SECRET() {
     const key = process.env.INTERNAL_API_SECRET;
-    if (!validInternalSecret(key)) throw new Error('INTERNAL_API_SECRET must contain at least 32 bytes');
+    if (!validInternalSecret(key)) throw new Error('INTERNAL_API_SECRET is missing or shorter than 32 bytes. Set the same value for every Aurora service (generate one with `openssl rand -base64 32`) and restart.');
     return key;
   },
 };

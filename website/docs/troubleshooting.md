@@ -140,6 +140,27 @@ make nuke
 make dev
 ```
 
+### "INTERNAL_API_SECRET is missing or shorter than 32 bytes"
+
+The server, chatbot, MCP server and frontend stop at startup with this message. Since the security release they all require the shared secret, and it has to be at least 32 bytes.
+
+```bash
+# Docker Compose: writes it to .env along with the other generated secrets
+make init
+
+# Or set it by hand, the same value for every service
+openssl rand -base64 32
+```
+
+With Helm, set `secrets.app.INTERNAL_API_SECRET`, or add the key to the secret named in `secrets.app.existingSecret`.
+
+### "Commands run in isolated terminal pods ... cannot reach a Kubernetes API"
+
+Agent commands fail with this message when `ENABLE_POD_ISOLATION` is on, which is now the default, and Aurora is not running on Kubernetes.
+
+- **Docker Compose:** set `ENABLE_POD_ISOLATION=false` in `.env` and restart. Commands then run inside the Aurora containers. Use this only when one team uses the install.
+- **Kubernetes:** set `config.ENABLE_POD_ISOLATION: "true"` in your Helm values and upgrade, so the chart creates the service-account access and the terminal namespace.
+
 ## Database Issues
 
 ### "Connection refused" to PostgreSQL

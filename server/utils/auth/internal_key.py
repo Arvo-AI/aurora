@@ -3,6 +3,13 @@ import hmac
 import os
 
 
+MISSING_INTERNAL_SECRET = (
+    "INTERNAL_API_SECRET is missing or shorter than 32 bytes. Aurora's services use it to recognise "
+    "each other, so every service needs the same value. Generate one with `openssl rand -base64 32`, "
+    "set it in .env (Docker Compose) or in secrets.app.INTERNAL_API_SECRET (Helm), and restart."
+)
+
+
 def valid_internal_secret(value: str) -> bool:
     return bool(value and value.strip() and len(value.encode("utf-8")) >= 32)
 
@@ -10,7 +17,7 @@ def valid_internal_secret(value: str) -> bool:
 def require_internal_secret() -> str:
     key = os.environ.get("INTERNAL_API_SECRET", "")
     if not valid_internal_secret(key):
-        raise RuntimeError("INTERNAL_API_SECRET must contain at least 32 bytes")
+        raise RuntimeError(MISSING_INTERNAL_SECRET)
     return key
 
 
