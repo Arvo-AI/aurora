@@ -38,6 +38,11 @@ spec:
             - name: http
               containerPort: 3000
           env:
+            - name: CHAT_WS_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-secrets-websocket" (include "aurora.fullname" .)) .Values.secrets.websocket.existingSecret }}
+                  key: CHAT_WS_SIGNING_KEY
             - name: NODE_ENV
               value: "production"
             # --- From configmap ---

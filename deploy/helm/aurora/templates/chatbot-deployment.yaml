@@ -63,6 +63,11 @@ spec:
             - secretRef:
                 name: {{ include "aurora.secretName.llm" . }}
           env:
+            - name: CHAT_WS_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-secrets-websocket" (include "aurora.fullname" .)) .Values.secrets.websocket.existingSecret }}
+                  key: CHAT_WS_SIGNING_KEY
             # Explicit, so a Secret cannot override the value the proxy timeout was built from.
             - name: INVESTIGATION_TIMEOUT_SECONDS
               value: {{ include "aurora.investigationTimeoutSeconds" . | trim | quote }}

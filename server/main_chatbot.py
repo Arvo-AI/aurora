@@ -19,7 +19,7 @@ import time
 import uuid
 import os
 import jwt as pyjwt
-from utils.auth.chat_token import decode_ws_token
+from utils.auth.chat_token import chat_signing_key, decode_ws_token
 from utils.kubectl.agent_ws_handler import handle_kubectl_agent
 from datetime import datetime
 from dotenv import load_dotenv
@@ -88,29 +88,14 @@ class RateLimiter:
 
 rate_limiter = RateLimiter(rate=5, per=60)
 
-_INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "")
-_AURORA_ENV = os.getenv("AURORA_ENV", "production")
+_CHAT_SIGNING_KEY = chat_signing_key()
 
-if not _INTERNAL_API_SECRET:
-    if _AURORA_ENV == "dev":
-        logger.warning(
-            "INTERNAL_API_SECRET is not set (AURORA_ENV='dev'). "
-            "WebSocket token authentication is disabled — acceptable for local development only."
-        )
-    else:
-        raise RuntimeError(
-            "FATAL: INTERNAL_API_SECRET is not set and AURORA_ENV='%s' (non-dev). "
-            "Refusing to start without authentication secrets in production." % _AURORA_ENV
-        )
 
 def _validate_ws_token(websocket) -> dict | None:
     """Extract and validate a JWT from the WebSocket handshake query string.
 
     Returns the decoded payload dict on success, or None if no token is present or validation fails.
     """
-    if not _INTERNAL_API_SECRET:
-        return None
-
     try:
         raw_path = str(websocket.request.path)
         if "?" not in raw_path:
@@ -122,7 +107,12 @@ def _validate_ws_token(websocket) -> dict | None:
             return None
 
         token = token_list[0]
-        payload = decode_ws_token(token, _INTERNAL_API_SECRET)
+        payload = decode_ws_token(token, _CHAT_SIGNING_KEY)
+        uid, org = payload.get("userId"), payload.get("orgId")
+        if not isinstance(uid, str) or not isinstance(org, str) or not org:
+            return None
+        if get_org_id_for_user(uid, fresh=True) != org:
+            return None
 
         jti = payload.get("jti")
         if not jti:
@@ -210,32 +200,8 @@ async def handle_init(data, websocket, current_user_id, deployment_listener_task
         await _ws_reject(websocket, "Authentication failed: user identity mismatch.", close_reason="User identity mismatch")
         return current_user_id, deployment_listener_task
 
-    if user_id and not current_user_id:
-        if _INTERNAL_API_SECRET:
-            logger.warning(
-                f"WebSocket init rejected: legacy auth attempted while INTERNAL_API_SECRET is configured (user_id={user_id!r})"
-            )
-            await _ws_reject(websocket, "Authentication failed: token-based auth required.", close_reason="Token-based auth required")
-            return current_user_id, deployment_listener_task
-
-        if not validate_user_exists(user_id):
-            logger.warning(f"WebSocket init rejected: invalid user_id {user_id!r}")
-            await _ws_reject(websocket, "Authentication failed: invalid user identity.")
-            return current_user_id, deployment_listener_task
-
-        logger.info(f"Initializing connection for user {user_id}")
-        current_user_id = user_id
-
-        _warm_user_caches(user_id)
-
-        if deployment_listener_task:
-            deployment_listener_task.cancel()
-            try:
-                await deployment_listener_task
-            except asyncio.CancelledError:
-                pass
-
-        logger.info(f"Started deployment listener for user {user_id}")
+    if not current_user_id:
+        await _ws_reject(websocket, "Authentication failed: token-based auth required.", close_reason="Token-based auth required")
 
     return current_user_id, deployment_listener_task
 def process_attachments_and_append_to_question(question, attachments):
@@ -920,7 +886,7 @@ async def handle_connection(websocket) -> None:
     logger.info(f"New client connected. ID: {client_id}")
 
     # Validate JWT token from handshake query string
-    token_payload = _validate_ws_token(websocket)
+    token_payload = await asyncio.to_thread(_validate_ws_token, websocket)
     token_user_id = None
     if token_payload:
         token_user_id = token_payload.get("userId")
@@ -937,8 +903,8 @@ async def handle_connection(websocket) -> None:
 
         # Eagerly warm caches for token-authenticated users (tracked-task pattern)
         _warm_user_caches(token_user_id)
-    elif _INTERNAL_API_SECRET:
-        logger.warning(f"WebSocket connection {client_id} has no valid token (INTERNAL_API_SECRET is set)")
+    else:
+        logger.warning("WebSocket connection %s has no valid chat token", client_id)
         await websocket.send(json.dumps({
             "type": "error",
             "data": {"text": "Authentication failed: missing or invalid token."}

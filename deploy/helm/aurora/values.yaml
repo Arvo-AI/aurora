@@ -655,6 +655,11 @@ secrets:
     BB_OAUTH_CLIENT_ID: ""
     BB_OAUTH_CLIENT_SECRET: ""
 
+  # Chat handshake signing key, mounted only by the frontend and chatbot.
+  websocket:
+    existingSecret: ""
+    CHAT_WS_SIGNING_KEY: ""
+
   # --- Application Secrets (secret-app.yaml) ---
   # Mounted by: server, celery-worker, celery-beat, chatbot, frontend, searxng
   app:
