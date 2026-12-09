@@ -5,19 +5,19 @@ import { isSafePathSegment, resolveProxyRoute } from '../src/lib/proxy-routes';
 
 const base = 'https://backend.example/internal';
 
-test('scoped routes require the listed verb and preserve supported identifier shapes', () => {
-  assert.equal(resolveProxyRoute('/aws', 'HEAD', ['env', 'check']), '/aws/env/check');
-  assert.equal(resolveProxyRoute('/aws', 'DELETE', ['env', 'check']), null);
-  assert.equal(resolveProxyRoute('/aws', 'GET', ['unlisted']), null);
-  assert.equal(resolveProxyRoute('/api/org/teams', 'GET'), '/api/org/teams');
-  assert.equal(resolveProxyRoute('/api/rca-emails', 'POST', ['17', 'toggle']), '/api/rca-emails/17/toggle');
-  assert.equal(resolveProxyRoute('/api/rca-emails', 'POST', ['name', 'toggle']), null);
-  assert.equal(resolveProxyRoute('/gitlab', 'PUT', ['repo-selections', 'group/subgroup/my repo', 'metadata']),
+test('catch-all routes forward any sub-path and refuse unsafe components', () => {
+  assert.equal(resolveProxyRoute('/aws', ['env', 'check']), '/aws/env/check');
+  assert.equal(resolveProxyRoute('/aws', ['cloudwatch', 'webhook', 'user-1']), '/aws/cloudwatch/webhook/user-1');
+  assert.equal(resolveProxyRoute('/api/org/teams'), '/api/org/teams');
+  assert.equal(resolveProxyRoute('/api/rca-emails', ['17', 'toggle']), '/api/rca-emails/17/toggle');
+  assert.equal(resolveProxyRoute('/gitlab', ['repo-selections', 'group/subgroup/my repo', 'metadata']),
     '/gitlab/repo-selections/group/subgroup/my%20repo/metadata');
-  assert.equal(resolveProxyRoute('/gitlab', 'PUT', ['repo-selections', 'group', 'subgroup', 'repo', 'metadata']),
+  assert.equal(resolveProxyRoute('/gitlab', ['repo-selections', 'group', 'subgroup', 'repo', 'metadata']),
     '/gitlab/repo-selections/group/subgroup/repo/metadata');
-  assert.equal(resolveProxyRoute('/api/memory', 'GET', ['entries', 'two/parts']), null);
-  assert.equal(resolveProxyRoute('/slack/channels', 'POST', ['events']), null);
+  assert.equal(resolveProxyRoute('/api/memory', ['entries', 'two/parts']), '/api/memory/entries/two/parts');
+  for (const values of [['..', 'api', 'auth', 'login'], ['env', '..'], ['.'], ['a', ''], ['a//b'], ['%2e%2e'], ['a?b'], ['a#b'], ['a\\b']]) {
+    assert.equal(resolveProxyRoute('/aws', values), null);
+  }
 });
 
 test('invalid path components fail closed before a URL is constructed', () => {

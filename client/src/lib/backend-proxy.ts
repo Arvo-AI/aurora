@@ -176,7 +176,7 @@ export async function forwardScopedRequest(
   errorLabel: string,
   options: { timeoutMs?: number; passBody?: boolean } = {},
 ): Promise<NextResponse> {
-  const path = resolveProxyRoute(base, request.method, segments);
+  const path = resolveProxyRoute(base, segments);
   if (!path) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   return forwardRequest(request, request.method, path, errorLabel, options);
 }

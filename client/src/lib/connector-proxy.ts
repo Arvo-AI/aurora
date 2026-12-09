@@ -32,7 +32,7 @@ export function connectorProxy(base: ProxyBase, label: string) {
       if (authResult instanceof NextResponse) return authResult;
 
       const { path } = await params;
-      const backendPath = resolveProxyRoute(base, request.method, path);
+      const backendPath = resolveProxyRoute(base, path);
       if (!backendPath) return NextResponse.json({ error: 'Not found' }, { status: 404 });
       const backendUrl = buildBackendUrl(apiBaseUrl, backendPath, request.nextUrl.searchParams);
       if (!backendUrl) return NextResponse.json({ error: 'Invalid backend path' }, { status: 400 });
