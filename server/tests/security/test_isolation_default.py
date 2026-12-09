@@ -2,8 +2,8 @@ from unittest.mock import Mock
 import pytest
 
 
-@pytest.mark.parametrize(("text","expected"), [(None,True), ("",True), ("TrUe",True), ("disabled",True), (" FALSE ",False)])
-def test_isolation_needs_explicit_opt_out(monkeypatch, text, expected):
+@pytest.mark.parametrize(("text","expected"), [(None,True), ("TrUe",True), ("",False), ("0",False), ("disabled",False), (" FALSE ",False)])
+def test_isolation_is_on_when_unset_or_true(monkeypatch, text, expected):
     from utils.terminal.isolation import pod_isolation_enabled
     if text is None:
         monkeypatch.delenv("ENABLE_POD_ISOLATION", raising=False)

@@ -369,9 +369,9 @@ Floor a duration at the investigation timeout. Pass
 {{- end -}}
 {{- end -}}
 
-{{/* Unset and unrecognized values retain terminal isolation. */}}
+{{/* Terminal isolation is on when the value is "true", as in earlier releases. */}}
 {{- define "aurora.podIsolationEnabled" -}}
-{{- ne (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "false" -}}
+{{- eq (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "true" -}}
 {{- end -}}
 
 {{/* Non-empty unless ingress.restrictApiPaths is set to false (boolean or string). */}}

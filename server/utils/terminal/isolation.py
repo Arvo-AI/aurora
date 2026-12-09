@@ -10,7 +10,8 @@ SAFE_ENV_KEYS = frozenset({
 
 
 def pod_isolation_enabled() -> bool:
-    return os.getenv("ENABLE_POD_ISOLATION", "").strip().lower() != "false"
+    # On when unset or "true", as in earlier releases; any other value turns it off.
+    return os.getenv("ENABLE_POD_ISOLATION", "true").strip().lower() == "true"
 
 
 def terminal_environment() -> dict[str, str]:
