@@ -633,12 +633,12 @@ _user_org_cache: dict[str, tuple[str | None, float]] = {}
 _USER_ORG_CACHE_TTL = 300  # 5 minutes
 
 
-def get_org_id_for_user(user_id: str) -> Optional[str]:
+def get_org_id_for_user(user_id: str, *, fresh: bool = False) -> Optional[str]:
     """Look up org_id for a user by querying the DB. Cached in-memory for task batches.
 
     Use this in Celery tasks where there is no Flask request context.
     """
-    entry = _user_org_cache.get(user_id)
+    entry = None if fresh else _user_org_cache.get(user_id)
     if entry is not None:
         cached_org_id, cached_at = entry
         if _time.monotonic() - cached_at < _USER_ORG_CACHE_TTL:

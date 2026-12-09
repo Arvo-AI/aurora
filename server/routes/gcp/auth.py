@@ -1,5 +1,5 @@
 from flask import Blueprint, redirect, request, jsonify
-import urllib.parse, logging, json
+import logging, json
 from connectors.gcp_connector.auth.oauth import (
     get_auth_url,
     exchange_code_for_token,
@@ -7,6 +7,7 @@ from connectors.gcp_connector.auth.oauth import (
 from utils.auth.token_management import store_tokens_in_db
 from connectors.gcp_connector.gcp_post_auth_tasks import gcp_post_auth_setup_task
 from utils.auth.rbac_decorators import require_permission
+from utils.auth.oauth2_state_cache import authorized_connector_owner, issue_connector_state
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.db_utils import connect_to_db_as_admin
 from utils.secrets.secret_cache import clear_secret_cache
@@ -23,19 +24,18 @@ FRONTEND_URL = os.getenv("FRONTEND_URL") + "/chat"
 
 @gcp_auth_bp.route("/", methods=["GET"])
 def home():
-    """Redirect root to Google OAuth URL."""
-    return redirect(get_auth_url())
+    """Start in the authenticated connector UI."""
+    return redirect(os.environ["FRONTEND_URL"].rstrip("/") + "/gcp/auth")
 
 
 @gcp_auth_bp.route("/login", methods=["POST"])
 @require_permission("connectors", "write")
 def login(user_id):
-    """Send Google OAuth login URL with user_id and org_id encoded in state parameter."""
+    """Start authorization for the current connector owner."""
     logging.info("Logging user in.")
 
     org_id = get_org_id_from_request()
-    state_data = f"{user_id}|{org_id or ''}"
-    state = urllib.parse.quote(state_data)
+    state = issue_connector_state("gcp", user_id, org_id)
     login_url = get_auth_url(state=state)
     return jsonify({"login_url": login_url})
 
@@ -54,14 +54,10 @@ def callback():
         return jsonify({"error": "Missing state parameter"}), 400
 
     try:
-        state_data = urllib.parse.unquote(state)
-        if '|' in state_data:
-            user_id, org_id = state_data.split('|', 1)
-            org_id = org_id or None
-        else:
-            user_id = state_data
-            org_id = None
-        from time import time  # local import to avoid global dependency loop
+        owner = authorized_connector_owner("gcp", state)
+        if not owner:
+            return jsonify({"error": "Invalid or expired connection state"}), 400
+        user_id, org_id = owner
 
         token_data = exchange_code_for_token(code)
         if not token_data:
@@ -70,7 +66,7 @@ def callback():
 
         token_data["expires_at"] = int(time()) + token_data.get("expires_in", 3600)
 
-        store_tokens_in_db(user_id, token_data, "gcp", schedule_prediscovery=True)
+        store_tokens_in_db(user_id, token_data, "gcp", org_id=org_id, schedule_prediscovery=True)
 
         # Clear Redis cache to ensure new credentials are used immediately
         try:
@@ -79,7 +75,7 @@ def callback():
             
             conn = connect_to_db_as_admin()
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix="[GCPAuth:callback]")
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix="[GCPAuth:callback]")
             cursor.execute(
                 "SELECT secret_ref FROM user_tokens WHERE user_id = %s AND (org_id = %s OR org_id IS NULL) AND provider = 'gcp'",
                 (user_id, org_id)
