@@ -35,7 +35,8 @@ def create_token(user_id):
         cluster_name = data.get('cluster_name', 'Unnamed Cluster')
         notes = data.get('notes', '')
         try:
-            expires_at = token_expiry(data.get('expires_days'))
+            # 0 and an empty value have always meant a token with no end date here.
+            expires_at = token_expiry(data.get('expires_days') or None)
         except ValueError as exc:
             return jsonify({'error': str(exc)}), 400
         token = generate_token()

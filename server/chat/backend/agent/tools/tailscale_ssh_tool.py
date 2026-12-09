@@ -51,9 +51,10 @@ def _ssh_argv(host, user, command, key_path, *, in_pod=False):
     if not _valid_destination(host, user):
         raise ValueError("Invalid SSH destination")
     proxy = "tailscale --socket=/tmp/tailscaled.sock nc %h %p" if in_pod else "none"
+    timeout = "30" if in_pod else "10"  # the tunnel inside a terminal pod is slower to open
     return ["ssh", "-F", "/dev/null", "-i", key_path, "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ProxyCommand=" + proxy,
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + timeout, "-o", "ProxyCommand=" + proxy,
             "--", f"{user}@{host}", command]
 
 
