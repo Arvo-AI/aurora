@@ -11,8 +11,18 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const signingKey = process.env.CHAT_WS_SIGNING_KEY;
-  if (!signingKey || encoder.encode(signingKey).length < 32 || signingKey === process.env.INTERNAL_API_SECRET) {
+  // CHAT_WS_SIGNING_KEY when it is set. An install that has not set one keeps the key it had
+  // before the setting existed, derived from INTERNAL_API_SECRET. server/utils/auth/chat_token.py
+  // applies the same rule on the chatbot.
+  const configured = process.env.CHAT_WS_SIGNING_KEY || '';
+  const internal = process.env.INTERNAL_API_SECRET || '';
+  let signingKey = '';
+  if (configured.trim()) {
+    if (encoder.encode(configured).length >= 32 && configured !== internal) signingKey = configured;
+  } else if (internal.trim()) {
+    signingKey = internal + 'aurora:ws-token-signing';
+  }
+  if (!signingKey) {
     return NextResponse.json({ error: 'Chat authentication is unavailable' }, { status: 503 });
   }
 

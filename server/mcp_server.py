@@ -236,7 +236,8 @@ async def _api(
     if access != "full":
         # Anything but an explicit 'full' is treated as read-only.
         headers["X-Aurora-Access-Cap"] = "read_only"
-    headers["X-Internal-Secret"] = _INTERNAL_SECRET
+    if _INTERNAL_SECRET:
+        headers["X-Internal-Secret"] = _INTERNAL_SECRET
     client = _get_http_client()
     resp = await client.request(
         method, path, params=params, json=body, headers=headers,

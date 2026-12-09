@@ -273,7 +273,7 @@ services:
       LINQ_WEBHOOK_SECRET: ${LINQ_WEBHOOK_SECRET:-}
       TEAMS_CLIENT_SECRET: ${TEAMS_CLIENT_SECRET}
       FLASK_PORT: ${FLASK_PORT:-5080}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
 
       # Frontend/Backend URLs
       FRONTEND_URL: ${FRONTEND_URL}
@@ -384,7 +384,7 @@ services:
       # texts and answers. It reads no inbound text, so it gets no webhook secret.
       LINQ_API_TOKEN: ${LINQ_API_TOKEN:-}
       TEAMS_CLIENT_SECRET: ${TEAMS_CLIENT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       CHATBOT_INTERNAL_URL: ${CHATBOT_INTERNAL_URL}
 
       # Frontend/Backend URLs
@@ -523,8 +523,8 @@ services:
       # GitHub App private key (wins over the secrets backend when set): only services that sign App JWTs get it.
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       TEAMS_CLIENT_SECRET: ${TEAMS_CLIENT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
-      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
 
       # Frontend URL
       FRONTEND_URL: ${FRONTEND_URL}
@@ -569,7 +569,7 @@ services:
       # Set to an app-level xapp-... token with connections:write to enable
       # Socket Mode; leave empty to use HTTP webhooks.
       SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       FRONTEND_URL: ${FRONTEND_URL}
     depends_on:
       postgres:
@@ -612,7 +612,7 @@ services:
     command: ["python", "mcp_server.py"]
     environment:
       <<: *common-env
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
     depends_on:
       aurora-server:
         condition: service_healthy
@@ -664,8 +664,8 @@ services:
       AUTH_TRUST_INGRESS_CLIENT_IP: ${AUTH_TRUST_INGRESS_CLIENT_IP:-false}
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_URL: ${FRONTEND_URL}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
-      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
     ports:
       - "3000:3000"
     volumes:

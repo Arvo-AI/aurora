@@ -140,9 +140,9 @@ make nuke
 make dev
 ```
 
-### "INTERNAL_API_SECRET is missing or shorter than 32 bytes"
+### "INTERNAL_API_SECRET is not set"
 
-The server, chatbot, MCP server and frontend stop at startup with this message. Since the security release they all require the shared secret, and it has to be at least 32 bytes.
+The server, chatbot, MCP server and frontend stop at startup with this message when the shared secret is missing and `AURORA_ENV` is not `dev`.
 
 ```bash
 # Docker Compose: writes it to .env along with the other generated secrets

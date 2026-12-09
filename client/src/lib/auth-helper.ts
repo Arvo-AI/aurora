@@ -25,7 +25,8 @@ export async function getAuthenticatedUser(): Promise<AuthResult | NextResponse>
     headers['X-Org-ID'] = session.orgId
   }
 
-  headers['X-Internal-Secret'] = env.INTERNAL_API_SECRET
+  const internalSecret = env.INTERNAL_API_SECRET
+  if (internalSecret) headers['X-Internal-Secret'] = internalSecret
 
   return {
     userId: session.userId,

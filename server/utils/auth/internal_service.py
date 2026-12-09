@@ -3,7 +3,7 @@ import logging
 
 from flask import g, jsonify, request
 
-from utils.auth.internal_key import matches_internal_secret, valid_internal_secret
+from utils.auth.internal_key import internal_secret_optional, matches_internal_secret, valid_internal_secret
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,10 @@ def check_internal_service_secret(expected: str, *, exempt: bool):
     if exempt and not verified:
         request.environ.pop("HTTP_X_USER_ID", None)
         request.environ.pop("HTTP_X_ORG_ID", None)
-    if verified or (exempt and valid_internal_secret(expected)):
+    # AURORA_ENV=dev with no secret checks nothing, as before. Anywhere else startup has
+    # already refused a missing secret, and a request that reaches here without one is refused.
+    configured = valid_internal_secret(expected)
+    if verified or (exempt and configured) or (not configured and internal_secret_optional()):
         return None
     logger.warning(
         "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",

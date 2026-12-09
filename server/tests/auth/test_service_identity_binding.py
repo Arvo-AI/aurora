@@ -51,10 +51,40 @@ def test_chat_key_must_be_independent(monkeypatch):
     from utils.auth.chat_token import chat_signing_key
     shared = secrets.token_urlsafe(32)
     monkeypatch.setenv("INTERNAL_API_SECRET", shared)
-    for value in ("", "fixture", shared):
+    for value in ("fixture", shared):
         monkeypatch.setenv("CHAT_WS_SIGNING_KEY", value)
         with pytest.raises(RuntimeError):
             chat_signing_key()
     separate = secrets.token_urlsafe(32)
     monkeypatch.setenv("CHAT_WS_SIGNING_KEY", separate)
     assert chat_signing_key() == separate
+
+
+def test_an_install_without_a_chat_key_keeps_the_key_it_had(monkeypatch):
+    """Upgrading must not need a new setting: the earlier derived key still signs and verifies."""
+    import jwt, time
+    from utils.auth.chat_token import chat_signing_key, decode_ws_token
+    shared = secrets.token_urlsafe(32)
+    monkeypatch.setenv("INTERNAL_API_SECRET", shared)
+    for unset in ("", "  "):
+        monkeypatch.setenv("CHAT_WS_SIGNING_KEY", unset)
+        assert chat_signing_key() == shared + "aurora:ws-token-signing"
+    monkeypatch.delenv("CHAT_WS_SIGNING_KEY")
+    key = chat_signing_key()
+    assert key == shared + "aurora:ws-token-signing"
+    now = int(time.time())
+    token = jwt.encode({"userId": "u", "orgId": "o", "aud": "chatbot-ws", "jti": "j", "iat": now, "exp": now + 60},
+                       key, algorithm="HS256")
+    assert decode_ws_token(token, key)["userId"] == "u"
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_ws_token(token, shared)
+
+
+def test_no_chat_token_validates_when_no_key_exists(monkeypatch):
+    import jwt
+    from utils.auth.chat_token import chat_signing_key, decode_ws_token
+    monkeypatch.delenv("INTERNAL_API_SECRET", raising=False)
+    monkeypatch.delenv("CHAT_WS_SIGNING_KEY", raising=False)
+    assert chat_signing_key() == ""
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_ws_token(jwt.encode({"aud": "chatbot-ws"}, "", algorithm="none"), "")

@@ -662,7 +662,9 @@ secrets:
     BB_OAUTH_CLIENT_ID: ""
     BB_OAUTH_CLIENT_SECRET: ""
 
-  # Chat handshake signing key, mounted only by the frontend and chatbot.
+  # Chat handshake signing key, mounted only by the frontend and chatbot. Optional: at least
+  # 32 bytes and different from INTERNAL_API_SECRET. Left empty, chat tokens keep the key
+  # derived from INTERNAL_API_SECRET, as before this setting existed.
   websocket:
     existingSecret: ""
     CHAT_WS_SIGNING_KEY: ""

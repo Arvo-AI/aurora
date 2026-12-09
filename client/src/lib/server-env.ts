@@ -13,14 +13,20 @@ function required(name: string): string {
 }
 
 export function validInternalSecret(value: string | undefined): value is string {
-  return Boolean(value && value.trim() && new TextEncoder().encode(value).length >= 32);
+  return Boolean(value && value.trim());
+}
+
+/** A missing internal secret is an error everywhere except AURORA_ENV=dev, as before. */
+export function internalSecretOptional(): boolean {
+  return (process.env.AURORA_ENV || 'production') === 'dev';
 }
 
 export const env = {
   get BACKEND_URL() { return required('BACKEND_URL'); },
   get INTERNAL_API_SECRET() {
     const key = process.env.INTERNAL_API_SECRET;
-    if (!validInternalSecret(key)) throw new Error('INTERNAL_API_SECRET is missing or shorter than 32 bytes. Set the same value for every Aurora service (generate one with `openssl rand -base64 32`) and restart.');
-    return key;
+    if (validInternalSecret(key)) return key;
+    if (internalSecretOptional()) return '';
+    throw new Error('INTERNAL_API_SECRET is not set. Set the same value for every Aurora service (generate one with `openssl rand -base64 32`) and restart. Only AURORA_ENV=dev starts without it.');
   },
 };

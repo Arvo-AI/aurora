@@ -1,6 +1,6 @@
 import { isSafePathSegment } from './proxy-routes';
 import { hasUnsafePathname } from './backend-path';
-import { env, validInternalSecret } from './server-env';
+import { env, internalSecretOptional, validInternalSecret } from './server-env';
 
 /** The origin comes only from deployment configuration. Query values are never parsed as path components. */
 export function buildBackendUrl(base: string, path: string, query: URLSearchParams): URL | null {
@@ -50,7 +50,7 @@ export function configuredBackendTarget(base: string, input: string): URL | null
 
 /** For first-party API handlers that already assemble a complete backend URL. */
 export async function fetchFromBackend(input: string, init: RequestInit = {}): Promise<Response> {
-  if (!validInternalSecret(process.env.INTERNAL_API_SECRET)) {
+  if (!validInternalSecret(process.env.INTERNAL_API_SECRET) && !internalSecretOptional()) {
     return Response.json({ error: "Backend authentication is unavailable" }, { status: 503 });
   }
   const target = configuredBackendTarget(env.BACKEND_URL, input);

@@ -253,7 +253,7 @@ services:
       GUNICORN_WORKERS: ${GUNICORN_WORKERS:-2}
       GUNICORN_THREADS: ${GUNICORN_THREADS:-32}
       FLASK_PORT: ${FLASK_PORT}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       FRONTEND_URL: ${FRONTEND_URL}
       BACKEND_URL: ${BACKEND_URL}
       NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL}
@@ -334,7 +334,7 @@ services:
       # texts and answers. It reads no inbound text, so it gets no webhook secret.
       LINQ_API_TOKEN: ${LINQ_API_TOKEN:-}
       OTEL_SERVICE_NAME: celery-worker
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       CHATBOT_INTERNAL_URL: ${CHATBOT_INTERNAL_URL}
       FRONTEND_URL: ${FRONTEND_URL}
       BACKEND_URL: ${BACKEND_URL}
@@ -395,7 +395,7 @@ services:
       # Scoped here (not in *common-env) — only the listener needs this secret.
       SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
       OTEL_SERVICE_NAME: slack_socket_mode
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       FRONTEND_URL: ${FRONTEND_URL}
     depends_on:
       postgres:
@@ -493,8 +493,8 @@ services:
       # GitHub App private key (wins over the secrets backend when set): only services that sign App JWTs get it.
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       OTEL_SERVICE_NAME: chatbot
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
-      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
       FRONTEND_URL: ${FRONTEND_URL}
       CHATBOT_INTERNAL_URL: ${CHATBOT_INTERNAL_URL}
       CHATBOT_POD_TTL: ${CHATBOT_POD_TTL}
@@ -540,7 +540,7 @@ services:
     environment:
       <<: *common-env
       OTEL_SERVICE_NAME: aurora-mcp
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
       # Tools calling external APIs (incident.io, GitHub, etc.) will fail in airgapped mode
       AURORA_AIRGAPPED: "true"
     depends_on:
@@ -579,8 +579,8 @@ services:
       FRONTEND_URL: ${FRONTEND_URL}
       AUTH_TRUST_INGRESS_CLIENT_IP: ${AUTH_TRUST_INGRESS_CLIENT_IP:-false}
       AUTH_SECRET: ${AUTH_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Generate the required local service key first}
-      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
     ports:
       - "3000:3000"
     depends_on:
