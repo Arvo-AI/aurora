@@ -38,7 +38,10 @@ export function configuredBackendTarget(base: string, input: string): URL | null
   const source = new URL(parts[1]);
   if (source.username || source.password || source.origin !== configured.origin) return null;
   const prefix = configured.pathname.replace(/\/$/, '');
-  const rawPath = parts[2] || '/';
+  let rawPath = parts[2] || '/';
+  // A BACKEND_URL written with a trailing slash makes `${BACKEND_URL}/path` double the slash at the join.
+  // Only that one position is forgiven; a doubled slash anywhere else is still refused below.
+  if (base.endsWith('/') && rawPath.startsWith(prefix + '//')) rawPath = prefix + rawPath.slice(prefix.length + 1);
   if (rawPath !== prefix && !rawPath.startsWith(prefix + '/')) return null;
   const target = buildBackendUrl(base, rawPath.slice(prefix.length) || '/', new URLSearchParams());
   if (target) target.search = parts[3] || '';

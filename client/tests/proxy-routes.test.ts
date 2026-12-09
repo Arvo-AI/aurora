@@ -41,6 +41,19 @@ test('configured origins keep their path prefix and query strings stay separate'
   }
 });
 
+test('a BACKEND_URL written with a trailing slash still reaches the same backend paths', () => {
+  for (const slashed of ['https://backend.example/', 'https://backend.example/internal/']) {
+    const plain = slashed.slice(0, -1);
+    assert.equal(configuredBackendTarget(slashed, slashed + '/status?x=1')?.href, plain + '/status?x=1');
+    assert.equal(configuredBackendTarget(slashed, plain + '/status')?.href, plain + '/status');
+    assert.equal(configuredBackendTarget(slashed, slashed + '//status'), null);
+    assert.equal(configuredBackendTarget(slashed, slashed + '/folder//status'), null);
+    assert.equal(configuredBackendTarget(slashed, slashed + '/folder/../status'), null);
+  }
+  assert.equal(configuredBackendTarget('https://backend.example', 'https://backend.example//status'), null);
+  assert.equal(configuredBackendTarget(base, base + '//status'), null);
+});
+
 test('only a single same-origin slash correction can receive the credential a second time', async () => {
   const url = new URL(base + '/sessions?q=1');
   const options = { method: 'POST', body: '{}', headers: { 'X-Internal-Secret': 'test-fixture' } };
