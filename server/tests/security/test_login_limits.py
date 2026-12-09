@@ -21,6 +21,21 @@ def test_login_keys_use_the_transport_peer_and_normalized_account(monkeypatch):
         assert not limits.is_rate_limit_exempt()
 
 
+def test_general_limits_read_forwarded_headers_when_no_proxy_is_named(monkeypatch):
+    """Users behind one ingress keep separate allowances, as in earlier releases; sign-in stays on the peer."""
+    limits = importlib.import_module("utils.web.limiter_ext")
+    monkeypatch.delenv("AUTH_TRUSTED_PROXY_CIDRS", raising=False)
+    app = Flask(__name__)
+    with app.test_request_context("/api/incidents", headers={"X-Forwarded-For": "198.51.100.5, 192.0.2.6"},
+                                  environ_base={"REMOTE_ADDR": "192.0.2.7"}):
+        assert limits._get_remote_ip() == "198.51.100.5"
+        assert limits.get_login_address() == "192.0.2.7"
+    monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "203.0.113.0/24")
+    with app.test_request_context("/api/incidents", headers={"X-Forwarded-For": "198.51.100.5"},
+                                  environ_base={"REMOTE_ADDR": "192.0.2.7"}):
+        assert limits._get_remote_ip() == "192.0.2.7"
+
+
 def test_trusted_ingress_uses_the_nearest_untrusted_peer(monkeypatch):
     limits = importlib.import_module("utils.web.limiter_ext")
     monkeypatch.setenv("AUTH_TRUSTED_PROXY_CIDRS", "192.0.2.0/24")

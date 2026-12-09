@@ -43,6 +43,21 @@ def _verified_frontend():
 
 
 def _get_remote_ip() -> str:
+    """The caller's address for the general request limits."""
+    if os.getenv("AUTH_TRUSTED_PROXY_CIDRS", ""):
+        return _vouched_address()
+    # No proxy networks are named: read the forwarded headers as earlier releases do,
+    # so users behind one ingress keep separate allowances.
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    real_ip = request.headers.get("X-Real-IP")
+    if real_ip:
+        return real_ip
+    return request.remote_addr or "unknown"
+
+
+def _vouched_address() -> str:
     """Use forwarded addresses only behind operator-configured proxy networks."""
     peer = request.remote_addr or "unknown"
     configured = os.getenv("AUTH_TRUSTED_PROXY_CIDRS", "")
@@ -65,14 +80,14 @@ def _get_remote_ip() -> str:
 
 def get_login_address() -> str:
     """The address a sign-in came from, as far as the configured proxies vouch for it."""
-    return _get_remote_ip()
+    return _vouched_address()
 
 
 def get_login_ip_key() -> str:
     if _verified_frontend() and not request.headers.get("X-Forwarded-For"):
         # A direct development frontend has no authenticated browser address.
         return "frontend:" + get_public_auth_rate_limit_key()
-    return f"ip:{_get_remote_ip()}"
+    return f"ip:{_vouched_address()}"
 
 
 def get_rate_limit_key() -> str:
