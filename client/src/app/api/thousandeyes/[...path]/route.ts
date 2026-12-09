@@ -45,6 +45,10 @@ async function proxyToBackend(request: NextRequest, { params }: { params: Promis
       clearTimeout(timeoutId);
     }
 
+    if (request.method === 'HEAD' || response.status === 204) {
+      return new NextResponse(null, { status: response.status });
+    }
+
     if (!response.ok) {
       const text = await response.text();
       console.error('[api/thousandeyes] Backend request failed:', response.status);
@@ -61,7 +65,7 @@ async function proxyToBackend(request: NextRequest, { params }: { params: Promis
       );
     }
 
-    if (response.status === 204 || response.headers.get('content-length') === '0') {
+    if (response.headers.get('content-length') === '0') {
       return NextResponse.json(null, { status: response.status });
     }
 

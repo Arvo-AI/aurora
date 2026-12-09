@@ -142,6 +142,7 @@ async function proxyToBackend(
       throw fetchErr;
     }
 
+    if (method === 'HEAD') return new NextResponse(null, { status: response.status });
     if (!response.ok) {
       return await errorResponseFromBackend(response, errorLabel);
     }

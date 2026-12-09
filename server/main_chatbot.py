@@ -19,6 +19,7 @@ import time
 import uuid
 import os
 import jwt as pyjwt
+from utils.auth.chat_token import decode_ws_token
 from utils.kubectl.agent_ws_handler import handle_kubectl_agent
 from datetime import datetime
 from dotenv import load_dotenv
@@ -121,14 +122,7 @@ def _validate_ws_token(websocket) -> dict | None:
             return None
 
         token = token_list[0]
-        ws_key = _INTERNAL_API_SECRET + "aurora:ws-token-signing"
-        payload = pyjwt.decode(
-            token,
-            ws_key,
-            algorithms=["HS256"],
-            audience="chatbot-ws",
-            options={"require": ["exp", "aud"]},
-        )
+        payload = decode_ws_token(token, _INTERNAL_API_SECRET)
 
         jti = payload.get("jti")
         if not jti:

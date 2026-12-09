@@ -26,7 +26,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 /** Check the supplied path before a URL parser can normalize it. */
 export function configuredBackendTarget(base: string, input: string): URL | null {
   const parts = /^(https?:\/\/[^/?#\\\s]+)(\/[^?#]*)?(\?[^#]*)?$/i.exec(input);
-  if (!parts) return null;
+  if (!parts || !URL.canParse(parts[1])) return null;
   const configured = new URL(base);
   const source = new URL(parts[1]);
   if (source.username || source.password || source.origin !== configured.origin) return null;
@@ -46,9 +46,9 @@ export async function fetchFromBackend(input: string, init: RequestInit = {}): P
 }
 
 /** Werkzeug can canonicalize a trailing slash. No other redirect may receive the service headers. */
-export async function fetchBackend(url: URL, options: RequestInit): Promise<Response> {
+export async function fetchBackend(url: URL, options: RequestInit, send: typeof fetch = fetch): Promise<Response> {
   const init = { ...options, redirect: 'manual' as const };
-  const first = await fetch(url, init);
+  const first = await send(url, init);
   if (!REDIRECTS.has(first.status)) return first;
   await first.body?.cancel();
 
@@ -59,7 +59,7 @@ export async function fetchBackend(url: URL, options: RequestInit): Promise<Resp
   const replayable = method === 'GET' || method === 'HEAD' ||
     ((first.status === 307 || first.status === 308) && !(init.body instanceof ReadableStream));
   if (location && replayable && URL.canParse(location, url) && new URL(location, url).href === canonical.href) {
-    const second = await fetch(canonical, init);
+    const second = await send(canonical, init);
     if (!REDIRECTS.has(second.status)) return second;
     await second.body?.cancel();
   }
