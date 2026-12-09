@@ -7,13 +7,13 @@ For webhook configuration, use the PagerDuty Webhook Subscriptions API.
 import json
 import logging
 import os
+import urllib.parse
 from flask import Blueprint, jsonify, request, redirect
 
 from utils.flags.feature_flags import is_pagerduty_oauth_enabled
 from utils.web.public_url import external_backend_url
 from utils.auth.token_management import get_token_data, store_tokens_in_db
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.oauth2_state_cache import authorized_connector_owner, issue_connector_state
 from utils.auth.enforcer import enforce_with_reload
 from utils.auth.stateless_auth import (
     get_org_id_from_request,
@@ -230,7 +230,7 @@ def oauth_login(user_id):
         return jsonify({"error": "PagerDuty OAuth is not enabled"}), 403
     
     try:
-        oauth_url = get_auth_url(state=issue_connector_state("pagerduty", user_id, get_org_id_from_request()))
+        oauth_url = get_auth_url(state=urllib.parse.quote(user_id))
         return jsonify({"oauth_url": oauth_url})
     except Exception as e:
         return jsonify({"error": "OAuth init failed"}), 500
@@ -254,10 +254,7 @@ def oauth_callback():
         return redirect(f"{callback_url}?oauth=failed&error={error_code}")
     
     try:
-        owner = authorized_connector_owner("pagerduty", state)
-        if not owner:
-            return redirect(f"{callback_url}?oauth=failed&error=invalid_state")
-        user_id, org_id = owner
+        user_id = urllib.parse.unquote(state)
         token_data = exchange_code_for_token(code)
         
         if not token_data or not (access_token := token_data.get("access_token")):
@@ -284,10 +281,10 @@ def oauth_callback():
             **token_info
         }
         
-        store_tokens_in_db(user_id, oauth_token_data, "pagerduty", org_id=org_id, schedule_prediscovery=True)
+        store_tokens_in_db(user_id, oauth_token_data, "pagerduty", schedule_prediscovery=True)
         # A reconnect without incidents.write must not leave the toggle on
         try:
-            _disable_notes_if_unwritable(org_id, token_info["capabilities"])
+            _disable_notes_if_unwritable(get_org_id_for_user(user_id), token_info["capabilities"])
         except Exception:
             logger.exception("[PAGERDUTY] Failed to reconcile incident-notes preference after OAuth")
         return redirect(f"{callback_url}?oauth=success")

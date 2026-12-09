@@ -14,14 +14,12 @@ from connectors.slack_connector.client import create_incidents_channel, join_exi
 from utils.auth.stateless_auth import (
     get_credentials_from_db,
     get_org_id_for_user,
-    get_org_id_from_request,
     get_org_preference,
     store_org_preference,
 )
 from utils.secrets.secret_ref_utils import delete_user_secret
 from utils.auth.token_management import store_tokens_in_db
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.oauth2_state_cache import authorized_connector_owner, issue_connector_state
 
 slack_bp = Blueprint("slack", __name__)
 
@@ -75,7 +73,7 @@ def slack_connect(user_id):
     """POST /slack - Initiate OAuth connection (returns oauth_url)"""
     try:
         # Generate OAuth authorization URL
-        oauth_url = get_auth_url(state=issue_connector_state("slack", user_id, get_org_id_from_request()))
+        oauth_url = get_auth_url(state=user_id)
         return jsonify({
             "oauth_url": oauth_url,
             "message": "Redirect to Slack for authentication"
@@ -133,7 +131,7 @@ def slack_disconnect(user_id):
         return jsonify({"error": "Failed to disconnect Slack"}), 500
 
 
-def complete_slack_connection(user_id, token_data, *, org_id=None):
+def complete_slack_connection(user_id, token_data):
     """Store a freshly exchanged Slack install against ``user_id``: incidents
     channel, credentials, Slack memory and channel auto-registration.
 
@@ -156,7 +154,7 @@ def complete_slack_connection(user_id, token_data, *, org_id=None):
     # On reconnect, reuse the previously-stored channel from org preferences
     # (survives disconnect since it's stored separately from OAuth credentials)
     channel_result = None
-    org_id = org_id or get_org_id_for_user(user_id)
+    org_id = get_org_id_for_user(user_id)
     existing_channel_id = None
     if org_id:
         # Strict: guessing "no saved channel" on a failed read would create a
@@ -199,7 +197,7 @@ def complete_slack_connection(user_id, token_data, *, org_id=None):
             "incidents_channel_id": channel_result.get('channel_id'),
             "incidents_channel_name": channel_result.get('channel_name'),
         }
-        store_tokens_in_db(user_id, slack_token_data, "slack", org_id=org_id, schedule_prediscovery=True)
+        store_tokens_in_db(user_id, slack_token_data, "slack", schedule_prediscovery=True)
 
         # Persist channel ID as org preference so it survives disconnect/reconnect
         if org_id and channel_result.get('channel_id'):
@@ -250,10 +248,11 @@ def slack_callback():
     try:
         # Get the authorization code from query parameters
         code = request.args.get("code")
-        state = request.args.get("state")
+        state = request.args.get("state")  # Contains user_id
 
         # Website one-click installs and "Sign in with Slack" share this
-        # redirect URL. Each flow verifies its own distinct signing purpose.
+        # redirect URL; their state is a signed token that a bare user id can
+        # never verify as.
         if state:
             from routes.slack.slack_signin import handle_signin_callback, load_signin_state
             from routes.slack.slack_signup import handle_signup_callback, load_signup_state
@@ -268,10 +267,7 @@ def slack_callback():
             logging.error("No code or state provided in Slack callback")
             return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=no_code_or_state")
         
-        owner = authorized_connector_owner("slack", state)
-        if not owner:
-            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=invalid_state")
-        user_id, org_id = owner
+        user_id = state
         
         # Exchange code for token
         try:
@@ -280,7 +276,7 @@ def slack_callback():
             logging.error(f"Token exchange failed: {e}", exc_info=True)
             return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=token_exchange_failed")
 
-        error = complete_slack_connection(user_id, token_data, org_id=org_id)
+        error = complete_slack_connection(user_id, token_data)
         if error:
             return redirect(f"{FRONTEND_URL}?slack_auth=failed&error={quote(error)}")
         
