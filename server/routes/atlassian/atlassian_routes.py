@@ -28,6 +28,7 @@ from connectors.confluence_connector.client import (
 )
 from connectors.jira_connector.client import JiraClient
 import requests
+from utils.web.outbound import connector_request
 from utils.auth.oauth2_state_cache import retrieve_oauth2_state, store_oauth2_state
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
@@ -105,7 +106,7 @@ def _validate_jsm_ops(access_token: str, cloud_id: str) -> Optional[Dict[str, An
     url = f"https://api.atlassian.com/jsm/ops/api/{quote(cloud_id, safe='')}/v1/alerts"
     headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
     try:
-        r = requests.get(url, headers=headers, params={"limit": 1}, timeout=10)
+        r = connector_request("GET", url, headers=headers, params={"limit": 1}, timeout=10)
         r.raise_for_status()
         return r.json()
     except Exception as exc:

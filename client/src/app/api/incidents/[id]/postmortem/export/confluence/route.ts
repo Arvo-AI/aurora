@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -23,13 +25,14 @@ export async function POST(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const body = await request.json();
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/incidents/${id}/postmortem/export/confluence`, {
+      const response = await fetchFromBackend(`${API_BASE_URL}/api/incidents/${id}/postmortem/export/confluence`, {
         method: 'POST',
         headers: {
           ...authHeaders,

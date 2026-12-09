@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { NextRequest, NextResponse } from 'next/server'
 import { forwardRequest } from '@/lib/backend-proxy'
 
@@ -11,6 +12,7 @@ export async function GET(
   { params }: { params: Promise<{ provider: string }> }
 ) {
   const { provider } = await params
+  if (!isSafePathSegment(provider)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
   const backendPath = BACKEND_ENDPOINTS[provider]
 
   if (!backendPath) {
@@ -25,6 +27,7 @@ export async function POST(
   { params }: { params: Promise<{ provider: string }> }
 ) {
   const { provider } = await params
+  if (!isSafePathSegment(provider)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
   const backendPath = BACKEND_ENDPOINTS[provider]
 
   if (!backendPath) {

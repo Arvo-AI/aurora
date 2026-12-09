@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, urlparse
 
 import requests
+from utils.web.outbound import ConnectorSession
 
 from utils.rabbitmq_config import RABBITMQ_SSL_VERIFY
 
@@ -458,7 +459,7 @@ class RabbitMQClient:
         self.username = username
         self.timeout = timeout
         self.default_vhost = default_vhost or "/"
-        self._session = session or requests.Session()
+        self._session = session or ConnectorSession()
         self._session.auth = (username, password)
         self._session.verify = RABBITMQ_SSL_VERIFY
         # Ignore HTTP_PROXY so a process-wide proxy cannot re-resolve the host.

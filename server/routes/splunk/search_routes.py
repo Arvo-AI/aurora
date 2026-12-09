@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
 import requests
+from utils.web.outbound import connector_request
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from utils.auth.rbac_decorators import require_permission
@@ -118,7 +119,7 @@ def search_sync(user_id):
             "count": max_count,
         }
 
-        response = requests.post(
+        response = connector_request("POST",
             url,
             headers=_splunk_headers(creds["api_token"]),
             data=payload,
@@ -203,7 +204,7 @@ def create_search_job(user_id):
             "output_mode": "json",
         }
 
-        response = requests.post(
+        response = connector_request("POST",
             url,
             headers=_splunk_headers(creds["api_token"]),
             data=payload,
@@ -256,7 +257,7 @@ def get_job_status(user_id, sid: str):
         headers = _splunk_headers(creds["api_token"])
         headers["Accept"] = "application/json"
 
-        response = requests.get(
+        response = connector_request("GET",
             url,
             headers=headers,
             params={"output_mode": "json"},
@@ -312,7 +313,7 @@ def get_job_results(user_id, sid: str):
         headers = _splunk_headers(creds["api_token"])
         headers["Accept"] = "application/json"
 
-        response = requests.get(
+        response = connector_request("GET",
             url,
             headers=headers,
             params={
@@ -360,7 +361,7 @@ def cancel_job(user_id, sid: str):
 
     try:
         url = f"{creds['base_url']}/services/search/v2/jobs/{quote(sid, safe='')}/control"
-        response = requests.post(
+        response = connector_request("POST",
             url,
             headers=_splunk_headers(creds["api_token"]),
             data={"action": "cancel"},

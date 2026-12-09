@@ -28,6 +28,7 @@ import hmac
 import json
 import logging
 import os
+from utils.terminal.isolation import pod_isolation_enabled
 import re
 import shlex
 import shutil
@@ -241,7 +242,7 @@ def attach(env: dict, command: str) -> Optional[CachedLogin]:
     """
     # With pod isolation on (terminal_run's default when unset) `az` logs in inside
     # the pod's filesystem, so a marker here would vouch for a login it never saw.
-    pod_isolation = os.getenv("ENABLE_POD_ISOLATION", "true") == "true"
+    pod_isolation = pod_isolation_enabled()
     if _IDLE_SECONDS <= 0 or pod_isolation or uses_local_cli_state(command):
         return None
     key = _key(env)

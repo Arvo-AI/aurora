@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** kubeconfig upload is off unless you turn it on. Set
+  `KUBECONFIG_UPLOAD_ENABLED=true` (Helm: `config.KUBECONFIG_UPLOAD_ENABLED`)
+  before upgrading if clusters were added by uploading a kubeconfig; until
+  then they are not listed and cannot be reached. It needs pod isolation
+  (`ENABLE_POD_ISOLATION=true`), so it works on Kubernetes installs only: a
+  saved kubeconfig now runs in a fresh terminal pod, never in Aurora's own
+  containers. An uploaded kubeconfig must hold its credentials inline (no
+  helper program, no token file) and point at an HTTPS server.
+- Connectors that take a server address (Jenkins, Splunk, Jira, Confluence,
+  Elastic, RabbitMQ, Sentry and others) can be told to refuse private network
+  addresses with `CONNECTOR_ALLOW_PRIVATE_TARGETS=false`, for deployments
+  where people outside your organization can add a connector. Docker Compose
+  and the Helm chart ship it as `true`, so connectors that point at internal
+  hosts keep working. A Helm upgrade run with `--reuse-values` does not pick
+  up new chart defaults: set `config.CONNECTOR_ALLOW_PRIVATE_TARGETS` yourself
+  there, because without it the address is refused. Loopback and link-local
+  addresses are refused either way.
+- Helm: `config.ENABLE_POD_ISOLATION` now defaults to `"true"`, so agent
+  commands run in separate terminal pods unless you set it to `"false"`.
+  Docker Compose keeps it off, since it has no Kubernetes to start those pods
+  in. If your values file sets the key, your value still wins.
+- Helm: terminal pods can send DNS queries only to the cluster's DNS pods
+  (`k8s-app: kube-dns` in `kube-system`), and can no longer reach link-local
+  addresses (`169.254.0.0/16`) or the shared range (`100.64.0.0/10`). If your
+  cluster's DNS is something else, such as OpenShift's or a node-local DNS
+  cache, set `terminalNetworkPolicy.allowDnsToAnyAddress: true` before
+  upgrading, or agent commands cannot resolve host names.
+- Helm: the API host (`ingress.hosts.api`) now routes only a fixed list of
+  paths: health checks, setup script downloads, sign-in callbacks and
+  webhooks. Set `ingress.restrictApiPaths: false` to keep the earlier ingress,
+  where every path on the API host reaches the backend.
+- Helm: the MCP server stays reachable from outside the cluster at `/mcp`.
+  Set `ingress.publishMcp: false` to stop routing it. See
+  [Kubernetes deployment](website/docs/deployment/kubernetes.md#api-host-paths).
+- Revoking a cluster agent's token, or letting it expire, now cuts the agent
+  off: no further command is sent to it, and its open connection is closed at
+  its next heartbeat (within a minute by default).
+
 ## [1.5.34] - 2026-12-07
 
 ### Fixed

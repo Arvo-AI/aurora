@@ -6,6 +6,7 @@ github_apply_fix_tool to reduce code duplication.
 """
 
 import json
+import asyncio
 import logging
 from typing import Optional
 
@@ -33,19 +34,12 @@ def call_github_mcp_sync(
     Returns:
         Dict containing either the result or an error key
     """
-    from .mcp_tools import _mcp_manager, run_async_in_thread
-
-    async def _async_call():
-        await _mcp_manager.initialize_mcp_server("github", user_id)
-        return await _mcp_manager.call_mcp_tool(
-            server_type="github",
-            tool_name=tool_name,
-            arguments=arguments
-        )
+    from .mcp_tools import call_user_mcp_tool, run_async_in_thread
 
     try:
-        result = run_async_in_thread(_async_call(), timeout=timeout)
-        if result is not None:
+        operation = call_user_mcp_tool("github", user_id, tool_name, arguments)
+        result = run_async_in_thread(asyncio.wait_for(operation, timeout), timeout=timeout + 1, raise_errors=True)
+        if isinstance(result, dict) and result:
             return result
         return {"error": "No response from MCP"}
     except Exception as e:
@@ -66,8 +60,10 @@ def parse_mcp_response(result: dict) -> dict:
     Returns:
         Parsed data dict or error dict
     """
-    if not result:
-        return {}
+    if not isinstance(result, dict) or not result:
+        return {"error": "No response from GitHub MCP"}
+    if result.get("isError"):
+        return {"error": "GitHub MCP refused the operation"}
 
     if "error" in result:
         return {"error": result["error"]}

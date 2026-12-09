@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -23,7 +24,7 @@ export async function DELETE() {
 
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/notion/disconnect`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/notion/disconnect`, {
         method: 'DELETE',
         headers: authHeaders,
         credentials: 'include',

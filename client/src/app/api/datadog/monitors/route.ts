@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest) {
     const queryString = searchParams.toString();
     const url = queryString ? `${API_BASE_URL}/datadog/monitors?${queryString}` : `${API_BASE_URL}/datadog/monitors`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',

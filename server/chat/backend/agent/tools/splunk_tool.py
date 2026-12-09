@@ -6,6 +6,7 @@ import re
 from typing import Any, Dict, Optional
 
 import requests
+from utils.web.outbound import connector_request
 from pydantic import BaseModel, Field
 
 from utils.splunk_accounts import SplunkAccessError, list_splunk_accounts, resolve_targets
@@ -296,7 +297,7 @@ def _search_one(
             "count": min(max_count, MAX_SEARCH_RESULTS_CAP),
         }
 
-        response = requests.post(
+        response = connector_request("POST",
             url,
             headers=_splunk_headers(creds["api_token"]),
             data=payload,
@@ -369,7 +370,7 @@ def _list_indexes_one(creds: Dict[str, Any]) -> Dict[str, Any]:
         headers = _splunk_headers(creds["api_token"])
         headers["Accept"] = "application/json"
 
-        response = requests.get(
+        response = connector_request("GET",
             url,
             headers=headers,
             params={"output_mode": "json", "count": MAX_INDEXES_RETURN},
@@ -467,7 +468,7 @@ def _list_sourcetypes_one(creds: Dict[str, Any], index: Optional[str]) -> Dict[s
             "output_mode": "json",
         }
 
-        response = requests.post(
+        response = connector_request("POST",
             url,
             headers=_splunk_headers(creds["api_token"]),
             data=payload,

@@ -10,6 +10,7 @@ import json
 import logging
 import asyncio
 import aiohttp
+from utils.web.outbound_async import public_page
 from typing import Dict, List, Optional, Any, Tuple, Set
 from datetime import datetime, timezone
 from urllib.parse import quote, urlparse, urljoin, urlunparse
@@ -176,7 +177,7 @@ class WebSearchService:
         """Async context manager entry"""
         self.connector = aiohttp.TCPConnector(limit=20, limit_per_host=5, force_close=True)
         timeout = aiohttp.ClientTimeout(total=30, connect=10, sock_read=10)
-        self.session = aiohttp.ClientSession(connector=self.connector, timeout=timeout)
+        self.session = aiohttp.ClientSession(connector=self.connector, timeout=timeout, cookie_jar=aiohttp.DummyCookieJar())
         return self
         
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -519,7 +520,7 @@ class WebSearchService:
         """Fetch full content of a single page"""
         try:
             timeout = aiohttp.ClientTimeout(total=10, sock_read=10)
-            async with self.session.get(result.url, timeout=timeout) as response:
+            async with public_page(self.session, result.url, timeout=timeout) as response:
                 if response.status == 200:
                     # Check content type to avoid processing binary files
                     content_type = response.headers.get('content-type', '').lower()
@@ -616,7 +617,7 @@ class WebSearchService:
             
             # First extract content from the main page
             timeout = aiohttp.ClientTimeout(total=self.crawl_timeout, sock_read=self.crawl_timeout)
-            async with self.session.get(result.url, timeout=timeout) as response:
+            async with public_page(self.session, result.url, timeout=timeout) as response:
                 if response.status != 200:
                     logger.warning(f"[crawler] ❌ HTTP {response.status} for {result.url}")
                     return
@@ -777,7 +778,7 @@ class WebSearchService:
                         return ""
                         
                     timeout = aiohttp.ClientTimeout(total=self.crawl_timeout, sock_read=self.crawl_timeout)
-                    async with self.session.get(url, timeout=timeout) as response:
+                    async with public_page(self.session, url, timeout=timeout) as response:
                         if response.status == 200:
                             # Check content type
                             content_type = response.headers.get('content-type', '').lower()

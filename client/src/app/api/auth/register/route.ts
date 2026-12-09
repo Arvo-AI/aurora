@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { env } from '@/lib/server-env'
 
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest) {
 
     let response: Response
     try {
-      response = await fetch(`${env.BACKEND_URL}/api/auth/register`, {
+      response = await fetchFromBackend(`${env.BACKEND_URL}/api/auth/register`, {
         method: 'POST',
         headers,
         body,

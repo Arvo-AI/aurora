@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-helper";
 import type { CIProviderSlug } from "@/lib/services/ci-provider";
+import { fetchFromBackend } from "@/lib/backend-url";
 
 const API_BASE_URL = process.env.BACKEND_URL;
 
@@ -15,7 +16,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 1500
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchFromBackend(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timeout);
   }

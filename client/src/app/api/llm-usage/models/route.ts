@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 import { isAdmin } from '@/lib/roles';
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest) {
     const { headers: authHeaders, role } = authResult;
     if (!isAdmin(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-    const response = await fetch(`${API_BASE_URL}/api/llm-usage/models`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/llm-usage/models`, {
       method: 'GET',
       headers: authHeaders,
     });

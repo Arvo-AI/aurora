@@ -234,7 +234,7 @@ class DatabaseConnectionPool:
                 return
             from flask import g
             user_id = request.headers.get('X-User-ID')
-            org_id = request.headers.get('X-Org-ID') or getattr(g, '_org_id_resolved', None) or None
+            org_id = getattr(g, '_org_id_resolved', None) or None
             if user_id or org_id:
                 with connection.cursor() as cur:  # No RLS needed — auto-setting RLS vars for Flask request
                     if user_id:

@@ -1,7 +1,8 @@
 import hashlib
 import logging
+import json
 
-import yaml
+from utils.kubectl.uploaded_config import MAX_BYTES, check_config
 from flask import Blueprint, jsonify, request
 
 from utils.auth.rbac_decorators import require_permission
@@ -14,7 +15,7 @@ from utils.web.limiter_ext import limiter
 kubeconfig_bp = Blueprint("kubeconfig_bp", __name__)
 logger = logging.getLogger(__name__)
 
-MAX_FILE_SIZE = 500 * 1024  # 500KB per file
+MAX_FILE_SIZE = MAX_BYTES
 _ERR_NO_ORG = "Could not resolve organization"
 
 
@@ -29,25 +30,8 @@ def _make_vault_key(org_id: str, filename: str) -> str:
 
 
 def _validate_kubeconfig(content: str) -> tuple:
-    """Parse and validate a kubeconfig YAML. Returns (parsed_dict, error_string)."""
-    try:
-        parsed = yaml.safe_load(content)
-    except yaml.YAMLError:
-        return None, "Invalid YAML format"
-
-    if not isinstance(parsed, dict):
-        return None, "Kubeconfig must be a YAML mapping"
-
-    for key in ("clusters", "contexts", "users"):
-        if key not in parsed or not isinstance(parsed[key], list):
-            return None, f"Missing or invalid '{key}' field"
-
-    for user_entry in parsed.get("users", []):
-        user_info = user_entry.get("user", {})
-        if user_info.get("auth-provider"):
-            return None, "auth-provider based authentication is not supported"
-
-    return parsed, None
+    """Returns (parsed_dict, error_string). The error is the validator's own wording."""
+    return check_config(content)
 
 
 def _extract_contexts(parsed: dict) -> list:
@@ -101,7 +85,7 @@ def _process_kubeconfig_entry(entry, user_id, org_id, registered, errors):
 
     vault_provider = _make_vault_key(org_id, filename)
     try:
-        store_tokens_in_db(user_id, {"kubeconfig_yaml": content}, vault_provider, org_id=org_id, schedule_prediscovery=True)
+        store_tokens_in_db(user_id, {"kubeconfig_yaml": json.dumps(parsed)}, vault_provider, org_id=org_id, schedule_prediscovery=True)
     except Exception:
         logger.exception("[Kubeconfig] Vault store failed for %s", filename)
         errors.append({"filename": filename, "error": "Failed to store credentials"})

@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -9,7 +10,7 @@ export async function GET() {
     if (authResult instanceof NextResponse) return authResult;
     const { headers: authHeaders } = authResult;
 
-    const response = await fetch(`${API_BASE_URL}/newrelic/webhook-url`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/newrelic/webhook-url`, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',

@@ -7,6 +7,7 @@ Creates a new pod for each chat session to ensure complete isolation.
 import logging
 import os
 import hashlib
+import json
 import time
 from typing import Optional, Dict, Any, Tuple
 from kubernetes import client, config
@@ -17,6 +18,15 @@ from utils.terminal.terminal_ssh_setup import setup_ssh_keys_in_pod
 from utils.terminal.terminal_storage_sync import restore_terraform_files_from_storage
 
 logger = logging.getLogger(__name__)
+
+
+NO_KUBERNETES_API = (
+    "Commands run in isolated terminal pods (ENABLE_POD_ISOLATION is not \"false\"), but this service "
+    "cannot reach a Kubernetes API. On Kubernetes, set config.ENABLE_POD_ISOLATION to \"true\" in the "
+    "Helm values so the chart gives the server, chatbot and worker the access they need. Docker Compose "
+    "has no Kubernetes: set ENABLE_POD_ISOLATION=false in .env to run commands inside the Aurora "
+    "containers, which suits an install used by one team only."
+)
 
 
 class TerminalPodManager:
@@ -33,7 +43,7 @@ class TerminalPodManager:
                 logger.info("Loaded kubeconfig from local environment")
             except config.ConfigException as e:
                 logger.error(f"Failed to load Kubernetes config: {e}")
-                raise
+                raise RuntimeError(NO_KUBERNETES_API) from e
         
         self.core_v1 = client.CoreV1Api()
         
@@ -61,9 +71,23 @@ class TerminalPodManager:
 
         Each chat session gets a unique pod for complete isolation.
         """
-        combined = f"{user_id}-{session_id}"
-        name_hash = hashlib.sha256(combined.encode()).hexdigest()[:8]
+        if not all(isinstance(value, str) and value for value in (user_id, session_id)):
+            raise ValueError("Terminal ownership is required")
+        identity = json.dumps([user_id, session_id], separators=(",", ":")).encode()
+        name_hash = hashlib.sha256(identity).hexdigest()[:40]
         return f"terminal-conv-{name_hash}"
+
+    def read_owned_pod(self, name, user_id, session_id, *, uid=None):
+        pod = self.core_v1.read_namespaced_pod(name, self.namespace)
+        metadata = pod.metadata
+        annotations = metadata.annotations or {}
+        if (not user_id or not session_id or not metadata.uid
+                or (metadata.labels or {}).get("app") != "user-terminal"
+                or annotations.get("user-id-original") != user_id
+                or annotations.get("session-id-original") != session_id
+                or (uid is not None and metadata.uid != uid)):
+            raise PermissionError("Terminal ownership could not be verified")
+        return pod
 
     def create_terminal_pod(
         self,
@@ -87,21 +111,27 @@ class TerminalPodManager:
 
         # Check if pod already exists
         try:
-            existing_pod = self.core_v1.read_namespaced_pod(pod_name, self.namespace)
+            existing_pod = self.read_owned_pod(pod_name, user_id, session_id)
             if existing_pod.status.phase in ["Running", "Pending"]:
                 logger.info(f"Terminal pod {pod_name} already exists with status {existing_pod.status.phase}")
                 return True, {
                     "pod_name": pod_name,
                     "status": existing_pod.status.phase,
                     "namespace": self.namespace,
+                    "ready": existing_pod.status.phase == "Running" and any(
+                        c.name == "terminal" and c.ready for c in existing_pod.status.container_statuses or []),
+                    "uid": existing_pod.metadata.uid,
                     "already_exists": True
                 }
 
             # Delete failed/completed pod and create new one
             logger.info(f"Deleting old terminal pod {pod_name} with status {existing_pod.status.phase}")
-            self.core_v1.delete_namespaced_pod(pod_name, self.namespace)
+            self.core_v1.delete_namespaced_pod(pod_name, self.namespace, body=client.V1DeleteOptions(
+                preconditions=client.V1Preconditions(uid=existing_pod.metadata.uid)))
             time.sleep(2)
 
+        except PermissionError as exc:
+            return False, {"error": str(exc)}
         except ApiException as e:
             if e.status != 404:
                 logger.error(f"Error checking existing pod: {e}")
@@ -141,18 +171,21 @@ class TerminalPodManager:
             except Exception as e:
                 logger.debug(f"Failed to send setup status: {e}")
             
-            self.core_v1.create_namespaced_pod(self.namespace, pod_spec)
+            created = self.core_v1.create_namespaced_pod(self.namespace, pod_spec)
+            uid = created.metadata.uid
             
             # Wait for pod to be ready (3 min timeout for image pulling on new nodes)
-            ready = self._wait_for_pod_ready(pod_name, timeout_seconds=180)
+            ready = self.wait_for_pod_ready(pod_name, user_id, session_id, uid=uid, timeout_seconds=180)
             
             # Restore terraform files from storage if they exist
             if ready:
+                self.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                 restore_terraform_files_from_storage(
                     self.core_v1, pod_name, self.namespace, user_id, session_id
                 )
                 # Setup SSH keys inside the pod (if user has any)
                 try:
+                    self.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                     setup_ssh_keys_in_pod(self.core_v1, pod_name, self.namespace, user_id)
                 except Exception as e:
                     logger.warning(f"SSH key setup skipped: {e}")
@@ -161,7 +194,8 @@ class TerminalPodManager:
                 "pod_name": pod_name,
                 "status": "Running" if ready else "Pending",
                 "namespace": self.namespace,
-                "ready": ready
+                "ready": ready,
+                "uid": uid,
             }
         
         except ApiException as e:
@@ -265,12 +299,12 @@ class TerminalPodManager:
         
         return client.V1Pod(api_version="v1", kind="Pod", metadata=metadata, spec=pod_spec)
     
-    def _wait_for_pod_ready(self, pod_name: str, timeout_seconds: int = 60) -> bool:
+    def wait_for_pod_ready(self, pod_name: str, user_id: str, session_id: str, *, uid=None, timeout_seconds: int = 60) -> bool:
         """Wait for pod to be ready."""
         start_time = time.time()
         while time.time() - start_time < timeout_seconds:
             try:
-                pod = self.core_v1.read_namespaced_pod(pod_name, self.namespace)
+                pod = self.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                 if pod.status.phase == "Running":
                     for container_status in (pod.status.container_statuses or []):
                         if container_status.name == "terminal" and container_status.ready:
@@ -286,18 +320,6 @@ class TerminalPodManager:
         
         logger.warning(f"Terminal pod {pod_name} not ready after {timeout_seconds}s")
         return False
-
-    def wait_for_pod_ready(self, pod_name: str, timeout_seconds: int = 60) -> bool:
-        """Public method to wait for pod to be ready.
-
-        Args:
-            pod_name: Name of the pod to wait for
-            timeout_seconds: Maximum time to wait
-
-        Returns:
-            True if pod is ready, False otherwise
-        """
-        return self._wait_for_pod_ready(pod_name, timeout_seconds)
 
     def create_tailscale_terminal_pod(
         self,
@@ -338,7 +360,7 @@ class TerminalPodManager:
     def wait_for_tailscale_ready(
         self,
         pod_name: str,
-        timeout_seconds: int = 30
+        user_id: str, session_id: str, *, uid: str, timeout_seconds: int = 30
     ) -> Tuple[bool, Optional[str]]:
         """Wait for Tailscale to connect in a pod.
 
@@ -354,6 +376,7 @@ class TerminalPodManager:
         start_time = time.time()
         while time.time() - start_time < timeout_seconds:
             try:
+                self.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                 # Check if tailscale status shows connected
                 result = stream(
                     self.core_v1.connect_get_namespaced_pod_exec,

@@ -3954,6 +3954,9 @@ def initialize_tables():
                 END $$;
             """)
             logging.info("Added kubectl token resolve RLS policies on kubectl_agent_tokens.")
+            from utils.auth.service_tokens import migrate_tokens
+            migrate_tokens(cursor)
+            conn.commit()
 
             # The aurora CLI polls with a Bearer token before any org context
             # exists. Same pattern as the two token tables above.

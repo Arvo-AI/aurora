@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -17,7 +18,7 @@ export async function GET() {
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/bigpanda/status`, {
+      const response = await fetchFromBackend(`${API_BASE_URL}/bigpanda/status`, {
         method: 'GET',
         headers: authResult.headers,
         credentials: 'include',

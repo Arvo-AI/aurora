@@ -1,0 +1,115 @@
+"""Authenticate service requests without exposing the credential to Flask handlers."""
+import logging
+
+from flask import g, jsonify, request
+
+from utils.auth.internal_key import internal_secret_optional, matches_internal_secret, valid_internal_secret
+
+logger = logging.getLogger(__name__)
+
+
+def check_internal_service_secret(expected: str, *, exempt: bool):
+    # Public webhooks can persist request metadata, so scrub exempt requests too.
+    supplied = request.environ.pop("HTTP_X_INTERNAL_SECRET", "")
+    g.had_internal_secret_header = bool(supplied)
+    verified = matches_internal_secret(expected, supplied)
+    g.internal_service_verified = verified
+    if exempt and not verified:
+        request.environ.pop("HTTP_X_USER_ID", None)
+        request.environ.pop("HTTP_X_ORG_ID", None)
+    # AURORA_ENV=dev with no secret checks nothing, as before. Anywhere else startup has
+    # already refused a missing secret, and a request that reaches here without one is refused.
+    configured = valid_internal_secret(expected)
+    if verified or (exempt and configured) or (not configured and internal_secret_optional()):
+        return None
+    logger.warning(
+        "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",
+        request.method, request.path, request.remote_addr,
+    )
+    return jsonify({"error": "Forbidden: invalid or missing X-Internal-Secret header"}), 403
+
+
+def read_account_state(cursor, user_id):
+    cursor.execute("SELECT u.org_id, o.name, COALESCE(u.email_verified, FALSE), "
+                   "COALESCE(u.must_change_password, FALSE), u.github_user_id IS NOT NULL "
+                   "FROM users u LEFT JOIN organizations o ON o.id=u.org_id WHERE u.id=%s", (user_id,))
+    return cursor.fetchone()
+
+
+def lookup_user_membership(user_id):
+    from utils.db.connection_pool import db_pool
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        return read_account_state(cursor, user_id)
+
+
+def required_account_step(member):
+    org, name, verified, change_password, github = member
+    if change_password and not github:
+        return "change_password"
+    if not verified:
+        return "verify_email"
+    if not org or not name or name.strip().lower() == "default organization":
+        return "setup_org"
+    return None
+
+
+def account_ready(user_id, org_id):
+    try:
+        member = lookup_user_membership(user_id)
+    except Exception:
+        # Without an answer the account is not let through: a lookup that fails must not open the gate.
+        logger.exception("Unable to check account eligibility")
+        return False
+    return bool(member and member[0] == org_id and not required_account_step(member))
+
+
+# /me refreshes signed browser claims. Each further exception is a step needed
+# to complete onboarding, identified by Flask's registered endpoint and method.
+_ACCOUNT_HELP = {("GET", "auth.get_current_user"), ("HEAD", "auth.get_current_user"),
+                 ("POST", "auth.change_password"), ("POST", "auth.verify_email"),
+                 ("POST", "auth.resend_verification")}
+_ORG_SETUP = {("POST", "auth.setup_org"), ("GET", "org.my_invitations"),
+              ("POST", "org.join_org"), ("POST", "org.decline_invitation")}
+
+
+def _as_claimed(claimed):
+    # A service request that names an organization and no user carries on with that organization.
+    if claimed:
+        request.environ["HTTP_X_ORG_ID"] = claimed
+        g._org_id_resolved = claimed
+    return None
+
+
+def bind_request_organization(audit):
+    user_id = request.headers.get("X-User-ID")
+    claimed = request.environ.pop("HTTP_X_ORG_ID", None)
+    if request.method == "OPTIONS" or not (user_id or claimed):
+        return None
+    if not user_id:
+        return _as_claimed(claimed)
+    try:
+        member = lookup_user_membership(user_id)
+    except Exception:
+        # Without a membership answer the request is refused, not served under the organization it named.
+        logger.exception("Unable to verify account membership")
+        response = jsonify({"error": "Account check is temporarily unavailable. Try again shortly."})
+        response.headers["Retry-After"] = "5"
+        return response, 503
+    if member is None:
+        if not claimed:
+            return None
+        audit(user_id, None, "auth_failed", "unknown_user", {"claimed_org": claimed})
+        return jsonify({"error": "Unauthorized - unknown user"}), 401
+    actual = member[0]
+    if claimed and actual != claimed:
+        audit(user_id, actual, "tenant_mismatch", "org_id_mismatch", {"claimed_org": claimed})
+        return jsonify({"error": "Forbidden - organization mismatch"}), 403
+    step = required_account_step(member)
+    route = (request.method, request.endpoint)
+    if step and route not in _ACCOUNT_HELP and not (step == "setup_org" and route in _ORG_SETUP):
+        return jsonify({"error": "Complete account setup to continue", "required_step": step}), 403
+    g._org_id_resolved = actual or ""
+    if actual:
+        # Older handlers also read this header. Install the database-verified value.
+        request.environ["HTTP_X_ORG_ID"] = actual
+    return None

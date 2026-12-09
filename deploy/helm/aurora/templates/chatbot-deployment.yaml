@@ -34,7 +34,7 @@ spec:
     spec:
       serviceAccountName: {{ include "aurora.fullname" . }}-chatbot
       # Pod isolation requires K8s API access to create terminal pods
-      automountServiceAccountToken: {{ eq .Values.config.ENABLE_POD_ISOLATION "true" }}
+      automountServiceAccountToken: {{ include "aurora.podIsolationEnabled" . }}
       securityContext:
         {{- include "aurora.podSecurityContext" (dict "service" "chatbot" "global" $ "defaults" (dict "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000)) | nindent 8 }}
       {{- include "aurora.imagePullSecrets" (dict "image" "server" "global" $) | nindent 6 }}
@@ -63,6 +63,11 @@ spec:
             - secretRef:
                 name: {{ include "aurora.secretName.llm" . }}
           env:
+            - name: CHAT_WS_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-secrets-websocket" (include "aurora.fullname" .)) .Values.secrets.websocket.existingSecret }}
+                  key: CHAT_WS_SIGNING_KEY
             # Explicit, so a Secret cannot override the value the proxy timeout was built from.
             - name: INVESTIGATION_TIMEOUT_SECONDS
               value: {{ include "aurora.investigationTimeoutSeconds" . | trim | quote }}

@@ -66,10 +66,13 @@ class ToolExecutor:
         
         # Ensure terminal pod exists and is ready
         try:
-            pod = self.core_v1.read_namespaced_pod(pod_name, self.namespace)
+            pod = self.pod_manager.read_owned_pod(pod_name, user_id, session_id)
+            uid = pod.metadata.uid
             if pod.status.phase not in ["Running"]:
                 logger.info(f"Terminal pod {pod_name} in phase {pod.status.phase}, creating new one")
                 raise ApiException(status=404)
+        except PermissionError as exc:
+            return 126, "", str(exc)
         except ApiException as e:
             if e.status == 404:
                 logger.info(f"Terminal pod doesn't exist, creating: {pod_name}")
@@ -81,7 +84,8 @@ class ToolExecutor:
                     logger.error(error_msg)
                     return 127, "", error_msg
                 
-                if not pod_info.get("ready"):
+                uid = pod_info.get("uid")
+                if not uid or not pod_info.get("ready"):
                     logger.warning(f"Terminal pod {pod_name} created but not ready yet")
                     return 127, "", "Terminal pod created but not ready. Please retry in a few seconds."
             else:
@@ -99,6 +103,7 @@ class ToolExecutor:
             exec_command = ["/bin/bash", "-c", full_command]
             
             # Use _preload_content=False to get WSClient for proper stdout/stderr separation and exit code
+            self.pod_manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
             resp = k8s_stream.stream(
                 self.core_v1.connect_get_namespaced_pod_exec,
                 pod_name,
@@ -123,6 +128,7 @@ class ToolExecutor:
                 if time.time() - start_time > timeout:
                     try:
                         # Send SIGTERM to cleanup hanging process
+                        self.pod_manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
                         self.core_v1.connect_get_namespaced_pod_exec(
                             pod_name, self.namespace, container="terminal",
                             command=["/bin/sh", "-c", f"pkill -TERM -f '{command[:50]}'"],
@@ -172,7 +178,7 @@ class ToolExecutor:
                 self.core_v1.patch_namespaced_pod(
                     name=pod_name,
                     namespace=self.namespace,
-                    body={"metadata": {"annotations": {"last-activity-at": str(int(time.time()))}}}
+                    body={"metadata": {"uid": uid, "annotations": {"last-activity-at": str(int(time.time()))}}}
                 )
             except Exception as e:
                 # Log failures to help debug why pods aren't being cleaned up properly
@@ -191,7 +197,9 @@ class ToolExecutor:
         """Delete a session's terminal pod now instead of leaving it to the idle cleanup."""
         pod_name = self.pod_manager.generate_pod_name(user_id, session_id)
         try:
-            self.core_v1.delete_namespaced_pod(pod_name, self.namespace, grace_period_seconds=0)
+            pod = self.pod_manager.read_owned_pod(pod_name, user_id, session_id)
+            self.core_v1.delete_namespaced_pod(pod_name, self.namespace, body={
+                "gracePeriodSeconds": 0, "preconditions": {"uid": pod.metadata.uid}})
         except ApiException as e:
             if e.status != 404:
                 raise

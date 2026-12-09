@@ -501,19 +501,34 @@ config:
   BEDROCK_PROFILE: ""    # native mode named AWS profile (alternative to keys)
 
   # --- Security ---
+  # Set only the ingress and frontend proxy peer networks behind an edge that replaces client IP headers.
+  # With rate limiting on and these two unset, the backend sees every browser sign-in as coming from
+  # the frontend, so failed sign-ins are limited per account only (100 an hour), not per address.
+  AUTH_TRUSTED_PROXY_CIDRS: ""
+  AUTH_TRUST_INGRESS_CLIENT_IP: "false"
   RATE_LIMITING_ENABLED: "false"
   RATE_LIMIT_HEADERS_ENABLED: "true"
   SPLUNK_SSL_VERIFY: "false" # "false" (default), "true", or path to a private CA bundle
   RABBITMQ_SSL_VERIFY: "false" # "false" (default), "true", or path to a private CA bundle
   ELASTIC_SSL_VERIFY: "true" # "true" (default), "false", or path to a private CA bundle
   AURORA_VERIFY_CLI_IDENTITY: "false"
-  # Custom MCP servers: allow private/loopback MCP URLs (default for OSS Helm).
-  # Set "false" on multi-tenant SaaS so a tenant cannot SSRF Aurora toward
-  # internal services (metadata endpoints, Vault, the database, etc.).
+  # Custom MCP servers on private network addresses are allowed, as before.
+  # Set "false" on a multi-tenant deployment so a tenant cannot aim Aurora at
+  # internal services. Loopback and link-local addresses are refused either way.
   MCP_ALLOW_PRIVATE_TARGETS: "true"
+  # Connectors (Jenkins, Splunk, Jira, Elastic and others) may use a server address on a
+  # private network: a self-hosted install usually runs inside the network its tools are on.
+  # Set "false" on a multi-tenant deployment, where someone who can add a connector does not
+  # belong to the organization that runs the install. Loopback and link-local addresses are
+  # refused either way.
+  CONNECTOR_ALLOW_PRIVATE_TARGETS: "true"
+  CONNECTOR_PRIVATE_HOSTS: ""  # With "false" above, allow only these: comma-separated exact host names
+  # Connect a cluster by uploading a kubeconfig. Off by default: clusters connect through the
+  # cluster agent. Needs ENABLE_POD_ISOLATION "true": a saved kubeconfig is used only from a terminal pod.
+  KUBECONFIG_UPLOAD_ENABLED: "false"
   
   # --- Optional Features (enable as needed) ---
-  ENABLE_POD_ISOLATION: "false"               # Isolate terminal commands in separate pods
+  ENABLE_POD_ISOLATION: "true"               # Isolate terminal commands in separate pods
   # NEXT_PUBLIC_* feature flags — written to window.__ENV by docker-entrypoint.sh at startup, no image rebuild needed
   NEXT_PUBLIC_ENABLE_OVH: "false"            # OVH Cloud integration
   NEXT_PUBLIC_ENABLE_PAGERDUTY_OAUTH: "false" # PagerDuty integration
@@ -550,6 +565,17 @@ config:
   
   # --- Development (optional) ---
   NGROK_URL: ""
+
+# ------------------------------------------------------------------------------
+# Terminal pod network policy (applies when config.ENABLE_POD_ISOLATION is "true")
+# ------------------------------------------------------------------------------
+# Terminal pods may send DNS queries only to the cluster's DNS pods: the pods
+# labelled k8s-app=kube-dns in kube-system. If your cluster's DNS is something
+# else (OpenShift, or a node-local DNS cache on a link-local address), commands
+# cannot resolve host names until you set allowDnsToAnyAddress to true, which
+# allows port 53 to every address.
+terminalNetworkPolicy:
+  allowDnsToAnyAddress: false
 
 # ------------------------------------------------------------------------------
 # SSL/TLS Certificate Mounting
@@ -654,6 +680,13 @@ secrets:
     # --- Optional: Bitbucket Integration ---
     BB_OAUTH_CLIENT_ID: ""
     BB_OAUTH_CLIENT_SECRET: ""
+
+  # Chat handshake signing key, mounted only by the frontend and chatbot. Optional: at least
+  # 32 bytes and different from INTERNAL_API_SECRET. Left empty, chat tokens keep the key
+  # derived from INTERNAL_API_SECRET, as before this setting existed.
+  websocket:
+    existingSecret: ""
+    CHAT_WS_SIGNING_KEY: ""
 
   # --- Application Secrets (secret-app.yaml) ---
   # Mounted by: server, celery-worker, celery-beat, chatbot, frontend, searxng
@@ -971,6 +1004,19 @@ persistence:
 #   api.aurora.example.com → API Server
 #   ws.aurora.example.com  → WebSocket Server
 ingress:
+  # Route only the listed public paths on the API host: health checks, setup script
+  # downloads, sign-in callbacks and webhooks (deploy/helm/aurora/files/public-api-routes.yaml).
+  # Everything else is reached through the frontend host.
+  # Set to false to keep the ingress this chart rendered before: every path on the API
+  # host goes to the backend, /mcp goes to the MCP server, and no checks are made on
+  # hosts, annotations or additional ingress rules. Use false when your own ingress
+  # rules or host layout cannot take the path list.
+  restrictApiPaths: true
+  # The MCP server is reachable from outside (at /mcp on the API host, and on hosts.mcp
+  # when set), as in earlier releases: clients such as Claude Desktop and Cursor connect
+  # there, and every request needs an MCP token. Set to false to stop routing it when no
+  # MCP client connects from outside the cluster. Ignored when restrictApiPaths is false.
+  publishMcp: true
   enabled: true
   className: "nginx"   # Your ingress controller class (e.g., nginx, traefik, alb, haproxy)
 
@@ -1063,8 +1109,8 @@ ingress:
     #     - host: "api-external.example.com"
     #       http:
     #         paths:
-    #           - path: /
-    #             pathType: Prefix
+    #           - path: /github/webhook
+    #             pathType: Exact
     #             backend:
     #               service: aurora-oss-server
     #               port: 5080

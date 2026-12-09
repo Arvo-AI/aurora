@@ -110,24 +110,8 @@ def _call_github_mcp_sync(
     Synchronous wrapper to call GitHub MCP tools.
     Uses existing RealMCPServerManager infrastructure.
     """
-    from .mcp_tools import _mcp_manager, run_async_in_thread
-
-    async def _async_call():
-        # Ensure GitHub MCP server is initialized
-        await _mcp_manager.initialize_mcp_server("github", user_id)
-        # Call the tool
-        return await _mcp_manager.call_mcp_tool(
-            server_type="github",
-            tool_name=tool_name,
-            arguments=arguments
-        )
-
-    try:
-        result = run_async_in_thread(_async_call(), timeout=timeout)
-        return result if result else {"error": "No response from MCP"}
-    except Exception as e:
-        logger.error(f"MCP call failed for {tool_name}: {e}")
-        return {"error": str(e)}
+    from .github_mcp_utils import call_github_mcp_sync
+    return call_github_mcp_sync(tool_name, arguments, user_id, timeout)
 
 
 def _parse_mcp_response(result: Dict[str, Any]) -> Dict[str, Any]:

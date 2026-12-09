@@ -18,9 +18,10 @@ deny_same_uid_proc_access()
 import logging
 import os
 import sys
-import hmac
 import secrets
 from flask import Flask, request, jsonify
+from utils.auth.internal_key import require_internal_secret
+from utils.auth.internal_service import bind_request_organization, check_internal_service_secret
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 from utils.db.db_utils import ensure_database_exists, initialize_tables
@@ -209,14 +210,7 @@ CORS(app, origins=FRONTEND_URL, supports_credentials=True,
 # Ensures requests originate from the Next.js frontend (or another trusted
 # internal service) rather than from an unauthenticated external caller.
 
-_INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "")
-_AURORA_ENV = os.getenv("AURORA_ENV", "production")
-
-if _AURORA_ENV != "dev" and not _INTERNAL_API_SECRET:
-    raise RuntimeError(
-        "FATAL: INTERNAL_API_SECRET is not set and AURORA_ENV='%s' (non-dev). "
-        "Refusing to start without authentication secrets in production." % _AURORA_ENV
-    )
+_INTERNAL_API_SECRET = require_internal_secret()
 
 _OPEN_PATHS = frozenset(
     ("/api/auth/login", "/api/auth/register", "/api/auth/handoff")
@@ -299,35 +293,35 @@ _OPEN_PREFIXES = (
 def verify_internal_api_secret():
     """Reject requests that don't carry a valid INTERNAL_API_SECRET header.
 
-    Skipped when the secret is not configured (backward-compatible default)
-    and for open endpoints (login, register, health) and external-facing
-    webhook/callback/event endpoints called by third-party services.
+    Public sign-in, health and provider callbacks remain reachable after startup
+    validates the service credential. Public requests discard unverified identity.
     """
-    if not _INTERNAL_API_SECRET:
-        return None
-
-    if request.method == "OPTIONS":
-        return None
-
-    if request.path in _OPEN_PATHS:
-        return None
-
     path = request.path
-    if any(
+    exempt = request.method == "OPTIONS" or path in _OPEN_PATHS or any(
         path == prefix or path.startswith(prefix + '/') or (prefix.endswith('/') and path.startswith(prefix))
         for prefix in _OPEN_PREFIXES
-    ):
-        return None
+    )
+    return check_internal_service_secret(_INTERNAL_API_SECRET, exempt=exempt)
 
-    provided = request.headers.get("X-Internal-Secret", "")
-    if not provided or not hmac.compare_digest(provided, _INTERNAL_API_SECRET):
-        logger.warning(
-            "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",
-            request.method, request.path, request.remote_addr,
+# ============================================================================
+# Tenant Isolation Middleware - Validates X-User-ID / X-Org-ID Pairing
+# ============================================================================
+
+def _audit_tenant_failure(user_id, org_id, action, reason, detail=None) -> None:
+    """Best-effort audit log for tenant isolation failures."""
+    try:
+        from routes.audit_routes import record_audit_event
+        payload = {"reason": reason, **(detail or {})}
+        record_audit_event(org_id or "", user_id or "", action, "auth", None, payload, request)
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Could not record tenant audit event", exc_info=True
         )
-        return jsonify({"error": "Forbidden: invalid or missing X-Internal-Secret header"}), 403
 
-    return None
+@app.before_request
+def enforce_user_org_binding():
+    return bind_request_organization(_audit_tenant_failure)
+
 
 @app.before_request
 def enforce_mcp_connector_access():
@@ -346,61 +340,6 @@ def enforce_mcp_connector_access():
         return jsonify({"error": denial}), 403
     return None
 
-
-# ============================================================================
-# Tenant Isolation Middleware - Validates X-User-ID / X-Org-ID Pairing
-# ============================================================================
-
-# Separate from _OPEN_PREFIXES: this only skips routes that carry identity headers before auth completes (login/register); webhook routes don't need listing here because they lack X-User-ID/X-Org-ID and the check below short-circuits on missing headers.
-_TENANT_OPEN_PREFIXES = ("/api/auth/login", "/api/auth/register", _HEALTH_PATH)
-
-
-def _audit_tenant_failure(user_id, org_id, action, reason, detail=None) -> None:
-    """Best-effort audit log for tenant isolation failures."""
-    try:
-        from routes.audit_routes import record_audit_event
-        payload = {"reason": reason, **(detail or {})}
-        record_audit_event(org_id or "", user_id or "", action, "auth", None, payload, request)
-    except Exception:
-        logging.getLogger(__name__).debug(
-            "Could not record tenant audit event", exc_info=True
-        )
-
-@app.before_request
-def enforce_user_org_binding():
-    """Reject requests where X-Org-ID doesn't match the user's actual org."""
-
-    # Skip verification for OPTIONS requests (CORS preflight)
-    if request.method == "OPTIONS":
-        return None
-
-    if any(request.path.startswith(p) for p in _TENANT_OPEN_PREFIXES):
-        return None
-
-    user_id = request.headers.get("X-User-ID")
-    claimed_org = request.headers.get("X-Org-ID")
-
-    if not user_id or not claimed_org:
-        return None
-
-    from utils.auth.stateless_auth import resolve_org_id
-    actual_org = resolve_org_id(user_id)
-
-    if not actual_org:
-        _audit_tenant_failure(user_id, None, "auth_failed", "unknown_user",
-                              {"claimed_org": claimed_org})
-        return jsonify({"error": "Unauthorized - unknown user"}), 401
-
-    if actual_org != claimed_org:
-        logging.getLogger(__name__).warning(
-            "Tenant mismatch: user=%s claimed_org=%s actual_org=%s",
-            sanitize(user_id), sanitize(claimed_org), sanitize(actual_org),
-        )
-        _audit_tenant_failure(user_id, actual_org, "tenant_mismatch", "org_id_mismatch",
-                              {"claimed_org": claimed_org, "actual_org": actual_org})
-        return jsonify({"error": "Forbidden - organization mismatch"}), 403
-
-    return None
 
 # ============================================================================
 # Register Blueprints - Organized by Domain
@@ -472,9 +411,16 @@ app.register_blueprint(gitlab_bp, url_prefix="/gitlab")
 from routes.kubectl_token_routes import kubectl_token_bp
 app.register_blueprint(kubectl_token_bp)
 
-# --- Kubeconfig Upload Routes ---
-from routes.kubeconfig.kubeconfig_routes import kubeconfig_bp
-app.register_blueprint(kubeconfig_bp)
+# --- Kubeconfig Upload Routes (KUBECONFIG_UPLOAD_ENABLED, off by default) ---
+from utils.kubectl.uploaded_config import upload_enabled as _kubeconfig_upload_enabled
+if _kubeconfig_upload_enabled():
+    from routes.kubeconfig.kubeconfig_routes import kubeconfig_bp
+    app.register_blueprint(kubeconfig_bp)
+elif os.getenv("KUBECONFIG_UPLOAD_ENABLED", "false").strip().lower() == "true":
+    logging.getLogger(__name__).warning(
+        "KUBECONFIG_UPLOAD_ENABLED is true but ENABLE_POD_ISOLATION is not: kubeconfig upload stays off. "
+        "An uploaded kubeconfig runs only in a terminal pod."
+    )
 
 # --- MCP API Token Routes ---
 from routes.mcp_token_routes import mcp_token_bp
@@ -788,10 +734,6 @@ app.register_blueprint(graph_bp)
 # --- Prediscovery Routes ---
 from routes.prediscovery import bp as prediscovery_bp
 app.register_blueprint(prediscovery_bp, url_prefix="/api/prediscovery")
-
-# ---- Debug Routes ----
-from routes.debug import bp as debug_bp
-app.register_blueprint(debug_bp)
 
 # --- Onboarding Routes ---
 from routes.onboarding_routes import onboarding_bp

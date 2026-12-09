@@ -368,3 +368,30 @@ Floor a duration at the investigation timeout. Pass
 {{ $configured }}
 {{- end -}}
 {{- end -}}
+
+{{/* Terminal isolation is on when the value is "true", as in earlier releases. */}}
+{{- define "aurora.podIsolationEnabled" -}}
+{{- eq (lower (trim (toString .Values.config.ENABLE_POD_ISOLATION))) "true" -}}
+{{- end -}}
+
+{{/* Non-empty unless ingress.restrictApiPaths is set to false (boolean or string). */}}
+{{- define "aurora.restrictApiPaths" -}}
+{{- if ne (lower (toString .Values.ingress.restrictApiPaths)) "false" }}true{{- end }}
+{{- end }}
+
+{{/* The chart routes only these service paths on public API hosts. */}}
+{{- define "aurora.publicServicePath" -}}
+- path: {{ .path | quote }}
+  pathType: {{ .kind }}
+  backend:
+    service:
+      name: {{ include "aurora.fullname" .root }}-{{ .service }}
+      port:
+        number: {{ .port }}
+{{- end }}
+
+{{- define "aurora.validatePublicIngressAnnotations" -}}
+{{- if or (hasKey . "nginx.ingress.kubernetes.io/rewrite-target") (eq (lower (toString (get . "nginx.ingress.kubernetes.io/use-regex"))) "true") }}
+{{- fail "Public API ingress requires literal path matching, including other ingress rules on its host" }}
+{{- end }}
+{{- end }}

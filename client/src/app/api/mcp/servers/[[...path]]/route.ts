@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { forwardRequest } from '@/lib/backend-proxy';
+import { NextRequest } from 'next/server';
+import { forwardScopedRequest } from '@/lib/backend-proxy';
 
 // Customer-registered MCP servers. Scoped under /api/mcp/servers so it cannot
 // shadow /api/mcp/tokens, which serves Aurora's own MCP access tokens.
@@ -10,15 +10,8 @@ async function proxy(
   request: NextRequest,
   { params }: { params: Promise<{ path?: string[] }> },
 ) {
-  const { path = [] } = await params;
-  const suffix = path.length ? `/${path.join('/')}` : '';
-  return forwardRequest(
-    request,
-    request.method,
-    `/mcp/servers${suffix}`,
-    'mcp servers',
-    { timeoutMs: PROBE_TIMEOUT_MS },
-  );
+  const { path } = await params;
+  return forwardScopedRequest(request, '/mcp/servers', path, 'mcp servers', { timeoutMs: PROBE_TIMEOUT_MS });
 }
 
 export const GET = proxy;

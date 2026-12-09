@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse, NextRequest } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -8,7 +9,7 @@ export async function GET() {
     const authResult = await getAuthenticatedUser();
     if (authResult instanceof NextResponse) return authResult;
 
-    const response = await fetch(`${API_BASE_URL}/api/admin/users`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/admin/users`, {
       headers: { ...authResult.headers },
     });
 
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
     if (authResult instanceof NextResponse) return authResult;
 
     const body = await req.json();
-    const response = await fetch(`${API_BASE_URL}/api/admin/users`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/admin/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authResult.headers },
       body: JSON.stringify(body),

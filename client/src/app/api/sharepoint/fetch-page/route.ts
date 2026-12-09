@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -34,7 +35,7 @@ export async function POST(request: NextRequest) {
 
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/sharepoint/fetch-page`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/sharepoint/fetch-page`, {
         method: 'POST',
         headers: {
           ...authHeaders,

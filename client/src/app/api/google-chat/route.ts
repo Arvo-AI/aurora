@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -37,7 +38,7 @@ async function proxyToBackend(
       fetchOptions.body = JSON.stringify(payload);
     }
 
-    const response = await fetch(`${API_BASE_URL}/google-chat`, fetchOptions);
+    const response = await fetchFromBackend(`${API_BASE_URL}/google-chat`, fetchOptions);
 
     if (!response.ok) {
       const text = await response.text();

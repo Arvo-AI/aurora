@@ -1,10 +1,9 @@
 """Internal API handler for chatbot service HTTP endpoints."""
 import asyncio
-import hmac
+from utils.auth.internal_key import matches_internal_secret
 import json
 import logging
 import os
-import shlex
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -53,7 +52,7 @@ async def _handle_kubectl_execute(headers, body, writer):
     """Handle internal kubectl execution endpoint."""
     internal_secret = os.getenv('INTERNAL_API_SECRET') or ''
     provided = headers.get('x-internal-secret') or ''
-    if internal_secret and not hmac.compare_digest(internal_secret, provided):
+    if internal_secret and not matches_internal_secret(internal_secret, provided):
         await _send_json_response(writer, {"error": "Unauthorized"}, status="403 Forbidden")
         return
     
@@ -86,12 +85,17 @@ async def _handle_kubectl_execute(headers, body, writer):
             unregister_command_response_handler(command_id)
         return
     
-    # Fallback: try kubeconfig-based direct execution
+    from utils.kubectl.uploaded_config import upload_enabled
+    if not upload_enabled():
+        await _send_json_response(writer, {'success': False, 'error': f"No active agent for cluster '{cluster_id}'"})
+        return
+
+    # Fallback: an uploaded kubeconfig, where the operator turned uploads on
     try:
         kubeconfig_info = _get_kubeconfig_for_cluster(user_id, cluster_id)
         if kubeconfig_info:
             result = await _execute_kubectl_with_kubeconfig(
-                command, kubeconfig_info['yaml'], kubeconfig_info['context_name'], timeout
+                user_id, command, kubeconfig_info['yaml'], kubeconfig_info['context_name'], timeout
             )
             await _send_json_response(writer, result)
             return
@@ -132,62 +136,22 @@ def _get_kubeconfig_for_cluster(user_id: str, cluster_id: str):
     return {'yaml': token_data['kubeconfig_yaml'], 'context_name': context_name}
 
 
-async def _execute_kubectl_with_kubeconfig(command: str, kubeconfig_yaml: str, context_name: str, timeout_seconds: int) -> dict:
-    """Execute kubectl using a kubeconfig retrieved from Vault."""
-    import tempfile
-
-    private_dir = os.path.join(tempfile.gettempdir(), 'aurora_kubeconfig')
-    os.makedirs(private_dir, mode=0o700, exist_ok=True)
-
-    invocation_home = tempfile.mkdtemp(prefix='aurora_home_', dir=private_dir)
-    fd, kubeconfig_path = tempfile.mkstemp(prefix='aurora_kc_', suffix='.yaml', dir=private_dir)
-    try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, kubeconfig_yaml.encode())
-        os.close(fd)
-    except Exception:
-        os.close(fd)
-        os.unlink(kubeconfig_path)
-        raise
+async def _execute_kubectl_with_kubeconfig(user_id, command, kubeconfig_yaml, context_name, timeout_seconds):
+    from utils.kubectl.terminal_fallback import command_args, run_in_terminal
+    from utils.kubectl.uploaded_config import check_config
 
     try:
-        exec_env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": invocation_home,
-            "KUBECONFIG": kubeconfig_path,
-        }
-        cmd_parts = ["kubectl", f"--context={context_name}"] + shlex.split(command)
-
-        proc = await asyncio.create_subprocess_exec(
-            *cmd_parts,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=exec_env,
-        )
-        try:
-            async with asyncio.timeout(timeout_seconds):
-                stdout, stderr = await proc.communicate()
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return {'success': False, 'error': f'Command timed out after {timeout_seconds}s', 'return_code': 124}
-
-        return {
-            'success': proc.returncode == 0,
-            'output': stdout.decode(errors='replace'),
-            'error': stderr.decode(errors='replace') if proc.returncode != 0 else None,
-            'return_code': proc.returncode,
-        }
-    finally:
-        try:
-            os.unlink(kubeconfig_path)
-        except OSError as e:
-            logger.debug("Failed to remove temporary kubeconfig file %s: %s", kubeconfig_path, e)
-        try:
-            import shutil
-            shutil.rmtree(invocation_home, ignore_errors=True)
-        except OSError:
-            pass
+        args = command_args(command)
+    except ValueError as exc:
+        return {'success': False, 'return_code': 1, 'error': str(exc)}
+    # Revalidate legacy records and pin the address used by this invocation.
+    config, refusal = await asyncio.to_thread(check_config, kubeconfig_yaml, context_name)
+    if refusal:
+        # A kubeconfig saved before validation existed. The caller needs the reason to reconnect it.
+        return {'success': False, 'return_code': 1,
+                'error': f"The saved kubeconfig for this cluster can no longer be used. {refusal}"}
+    timeout = max(1, min(int(timeout_seconds), 300))
+    return await asyncio.to_thread(run_in_terminal, user_id, args, config, timeout)
 
 
 async def _send_response(writer, response_str):

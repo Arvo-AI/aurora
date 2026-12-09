@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -21,6 +23,7 @@ export async function GET(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     if (!id) {
       return NextResponse.json({ error: 'Missing database id' }, { status: 400 });
@@ -37,7 +40,7 @@ export async function GET(
 
     let response: Response;
     try {
-      response = await fetch(target, {
+      response = await fetchFromBackend(target, {
         method: 'GET',
         headers: authHeaders,
         credentials: 'include',

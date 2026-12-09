@@ -1,3 +1,5 @@
+import { loginForwardingHeaders } from "@/lib/login-address.mjs"
+import { fetchFromBackend } from "@/lib/backend-url"
 import NextAuth, { CredentialsSignin } from "next-auth"
 import Credentials from "next-auth/providers/credentials"
 
@@ -82,7 +84,7 @@ async function doRefreshUserFromBackend(userId: string): Promise<RefreshResult> 
         const headers: Record<string, string> = { "X-User-ID": userId }
         const internalSecret = process.env.INTERNAL_API_SECRET
         if (internalSecret) headers["X-Internal-Secret"] = internalSecret
-        const res = await fetch(`${backendUrl}/api/auth/me`, {
+        const res = await fetchFromBackend(`${backendUrl}/api/auth/me`, {
           headers,
           cache: "no-store",
           signal: controller.signal,
@@ -117,7 +119,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" }
       },
-      authorize: async (credentials) => {
+      authorize: async (credentials, request) => {
         if (!credentials?.email || !credentials?.password) {
           return null
         }
@@ -130,9 +132,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         const loginController = new AbortController()
         const loginTimeout = setTimeout(() => loginController.abort(), 10000)
-        const response = await fetch(`${backendUrl}/api/auth/login`, {
+        const response = await fetchFromBackend(`${backendUrl}/api/auth/login`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...loginForwardingHeaders(request.headers, process.env.AUTH_TRUST_INGRESS_CLIENT_IP === "true"),
+            ...(process.env.INTERNAL_API_SECRET ? { "X-Internal-Secret": process.env.INTERNAL_API_SECRET } : {}),
+          },
           body: JSON.stringify({
             email: credentials.email,
             password: credentials.password
@@ -177,7 +183,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         const controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), 10000)
         try {
-          const response = await fetch(`${backendUrl}/api/auth/handoff`, {
+          const response = await fetchFromBackend(`${backendUrl}/api/auth/handoff`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ token: credentials.token }),

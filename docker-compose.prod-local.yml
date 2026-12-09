@@ -39,6 +39,9 @@ x-common-env: &common-env
   # Custom MCP server connector: allow registering MCP servers on private or
   # loopback addresses. Defaults true here for self-hosted OSS; set false for
   # multi-tenant SaaS (a tenant could otherwise point Aurora at internal services).
+  CONNECTOR_PRIVATE_HOSTS: ${CONNECTOR_PRIVATE_HOSTS:-}
+  CONNECTOR_ALLOW_PRIVATE_TARGETS: ${CONNECTOR_ALLOW_PRIVATE_TARGETS:-true}
+  KUBECONFIG_UPLOAD_ENABLED: ${KUBECONFIG_UPLOAD_ENABLED:-false}
   MCP_ALLOW_PRIVATE_TARGETS: ${MCP_ALLOW_PRIVATE_TARGETS:-true}
 
   # SSL/TLS for external services
@@ -199,7 +202,7 @@ x-common-env: &common-env
   BEDROCK_PROFILE: ${BEDROCK_PROFILE:-}
 
   # Pod Isolation (disabled for local)
-  ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION}
+  ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-false}
 
   # Security
   FLASK_SECRET_KEY: ${FLASK_SECRET_KEY}
@@ -324,6 +327,7 @@ services:
       GOOGLE_CHAT_SERVICE_ACCOUNT_KEY: ${GOOGLE_CHAT_SERVICE_ACCOUNT_KEY}
 
       # Security & Rate Limiting
+      AUTH_TRUSTED_PROXY_CIDRS: ${AUTH_TRUSTED_PROXY_CIDRS:-}
       RATE_LIMITING_ENABLED: ${RATE_LIMITING_ENABLED}
       RATE_LIMIT_BYPASS_TOKEN: ${RATE_LIMIT_BYPASS_TOKEN}
       RATE_LIMIT_HEADERS_ENABLED: ${RATE_LIMIT_HEADERS_ENABLED}
@@ -541,6 +545,7 @@ services:
       TEAMS_CLIENT_SECRET: ${TEAMS_CLIENT_SECRET}
       OTEL_SERVICE_NAME: chatbot
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
 
       # Frontend URL
       FRONTEND_URL: ${FRONTEND_URL}
@@ -548,7 +553,7 @@ services:
 
       # Pod & MCP Settings
       CHATBOT_POD_TTL: ${CHATBOT_POD_TTL}
-      ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION}
+      ENABLE_POD_ISOLATION: ${ENABLE_POD_ISOLATION:-false}
       TERMINAL_NAMESPACE: ${TERMINAL_NAMESPACE}
       TERMINAL_IMAGE: ${TERMINAL_IMAGE}
       TERMINAL_POD_TTL: ${TERMINAL_POD_TTL}
@@ -676,9 +681,11 @@ services:
       FRONTEND_URL: ${FRONTEND_URL}
 
       # Auth.js configuration (required)
+      AUTH_TRUST_INGRESS_CLIENT_IP: ${AUTH_TRUST_INGRESS_CLIENT_IP:-false}
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_URL: ${FRONTEND_URL}
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET}
+      CHAT_WS_SIGNING_KEY: ${CHAT_WS_SIGNING_KEY:-}
     ports:
       - "3000:3000"
     depends_on:

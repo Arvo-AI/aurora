@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -22,8 +24,9 @@ export async function GET(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
-    const response = await fetch(`${API_BASE_URL}/api/incidents/${id}/visualization`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/incidents/${id}/visualization`, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',

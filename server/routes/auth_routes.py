@@ -17,7 +17,9 @@ from utils.auth.rbac_decorators import require_auth_only
 from utils.auth import normalize_email
 from utils.auth.saml_sso import org_requires_sso
 from utils.log_sanitizer import sanitize
-from utils.web.limiter_ext import get_public_auth_rate_limit_key, limiter
+from utils.auth import login_attempts
+from utils.web.limiter_ext import (get_login_address, get_login_ip_key, get_public_auth_rate_limit_key, limiter,
+                                   login_address_vouched)
 import os
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
@@ -616,8 +618,10 @@ def exchange_handoff():
 
 
 @auth_bp.route('/login', methods=['POST'])
+@limiter.limit("120 per minute;1200 per hour", key_func=get_login_ip_key)
 def login():
     """Authenticate user with email and password."""
+    attempt = None
     try:
         data = request.get_json()
         # A hand-crafted body can be a JSON list or scalar; .get() on those
@@ -630,7 +634,15 @@ def login():
         
         if not email or not password:
             return jsonify({"error": "Email and password are required"}), 400
-        
+
+        # Failed tries are counted before the password is checked: per account and address
+        # where a proxy vouches for the address, per account alone where none does.
+        attempt = login_attempts.begin(email, get_login_address(), login_address_vouched())
+        if attempt.refused:
+            response = jsonify({"error": "Too many sign-in attempts. Try again later."})
+            response.headers["Retry-After"] = str(attempt.retry_after)
+            return response, 429
+
         # Look up user in database
         conn = connect_to_db_as_user()
         try:
@@ -688,7 +700,10 @@ def login():
                         _detail,
                         request,
                     )
+                    attempt.failed()
                     return jsonify({"error": "Invalid credentials"}), 401
+
+                attempt.succeeded()
 
                 # password_hash is intentionally discarded — already consumed by
                 # _password_matches() above.
@@ -733,6 +748,9 @@ def login():
     except Exception as e:
         logging.error(f"Error during login: {e}")
         return jsonify({"error": "Login failed"}), 500
+    finally:
+        if attempt is not None:
+            attempt.close()
 
 
 @auth_bp.route('/change-password', methods=['POST'])

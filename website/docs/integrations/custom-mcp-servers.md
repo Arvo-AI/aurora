@@ -117,13 +117,11 @@ Credentials — bearer tokens, custom header values, OAuth access and refresh to
 
 ## Private network targets
 
-Aurora resolves every MCP URL. Private addresses are rejected only when `MCP_ALLOW_PRIVATE_TARGETS` is `false`. Loopback and link-local addresses, including `169.254.169.254`, are rejected either way, so a hostname that also has a loopback record cannot slip through.
+Aurora validates DNS answers and connects to a validated address for each MCP transport and OAuth endpoint. Private addresses are rejected only when `MCP_ALLOW_PRIVATE_TARGETS` is `false`. Loopback and link-local addresses, including `169.254.169.254`, are rejected either way, so a hostname that also has a loopback record cannot slip through.
 
 Private MCP URLs are **allowed by default** (`MCP_ALLOW_PRIVATE_TARGETS=true` in Compose, Helm, and when the variable is unset). That matches most self-hosted installs, where MCP servers live on cluster-internal addresses.
 
 Set `MCP_ALLOW_PRIVATE_TARGETS=false` on **multi-tenant SaaS** (or anywhere you do not fully trust everyone with `connectors:write`): with private targets allowed, they can aim Aurora at private addresses your network can reach. Loopback and link-local stay blocked.
-
-The guard also covers OAuth metadata, registration and token endpoints, not just the MCP connection itself — otherwise a hostile server could redirect Aurora's token request to an internal address.
 
 ## Troubleshooting
 

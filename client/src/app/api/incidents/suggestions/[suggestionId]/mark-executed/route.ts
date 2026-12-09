@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -19,6 +21,7 @@ export async function POST(
 
     const { headers: authHeaders } = authResult;
     const { suggestionId } = await params;
+    if (!isSafePathSegment(suggestionId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     let body: string | undefined;
     try {
@@ -28,7 +31,7 @@ export async function POST(
       body = undefined;
     }
 
-    const response = await fetch(
+    const response = await fetchFromBackend(
       `${API_BASE_URL}/api/incidents/suggestions/${suggestionId}/mark-executed`,
       {
         method: 'POST',

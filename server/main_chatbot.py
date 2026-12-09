@@ -19,6 +19,8 @@ import time
 import uuid
 import os
 import jwt as pyjwt
+from utils.auth.internal_key import require_internal_secret
+from utils.auth.chat_token import chat_signing_key, decode_ws_token
 from utils.kubectl.agent_ws_handler import handle_kubectl_agent
 from datetime import datetime
 from dotenv import load_dotenv
@@ -52,6 +54,7 @@ from chat.backend.agent.tools.cloud_tools import register_websocket_connection, 
 from chat.backend.agent.access import ModeAccessController
 from utils.text.text_utils import clean_markdown
 from utils.internal.api_handler import handle_http_request
+from utils.auth.internal_service import account_ready
 from utils.auth.stateless_auth import validate_user_exists, get_org_id_for_user, set_rls_context
 
 
@@ -87,29 +90,15 @@ class RateLimiter:
 
 rate_limiter = RateLimiter(rate=5, per=60)
 
-_INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "")
-_AURORA_ENV = os.getenv("AURORA_ENV", "production")
+require_internal_secret()
+_CHAT_SIGNING_KEY = chat_signing_key()
 
-if not _INTERNAL_API_SECRET:
-    if _AURORA_ENV == "dev":
-        logger.warning(
-            "INTERNAL_API_SECRET is not set (AURORA_ENV='dev'). "
-            "WebSocket token authentication is disabled — acceptable for local development only."
-        )
-    else:
-        raise RuntimeError(
-            "FATAL: INTERNAL_API_SECRET is not set and AURORA_ENV='%s' (non-dev). "
-            "Refusing to start without authentication secrets in production." % _AURORA_ENV
-        )
 
 def _validate_ws_token(websocket) -> dict | None:
     """Extract and validate a JWT from the WebSocket handshake query string.
 
     Returns the decoded payload dict on success, or None if no token is present or validation fails.
     """
-    if not _INTERNAL_API_SECRET:
-        return None
-
     try:
         raw_path = str(websocket.request.path)
         if "?" not in raw_path:
@@ -121,14 +110,12 @@ def _validate_ws_token(websocket) -> dict | None:
             return None
 
         token = token_list[0]
-        ws_key = _INTERNAL_API_SECRET + "aurora:ws-token-signing"
-        payload = pyjwt.decode(
-            token,
-            ws_key,
-            algorithms=["HS256"],
-            audience="chatbot-ws",
-            options={"require": ["exp", "aud"]},
-        )
+        payload = decode_ws_token(token, _CHAT_SIGNING_KEY)
+        uid, org = payload.get("userId"), payload.get("orgId")
+        if not isinstance(uid, str) or not isinstance(org, str) or not org:
+            return None
+        if not account_ready(uid, org):
+            return None
 
         jti = payload.get("jti")
         if not jti:
@@ -216,32 +203,8 @@ async def handle_init(data, websocket, current_user_id, deployment_listener_task
         await _ws_reject(websocket, "Authentication failed: user identity mismatch.", close_reason="User identity mismatch")
         return current_user_id, deployment_listener_task
 
-    if user_id and not current_user_id:
-        if _INTERNAL_API_SECRET:
-            logger.warning(
-                f"WebSocket init rejected: legacy auth attempted while INTERNAL_API_SECRET is configured (user_id={user_id!r})"
-            )
-            await _ws_reject(websocket, "Authentication failed: token-based auth required.", close_reason="Token-based auth required")
-            return current_user_id, deployment_listener_task
-
-        if not validate_user_exists(user_id):
-            logger.warning(f"WebSocket init rejected: invalid user_id {user_id!r}")
-            await _ws_reject(websocket, "Authentication failed: invalid user identity.")
-            return current_user_id, deployment_listener_task
-
-        logger.info(f"Initializing connection for user {user_id}")
-        current_user_id = user_id
-
-        _warm_user_caches(user_id)
-
-        if deployment_listener_task:
-            deployment_listener_task.cancel()
-            try:
-                await deployment_listener_task
-            except asyncio.CancelledError:
-                pass
-
-        logger.info(f"Started deployment listener for user {user_id}")
+    if not current_user_id:
+        await _ws_reject(websocket, "Authentication failed: token-based auth required.", close_reason="Token-based auth required")
 
     return current_user_id, deployment_listener_task
 def process_attachments_and_append_to_question(question, attachments):
@@ -926,7 +889,7 @@ async def handle_connection(websocket) -> None:
     logger.info(f"New client connected. ID: {client_id}")
 
     # Validate JWT token from handshake query string
-    token_payload = _validate_ws_token(websocket)
+    token_payload = await asyncio.to_thread(_validate_ws_token, websocket)
     token_user_id = None
     if token_payload:
         token_user_id = token_payload.get("userId")
@@ -943,8 +906,8 @@ async def handle_connection(websocket) -> None:
 
         # Eagerly warm caches for token-authenticated users (tracked-task pattern)
         _warm_user_caches(token_user_id)
-    elif _INTERNAL_API_SECRET:
-        logger.warning(f"WebSocket connection {client_id} has no valid token (INTERNAL_API_SECRET is set)")
+    else:
+        logger.warning("WebSocket connection %s has no valid chat token", client_id)
         await websocket.send(json.dumps({
             "type": "error",
             "data": {"text": "Authentication failed: missing or invalid token."}
@@ -995,8 +958,12 @@ async def handle_connection(websocket) -> None:
                 }))
                 continue
 
-            logger.debug(f"Received message from client {client_id}: {message}")
+            logger.debug("Received message on socket %s", client_id)
             data = json.loads(message)
+
+            if not await asyncio.to_thread(account_ready, token_user_id, token_payload["orgId"]):
+                await websocket.close(code=1008, reason="Account setup required")
+                return
 
             # Handle connection initialization for the websocket
             if data.get('type') == 'init':
@@ -1005,51 +972,34 @@ async def handle_connection(websocket) -> None:
                 )
                 continue
             
-            # Handle confirmation responses - WebSocket Connection Refresh Feature
-            # When a user reconnects and sends a confirmation response, we update the workflow's
-            # WebSocket connection to use the new connection instead of the old closed one.
             if data.get('type') == 'confirmation_response':
-                logger.info(f"WEBSOCKET: Received confirmation response via connection {client_id}: {data.get('confirmation_id')}")
-
-                # Extract user_id and session_id from confirmation response
-                response_user_id = data.get('user_id')
-                response_session_id = data.get('session_id')
-
-                # Register this connection if we have user_id and session_id
-                if response_user_id and response_session_id:
-                    from chat.backend.agent.tools.cloud_tools import register_websocket_connection
-                    # Create a simple sender function for this connection
-                    async def confirmation_sender(data):
-                        try:
-                            await websocket.send(json.dumps(data))
-                            return True
-                        except Exception as e:
-                            logger.warning(f"WEBSOCKET: Error sending confirmation response: {e}")
-                            return False
-
-                    register_websocket_connection(response_user_id, response_session_id, confirmation_sender, asyncio.get_event_loop(), client_id)
-                    logger.info(f"WEBSOCKET: Registered connection {client_id} for confirmation response (user: {response_user_id}, session: {response_session_id})")
-
-                    # Create a new websocket_sender for the Agent to use the new connection
-                    if agent and hasattr(agent, 'update_websocket_sender'):
-                        new_websocket_sender = create_websocket_sender(websocket, response_user_id, response_session_id)
-                        agent.update_websocket_sender(new_websocket_sender, asyncio.get_event_loop())
-
-                await handle_websocket_confirmation_response(data)
-
+                target = data.get('session_id')
+                accepted = await handle_websocket_confirmation_response(
+                    data, user_id=token_user_id, session_id=target,
+                    bind_sender=lambda: create_websocket_sender(websocket, token_user_id, target),
+                )
+                if not accepted:
+                    await websocket.send(json.dumps({"type": "error", "data": {"text": "Confirmation unavailable."}}))
                 continue
-            
+
             # Handle control messages (like cancel)
             if data.get('type') == 'control':
                 if data.get('action') == 'cancel':
                     logger.debug(f"Cancel request received from client {client_id}")
-                    # Extract identifiers carried by the control message (defensive – may be absent)
-                    session_id = data.get('session_id')
-                    user_id = data.get('user_id')
-
-                    # Cancel any pending confirmations to unblock waiting threads
+                    target = data.get('session_id')
+                    if data.get('user_id') not in (None, token_user_id):
+                        await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
+                        continue
+                    if not isinstance(target, str) or not target:
+                        # No session named, so nothing to stop: answer END, as before.
+                        await websocket.send(json.dumps({"type": "status", "data": {"status": "END"},
+                                                         "isComplete": True, "session_id": None}))
+                        continue
                     from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
-                    cancelled_count = cancel_pending_confirmations_for_session(session_id)
+                    cancelled_count = cancel_pending_confirmations_for_session(target, user_id=token_user_id)
+                    # Nothing running on this connection (a stop pressed after a page reload):
+                    # fall through and answer END, as before, so the page stops waiting.
+                    session_id, user_id = target, token_user_id
                     if cancelled_count > 0:
                         logger.info(f"Cancelled {cancelled_count} pending confirmation(s) for session {session_id}")
 
@@ -1142,6 +1092,9 @@ async def handle_connection(websocket) -> None:
                                     else:
                                         logger.warning(f"Failed to save partial streamed text after early cancellation for session {session_id}")
                 
+                else:
+                    session_id = data.get('session_id')  # any other control message is answered END, as before
+
                 # Send END status to frontend after cancellation cleanup
                 try:
                     end_response = {
@@ -1224,7 +1177,7 @@ async def handle_connection(websocket) -> None:
                     from utils.db.connection_pool import db_pool
                     with db_pool.get_admin_connection() as conn:
                         with conn.cursor() as cur:
-                            set_rls_context(cur, conn, user_id, log_prefix="[Chatbot:RBAC]")
+                            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[Chatbot:RBAC]")
                             cur.execute(
                                 "SELECT incident_id, user_id FROM chat_sessions WHERE id = %s AND org_id = %s",
                                 (session_id, org_id),
@@ -1256,7 +1209,7 @@ async def handle_connection(websocket) -> None:
                             }))
                             continue
                 except Exception as e:
-                    logger.error("Error checking incident session RBAC: %s", e)
+                    logger.error("Error checking incident session RBAC: %s", type(e).__name__)
             
             # Get verified providers (cloud + SkillRegistry-validated integrations)
             from chat.background.rca_prompt_builder import get_user_providers

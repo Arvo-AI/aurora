@@ -1,0 +1,54 @@
+publicExact:
+  - /health
+  - /health/
+  - /aws/setup-role
+  - /aws/setup-role-ps1
+  - /azure/setup-script
+  - /azure/setup-script-ps1
+
+callbackExact:
+  - /callback
+  - /github/app/install/callback
+  - /github/app/signup/start
+  - /github/app/signup/callback
+  - /github/app/signup/complete
+  - /github/app/link-pending/confirm
+  - /github/callback
+  - /github/webhook
+  - /bitbucket/callback
+  - /slack/callback
+  - /slack/signup/start
+  - /slack/signin/start
+  - /slack/events
+  - /slack/interactions
+  - /teams/callback
+  - /teams/messages
+  - /google-chat/callback
+  - /google-chat/events
+  - /pagerduty/oauth/callback
+  - /ovh_api/ovh/oauth2/callback
+  - /text/inbound
+
+callbackPrefix:
+  - /api/auth/saml/login
+  - /api/auth/saml/acs
+  - /api/auth/saml/metadata
+  - /bitbucket/webhook
+  - /aws/cloudwatch/webhook
+  - /datadog/webhook
+  - /grafana/alerts/webhook
+  - /splunk/alerts/webhook
+  - /netdata/alerts/webhook
+  - /elastic/alerts/webhook
+  - /dynatrace/webhook
+  - /newrelic/webhook
+  - /pagerduty/webhook
+  - /opsgenie/webhook
+  - /spinnaker/webhook
+  - /jira/webhook
+  - /incidentio/alerts/webhook
+  - /bigpanda/webhook
+  - /jenkins/webhook
+  - /cloudbees/webhook
+  - /sentry/webhook
+  - /servicenow/webhook

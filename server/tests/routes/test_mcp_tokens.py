@@ -171,7 +171,7 @@ def _status(db, token_id):
         return cur.fetchone()[0]
 
 
-def test_admin_sees_every_token_in_the_org_with_its_owner(client):
+def test_admin_sees_every_token_in_the_org_with_its_owner(client, db):
     _create(client, ADMIN, "admin laptop")
     created = _create(client, EDITOR, "editor cursor", access="read_only")
 
@@ -186,6 +186,12 @@ def test_admin_sees_every_token_in_the_org_with_its_owner(client):
     assert theirs["access"] == "read_only"
     assert theirs["is_mine"] is False
     assert by_name["admin laptop"]["is_mine"] is True
+    from utils.auth.service_tokens import token_digest
+    with db.cursor() as cur:
+        # Created without a lifetime, so it does not expire.
+        cur.execute("SELECT token = %s, expires_at IS NULL FROM mcp_tokens WHERE id = %s",
+                    (token_digest(created["token"]), created["id"]))
+        assert cur.fetchone() == (True, True)
     # The secret is shown once, at creation, to its owner only.
     assert created["token"] not in resp.get_data(as_text=True)
 
