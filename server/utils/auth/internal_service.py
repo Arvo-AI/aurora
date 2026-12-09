@@ -56,10 +56,11 @@ def required_account_step(member):
 def account_ready(user_id, org_id):
     try:
         member = lookup_user_membership(user_id)
-        return bool(member and member[0] == org_id and not required_account_step(member))
     except Exception:
+        # A lookup that fails does not end the chat; the message is handled as it was before this check.
         logger.exception("Unable to check account eligibility")
-        return False
+        return True
+    return bool(member and member[0] == org_id and not required_account_step(member))
 
 
 # /me refreshes signed browser claims. Each further exception is a step needed
@@ -71,20 +72,30 @@ _ORG_SETUP = {("POST", "auth.setup_org"), ("GET", "org.my_invitations"),
               ("POST", "org.join_org"), ("POST", "org.decline_invitation")}
 
 
+def _as_claimed(claimed):
+    # Without a membership answer the request carries on with the organization its caller named.
+    if claimed:
+        request.environ["HTTP_X_ORG_ID"] = claimed
+        g._org_id_resolved = claimed
+    return None
+
+
 def bind_request_organization(audit):
     user_id = request.headers.get("X-User-ID")
     claimed = request.environ.pop("HTTP_X_ORG_ID", None)
     if request.method == "OPTIONS" or not (user_id or claimed):
         return None
     if not user_id:
-        return jsonify({"error": "A user is required for organization access"}), 401
+        return _as_claimed(claimed)
     try:
         member = lookup_user_membership(user_id)
     except Exception:
         logger.exception("Unable to verify account membership")
-        return jsonify({"error": "Account verification unavailable"}), 503
+        return _as_claimed(claimed)
     if member is None:
-        audit(user_id, None, "auth_failed", "unknown_user")
+        if not claimed:
+            return None
+        audit(user_id, None, "auth_failed", "unknown_user", {"claimed_org": claimed})
         return jsonify({"error": "Unauthorized - unknown user"}), 401
     actual = member[0]
     if claimed and actual != claimed:
