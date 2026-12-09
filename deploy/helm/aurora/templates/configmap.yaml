@@ -1,3 +1,8 @@
+{{- if and .Values.ingress.enabled (eq (lower (toString .Values.config.RATE_LIMITING_ENABLED)) "true") }}
+{{- if or (not (trim .Values.config.AUTH_TRUSTED_PROXY_CIDRS)) (regexMatch "/0(,|$)" .Values.config.AUTH_TRUSTED_PROXY_CIDRS) (ne (lower (toString .Values.config.AUTH_TRUST_INGRESS_CLIENT_IP)) "true") }}
+{{- fail "Configure AUTH_TRUSTED_PROXY_CIDRS and AUTH_TRUST_INGRESS_CLIENT_IP for an ingress that overwrites client addresses before enabling rate limiting" }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

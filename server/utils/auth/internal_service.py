@@ -12,6 +12,7 @@ def check_internal_service_secret(expected: str, *, exempt: bool):
     supplied = request.environ.pop("HTTP_X_INTERNAL_SECRET", "")
     g.had_internal_secret_header = bool(supplied)
     verified = bool(expected and supplied and hmac.compare_digest(supplied.encode(), expected.encode()))
+    g.internal_service_verified = verified
     if exempt and not verified:
         request.environ.pop("HTTP_X_USER_ID", None)
         request.environ.pop("HTTP_X_ORG_ID", None)

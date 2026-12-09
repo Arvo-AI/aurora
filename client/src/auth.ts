@@ -1,3 +1,4 @@
+import { loginForwardingHeaders } from "@/lib/login-address.mjs"
 import { fetchFromBackend } from "@/lib/backend-url"
 import NextAuth, { CredentialsSignin } from "next-auth"
 import Credentials from "next-auth/providers/credentials"
@@ -118,7 +119,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" }
       },
-      authorize: async (credentials) => {
+      authorize: async (credentials, request) => {
         if (!credentials?.email || !credentials?.password) {
           return null
         }
@@ -133,7 +134,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         const loginTimeout = setTimeout(() => loginController.abort(), 10000)
         const response = await fetchFromBackend(`${backendUrl}/api/auth/login`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...loginForwardingHeaders(request.headers, process.env.AUTH_TRUST_INGRESS_CLIENT_IP === "true"),
+            ...(process.env.INTERNAL_API_SECRET ? { "X-Internal-Secret": process.env.INTERNAL_API_SECRET } : {}),
+          },
           body: JSON.stringify({
             email: credentials.email,
             password: credentials.password

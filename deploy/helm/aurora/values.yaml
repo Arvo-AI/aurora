@@ -501,6 +501,9 @@ config:
   BEDROCK_PROFILE: ""    # native mode named AWS profile (alternative to keys)
 
   # --- Security ---
+  # Set only the ingress and frontend proxy peer networks behind an edge that replaces client IP headers.
+  AUTH_TRUSTED_PROXY_CIDRS: ""
+  AUTH_TRUST_INGRESS_CLIENT_IP: "false"
   RATE_LIMITING_ENABLED: "false"
   RATE_LIMIT_HEADERS_ENABLED: "true"
   SPLUNK_SSL_VERIFY: "false" # "false" (default), "true", or path to a private CA bundle

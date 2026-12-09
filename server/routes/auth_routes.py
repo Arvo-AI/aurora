@@ -617,6 +617,7 @@ def exchange_handoff():
 
 @auth_bp.route('/login', methods=['POST'])
 @limiter.limit("120 per minute;1200 per hour", key_func=get_login_ip_key)
+@limiter.limit("20 per minute", key_func=get_public_auth_rate_limit_key)
 @limiter.limit("5 per 5 minutes;15 per hour", key_func=get_public_auth_rate_limit_key,
                deduct_when=lambda response: response.status_code == 401)
 def login():
