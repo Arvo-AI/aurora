@@ -35,7 +35,7 @@ def get_connected_clusters(**kwargs) -> str:
                            c.agent_version, c.k8s_context, t.notes, 'agent' AS source
                     FROM active_kubectl_connections c
                     JOIN kubectl_agent_tokens t ON c.token = t.token
-                    WHERE (t.user_id = %s OR t.org_id = %s) AND (t.expires_at IS NULL OR t.expires_at > NOW()) AND t.status = 'active' AND c.status = 'active'
+                    WHERE (t.user_id = %s OR t.org_id = %s) AND c.status = 'active'
 
                     ORDER BY 2
                 """, (user_id, org_id))
