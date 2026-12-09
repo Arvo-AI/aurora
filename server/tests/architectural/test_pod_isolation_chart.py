@@ -34,7 +34,7 @@ def _read(name: str) -> str:
 
 def _role_verbs(resource: str) -> set:
     rule = re.search(
-        r'resources:\s*\["' + re.escape(resource) + r'"\][^\n]*\n\s*verbs:\s*\[([^\]]*)\]',
+        r'resources:\s*\["' + re.escape(resource) + r'"\]\s*\n\s*verbs:\s*\[([^\]]*)\]',
         _read("pod-isolation.yaml"),
     )
     assert rule, f"no rule for {resource} in pod-isolation.yaml"

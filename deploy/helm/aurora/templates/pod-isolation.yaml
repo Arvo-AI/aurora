@@ -92,7 +92,7 @@ rules:
   # authorizes as "get". create: kubectl's POST, and what newer API servers
   # also require for a WebSocket exec.
   - apiGroups: [""]
-    resources: ["pods/exec"] # NOSONAR - running commands in the sandbox pods is what this role is for
+    resources: ["pods/exec"]
     verbs: ["create", "get"]
   - apiGroups: [""]
     resources: ["pods/log"]
