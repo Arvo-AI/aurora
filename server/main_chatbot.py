@@ -992,9 +992,8 @@ async def handle_connection(websocket) -> None:
                         continue
                     from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
                     cancelled_count = cancel_pending_confirmations_for_session(target, user_id=token_user_id)
-                    if target not in session_tasks and not cancelled_count:
-                        await websocket.send(json.dumps({"type": "error", "data": {"text": "Session unavailable."}}))
-                        continue
+                    # Nothing running on this connection (a stop pressed after a page reload):
+                    # fall through and answer END, as before, so the page stops waiting.
                     session_id, user_id = target, token_user_id
                     if cancelled_count > 0:
                         logger.info(f"Cancelled {cancelled_count} pending confirmation(s) for session {session_id}")
