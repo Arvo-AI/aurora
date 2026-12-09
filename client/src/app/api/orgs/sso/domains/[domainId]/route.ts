@@ -6,6 +6,6 @@ type Params = { params: Promise<{ domainId: string }> }
 
 export async function DELETE(request: NextRequest, { params }: Params): Promise<NextResponse> {
   const { domainId } = await params
-  if (!isSafePathSegment(domainId)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
+  if (!isSafePathSegment(domainId)) return NextResponse.json({ error: 'Invalid route parameter' }, { status: 400 });
   return forwardRequest(request, 'DELETE', `/api/orgs/sso/domains/${encodeURIComponent(domainId)}`, 'sso-domains')
 }
