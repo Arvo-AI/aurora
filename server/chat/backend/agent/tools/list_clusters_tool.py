@@ -37,15 +37,8 @@ def get_connected_clusters(**kwargs) -> str:
                     JOIN kubectl_agent_tokens t ON c.token = t.token
                     WHERE (t.user_id = %s OR t.org_id = %s) AND t.expires_at > NOW() AND t.status = 'active' AND c.status = 'active'
 
-                    UNION ALL
-
-                    SELECT cluster_id, cluster_name, created_at, updated_at,
-                           NULL, context_name, NULL, 'kubeconfig' AS source
-                    FROM kubeconfig_clusters
-                    WHERE org_id = %s AND is_active = TRUE
-
                     ORDER BY 2
-                """, (user_id, org_id, org_id))
+                """, (user_id, org_id))
                 rows = cur.fetchall()
 
         if not rows:

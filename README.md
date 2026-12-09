@@ -24,7 +24,6 @@
 - **AWS Bedrock Support** — Use Claude, Titan, and other Bedrock models via IAM auth
 - **Fly.io Connector** — Investigate incidents on Fly.io infrastructure
 - **CloudBees Enterprise** — Operations Center + Feature Management connector
-- **Kubeconfig Upload** — Connect on-prem Kubernetes clusters without a cloud provider
 - **CloudWatch Alarm Webhooks** — Ingest AWS CloudWatch alarms directly as incidents
 - **Extensibility Hooks** — Gate LLM calls, enforce seat limits, and customize behavior with lifecycle hooks
 

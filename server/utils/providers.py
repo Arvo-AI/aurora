@@ -29,7 +29,6 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "incidentio",
     "jenkins",
     "jira",
-    "kubeconfig",
     "laptop",
     "mcp",
     "netdata",

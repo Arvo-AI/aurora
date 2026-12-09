@@ -49,7 +49,6 @@ const routes = {
     POST: ['connect', 'disconnect', 'projects', 'root-project', 'instances/:server/ssh-keys'],
     DELETE: ['instances/:server/ssh-keys'],
   },
-  '/api/kubeconfig': { GET: ['clusters'], POST: ['upload'], DELETE: [':cluster'] },
   '/api/memory': {
     GET: ['entries', 'entries/:entry', 'platform/:platform', 'jira', 'servicenow'],
     POST: ['entries', 'upload'], PUT: ['entries/:entry'], DELETE: ['entries/:entry'],

@@ -62,7 +62,7 @@ async def _handle_kubectl_execute(headers, body, writer):
     user_id, cluster_id, command = data['user_id'], data['cluster_id'], data['command']
     timeout = data.get('timeout', 60)
     
-    # Try WebSocket agent first (existing path)
+    # Commands only reach a cluster through its connected agent.
     websocket = get_agent_websocket_by_cluster(user_id, cluster_id)
     if websocket:
         command_id = str(uuid.uuid4())
@@ -85,68 +85,7 @@ async def _handle_kubectl_execute(headers, body, writer):
             unregister_command_response_handler(command_id)
         return
     
-    # Fallback: try kubeconfig-based direct execution
-    try:
-        kubeconfig_info = _get_kubeconfig_for_cluster(user_id, cluster_id)
-        if kubeconfig_info:
-            result = await _execute_kubectl_with_kubeconfig(
-                user_id, command, kubeconfig_info['yaml'], kubeconfig_info['context_name'], timeout
-            )
-            await _send_json_response(writer, result)
-            return
-    except Exception:
-        logger.exception("Kubeconfig fallback failed for cluster %s", cluster_id)
-        await _send_json_response(writer, {'success': False, 'error': 'Kubeconfig execution failed'})
-        return
-    
-    await _send_json_response(writer, {'success': False, 'error': f"No active agent or kubeconfig for cluster '{cluster_id}'"})
-
-
-def _get_kubeconfig_for_cluster(user_id: str, cluster_id: str):
-    """Look up kubeconfig YAML from Vault for a given cluster_id."""
-    from utils.db.db_utils import connect_to_db_as_admin
-    from utils.auth.token_management import get_token_data
-    from utils.auth.stateless_auth import resolve_org_id, set_rls_context
-
-    conn = connect_to_db_as_admin()
-    try:
-        cursor = conn.cursor()
-        org_id = resolve_org_id(user_id)
-        set_rls_context(cursor, conn, user_id, log_prefix="[KubeconfigExec]")
-        cursor.execute("""
-            SELECT vault_provider, context_name FROM kubeconfig_clusters
-            WHERE cluster_id = %s AND org_id = %s AND is_active = TRUE
-        """, (cluster_id, org_id))
-        row = cursor.fetchone()
-        if not row:
-            return None
-        vault_provider, context_name = row
-    finally:
-        cursor.close()
-        conn.close()
-
-    token_data = get_token_data(user_id, vault_provider, org_id=org_id)
-    if not token_data or 'kubeconfig_yaml' not in token_data:
-        return None
-    return {'yaml': token_data['kubeconfig_yaml'], 'context_name': context_name}
-
-
-async def _execute_kubectl_with_kubeconfig(user_id, command, kubeconfig_yaml, context_name, timeout_seconds):
-    from utils.kubectl.terminal_fallback import command_args, run_in_terminal
-    from utils.kubectl.uploaded_config import check_config
-
-    try:
-        args = command_args(command)
-    except ValueError as exc:
-        return {'success': False, 'return_code': 1, 'error': str(exc)}
-    # Revalidate legacy records and pin the address used by this invocation.
-    config, refusal = await asyncio.to_thread(check_config, kubeconfig_yaml, context_name)
-    if refusal:
-        # A kubeconfig saved before validation existed. The caller needs the reason to reconnect it.
-        return {'success': False, 'return_code': 1,
-                'error': f"The saved kubeconfig for this cluster can no longer be used. {refusal}"}
-    timeout = max(1, min(int(timeout_seconds), 300))
-    return await asyncio.to_thread(run_in_terminal, user_id, args, config, timeout)
+    await _send_json_response(writer, {'success': False, 'error': f"No active agent for cluster '{cluster_id}'"})
 
 
 async def _send_response(writer, response_str):

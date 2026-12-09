@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** kubeconfig upload is removed. Clusters connect through the
+  cluster agent (Connectors > Kubernetes) or a cloud connector. A cluster that
+  was added by uploading a kubeconfig stops being reachable after the upgrade
+  until the agent is installed on it. The `kubeconfig_clusters` table is left
+  in place and is no longer read.
+
 ### Changed
 - Helm: `config.ENABLE_POD_ISOLATION` now defaults to `"true"`, so agent
   commands run in separate terminal pods unless you set it to `"false"`.

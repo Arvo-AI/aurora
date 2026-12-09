@@ -1,7 +1,7 @@
 ---
 name: kubectl_onprem
 id: kubectl_onprem
-description: "On-prem Kubernetes cluster integration for running kubectl commands via Aurora agent relay or uploaded kubeconfig"
+description: "On-prem Kubernetes cluster integration for running kubectl commands via the Aurora agent relay"
 category: infrastructure
 connection_check:
   method: is_connected_function
@@ -10,7 +10,7 @@ connection_check:
 tools:
   - get_connected_clusters
   - on_prem_kubectl
-index: "Infrastructure -- run kubectl on connected Kubernetes clusters (agent or kubeconfig)"
+index: "Infrastructure -- run kubectl on connected Kubernetes clusters (cluster agent)"
 rca_priority: 8
 allowed-tools: get_connected_clusters, on_prem_kubectl
 metadata:
@@ -21,7 +21,7 @@ metadata:
 # On-Prem Kubernetes (kubectl) Integration
 
 ## Overview
-On-prem Kubernetes cluster integration for running kubectl commands on connected clusters. Commands are either relayed through the Aurora agent installed on the cluster, or executed directly using uploaded kubeconfig credentials.
+On-prem Kubernetes cluster integration for running kubectl commands on connected clusters. Commands are relayed through the Aurora agent installed on the cluster.
 
 **IMPORTANT:** Always call `get_connected_clusters` first to discover available clusters and their `cluster_id` before running any kubectl commands.
 
@@ -73,5 +73,5 @@ With `-l`, kubectl returns only the last 10 lines of each pod unless `--tail=-1`
 ### Important Rules
 - Always specify `cluster_id` to target the correct cluster.
 - For cloud-managed clusters (GCP GKE, AWS EKS, Azure AKS), use `terminal_exec` with kubectl commands.
-- This tool is for on-prem/self-managed clusters connected via the Aurora kubectl agent or uploaded kubeconfigs.
+- This tool is for on-prem/self-managed clusters connected via the Aurora kubectl agent.
 - Check pod status and events before diving into logs.
