@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from celery_config import celery_app
 from services.actions.ownership import reassign_actions_to_admin
 from services.actions.schedule import stored_interval
-from services.detection import MONITORING_ACTIONS, MONITORING_LEGACY, MONITORING_OFF, monitoring_version
+from services.detection import MONITORING_ACTIONS, MONITORING_LEGACY, monitoring_version
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from utils.log_sanitizer import sanitize
@@ -139,14 +139,22 @@ def _is_due(interval_seconds, last_run_at, now):
 def _version_runs(version: str, system_key, marked_monitor) -> bool:
     """Whether this install's Monitoring (MONITORING_VERSION) lets a scheduled Action run.
 
-    A monitor runs only where monitors are Actions. With Monitoring off, neither
-    does a built-in that belongs to legacy Monitoring. Everything else always runs.
+    A monitor runs only where monitors are Actions. A built-in that belongs to
+    legacy Monitoring runs only on legacy: on any other version its tools are
+    withheld, so a run could not do what its instructions say. Everything else
+    always runs.
     """
     from services.actions.system_actions import LEGACY_MONITORING_KEYS
 
-    if marked_monitor and version != MONITORING_ACTIONS:
-        return False
-    return not (version == MONITORING_OFF and system_key in LEGACY_MONITORING_KEYS)
+    if marked_monitor:
+        return version == MONITORING_ACTIONS
+    return version == MONITORING_LEGACY or system_key not in LEGACY_MONITORING_KEYS
+
+
+def _has_room(user_id) -> bool:
+    """Whether this user is under the background-chat cap. Asking takes no slot."""
+    from chat.background.task import has_background_chat_room
+    return has_background_chat_room(user_id)
 
 
 @celery_app.task(name="services.actions.scheduler.run_scheduled_actions")
@@ -208,6 +216,10 @@ def run_scheduled_actions():
                 and now < _first_run_at(action_id, created_at, interval_seconds)):
             continue
         try:
+            if marked_monitor and not _has_room(created_by):
+                # A monitor that cannot start leaves no run, so it stays due. It
+                # waits here for room instead of asking again every tick.
+                continue
             from services.actions import coverage_scan_action
             if version == MONITORING_LEGACY and system_key == coverage_scan_action.SYSTEM_KEY:
                 created_by = coverage_scan_action.owner_to_run_as(str(action_id), org_id, created_by)

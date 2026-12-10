@@ -85,10 +85,12 @@ def test_the_monitor_mark_counts_only_where_monitors_are_actions(monkeypatch, ve
     # An ordinary scheduled Action runs everywhere.
     ("actions", None, False, True), ("legacy", None, False, True), ("off", None, False, True),
     ("off", "hpa_vpa_rightsizing", False, True),
-    # Legacy Monitoring's own built-ins stop only when Monitoring is off.
+    # Legacy Monitoring's own built-ins run on legacy only: elsewhere their tools are withheld.
     ("legacy", "monitoring_coverage_scan", False, True),
-    ("actions", "monitoring_coverage_scan", False, True),
+    ("actions", "monitoring_coverage_scan", False, False),
     ("off", "monitoring_coverage_scan", False, False),
+    ("legacy", "detection_check_review", False, True),
+    ("actions", "detection_check_review", False, False),
     ("off", "detection_check_review", False, False),
 ])
 def test_which_scheduled_actions_a_version_lets_run(version, system_key, marked_monitor, runs):

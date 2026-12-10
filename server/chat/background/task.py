@@ -22,7 +22,7 @@ from utils.auth.stateless_auth import set_rls_context, get_org_id_for_user
 from connectors.google_chat_connector.client import get_chat_app_client
 from connectors.slack_connector.client import get_slack_client_for_user
 from utils.db.connection_pool import db_pool
-from chat.intake_limit import consume_background_chat_slot
+from chat.intake_limit import background_chat_has_room, consume_background_chat_slot
 from chat.investigation_timeout import (
     investigation_soft_timeout_seconds,
     investigation_stale_after_seconds,
@@ -388,6 +388,11 @@ def is_background_chat_allowed(user_id: str) -> bool:
     budget and queues instead of dropping, so neither starves the other.
     """
     return consume_background_chat_slot(user_id, _redis_client)
+
+
+def has_background_chat_room(user_id: str) -> bool:
+    """True while this user is under that cap. Asking takes no slot."""
+    return background_chat_has_room(user_id, _redis_client)
 
 
 def _get_connected_integrations(user_id: str) -> Dict[str, bool]:

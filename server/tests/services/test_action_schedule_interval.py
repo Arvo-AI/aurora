@@ -98,7 +98,7 @@ def scheduled(monkeypatch):
     under_test = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(under_test)
 
-    def run(rows):
+    def run(rows, has_room=True):
         cur = MagicMock()
         cur.fetchall.side_effect = [[("user-1", "org-1")], rows]
         conn = MagicMock()
@@ -112,6 +112,7 @@ def scheduled(monkeypatch):
         monkeypatch.setattr(under_test.db_pool, "get_admin_connection", admin_connection)
         monkeypatch.setattr(under_test, "set_rls_context", lambda *a, **k: True)
         monkeypatch.setattr(under_test, "reassign_actions_to_admin", lambda *a, **k: False)
+        monkeypatch.setattr(under_test, "_has_room", lambda user_id: has_room)
         monkeypatch.setattr(executor, "dispatch_action",
                             lambda action_id, user_id, trigger_context: started.append(action_id))
         under_test.run_scheduled_actions()
@@ -128,3 +129,18 @@ def test_an_action_with_an_interval_outside_the_rule_is_skipped_and_the_rest_sta
 
 def test_an_action_with_a_usable_interval_that_never_ran_is_started(scheduled):
     assert scheduled([_row("a", "300"), _row("b", str(MAX_INTERVAL_SECONDS))]) == ["a", "b"]
+
+
+def _monitor_row(action_id):
+    return (action_id, "org-1", "user-1", None, "300", None, False, None, True)
+
+
+def test_a_monitor_waits_while_its_owner_is_over_the_background_chat_cap(scheduled, monkeypatch):
+    # It is not asked to start, so it takes no slot and stays due. Other Actions are not held back.
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    assert scheduled([_monitor_row("monitor"), _row("action", "300")], has_room=False) == ["action"]
+
+
+def test_a_monitor_starts_once_there_is_room(scheduled, monkeypatch):
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    assert scheduled([_monitor_row("monitor")], has_room=True) == ["monitor"]

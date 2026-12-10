@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
-from services.actions.monitor_verdict import marked_monitor, monitor_prompt_lines, monitors_are_actions
+from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 
@@ -112,13 +112,13 @@ def dispatch_action(
             session_id=session_id,
             initial_message=full_prompt,
             trigger_metadata=trigger_meta,
-            mode=action["mode"],
+            mode=MONITOR_MODE if is_monitor else action["mode"],
             rail_text=rail_text,
             send_notifications=False,
             incident_id=trigger_context.get("incident_id"),
         )
     except Exception as e:
-        _fail_start(run_id, user_id, is_monitor, f"Failed to enqueue: {e}")
+        _fail_start(run_id, user_id, is_monitor, f"Failed to enqueue: {e}", session_id)
         raise
 
     logger.info("[Actions] Dispatched action as run (session created)")
@@ -209,14 +209,18 @@ def build_action_prompt(
     if ctx:
         parts += ["", "## Context", ctx]
 
-    parts += [
-        "",
-        "## Guidelines",
-        "- Use your available tools to complete the task.",
-        "- If you need to make infrastructure changes, open a PR rather than applying directly.",
-        "- When editing an existing repo file, use the provider's anchored edit operation where available (Bitbucket: the `edit_file` action); never overwrite a file you already read via a full-content upload.",
-        "- Report what you did and any issues encountered.",
-    ]
+    # A monitor changes nothing, so it is not told how to make changes: its own
+    # guidelines are the Monitor section at the end.
+    monitor = marked_monitor(action.get("trigger_config"))
+    if not monitor:
+        parts += [
+            "",
+            "## Guidelines",
+            "- Use your available tools to complete the task.",
+            "- If you need to make infrastructure changes, open a PR rather than applying directly.",
+            "- When editing an existing repo file, use the provider's anchored edit operation where available (Bitbucket: the `edit_file` action); never overwrite a file you already read via a full-content upload.",
+            "- Report what you did and any issues encountered.",
+        ]
 
     # Auto-maintain a living artifact on every action so results accumulate
     # across runs without the user having to ask for it. Always applied; if the
@@ -232,7 +236,7 @@ def build_action_prompt(
         "- If there is nothing new to record, leave the document unchanged.",
     ]
 
-    if (action.get("trigger_config") or {}).get("monitor") is True:
+    if monitor:
         parts += ["", "## Monitor", *monitor_prompt_lines()]
 
     return "\n".join(parts), rail_text
@@ -310,8 +314,12 @@ def _create_run(
     return run_id
 
 
-def _fail_start(run_id: str, user_id: str, is_monitor: bool, error: str) -> None:
-    """A run that never started. A monitor's is dropped, so its last verdict and schedule stand."""
+def _fail_start(run_id: str, user_id: str, is_monitor: bool, error: str,
+                session_id: Optional[str] = None) -> None:
+    """A run that never started. A monitor's is dropped, so its last verdict and schedule stand.
+
+    The chat session made for it goes with it: nothing else points at that session.
+    """
     if not is_monitor:
         _update_run(run_id, user_id, status="error", error=error)
         return
@@ -319,6 +327,8 @@ def _fail_start(run_id: str, user_id: str, is_monitor: bool, error: str) -> None
         with conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, log_prefix="[Actions:fail_start]")
             cur.execute("DELETE FROM action_runs WHERE id = %s", (run_id,))
+            if session_id:
+                cur.execute("DELETE FROM chat_sessions WHERE id = %s", (session_id,))
             conn.commit()
 
 

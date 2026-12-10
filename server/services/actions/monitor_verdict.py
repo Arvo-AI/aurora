@@ -7,6 +7,9 @@ MAX_SUMMARY_CHARS = 300
 
 _VERDICTS = ("OK", "PROBLEM", "UNSURE")
 
+# A monitor only reads: it is saved and run in this mode, whatever mode was sent.
+MONITOR_MODE = "ask"
+
 
 def monitors_are_actions() -> bool:
     """Whether this install's Monitoring is the one where a monitor is an Action."""
@@ -85,7 +88,7 @@ def verdict_from_messages(messages: Any) -> Tuple[Optional[str], Optional[str]]:
 def monitor_prompt_lines() -> List[str]:
     return [
         "You are watching this for the person. Look however you judge best.",
-        "Everything you do here is read-only. Change nothing.",
+        "Everything you do here is read-only. Change nothing; the document above is the only thing you write.",
         "End your final message with exactly one line: `VERDICT: OK`, `VERDICT: PROBLEM` or `VERDICT: UNSURE`,",
         "followed on the same line by one plain sentence saying why.",
     ]

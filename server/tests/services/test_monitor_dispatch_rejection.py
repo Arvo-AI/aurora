@@ -13,8 +13,8 @@ def monitors_are_actions(monkeypatch):
     monkeypatch.setenv("MONITORING_VERSION", "actions")
 
 
-def _action_row(monitor):
-    return ("a1", "org-1", "Watch disk", "Check disk", "ask", {"monitor": True} if monitor else {})
+def _action_row(monitor, mode="ask"):
+    return ("a1", "org-1", "Watch disk", "Check disk", mode, {"monitor": True} if monitor else {})
 
 
 @pytest.fixture
@@ -40,8 +40,16 @@ def rig(monkeypatch):
     return rig
 
 
-def _load(rig, monitor):
-    rig.cur.fetchone.return_value = _action_row(monitor)
+def _load(rig, monitor, mode="ask"):
+    rig.cur.fetchone.return_value = _action_row(monitor, mode)
+
+
+def _session_is_made(broker_down=False):
+    task = sys.modules["chat.background.task"]
+    task.create_background_chat_session = MagicMock(return_value="s1")
+    if broker_down:
+        task.run_background_chat.delay.side_effect = RuntimeError("broker down")
+    return task
 
 
 def test_rate_limited_monitor_records_no_run(rig):
@@ -92,3 +100,36 @@ def test_an_ordinary_action_runs_on_every_monitoring_version(rig, monkeypatch, v
     with pytest.raises(RuntimeError):
         executor.dispatch_action("a1", "u1")
     assert rig.calls["create"] == ["pending"]
+
+
+def test_monitor_that_fails_to_enqueue_drops_its_run_and_its_chat_session(rig):
+    _load(rig, True)
+    _session_is_made(broker_down=True)
+    with pytest.raises(RuntimeError):
+        executor.dispatch_action("a1", "u1")
+    assert [sql.split(" WHERE")[0] for sql in rig.calls["delete"]] == [
+        "DELETE FROM action_runs", "DELETE FROM chat_sessions",
+    ]
+
+
+def test_ordinary_action_that_fails_to_enqueue_keeps_the_session_its_error_run_points_at(rig):
+    _load(rig, False)
+    _session_is_made(broker_down=True)
+    with pytest.raises(RuntimeError):
+        executor.dispatch_action("a1", "u1")
+    assert rig.calls["delete"] == []
+    assert rig.calls["update"] == [
+        {"chat_session_id": "s1"}, {"status": "error", "error": "Failed to enqueue: broker down"},
+    ]
+
+
+@pytest.mark.parametrize("monitor, stored, runs_in", [
+    # A monitor only reads, whatever mode its row holds.
+    (True, "agent", "ask"), (True, "ask", "ask"),
+    (False, "agent", "agent"), (False, "ask", "ask"),
+])
+def test_a_monitor_always_runs_in_ask_mode(rig, monitor, stored, runs_in):
+    _load(rig, monitor, stored)
+    task = _session_is_made()
+    executor.dispatch_action("a1", "u1")
+    assert task.run_background_chat.delay.call_args.kwargs["mode"] == runs_in

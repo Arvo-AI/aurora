@@ -8,7 +8,9 @@ from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
-from services.actions.monitor_verdict import is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages
+from services.actions.monitor_verdict import (
+    MONITOR_MODE, is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages,
+)
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
@@ -264,6 +266,8 @@ def create_action(user_id):
         if interval is None:
             return jsonify({"error": INTERVAL_ERROR}), 400
         trigger_config = _schedule_config(trigger_config, interval)
+        if marked_monitor(trigger_config):
+            mode = MONITOR_MODE
 
     with db_pool.get_connection() as conn:
         with conn.cursor() as cur:
@@ -386,6 +390,12 @@ def update_action(user_id, action_id):
                 cur.execute(sql, vals)
                 if not cur.fetchone():
                     return jsonify({"error": _ERR_NOT_FOUND}), 404
+                # Whichever field this update changed, a monitor ends in its own mode.
+                cur.execute(
+                    "UPDATE actions SET mode = %s "
+                    "WHERE id = %s AND trigger_config->>'monitor' = 'true' AND mode <> %s",
+                    (MONITOR_MODE, action_id, MONITOR_MODE),
+                )
                 conn.commit()
     except Exception:
         logger.exception("Failed to update action")
