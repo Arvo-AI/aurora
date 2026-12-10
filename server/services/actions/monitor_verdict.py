@@ -1,10 +1,30 @@
 """Verdict parsing for monitor Actions (an Action whose trigger_config has "monitor": true)."""
-import re
 from typing import Any, List, Optional, Tuple
 
 MAX_SUMMARY_CHARS = 300
 
-_VERDICT_RE = re.compile(r"^\s*\**\s*VERDICT\s*:\s*(OK|PROBLEM|UNSURE)\b\s*\**\s*[-:.—]?\s*(.*)$", re.IGNORECASE)
+_VERDICTS = ("OK", "PROBLEM", "UNSURE")
+
+
+def _parse_line(line: str) -> Optional[Tuple[str, str]]:
+    """(verdict, rest of line) when the line is a VERDICT line, else None. Linear time, no regex."""
+    rest = line.strip().lstrip("*").lstrip()
+    if rest[:7].upper() != "VERDICT":
+        return None
+    rest = rest[7:].lstrip()
+    if not rest.startswith(":"):
+        return None
+    rest = rest[1:].lstrip()
+    for word in _VERDICTS:
+        if rest[: len(word)].upper() == word:
+            tail = rest[len(word):]
+            if tail and (tail[0].isalnum() or tail[0] == "_"):
+                return None
+            tail = tail.strip().lstrip("*").lstrip()
+            if tail[:1] in ("-", ":", ".", "\u2014"):
+                tail = tail[1:]
+            return word.lower(), tail.strip().rstrip("*").strip()
+    return None
 
 
 def parse_verdict(text: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
@@ -17,10 +37,10 @@ def parse_verdict(text: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
     if not isinstance(text, str):
         return None, None
     for line in reversed(text.splitlines()):
-        m = _VERDICT_RE.match(line)
-        if m:
-            summary = m.group(2).strip().rstrip("*").strip()
-            return m.group(1).lower(), (summary[:MAX_SUMMARY_CHARS] or None)
+        parsed = _parse_line(line)
+        if parsed:
+            verdict, summary = parsed
+            return verdict, (summary[:MAX_SUMMARY_CHARS] or None)
     return None, None
 
 

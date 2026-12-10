@@ -39,7 +39,8 @@ def test_empty_summary_is_none():
 
 def test_summary_is_cut():
     verdict, summary = parse_verdict("VERDICT: OK " + "x" * 1000)
-    assert verdict == "ok" and len(summary) == MAX_SUMMARY_CHARS
+    assert verdict == "ok"
+    assert len(summary) == MAX_SUMMARY_CHARS
 
 
 def test_final_assistant_text_takes_last_bot_message_with_text():
@@ -61,4 +62,5 @@ def test_malformed_messages():
 
 def test_prompt_is_at_most_four_lines():
     lines = monitor_prompt_lines()
-    assert len(lines) <= 4 and any("VERDICT: OK" in line for line in lines)
+    assert len(lines) <= 4
+    assert any("VERDICT: OK" in line for line in lines)

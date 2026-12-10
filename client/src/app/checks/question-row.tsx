@@ -47,7 +47,6 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   const [problem, setProblem] = useState('');
   const [runError, setRunError] = useState('');
 
-  const health = questionHealth(q);
   const busy = q.running || asking;
   const live = q.state !== 'retired';
   const ago = q.last_run_at ? formatTimeAgo(q.last_run_at) : '';

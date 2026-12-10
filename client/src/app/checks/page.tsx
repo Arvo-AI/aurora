@@ -22,7 +22,9 @@ function toRow(a: ActionItem): Question {
   let status: Question['status'] = null;
   if (a.last_run_status === 'error') status = 'error';
   else if (a.last_run_status === 'success') {
-    status = a.last_verdict === 'ok' ? 'ok' : a.last_verdict === 'problem' ? 'problem' : 'unknown';
+    status = 'unknown';
+    if (a.last_verdict === 'ok') status = 'ok';
+    else if (a.last_verdict === 'problem') status = 'problem';
   }
   return {
     id: a.id,
@@ -80,7 +82,9 @@ export default function ChecksPage() {
     const results = await Promise.all(wanted.map(async (q) => {
       try {
         const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}/run`, { method: 'POST', credentials: 'include' });
-        return [q.id, res.ok ? '' : res.status === 429 ? NOT_STARTED : 'could not run'] as const;
+        let message = '';
+        if (!res.ok) message = res.status === 429 ? NOT_STARTED : 'could not run';
+        return [q.id, message] as const;
       } catch {
         return [q.id, 'could not run'] as const;
       }
