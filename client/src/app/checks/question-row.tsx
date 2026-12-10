@@ -12,6 +12,7 @@ import type { Question } from './types';
 
 /** The health a monitor counts as in the Status filter and in sorting. */
 export function questionHealth(q: Question): Health {
+  if (!q.enabled) return 'paused';
   if (q.status === 'problem') return 'firing';
   if (q.status === 'ok') return 'ok';
   if (q.status === 'unknown' || q.status === 'error') return 'error';
@@ -58,6 +59,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
 
   let statusTag = <Tag tone="zinc" title="Not run yet">Pending</Tag>;
   if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
+  else if (!q.enabled) statusTag = <Tag tone={HEALTH_TONES.paused} title="Not running on its schedule. Its last result is kept.">{HEALTH_LABEL.paused}</Tag>;
   else if (q.status === 'problem') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last run found a problem">Problem</Tag>;
   else if (q.status === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last run found no problem">OK</Tag>;
   else if (q.status === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="The last run could not finish">{HEALTH_LABEL.error}</Tag>;
@@ -161,7 +163,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="What it watches">{q.question}</Field>
             <Field label="Runs">
-              {askedAgain(q.interval_seconds)} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
+              {q.enabled ? askedAgain(q.interval_seconds) : 'paused'} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
             </Field>
             <Field label="Latest result">
               {q.answer ?? 'No result yet'}

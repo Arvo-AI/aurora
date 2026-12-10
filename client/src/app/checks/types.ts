@@ -30,6 +30,8 @@ export interface Question {
   priority: Priority | null;
   interval_seconds: number;
   state: 'live' | 'retired';
+  /** False when the Action is disabled: it is not run on its schedule. */
+  enabled: boolean;
   status: 'ok' | 'problem' | 'unknown' | 'error' | null;
   /** The latest result, in one sentence. */
   answer: string | null;

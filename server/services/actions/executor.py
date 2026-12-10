@@ -45,16 +45,20 @@ def dispatch_action(
             }
 
     org_id = action["org_id"]
+    is_monitor = (action.get("trigger_config") or {}).get("monitor") is True
 
     from chat.background.task import is_background_chat_allowed
     if not is_background_chat_allowed(user_id):
-        _create_run(
-            action_id, org_id, user_id,
-            incident_id=trigger_context.get("incident_id"),
-            trigger_context=trigger_context,
-            status="error",
-            error="Rate limited - too many background chats in the last 5 minutes",
-        )
+        # A monitor that was never started leaves no run: an error row would replace
+        # its last verdict and count as its last run when the schedule is worked out.
+        if not is_monitor:
+            _create_run(
+                action_id, org_id, user_id,
+                incident_id=trigger_context.get("incident_id"),
+                trigger_context=trigger_context,
+                status="error",
+                error="Rate limited - too many background chats in the last 5 minutes",
+            )
         raise ValueError("Rate limited")
 
     if trigger_context.get("incident_id"):
@@ -92,7 +96,7 @@ def dispatch_action(
             trigger_metadata=trigger_meta,
         )
     except Exception:
-        _update_run(run_id, user_id, status="error", error="Failed to create chat session")
+        _fail_start(run_id, user_id, is_monitor, "Failed to create chat session")
         raise
 
     # Stay pending until the worker starts. started_at is this insert, and the
@@ -111,7 +115,7 @@ def dispatch_action(
             incident_id=trigger_context.get("incident_id"),
         )
     except Exception as e:
-        _update_run(run_id, user_id, status="error", error=f"Failed to enqueue: {e}")
+        _fail_start(run_id, user_id, is_monitor, f"Failed to enqueue: {e}")
         raise
 
     logger.info("[Actions] Dispatched action as run (session created)")
@@ -301,6 +305,18 @@ def _create_run(
             )
             conn.commit()
     return run_id
+
+
+def _fail_start(run_id: str, user_id: str, is_monitor: bool, error: str) -> None:
+    """A run that never started. A monitor's is dropped, so its last verdict and schedule stand."""
+    if not is_monitor:
+        _update_run(run_id, user_id, status="error", error=error)
+        return
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, log_prefix="[Actions:fail_start]")
+            cur.execute("DELETE FROM action_runs WHERE id = %s", (run_id,))
+            conn.commit()
 
 
 def _update_run(

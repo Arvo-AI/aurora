@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
+import { useUser } from '@/hooks/useAuthHooks';
+import { canWrite } from '@/lib/roles';
 import { FilterBar, HeaderButton, PageHeader, PageShell } from '@/components/page/PageShell';
 import { FilterPills, List, ListHeader, ListSearch, SortHeader } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
@@ -33,6 +35,7 @@ function toRow(a: ActionItem): Question {
     priority: null,
     interval_seconds: Number(a.trigger_config?.interval_seconds) || 3600,
     state: 'live',
+    enabled: a.enabled !== false,
     status,
     answer: a.last_summary ?? null,
     last_run_at: a.last_run_at,
@@ -67,8 +70,9 @@ export default function ChecksPage() {
     { staleTime: busy ? 1_000 : 10_000, refreshInterval: busy ? 3_000 : 30_000, retryCount: 0 },
   );
   const questions = data?.questions ?? [];
-  // The server decides who may run, create or delete; a refused request says so on the row.
-  const canEdit = true;
+  // Editors and admins may create, run and delete; the server refuses everyone else.
+  const { user } = useUser();
+  const canEdit = canWrite(user?.role);
 
   // The cycle icon beside a monitor's last-checked time runs that monitor; the one beside
   // the column's name runs every monitor in the list. A monitor that is already running is
