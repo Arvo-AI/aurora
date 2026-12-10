@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from celery_config import celery_app
 from services.actions.ownership import reassign_actions_to_admin
+from services.actions.schedule import stored_interval
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from utils.log_sanitizer import sanitize
@@ -15,7 +16,7 @@ _LOG = "[ActionScheduler]"
 
 _ACTIONS_QUERY = """
     SELECT a.id, a.org_id, a.created_by, a.system_key,
-           (a.trigger_config->>'interval_seconds')::int AS interval_seconds,
+           a.trigger_config->>'interval_seconds' AS interval_seconds,
            MAX(r.started_at) AS last_run_at, a.is_system, a.created_at
     FROM actions a
     LEFT JOIN action_runs r ON r.action_id = a.id
@@ -179,7 +180,9 @@ def run_scheduled_actions():
     now = datetime.now(timezone.utc)
     dispatched = 0
 
-    for action_id, org_id, created_by, system_key, interval_seconds, last_run_at, is_system, created_at in rows:
+    for action_id, org_id, created_by, system_key, interval_text, last_run_at, is_system, created_at in rows:
+        # Read as text and checked here: a saved value outside the rule counts as not scheduled.
+        interval_seconds = stored_interval(interval_text)
         if not _is_due(interval_seconds, last_run_at, now):
             continue
         if (is_system and last_run_at is None and created_at is not None
