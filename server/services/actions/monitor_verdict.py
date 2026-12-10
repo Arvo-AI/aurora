@@ -1,9 +1,30 @@
 """Verdict parsing for monitor Actions (an Action whose trigger_config has "monitor": true)."""
 from typing import Any, List, Optional, Tuple
 
+from services.detection import MONITORING_ACTIONS, monitoring_version
+
 MAX_SUMMARY_CHARS = 300
 
 _VERDICTS = ("OK", "PROBLEM", "UNSURE")
+
+
+def monitors_are_actions() -> bool:
+    """Whether this install's Monitoring is the one where a monitor is an Action."""
+    return monitoring_version() == MONITORING_ACTIONS
+
+
+def marked_monitor(trigger_config: Any) -> bool:
+    """Whether an Action's trigger carries the monitor mark, whatever the install runs."""
+    return (trigger_config or {}).get("monitor") is True
+
+
+def is_monitor(trigger_config: Any) -> bool:
+    """Whether an Action is a monitor on this install.
+
+    It carries the mark and MONITORING_VERSION is actions. On any other version
+    a marked Action is kept as it is and left alone: not listed, not run.
+    """
+    return monitors_are_actions() and marked_monitor(trigger_config)
 
 
 def _parse_line(line: str) -> Optional[Tuple[str, str]]:

@@ -337,6 +337,13 @@ def _join_unclaimed(cursor, user_id: str, own_org: Optional[str], unclaimed_org:
     _set_org(cursor, unclaimed_org)
     cursor.execute("SET LOCAL myapp.laptop_token_resolve = 'true'")
     cursor.execute("UPDATE laptop_installs SET user_id = %s WHERE org_id = %s", (user_id, unclaimed_org))
+    if placeholder:
+        # So do the checks it saved while nobody owned it: a check runs as its
+        # creator, and a laptop runs commands for its owner only.
+        cursor.execute(
+            "UPDATE detection_checks SET created_by = %s WHERE org_id = %s AND created_by = %s",
+            (user_id, unclaimed_org, placeholder),
+        )
     return "joined"
 
 

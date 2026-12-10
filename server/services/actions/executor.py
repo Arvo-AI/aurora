@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
-from services.actions.monitor_verdict import monitor_prompt_lines
+from services.actions.monitor_verdict import marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 
@@ -45,7 +45,10 @@ def dispatch_action(
             }
 
     org_id = action["org_id"]
-    is_monitor = (action.get("trigger_config") or {}).get("monitor") is True
+    is_monitor = marked_monitor(action.get("trigger_config"))
+    if is_monitor and not monitors_are_actions():
+        # Kept for when MONITORING_VERSION is actions again; on any other version it does not run.
+        raise ValueError(f"Action {action_id} not found")
 
     from chat.background.task import is_background_chat_allowed
     if not is_background_chat_allowed(user_id):

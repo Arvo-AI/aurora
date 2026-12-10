@@ -8,6 +8,11 @@ import pytest
 from services.actions import executor
 
 
+@pytest.fixture(autouse=True)
+def monitors_are_actions(monkeypatch):
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+
+
 def _action_row(monitor):
     return ("a1", "org-1", "Watch disk", "Check disk", "ask", {"monitor": True} if monitor else {})
 
@@ -69,3 +74,21 @@ def test_ordinary_action_that_fails_to_start_is_marked_error(rig):
     with pytest.raises(RuntimeError):
         executor.dispatch_action("a1", "u1")
     assert rig.calls["update"] == [{"status": "error", "error": "Failed to create chat session"}]
+
+
+@pytest.mark.parametrize("version", ["legacy", "off"])
+def test_a_monitor_does_not_run_on_another_monitoring_version(rig, monkeypatch, version):
+    monkeypatch.setenv("MONITORING_VERSION", version)
+    _load(rig, True)
+    with pytest.raises(ValueError, match="not found"):
+        executor.dispatch_action("a1", "u1")
+    assert rig.calls["create"] == []
+
+
+@pytest.mark.parametrize("version", ["legacy", "off"])
+def test_an_ordinary_action_runs_on_every_monitoring_version(rig, monkeypatch, version):
+    monkeypatch.setenv("MONITORING_VERSION", version)
+    _load(rig, False)
+    with pytest.raises(RuntimeError):
+        executor.dispatch_action("a1", "u1")
+    assert rig.calls["create"] == ["pending"]

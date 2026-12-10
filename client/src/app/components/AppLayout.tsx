@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/hooks/useAuthHooks";
+import { useDetectionEnabled } from "@/hooks/useDetectionEnabled";
 import { signOut } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -48,6 +49,7 @@ const SidebarStrip = ({
   onNewChatClick: () => void; 
 }) => {
   const pathname = usePathname();
+  const detection = useDetectionEnabled();
   const { user } = useUser();
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -73,7 +75,8 @@ const SidebarStrip = ({
 
   const navItems = [
     { href: "/incidents", label: "Incidents", icon: Zap, active: pathname?.startsWith("/incidents"), showIndicator: true },
-    { href: "/checks", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/checks") },
+    // Monitoring: the checks Aurora runs by itself. Hidden on an install with detection turned off.
+    ...(detection === false ? [] : [{ href: "/checks", label: "Monitoring", icon: Radar, active: pathname?.startsWith("/checks") }]),
     { href: "/monitor", label: "Activity", icon: Gauge, active: pathname?.startsWith("/monitor") },
     { href: "/connectors", label: "Connectors", icon: Plug, active: pathname === "/connectors" },
   ];

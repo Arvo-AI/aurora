@@ -14,6 +14,7 @@ from functools import wraps
 from flask import Blueprint, g, jsonify, request
 
 from services.laptop import accounts, anonymous_accounts_enabled, channel, findings, max_new_accounts_per_hour, runner_enabled, store
+from services.detection import MONITORING_LEGACY, monitoring_version
 from services.laptop import onboarding
 from utils.web.limiter_ext import limiter
 
@@ -200,12 +201,32 @@ def ack_findings(install):
     return jsonify({"acknowledged": count})
 
 
+def _check_counts(install) -> dict:
+    counts = {"watching": 0, "failing": 0}
+    with store.org_cursor(install.user_id, install.org_id) as cur:
+        cur.execute(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE last_status = 'fail') "
+            "FROM detection_checks WHERE org_id = %s AND state <> 'retired'",
+            (install.org_id,),
+        )
+        row = cur.fetchone()
+        if row:
+            counts = {"watching": row[0], "failing": row[1]}
+    return counts
+
+
 @laptop_cli_bp.route("/status", methods=["GET"])
 @limiter.limit("120 per hour", key_func=_install_key)
 @require_install
 def status(install):
     """What the CLI prints for `aurora status`."""
     state = accounts.claim_state(install.org_id)
+    try:
+        # Checks are legacy Monitoring's. On any other version there is no count to report.
+        checks = _check_counts(install) if monitoring_version() == MONITORING_LEGACY else None
+    except Exception:
+        logger.debug("[Laptop] could not count checks for status", exc_info=True)
+        checks = None
     try:
         # Whose it is, said to the laptop: a claim nobody at the laptop made must show here.
         belongs = accounts.belongs_to(install)
@@ -220,8 +241,7 @@ def status(install):
         "owner": "" if state.unclaimed else belongs["owner"],
         "shared": install.shared,
         "claim_expires_at": state.expires_at.isoformat() if state.unclaimed and state.expires_at else None,
-        # Monitors are ordinary Actions now; there is no check count to report.
-        "checks": None,
+        "checks": checks,
         "app_url": accounts.frontend_url(),
     })
 

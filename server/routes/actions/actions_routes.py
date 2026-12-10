@@ -8,7 +8,7 @@ from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
-from services.actions.monitor_verdict import verdict_from_messages
+from services.actions.monitor_verdict import is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
 _ERR_INTERNAL = "Internal server error"
@@ -52,7 +52,7 @@ def _validate_trigger_config(body):
 def _schedule_config(tc, interval):
     """Schedule config: the interval, plus "monitor": true when the Action is a monitor."""
     config = {"interval_seconds": int(interval)}
-    if (tc or {}).get("monitor") is True:
+    if is_monitor(tc):
         config["monitor"] = True
     return config
 
@@ -62,7 +62,7 @@ def _attach_monitor_results(cur, actions):
 
     Read from the final assistant message of the most recent finished run's chat session.
     """
-    monitors = {a["id"]: a for a in actions if (a.get("trigger_config") or {}).get("monitor") is True}
+    monitors = {a["id"]: a for a in actions if is_monitor(a.get("trigger_config"))}
     for a in monitors.values():
         a["last_verdict"], a["last_summary"], a["last_run_session_id"] = None, None, None
     if not monitors:
@@ -215,6 +215,9 @@ def list_actions(user_id):
                 """)
                 cols = [d[0] for d in cur.description]
                 rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+                if not monitors_are_actions():
+                    # Monitors made while MONITORING_VERSION was actions are kept, and are not Actions to list.
+                    rows = [r for r in rows if not marked_monitor(r.get("trigger_config"))]
                 for r in rows:
                     r["id"] = str(r["id"])
                 _attach_monitor_results(cur, rows)

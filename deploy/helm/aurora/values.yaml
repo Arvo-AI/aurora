@@ -458,6 +458,12 @@ config:
   # Defaults to "live" (folding on). Set to "off" to disable, or "shadow" to
   # log verdicts without folding.
   RECURRENCE_DETECTION_MODE: "live"
+  # Which Monitoring this install runs: actions | legacy | off.
+  # actions (default): a monitor is a scheduled Action. legacy: the checks,
+  # standing questions, coverage scan and Actions page before that. off: no
+  # Monitoring page and no monitor runs. Data of both versions is kept.
+  MONITORING_VERSION: "actions"
+  # Legacy Monitoring only: false stops its checks; saved checks are kept.
   DETECTION_CHECKS_ENABLED: "true"
   DETECTION_CHAT_INTAKE_ENABLED: "true"
   # The aurora CLI: an engineer's laptop runs Aurora's read-only commands with

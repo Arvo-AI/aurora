@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from celery_config import celery_app
 from services.actions.ownership import reassign_actions_to_admin
+from services.detection import MONITORING_ACTIONS, MONITORING_LEGACY, MONITORING_OFF, monitoring_version
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from utils.log_sanitizer import sanitize
@@ -16,7 +17,8 @@ _LOG = "[ActionScheduler]"
 _ACTIONS_QUERY = """
     SELECT a.id, a.org_id, a.created_by, a.system_key,
            (a.trigger_config->>'interval_seconds')::int AS interval_seconds,
-           MAX(r.started_at) AS last_run_at, a.is_system, a.created_at
+           MAX(r.started_at) AS last_run_at, a.is_system, a.created_at,
+           COALESCE(a.trigger_config->>'monitor', '') = 'true' AS marked_monitor
     FROM actions a
     LEFT JOIN action_runs r ON r.action_id = a.id
     WHERE a.trigger_type = 'on_schedule' AND a.enabled = true
@@ -133,6 +135,19 @@ def _is_due(interval_seconds, last_run_at, now):
     return (now - last_run_at).total_seconds() >= interval_seconds
 
 
+def _version_runs(version: str, system_key, marked_monitor) -> bool:
+    """Whether this install's Monitoring (MONITORING_VERSION) lets a scheduled Action run.
+
+    A monitor runs only where monitors are Actions. With Monitoring off, neither
+    does a built-in that belongs to legacy Monitoring. Everything else always runs.
+    """
+    from services.actions.system_actions import LEGACY_MONITORING_KEYS
+
+    if marked_monitor and version != MONITORING_ACTIONS:
+        return False
+    return not (version == MONITORING_OFF and system_key in LEGACY_MONITORING_KEYS)
+
+
 @celery_app.task(name="services.actions.scheduler.run_scheduled_actions")
 def run_scheduled_actions():
     """Check all on_schedule actions and dispatch any that are due.
@@ -179,13 +194,22 @@ def run_scheduled_actions():
     now = datetime.now(timezone.utc)
     dispatched = 0
 
-    for action_id, org_id, created_by, system_key, interval_seconds, last_run_at, is_system, created_at in rows:
+    version = monitoring_version()
+    for (action_id, org_id, created_by, system_key, interval_seconds, last_run_at, is_system, created_at,
+         marked_monitor) in rows:
+        if not _version_runs(version, system_key, marked_monitor):
+            continue
         if not _is_due(interval_seconds, last_run_at, now):
             continue
         if (is_system and last_run_at is None and created_at is not None
                 and now < _first_run_at(action_id, created_at, interval_seconds)):
             continue
         try:
+            from services.actions import coverage_scan_action
+            if version == MONITORING_LEGACY and system_key == coverage_scan_action.SYSTEM_KEY:
+                created_by = coverage_scan_action.owner_to_run_as(str(action_id), org_id, created_by)
+                if not created_by:
+                    continue
             from services.actions.executor import dispatch_action
             dispatch_action(
                 action_id=str(action_id),

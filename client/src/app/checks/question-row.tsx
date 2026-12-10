@@ -7,20 +7,19 @@ import { Button } from '@/components/ui/button';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
-import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
+import { COL, Field, HEALTH_TONES, PRIORITY_LABEL, type Health } from './row';
 import type { Question } from './types';
 
-/** The health a monitor counts as in the Status filter and in sorting. */
+/** The health a question counts as in the Status filter and in sorting. Asking is not a filter choice. */
 export function questionHealth(q: Question): Health {
-  if (!q.enabled) return 'paused';
   if (q.status === 'problem') return 'firing';
-  if (q.status === 'ok') return 'ok';
-  if (q.status === 'unknown' || q.status === 'error') return 'error';
+  if (q.status === 'ok') return q.stale ? 'stale' : 'ok';
+  if (q.status === 'unknown') return 'error';
   return 'pending';
 }
 
 /** What a row says when it was asked and no look started. */
-export const NOT_STARTED = 'Not started. It is already running, or too many runs were started just now.';
+export const NOT_STARTED = 'Not started. It is already being looked into, or too many runs were started just now.';
 
 /** "every day", "every 15 minutes". */
 export function askedAgain(seconds: number): string {
@@ -37,51 +36,61 @@ export function askedAgain(seconds: number): string {
 export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: {
   readonly question: Question;
   readonly canEdit: boolean;
-  /** Why the header's run-everything did not start this one, or ''. */
+  /** Why the header's ask-everything did not start this one, or ''. */
   readonly askError?: string;
   readonly onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState('');
   const [runError, setRunError] = useState('');
 
+  const health = questionHealth(q);
   const busy = q.running || asking;
   const live = q.state !== 'retired';
   const ago = q.last_run_at ? formatTimeAgo(q.last_run_at) : '';
   const Chevron = open ? ChevronDown : ChevronRight;
+  const DetailsChevron = details ? ChevronDown : ChevronRight;
 
-  // The latest result, else the first line of what it watches.
-  let line = q.answer || q.question.split('\n')[0];
+  let line = 'Not answered yet';
   if (q.running) line = 'Aurora is looking into this...';
+  else if (q.answer) line = q.answer;
 
-  let statusTag = <Tag tone="zinc" title="Not run yet">Pending</Tag>;
-  if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
-  else if (!q.enabled) statusTag = <Tag tone={HEALTH_TONES.paused} title="Not running on its schedule. Its last result is kept.">{HEALTH_LABEL.paused}</Tag>;
-  else if (q.status === 'problem') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last run found a problem">Problem</Tag>;
-  else if (q.status === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last run found no problem">OK</Tag>;
-  else if (q.status === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="The last run could not finish">{HEALTH_LABEL.error}</Tag>;
-  else if (q.status === 'unknown') statusTag = <Tag tone={HEALTH_TONES.error} title="Aurora looked and could not tell. Its result says what is missing.">Not sure</Tag>;
+  let statusTag = <Tag tone="zinc" title="Not answered yet">Pending</Tag>;
+  if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is looking into this now">Asking</Tag>;
+  else if (health === 'firing') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last answer found a problem">Problem</Tag>;
+  else if (health === 'stale') statusTag = <Tag tone={HEALTH_TONES.stale} title="It has not been answered when it should have been, so the last answer may no longer be true">Stale</Tag>;
+  else if (health === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last answer found no problem">OK</Tag>;
+  else if (health === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="Aurora looked and could not tell. Its answer says what is missing.">Not sure</Tag>;
 
-  let checked = ago || 'not run yet';
-  let checkedLook = 'text-zinc-500';
-  // Its own cycle icon, or the one in the header that runs every monitor.
+  let checked = ago || 'not asked yet';
+  let checkedLook = health === 'stale' ? 'text-orange-400' : 'text-zinc-500';
+  // Its own cycle icon, or the one in the header that asks every question.
   const notAsked = runError || (q.running ? '' : askError);
   if (notAsked) [checked, checkedLook] = [notAsked, 'text-red-400'];
-  else if (q.running) [checked, checkedLook] = ['running now...', 'text-zinc-500'];
+  else if (q.running) [checked, checkedLook] = ['asking now...', 'text-zinc-500'];
 
   const ask = async () => {
     setAsking(true);
     setRunError('');
     try {
-      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}/run`, { method: 'POST', credentials: 'include' });
-      if (res.status === 429) setRunError(NOT_STARTED);
-      else if (!res.ok) throw new Error(String(res.status));
+      const res = await fetch('/api/detection/questions/run', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [q.id] }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const queued: unknown = (await res.json().catch(() => null))?.queued;
+      if (Array.isArray(queued) && !queued.includes(q.id)) {
+        setRunError(NOT_STARTED);
+      }
       onChanged();
     } catch {
-      setRunError('could not run');
+      setRunError('could not ask');
     } finally {
       setAsking(false);
     }
@@ -91,11 +100,16 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
     setDeleting(true);
     setProblem('');
     try {
-      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}`, { method: 'DELETE', credentials: 'include' });
+      const res = await fetch(`/api/detection/questions/${encodeURIComponent(q.id)}/retire`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Deleted from the Monitoring page.' }),
+      });
       if (!res.ok) throw new Error(String(res.status));
       onChanged();
     } catch {
-      setProblem('Could not delete this monitor.');
+      setProblem('Could not delete this question.');
     } finally {
       setDeleting(false);
       setConfirming(false);
@@ -114,7 +128,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
         >
           <RowText
             className={COL.monitor}
-            title={q.title}
+            title={<>{q.title}<Tag tone="zinc" className="ml-2 align-middle" title="Aurora answers this in words instead of reading a number">Question</Tag></>}
             snippet={line}
             muted={!live}
           />
@@ -130,7 +144,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             tabIndex={-1}
             onClick={() => setOpen(!open)}
             className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
-            title={runError || `Runs ${askedAgain(q.interval_seconds)}`}
+            title={runError || `Asked ${askedAgain(q.interval_seconds)}`}
           >
             {checked}
           </button>
@@ -139,8 +153,8 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
               type="button"
               onClick={ask}
               disabled={busy}
-              aria-label="Run this monitor now"
-              title="Run this monitor now"
+              aria-label="Ask this question now"
+              title="Ask this question now"
               className="shrink-0 rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-zinc-500"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
@@ -160,33 +174,48 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
 
       {open && (
         <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
+          {health === 'stale' && (
+            <p className="text-xs text-orange-400">
+              Stale. It should be asked {askedAgain(q.interval_seconds)} and was last answered {ago}. The answer may no longer be true.
+            </p>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="What it watches">{q.question}</Field>
-            <Field label="Runs">
-              {q.enabled ? askedAgain(q.interval_seconds) : 'paused'} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
+            <Field label="The question">{q.question}</Field>
+            <Field label="Aurora's answer">{q.answer ?? 'Not answered yet'}</Field>
+            {q.evidence !== null && <Field label="What it looked at">{q.evidence}</Field>}
+            <Field label="Asked again">
+              {askedAgain(q.interval_seconds)} · {q.last_run_at ? `last answered ${ago}` : 'not answered yet'}
             </Field>
-            <Field label="Latest result">
-              {q.answer ?? 'No result yet'}
-              {q.session_id && (
-                <>
-                  {' '}
-                  <Link href={`/chat?sessionId=${encodeURIComponent(q.session_id)}`} className="text-zinc-300 underline underline-offset-2 hover:text-zinc-100">
-                    Open the run
-                  </Link>
-                </>
-              )}
-            </Field>
+            <Field label="Priority">{q.priority ? PRIORITY_LABEL[q.priority] : 'Not set yet'}</Field>
+            {q.status === 'problem' && q.problem_since && (
+              <Field label="Problem since">{formatTimeAgo(q.problem_since)}</Field>
+            )}
+            {q.status === 'problem' && q.incident_id && (
+              <Field label="Incident">
+                <Link href={`/incidents/${encodeURIComponent(q.incident_id)}`} className="text-zinc-300 underline underline-offset-2 hover:text-zinc-100">
+                  Open the incident
+                </Link>
+              </Field>
+            )}
           </div>
 
           <div className="flex min-h-9 items-end justify-between gap-3">
-            <span />
+            <button
+              type="button"
+              onClick={() => setDetails(!details)}
+              aria-expanded={details}
+              className="-ml-0.5 flex items-center gap-1 pb-0.5 text-xs text-zinc-500 transition-colors hover:text-zinc-300"
+            >
+              <DetailsChevron className="h-3.5 w-3.5" />
+              Details
+            </button>
             {canEdit && live && (
               <div className="flex items-center gap-2">
                 {confirming ? (
                   <>
-                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list.</span>
+                    <span className="text-xs text-zinc-400">Delete this question? Aurora stops asking it.</span>
                     <Button variant="destructive" size="sm" disabled={deleting} onClick={remove}>
-                      {deleting ? 'Deleting...' : 'Delete monitor'}
+                      {deleting ? 'Deleting...' : 'Delete question'}
                     </Button>
                     <Button variant="outline" size="sm" disabled={deleting} onClick={() => setConfirming(false)}>
                       Cancel
@@ -197,7 +226,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                     {problem && <span className="text-xs text-red-400">{problem}</span>}
                     <Button
                       variant="outline" size="sm" onClick={() => setConfirming(true)}
-                      aria-label="Delete this monitor" title="Delete this monitor"
+                      aria-label="Delete this question" title="Delete this question"
                       className="px-2.5 text-zinc-400 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -208,6 +237,12 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             )}
           </div>
 
+          {details && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Record">{q.run_count} {q.run_count === 1 ? 'investigation' : 'investigations'}</Field>
+              <Field label="Added">{formatTimeAgo(q.created_at)}</Field>
+            </div>
+          )}
         </div>
       )}
     </div>

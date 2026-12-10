@@ -140,7 +140,7 @@ def sync(cursor, org_id: str) -> None:
 def ensure_section(user_id: str, org_id: str) -> None:
     """Have the Slack memory exist and carry the section, so Aurora knows how to record a
     channel's level when asked. Never raises: the slider works without it."""
-    from services.detection.orgs import _org_cursor
+    from services.detection.runner import _org_cursor
     from services.memory.slack_memory import seed_slack_memory
 
     try:

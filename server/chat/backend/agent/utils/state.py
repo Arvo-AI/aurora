@@ -6,9 +6,16 @@ from pydantic import BaseModel, ConfigDict
 
 
 # Background runs that are given a job to do rather than an incident to explain:
-# an Action. They get the full toolkit and every connected integration's skills, as an RCA does, without
+# an Action, and a monitor someone asked for on the Monitoring page. They get the
+# full toolkit and every connected integration's skills, as an RCA does, without
 # the RCA's own mandates (a root cause, an incident report).
-JOB_SOURCES = frozenset({"action"})
+JOB_SOURCES = frozenset({"action", "monitor_request"})
+
+# Background looks that follow the RCA's investigation rules but answer a
+# question instead of explaining an alert (services/detection/questions.py).
+# They get the connected integrations' skills and one agent, and none of the
+# alert mandates: list every provider, find a root cause, give remediation.
+QUESTION_SOURCES = frozenset({"monitor_question"})
 
 
 class State(BaseModel):
@@ -35,6 +42,12 @@ class State(BaseModel):
     )
     is_hpa_vpa_action: bool = (
         False  # True only when the session is the built-in "Right-Sizing Audit" action
+    )
+    is_coverage_scan_action: bool = (
+        False  # True only when the session is the built-in "Monitoring Coverage Scan" action
+    )
+    is_monitor_request: bool = (
+        False  # True only when a person asked for a monitor from the Monitoring page
     )
     is_pr_review: bool = False  # True for PR change-gating risk reviews
     rca_context: Optional[Dict[str, Any]] = (

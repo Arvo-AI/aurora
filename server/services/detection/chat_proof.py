@@ -92,7 +92,7 @@ def evidence(user_id: str, org_id: str, session_id: str,
     being written, since the look concludes right after its last command.
     """
     from chat.backend.agent.utils.tool_call_history import derive_command
-    from services.detection.orgs import _org_cursor
+    from services.detection.runner import _org_cursor
 
     deadline = time.monotonic() + _SETTLE_SECONDS
     while True:

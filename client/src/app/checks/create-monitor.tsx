@@ -2,20 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 const MAX_CHARS = 500;
 const MIN_CHARS = 5;
-const NAME_CHARS = 80;
-const MIN_SECONDS = 300;
-const UNIT_SECONDS = { minutes: 60, hours: 3600, days: 86400 } as const;
-type Unit = keyof typeof UNIT_SECONDS;
 
 /**
- * Create monitor: one box and how often. The person says what to watch and it
- * becomes a read-only Action that runs on that schedule.
+ * Create monitor: one box. The person says what to watch and Aurora writes the
+ * monitor in the background, with the same checks on the command a chat gets.
  */
 export function CreateMonitorDialog({ open, initialText, onClose, onRequested }: {
   readonly open: boolean;
@@ -25,8 +19,6 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
   readonly onRequested: () => void;
 }) {
   const [text, setText] = useState(initialText);
-  const [every, setEvery] = useState('1');
-  const [unit, setUnit] = useState<Unit>('hours');
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState('');
 
@@ -34,31 +26,22 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
     if (open) {
       setText(initialText);
       setProblem('');
-      setEvery('1');
-      setUnit('hours');
     }
   }, [open, initialText]);
 
   const wanted = text.trim();
-  const seconds = Math.round(Number(every) * UNIT_SECONDS[unit]);
-  const usable = wanted.length >= MIN_CHARS && wanted.length <= MAX_CHARS && seconds >= MIN_SECONDS;
+  const usable = wanted.length >= MIN_CHARS && wanted.length <= MAX_CHARS;
 
   const send = async () => {
     if (!usable || sending) return;
     setSending(true);
     setProblem('');
     try {
-      const res = await fetch('/api/actions', {
+      const res = await fetch('/api/detection/checks/request', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: wanted.slice(0, NAME_CHARS),
-          instructions: wanted,
-          trigger_type: 'on_schedule',
-          trigger_config: { interval_seconds: seconds, monitor: true },
-          mode: 'ask',
-        }),
+        body: JSON.stringify({ text: wanted }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -95,20 +78,6 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
             placeholder="Tell me if the staging database runs low on disk space"
             className="w-full resize-none rounded-md border border-zinc-700/50 bg-zinc-800/50 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-600"
           />
-          <div className="mt-3 flex items-center gap-2">
-            <label htmlFor="monitor-every" className="text-xs font-medium text-zinc-400">Run every</label>
-            <Input
-              id="monitor-every" type="number" min={1} value={every}
-              onChange={(e) => setEvery(e.target.value)}
-              className="h-8 w-20 text-sm"
-            />
-            <Select value={unit} onValueChange={(v) => setUnit(v as Unit)}>
-              <SelectTrigger className="h-8 w-28 text-sm" aria-label="Unit"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {(Object.keys(UNIT_SECONDS) as Unit[]).map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
           {problem && <p className="mt-2 text-xs text-red-400">{problem}</p>}
         </div>
         <DialogFooter>

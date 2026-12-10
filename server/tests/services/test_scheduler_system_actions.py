@@ -37,7 +37,7 @@ def test_an_org_with_every_built_in_is_left_alone(seed):
 
 
 def test_an_org_missing_a_built_in_gets_it(seed):
-    missing_one = [k for k in ALL_KEYS if k != "hpa_vpa_rightsizing"]
+    missing_one = [k for k in ALL_KEYS if k != "monitoring_coverage_scan"]
     scheduler._seed_missing_system_actions(_cursor(missing_one), "org-1", "u1")
     assert seed == [("org-1", "admin-1")]
 
