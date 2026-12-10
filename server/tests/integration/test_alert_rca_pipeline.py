@@ -279,7 +279,7 @@ class AlertPipeline(unittest.TestCase):
             replace("routes.aws.cloudwatch_routes._get_sns_certificate", return_value=SimpleNamespace(public_key=key.public_key))
             vault = fake_vault(stack)
             replace("routes.sentry.sentry_routes._get_stored_sentry_credentials", return_value={"client_secret":"test-secret"})
-            replace("services.detection.runner._org_representatives", return_value=[(user, org)])
+            replace("services.detection.orgs._org_representatives", return_value=[(user, org)])
             queue = "alert-qa-" + org
             celery_app.conf.update(task_default_queue=queue, task_routes={})
             celery_app.amqp.flush_routes()

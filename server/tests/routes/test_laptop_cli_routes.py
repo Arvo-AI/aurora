@@ -246,7 +246,6 @@ def test_no_claim_link_without_a_token_or_for_a_workspace_that_belongs_to_someon
 
 
 def test_status_tells_the_laptop_which_org_it_is_in_and_whose_it_is(client, routes, monkeypatch):
-    monkeypatch.setattr(routes, "_check_counts", lambda install: {"watching": 2, "failing": 0})
     monkeypatch.setattr(accounts, "belongs_to", lambda install: {"org": "Acme", "owner": "ana@example.com"})
     body = client.get("/cli/v1/status", headers=AUTH).get_json()
     assert (body["claimed"], body["org"], body["owner"], body["shared"]) == (True, "Acme", "ana@example.com", False)

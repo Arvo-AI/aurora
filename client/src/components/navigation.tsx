@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useState, useEffect, useRef } from "react"
 import { useUser } from "@/hooks/useAuthHooks"
-import { useDetectionEnabled } from "@/hooks/useDetectionEnabled"
 import { signOut } from "next-auth/react"
 import {
   Tooltip,
@@ -43,7 +42,6 @@ export default function Navigation({
   currentChatSessionId,
 }: NavigationProps) {
   const pathname = usePathname()
-  const detection = useDetectionEnabled()
   const { user } = useUser()
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
@@ -158,8 +156,7 @@ export default function Navigation({
               </Link>
             </li>
 
-          {/* Monitoring Navigation Item: the checks Aurora runs by itself. Hidden on an install with detection turned off. */}
-          {detection !== false && (
+          {/* Monitoring Navigation Item */}
           <li>
             <Link
               href="/checks"
@@ -176,7 +173,6 @@ export default function Navigation({
               </div>
             </Link>
           </li>
-          )}
 
           {/* Activity Navigation Item (the /monitor route) */}
           <li>

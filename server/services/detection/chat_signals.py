@@ -29,14 +29,11 @@ the Checks page:
 What is stored is the one-line claim the model read and what Aurora replied,
 never the messages or who wrote them, and it is deleted after RETENTION_DAYS.
 
-A report counts for nothing in a check's record. A check is credited by
-incidents; a report reaches the record only by becoming one.
 """
 
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from services.detection import STATE_RETIRED
 from services.detection.chat_reader import KIND_PROBLEM, MAX_KNOWN_ASSETS, Report
 
 SOURCE_SLACK = "slack"
@@ -74,8 +71,6 @@ MAX_READS_PER_ORG_PER_DAY = 600
 # A channel whose messages could not be read this many times running is moved
 # past them, so one unreadable batch is not sent to the model forever.
 MAX_FAILED_READS = 3
-# A report makes the asset's checks run now, but not more often than this.
-RUN_NOW_COOLDOWN_SECONDS = 300
 # An investigation that has not answered after this long is not going to.
 VERIFICATION_TIMEOUT_HOURS = 2
 RETENTION_DAYS = 30
@@ -90,19 +85,14 @@ def _hold(cursor, what: str) -> None:
 
 
 def known_assets(cursor, org_id: str) -> List[str]:
-    """Names the model is offered: assets Aurora watches or has had incidents on."""
+    """Names the model is offered: assets Aurora has had incidents on."""
     cursor.execute(
-        """SELECT asset FROM (
-               SELECT asset, 0 AS source FROM detection_checks
-               WHERE org_id = %s AND state <> %s
-               UNION
-               SELECT alert_service, 1 FROM incidents
-               WHERE org_id = %s AND alert_service IS NOT NULL
-                 AND lower(alert_service) NOT IN ('', 'unknown')
-                 AND created_at >= NOW() - %s * INTERVAL '1 day'
-           ) assets
-           GROUP BY asset ORDER BY MIN(source), asset LIMIT %s""",
-        (org_id, STATE_RETIRED, org_id, KNOWN_ASSET_INCIDENT_DAYS, MAX_KNOWN_ASSETS),
+        """SELECT alert_service FROM incidents
+           WHERE org_id = %s AND alert_service IS NOT NULL
+             AND lower(alert_service) NOT IN ('', 'unknown')
+             AND created_at >= NOW() - %s * INTERVAL '1 day'
+           GROUP BY alert_service ORDER BY alert_service LIMIT %s""",
+        (org_id, KNOWN_ASSET_INCIDENT_DAYS, MAX_KNOWN_ASSETS),
     )
     seen, assets = set(), []
     for (asset,) in cursor.fetchall():
@@ -450,21 +440,6 @@ def keep_report(cursor, org_id: str, channel_id: str, report: Report) -> Optiona
     return str(row[0]) if row and not earlier else None
 
 
-def run_checks_now(cursor, org_id: str, asset: str) -> int:
-    """Make the checks on *asset* due, so they have answered by the time someone looks.
-
-    Not ones that ran in the last few minutes: otherwise anyone could make an
-    asset's checks run every minute by posting about it.
-    """
-    cursor.execute(
-        """UPDATE detection_checks SET last_run_at = NULL
-           WHERE org_id = %s AND lower(asset) = lower(%s) AND state <> %s AND claimed_at IS NULL
-             AND last_run_at <= NOW() - %s * INTERVAL '1 second'""",
-        (org_id, asset, STATE_RETIRED, RUN_NOW_COOLDOWN_SECONDS),
-    )
-    return cursor.rowcount
-
-
 def take_for_verification(cursor, org_id: str, limit: int) -> List[Dict[str, Any]]:
     """Move up to *limit* new reports to verifying and return them, oldest first.
 
@@ -729,20 +704,5 @@ def list_reports(cursor, org_id: str, limit: int = 50) -> List[Dict[str, Any]]:
          "asset": r[4], "claim": r[5], "status": r[6], "status_detail": r[7],
          "incident_id": str(r[8]) if r[8] else None, "messages": r[9], "kind": r[10],
          "reply": r[11]}
-        for r in cursor.fetchall()
-    ]
-
-
-def failing_checks_on(cursor, org_id: str, asset: str) -> List[Dict[str, Any]]:
-    """Aurora's own checks on *asset* and what each last saw, for the investigation."""
-    cursor.execute(
-        """SELECT name, last_status, COALESCE(last_observed, ''), prediction
-           FROM detection_checks
-           WHERE org_id = %s AND lower(asset) = lower(%s) AND state <> %s
-           ORDER BY (last_status = 'fail') DESC, name LIMIT 10""",
-        (org_id, asset, STATE_RETIRED),
-    )
-    return [
-        {"name": r[0], "last_status": r[1], "last_observed": r[2], "prediction": r[3]}
         for r in cursor.fetchall()
     ]

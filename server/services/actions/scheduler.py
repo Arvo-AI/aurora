@@ -186,11 +186,6 @@ def run_scheduled_actions():
                 and now < _first_run_at(action_id, created_at, interval_seconds)):
             continue
         try:
-            from services.actions import coverage_scan_action
-            if system_key == coverage_scan_action.SYSTEM_KEY:
-                created_by = coverage_scan_action.owner_to_run_as(str(action_id), org_id, created_by)
-                if not created_by:
-                    continue
             from services.actions.executor import dispatch_action
             dispatch_action(
                 action_id=str(action_id),

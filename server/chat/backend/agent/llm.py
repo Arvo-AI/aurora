@@ -76,30 +76,6 @@ class ModelConfig:
     # Root-cause recurrence detection agent — falls back to MAIN_MODEL
     RECURRENCE_AGENT_MODEL = os.getenv("RECURRENCE_AGENT_MODEL") or os.getenv("MAIN_MODEL") or _DEFAULT_MODEL
 
-    @staticmethod
-    def monitor_model() -> str:
-        """Strong model for writing a monitor a person asked for on the Monitoring page.
-
-        That run has to work out what the person meant, find where it runs and
-        how its failure shows, and leave a check that is right. It is worth the
-        strongest model the install can call, whatever MAIN_MODEL and RCA_MODEL
-        were turned down to for volume: it runs once per request a person makes.
-        """
-        override = (os.getenv("MONITOR_MODEL") or "").strip()
-        if override:
-            return override
-        mode = (os.getenv("LLM_PROVIDER_MODE") or "direct").strip().lower()
-        main = (os.getenv("MAIN_MODEL") or "").strip()
-        # These providers serve the strongest Claude under this id.
-        if mode in ("bedrock", "anthropic", "openrouter"):
-            return ModelConfig._DEFAULT_MODEL
-        # direct/auto: only when MAIN_MODEL is itself an Anthropic model (or unset,
-        # which already means the default). Anything else, the operator's own
-        # MAIN_MODEL is the strongest model this install is known to reach.
-        if mode in ("direct", "auto") and (not main or main.startswith("anthropic/")):
-            return ModelConfig._DEFAULT_MODEL
-        return main or ModelConfig._DEFAULT_MODEL
-
     # Small models the active provider can call. The selector used to read
     # only the newest 200 memories, so the rest of a large bank never reached it.
     _SELECTOR_FLASH_LITE = "google/gemini-3.5-flash-lite"

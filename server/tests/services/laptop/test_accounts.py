@@ -391,8 +391,6 @@ def test_the_checks_a_laptop_saved_go_to_the_person_who_claims_it(monkeypatch):
         # The placeholder leaves the workspace: a claim link may have signed someone in as it.
         ("UPDATE users SET org_id = NULL WHERE id = %s", ("placeholder",)),
         ("UPDATE laptop_installs SET user_id = %s WHERE org_id = %s", ("claimer", "unclaimed-org")),
-        ("UPDATE detection_checks SET created_by = %s WHERE org_id = %s AND created_by = %s",
-         ("claimer", "unclaimed-org", "placeholder")),
     ]
     # The last two are written inside the unclaimed org: the tables are row-level secured.
     scoped = [i for i, s in enumerate(statements) if "set_config('myapp.current_org_id'" in s[0]

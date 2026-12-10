@@ -221,7 +221,7 @@ def _post_other_side(client, cur, org_id: str, team_id: str, company: str, plan:
 
 def _reply_here(client, user_id: str, org_id: str, report_id: str, plan: Dict[str, Any]) -> bool:
     """Post the claimed reply and record it, or give the claim back when the post fails."""
-    from services.detection.runner import _org_cursor
+    from services.detection.orgs import _org_cursor
 
     posted_ts = None
     try:
@@ -241,7 +241,7 @@ def _reply_here(client, user_id: str, org_id: str, report_id: str, plan: Dict[st
 
 def _point_there(client, workspace: tuple, report_id: str, plan: Dict[str, Any]) -> None:
     """Tell the other channel. A failure here leaves the report's own reply as it is."""
-    from services.detection.runner import _org_cursor
+    from services.detection.orgs import _org_cursor
 
     user_id, org_id, team_id, company = workspace
     try:
@@ -259,7 +259,7 @@ def say(user_id: str, org_id: str, report_id: str) -> bool:
     Returns whether a reply was posted in the report's own thread. Never raises:
     a failed post must not undo what the look recorded.
     """
-    from services.detection.runner import _org_cursor
+    from services.detection.orgs import _org_cursor
 
     try:
         client, team_id = _workspace(user_id)

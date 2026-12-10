@@ -8,6 +8,7 @@ from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
+from services.actions.monitor_verdict import verdict_from_messages
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
 _ERR_INTERNAL = "Internal server error"
@@ -44,8 +45,47 @@ def _validate_trigger_config(body):
         interval = (tc or {}).get("interval_seconds")
         if not isinstance(interval, (int, float)) or int(interval) < 300:
             return None, "on_schedule requires trigger_config.interval_seconds >= 300"
-        tc = {"interval_seconds": int(interval)}
+        tc = _schedule_config(tc, interval)
     return tc, None
+
+
+def _schedule_config(tc, interval):
+    """Schedule config: the interval, plus "monitor": true when the Action is a monitor."""
+    config = {"interval_seconds": int(interval)}
+    if (tc or {}).get("monitor") is True:
+        config["monitor"] = True
+    return config
+
+
+def _attach_monitor_results(cur, actions):
+    """Add last_verdict, last_summary and last_run_session_id to monitor Actions.
+
+    Read from the final assistant message of the most recent finished run's chat session.
+    """
+    monitors = {a["id"]: a for a in actions if (a.get("trigger_config") or {}).get("monitor") is True}
+    for a in monitors.values():
+        a["last_verdict"], a["last_summary"], a["last_run_session_id"] = None, None, None
+    if not monitors:
+        return
+    cur.execute(
+        """SELECT DISTINCT ON (r.action_id) r.action_id, r.chat_session_id, s.messages
+           FROM action_runs r
+           LEFT JOIN chat_sessions s ON s.id = r.chat_session_id
+           WHERE r.action_id = ANY(%s::uuid[]) AND r.status IN ('success', 'error')
+           ORDER BY r.action_id, r.started_at DESC""",
+        (list(monitors),),
+    )
+    for action_id, session_id, messages in cur.fetchall():
+        a = monitors.get(str(action_id))
+        if not a:
+            continue
+        if isinstance(messages, str):
+            try:
+                messages = json.loads(messages)
+            except ValueError:
+                messages = None
+        a["last_run_session_id"] = str(session_id) if session_id else None
+        a["last_verdict"], a["last_summary"] = verdict_from_messages(messages)
 
 
 def _validate_name(body):
@@ -175,6 +215,9 @@ def list_actions(user_id):
                 """)
                 cols = [d[0] for d in cur.description]
                 rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+                for r in rows:
+                    r["id"] = str(r["id"])
+                _attach_monitor_results(cur, rows)
 
         for r in rows:
             r["id"] = str(r["id"])
@@ -216,7 +259,7 @@ def create_action(user_id):
         interval = trigger_config.get("interval_seconds")
         if not isinstance(interval, (int, float)) or int(interval) < 300:
             return jsonify({"error": "on_schedule requires trigger_config.interval_seconds >= 300"}), 400
-        trigger_config = {"interval_seconds": int(interval)}
+        trigger_config = _schedule_config(trigger_config, interval)
 
     with db_pool.get_connection() as conn:
         with conn.cursor() as cur:
@@ -244,6 +287,7 @@ def create_action(user_id):
         "description": description,
         "instructions": instructions,
         "trigger_type": trigger_type,
+        "trigger_config": trigger_config,
         "mode": mode,
         "enabled": True,
         "created_at": (row[1].isoformat() + "Z") if row[1] else None,
@@ -284,6 +328,9 @@ def _get_action_response(action_id):
             )
             run_cols = [d[0] for d in cur.description]
             runs = [dict(zip(run_cols, r)) for r in cur.fetchall()]
+
+            action["id"] = str(action["id"])
+            _attach_monitor_results(cur, [action])
 
     action["id"] = str(action["id"])
     action["created_at"] = (action["created_at"].isoformat() + "Z") if action["created_at"] else None

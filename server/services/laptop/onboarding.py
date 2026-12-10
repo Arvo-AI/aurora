@@ -1,9 +1,8 @@
 """What happens when a laptop first says what it has.
 
 A laptop with something Aurora can run is, for this org, what a newly
-connected cloud account is for another: Aurora maps what it reaches, then
-looks for what nothing watches and writes checks for it. Both already exist
-(prediscovery, then the Monitoring Coverage Scan); this only starts them.
+connected cloud account is for another: Aurora maps what it reaches. That
+already exists (prediscovery); this only starts it.
 
 Setup reports the inventory before any coding-agent session has connected the
 laptop, and a mapping started then reads nothing. So a mapping is asked for

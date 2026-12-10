@@ -28,7 +28,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from celery_config import celery_app
 from connectors.slack_connector import read_limit
 from services.detection import chat_intake_enabled, chat_memory, chat_pace, chat_reader, chat_signals
-from services.detection.runner import _for_each_org, _org_cursor
+from services.detection.orgs import _for_each_org, _org_cursor
 from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
@@ -309,9 +309,7 @@ def _keep(cur, org_id: str, turn: chat_signals.Turn, new: list, reports, newest_
                            _LOG, len(new), sanitize(channel_id))
         return
     for report in reports:
-        kept = chat_signals.keep_report(cur, org_id, channel_id, report)
-        if kept and report.asset:
-            chat_signals.run_checks_now(cur, org_id, report.asset)
+        chat_signals.keep_report(cur, org_id, channel_id, report)
     chat_signals.advance(cur, org_id, channel_id, newest_ts, turn.claim, upto)
     chat_pace.done(org_id, channel_id)
 
@@ -383,7 +381,6 @@ is real, right now, using only your read-only tools.
 
 """ + _UNTRUSTED + """
 {asset_line}
-{checks}
 How to go about it:
 - Work out which system this is about. It may be one Aurora has never looked at.
 - See whether Aurora already has it: an alert or an incident on that system, open or from the \
@@ -456,7 +453,7 @@ def _related_lines(related: List[Dict[str, Any]]) -> str:
     )
 
 
-def verification_prompt(report: Dict[str, Any], checks: List[Dict[str, Any]],
+def verification_prompt(report: Dict[str, Any],
                         level: str = chat_signals.LEVEL_LISTEN,
                         related: Optional[List[Dict[str, Any]]] = None) -> str:
     """What the look is asked, for a problem report or a question."""
@@ -468,15 +465,8 @@ def verification_prompt(report: Dict[str, Any], checks: List[Dict[str, Any]],
         )
     asset_line = ("The asset it seems to be about: %s" % report["asset"] if report.get("asset")
                   else "No asset was named.")
-    lines = ""
-    if checks:
-        lines = "Aurora's own checks on that asset, and what each last saw:\n" + "\n".join(
-            "- %s: %s (last value: %s)" % (c["name"], c["last_status"] or "not run yet",
-                                           c["last_observed"] or "none")
-            for c in checks
-        ) + "\n"
     return VERIFY_PROMPT.format(
-        claim=report["claim"], asset_line=asset_line, checks=lines, report_id=report["id"],
+        claim=report["claim"], asset_line=asset_line, report_id=report["id"],
         related=_related_lines(related or []), reply=reply,
     )
 
@@ -501,8 +491,6 @@ def _start_verifications(user_id: str, org_id: str, team_id: str, company: str) 
         reports = chat_signals.take_for_verification(cur, org_id, VERIFICATIONS_PER_TURN)
         investigator = _investigator(cur, org_id, user_id) if reports else user_id
         for report in reports:
-            report["checks"] = (chat_signals.failing_checks_on(cur, org_id, report["asset"])
-                                if report["asset"] else [])
             channel = chat_signals.channel_level(cur, org_id, team_id, report["channel_id"], company)
             report["level"] = channel["level"] if channel else chat_signals.LEVEL_LISTEN
             report["related"] = chat_signals.related_reports(cur, org_id, team_id, report)
@@ -567,7 +555,7 @@ def _run(investigator: str, session_id: str, report: Dict[str, Any]) -> None:
     run_background_chat.delay(
         user_id=investigator, session_id=session_id,
         initial_message=verification_prompt(
-            report, report["checks"], report.get("level", chat_signals.LEVEL_LISTEN),
+            report, report.get("level", chat_signals.LEVEL_LISTEN),
             report.get("related"),
         ),
         trigger_metadata=_meta(report), mode="ask", send_notifications=False,

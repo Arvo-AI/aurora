@@ -200,31 +200,12 @@ def ack_findings(install):
     return jsonify({"acknowledged": count})
 
 
-def _check_counts(install) -> dict:
-    counts = {"watching": 0, "failing": 0}
-    with store.org_cursor(install.user_id, install.org_id) as cur:
-        cur.execute(
-            "SELECT COUNT(*), COUNT(*) FILTER (WHERE last_status = 'fail') "
-            "FROM detection_checks WHERE org_id = %s AND state <> 'retired'",
-            (install.org_id,),
-        )
-        row = cur.fetchone()
-        if row:
-            counts = {"watching": row[0], "failing": row[1]}
-    return counts
-
-
 @laptop_cli_bp.route("/status", methods=["GET"])
 @limiter.limit("120 per hour", key_func=_install_key)
 @require_install
 def status(install):
     """What the CLI prints for `aurora status`."""
     state = accounts.claim_state(install.org_id)
-    try:
-        checks = _check_counts(install)
-    except Exception:
-        logger.debug("[Laptop] could not count checks for status", exc_info=True)
-        checks = None
     try:
         # Whose it is, said to the laptop: a claim nobody at the laptop made must show here.
         belongs = accounts.belongs_to(install)
@@ -239,7 +220,8 @@ def status(install):
         "owner": "" if state.unclaimed else belongs["owner"],
         "shared": install.shared,
         "claim_expires_at": state.expires_at.isoformat() if state.unclaimed and state.expires_at else None,
-        "checks": checks,
+        # Monitors are ordinary Actions now; there is no check count to report.
+        "checks": None,
         "app_url": accounts.frontend_url(),
     })
 

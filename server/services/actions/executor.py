@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from services.actions.monitor_verdict import monitor_prompt_lines
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 
@@ -28,7 +29,7 @@ def dispatch_action(
                 raise ValueError(f"Action {action_id} not found")
             # Scope by org explicitly: RLS is a no-op when the DB role bypasses it.
             cur.execute(
-                "SELECT id, org_id, name, instructions, mode FROM actions WHERE id = %s AND org_id = %s",
+                "SELECT id, org_id, name, instructions, mode, trigger_config FROM actions WHERE id = %s AND org_id = %s",
                 (action_id, user_org_id),
             )
             row = cur.fetchone()
@@ -40,6 +41,7 @@ def dispatch_action(
                 "name": row[2],
                 "instructions": row[3],
                 "mode": row[4],
+                "trigger_config": row[5],
             }
 
     org_id = action["org_id"]
@@ -79,6 +81,9 @@ def dispatch_action(
         "action_id": action_id,
         "run_id": run_id,
     }
+    # Read by the background task to pick the monitor model.
+    if (action.get("trigger_config") or {}).get("monitor") is True:
+        trigger_meta["monitor"] = True
 
     try:
         session_id = create_background_chat_session(
@@ -219,6 +224,9 @@ def build_action_prompt(
         '- Reconcile rather than regenerate: add new findings, remove anything now resolved, keep items the user edited or added, and never re-add anything the user deleted or listed under a "False positives" / "Won\'t fix" section.',
         "- If there is nothing new to record, leave the document unchanged.",
     ]
+
+    if (action.get("trigger_config") or {}).get("monitor") is True:
+        parts += ["", "## Monitor", *monitor_prompt_lines()]
 
     return "\n".join(parts), rail_text
 

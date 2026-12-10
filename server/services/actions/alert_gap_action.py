@@ -5,7 +5,6 @@ Default instructions for the system action that audits monitoring coverage
 and opens PRs/MRs with alert definitions following SRE best practices.
 """
 
-from services.detection import checks_enabled
 
 _AUDIT_STEPS = """**Step 1: Gather context**
 
@@ -96,23 +95,4 @@ Hard anti-slop rules:
 
 """
 
-_COVER_THE_GAP_STEP = """
-
-**Step 5: Cover the gap yourself**
-
-A PR only helps once someone merges it. For each real gap that a read-only command can
-observe, also call save_detection_check with origin_kind "gap", so Aurora watches it
-from now on whether or not the PR is merged. Put the PR/MR link in origin_ref when
-there is one. Do this even when Step 4 told you not to open a PR. Skip a gap you
-cannot express as one read-only command with a clear healthy condition; do not save a
-check you are not sure measures the gap.
-
-Then tidy up after earlier runs. Call list_detection_checks and look at the checks whose
-origin is "gap". When the PR/MR a check was saved alongside has been merged, the team's
-own alert covers that gap now: retire the check with retire_detection_check, and give
-the merged PR as the reason. Leave the others running."""
-
-# Without the feature there is no tool to call, so the step is not offered.
-DEFAULT_ALERT_GAP_INSTRUCTIONS = _AUDIT_STEPS.rstrip() + (
-    _COVER_THE_GAP_STEP if checks_enabled() else ""
-)
+DEFAULT_ALERT_GAP_INSTRUCTIONS = _AUDIT_STEPS.rstrip()

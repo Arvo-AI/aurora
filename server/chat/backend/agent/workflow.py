@@ -7,7 +7,7 @@ from chat.backend.agent.utils.usage_normalizer import normalize_usage
 from langchain_core.runnables.config import RunnableConfig
 from langchain_core.messages import AIMessageChunk, AIMessage, HumanMessage, SystemMessage
 from chat.backend.agent.agent import Agent
-from chat.backend.agent.utils.state import JOB_SOURCES, QUESTION_SOURCES, State
+from chat.backend.agent.utils.state import JOB_SOURCES, State
 import logging
 import json
 import asyncio
@@ -160,7 +160,7 @@ class Workflow:
             if isinstance(state, dict):
                 is_bg = state.get("is_background", False)
                 rca_ctx = state.get("rca_context")
-            if (rca_ctx or {}).get("source") in JOB_SOURCES | QUESTION_SOURCES:
+            if (rca_ctx or {}).get("source") in JOB_SOURCES:
                 return "direct_react"
             return "triage" if (is_bg and rca_ctx) else "direct_react"
 

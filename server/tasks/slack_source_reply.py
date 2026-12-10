@@ -77,7 +77,7 @@ def queue_source_reply(user_id, incident_id):
 
 @celery_app.task(name="tasks.slack_source_reply.retry_due")
 def retry_due_source_replies():
-    from services.detection.runner import _for_each_org
+    from services.detection.orgs import _for_each_org
 
     def collect(cur, conn, _user, org_id):
         cur.execute("SELECT user_id, id FROM incidents WHERE org_id=%s AND slack_source_reply_due <= NOW()",

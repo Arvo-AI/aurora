@@ -248,7 +248,6 @@ def test_alert_investigation_is_routed(routing_on):
         {"rca_context": None},
         {"rca_context": {"source": "slack"}},
         {"rca_context": {"source": "chat"}, "incident_id": None},
-        {"rca_context": {"source": "monitor_request"}},
         {"is_pr_review": True},
         {"is_postmortem_action": True},
     ],

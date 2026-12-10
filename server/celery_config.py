@@ -133,14 +133,8 @@ celery_app.conf.update(
         "routes.slack.slack_onboarding.publish_home_task": {"queue": "high"},
         "routes.slack.slack_onboarding.send_welcome_dm_task": {"queue": "high"},
         "routes.teams.teams_channel_metadata.bulk_activate_channels_task": {"queue": "high"},
-        # Check runs get their own queue, listed last on the workers. A backlog of
-        # checks must never sit in front of an investigation in the default queue.
-        "services.detection.runner.run_check": {"queue": "detection"},
-        "services.detection.runner.run_fire_drill": {"queue": "detection"},
         # Reading chat calls Slack and a model; it must not sit in front of an RCA either.
         "services.detection.chat_intake.read_chat_for_org": {"queue": "detection"},
-        # A model call that only words the Monitoring page: never ahead of an RCA.
-        "services.detection.runner.describe_checks": {"queue": "detection"},
     },
     # Explicitly include task modules from their new locations
     include=[
@@ -184,7 +178,6 @@ celery_app.conf.update(
         'routes.teams.teams_channel_metadata',
         'utils.repo_metadata',
         'services.actions.scheduler',
-        'services.detection.runner',
         'services.detection.chat_intake',
         'services.connectors.heal',
     ],
@@ -224,47 +217,10 @@ celery_app.conf.update(
             'task': 'services.actions.scheduler.run_scheduled_actions',
             'schedule': 60.0,  # Check every minute
         },
-        # Detection checks: saved read-only commands, run with no model.
-        'run-due-detection-checks': {
-            'task': 'services.detection.runner.run_due_checks',
-            'schedule': 60.0,  # Check every minute; each check has its own interval
-        },
-        # Standing questions are answered by an investigation each time. Checked every
-        # five minutes; each question has its own interval, a day by default.
-        'run-due-detection-questions': {
-            'task': 'services.detection.runner.run_due_questions',
-            'schedule': 300.0,
-        },
-        'grade-detection-fires': {
-            'task': 'services.detection.runner.grade_fires',
-            'schedule': 600.0,
-        },
-        'watch-detection-access': {
-            'task': 'services.detection.runner.watch_access',
-            'schedule': 900.0,
-        },
-        'spend-detection-attention': {
-            'task': 'services.detection.runner.spend_attention',
-            'schedule': 900.0,
-        },
-        'run-detection-fire-drills': {
-            'task': 'services.detection.runner.run_fire_drills',
-            'schedule': crontab(day_of_week=0, hour=6, minute=10),
-        },
         # Queues one task per org. An org whose channels are all off reads nothing.
         'read-detection-chat': {
             'task': 'services.detection.chat_intake.read_chat',
             'schedule': 60.0,
-        },
-        # Fixed times of day, not intervals: beat counts an interval from when it
-        # started, so a deploy more often than the interval would mean never.
-        'consolidate-detection-checks': {
-            'task': 'services.detection.runner.consolidate_checks',
-            'schedule': crontab(hour=4, minute=10),
-        },
-        'review-detection-checks': {
-            'task': 'services.detection.runner.review_checks',
-            'schedule': crontab(hour=5, minute=10),
         },
         'tidy-detection-chat-reports': {
             'task': 'services.detection.chat_intake.tidy_chat_reports',
