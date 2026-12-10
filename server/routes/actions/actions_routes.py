@@ -9,6 +9,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
 from services.actions.monitor_verdict import is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages
+from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
 _ERR_INTERNAL = "Internal server error"
@@ -42,9 +43,9 @@ def _validate_trigger_config(body):
         return None, "trigger_config must be a JSON object or null"
     effective_type = body.get("trigger_type") or None
     if effective_type == "on_schedule" or (not effective_type and "interval_seconds" in (tc or {})):
-        interval = (tc or {}).get("interval_seconds")
-        if not isinstance(interval, (int, float)) or int(interval) < 300:
-            return None, "on_schedule requires trigger_config.interval_seconds >= 300"
+        interval = usable_interval((tc or {}).get("interval_seconds"))
+        if interval is None:
+            return None, INTERVAL_ERROR
         tc = _schedule_config(tc, interval)
     return tc, None
 
@@ -259,9 +260,9 @@ def create_action(user_id):
     trigger_config = body.get("trigger_config", {})
 
     if trigger_type == "on_schedule":
-        interval = trigger_config.get("interval_seconds")
-        if not isinstance(interval, (int, float)) or int(interval) < 300:
-            return jsonify({"error": "on_schedule requires trigger_config.interval_seconds >= 300"}), 400
+        interval = usable_interval(trigger_config.get("interval_seconds"))
+        if interval is None:
+            return jsonify({"error": INTERVAL_ERROR}), 400
         trigger_config = _schedule_config(trigger_config, interval)
 
     with db_pool.get_connection() as conn:
