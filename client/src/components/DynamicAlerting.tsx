@@ -374,6 +374,18 @@ drag === null ? `transition-transform duration-500 ${SPRING}` : "transition-tran
         For one channel, tell Aurora: &ldquo;@Aurora be quieter in #payments&rdquo;.
         {locked && " Only an admin can move this."}
       </p>
+      {data.channels.length > 0 && (
+        <ul className="mt-3 divide-y divide-border rounded-lg border border-border text-sm">
+          {[...data.channels].sort((a, b) => a.name.localeCompare(b.name)).map((c) => (
+            <li key={c.channel_id} className="flex items-center justify-between gap-4 px-3 py-2">
+              <span className="truncate">#{c.name}</span>
+              <span className="shrink-0 text-muted-foreground">
+                {STOPS.find((s) => s.key === c.level)?.name}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {failed && <p className="mt-2 text-xs text-red-500">That did not save. Try again.</p>}
     </section>
   );

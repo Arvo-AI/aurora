@@ -409,7 +409,7 @@ def get_reports(user_id):
                 # No Slack here: there is nothing to set and nothing to show.
                 return jsonify(off)
             company = chat_signals.company_level(org_id)
-            chat_memory.sync(cur, org_id)
+            chat_memory.sync(cur, org_id, user_id)
             conn.commit()
             reports = chat_signals.list_reports(cur, org_id)
             channels = chat_signals.list_channels(cur, org_id, _slack_team_id(user_id), company)
