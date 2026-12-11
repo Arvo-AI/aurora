@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.36] - 2026-12-11
+
+### Added
+- Monitors are now scheduled Actions. On the Monitoring page, Create monitor
+  takes one sentence saying what to watch and how often to run it ("Run
+  every": 1 hour by default, 5 minutes at least). Each run is a read-only
+  agent run that ends with a verdict, OK, PROBLEM or UNSURE, and one sentence;
+  the list shows the latest. Runs use `MONITOR_MODEL` (unset: the Haiku model
+  on Anthropic, Bedrock and OpenRouter).
+- A monitor studies what it watches on its first run: what it is for, where
+  it lives, what normal looks like and what would count as broken. The study
+  is saved in memory and every later run starts from it. It runs on the main
+  model, and is done again when the monitor's instructions change.
+- A monitor's PROBLEM opens an incident and starts an investigation, the way
+  an alert does. While that incident is open, a later PROBLEM is added to it
+  instead of opening another, and an OK closes it without a person. An OK
+  leaves the incident open when an alert has been attached to it in the
+  meantime. UNSURE changes nothing. Later runs are told what the monitor
+  raised before and what each investigation found.
+
+### Changed
+- `MONITORING_VERSION` (Helm: `config.MONITORING_VERSION`) chooses which
+  Monitoring an install runs, and the default is the new one, `actions`. After
+  an upgrade the Monitoring page lists the new monitors only. Checks and
+  standing questions saved before keep running in the background: they are on
+  no page, cannot be edited, and no new one is written
+  (`DETECTION_CHECKS_ENABLED=false` stops them). The Actions page is not
+  shown; Actions already saved keep running, except the weekly Monitoring
+  Coverage Scan and Check Review, which run on `legacy` only. Set
+  `MONITORING_VERSION=legacy` to keep the Monitoring and the Actions page
+  from before. `off` removes the Monitoring page and runs no monitor of
+  either kind. The data of both versions is kept whichever is chosen. Set the
+  same value on the server and the Celery worker. A Helm upgrade run with
+  `--reuse-values` does not pick up the new chart default and needs nothing
+  set: without the value an install runs `actions`.
+
 ## [1.5.35] - 2026-12-09
 
 ### Changed
