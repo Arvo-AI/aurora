@@ -62,6 +62,33 @@ def _schedule_config(tc, interval):
     return config
 
 
+def _saved_monitor_mark(action_id):
+    """Whether the saved Action carries the monitor mark. None when there is no such Action."""
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT trigger_config FROM actions WHERE id = %s", (action_id,))
+            row = cur.fetchone()
+    if not row:
+        return None
+    return isinstance(row[0], dict) and marked_monitor(row[0])
+
+
+def _keep_saved_mark(tc, saved_mark):
+    """The trigger_config an update sent, carrying the monitor mark the saved Action has.
+
+    The mark is given when an Action is created. An update neither drops it (the monitor
+    would keep running and be on no page) nor adds it (to a built-in Action, say).
+    """
+    if tc is None:
+        return {"monitor": True} if saved_mark else None
+    if not isinstance(tc, dict):
+        return tc  # refused by the validation that follows
+    kept = {key: value for key, value in tc.items() if key != "monitor"}
+    if saved_mark:
+        kept["monitor"] = True
+    return kept
+
+
 def _attach_monitor_results(cur, actions):
     """Add last_verdict, last_summary and last_run_session_id to monitor Actions.
 
@@ -371,6 +398,12 @@ def update_action(user_id, action_id):
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}
+
+    if "trigger_config" in body:
+        saved_mark = _saved_monitor_mark(action_id)
+        if saved_mark is None:
+            return jsonify({"error": _ERR_NOT_FOUND}), 404
+        body = {**body, "trigger_config": _keep_saved_mark(body["trigger_config"], saved_mark)}
 
     columns, vals, err = _parse_update_fields(body)
     if err:

@@ -1,4 +1,6 @@
 """Pure tests for the monitor VERDICT parser."""
+import pytest
+
 from services.actions.monitor_verdict import (
     MAX_SUMMARY_CHARS,
     final_assistant_text,
@@ -19,6 +21,27 @@ def test_problem_and_unsure():
 
 def test_case_markdown_and_separator():
     assert parse_verdict("**VERDICT: ok** - all good") == ("ok", "all good")
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("**VERDICT:** OK", ("ok", None)),
+    ("**VERDICT:** PROBLEM - disk is full", ("problem", "disk is full")),
+    ("**VERDICT**: UNSURE could not reach the cluster", ("unsure", "could not reach the cluster")),
+    ("`VERDICT: OK`", ("ok", None)),
+    ("`VERDICT: PROBLEM queue is backing up`", ("problem", "queue is backing up")),
+    ("### VERDICT: PROBLEM", ("problem", None)),
+    ("- VERDICT: OK all good", ("ok", "all good")),
+    ("> VERDICT: UNSURE", ("unsure", None)),
+    ("  * **`VERDICT: OK`** fine", ("ok", "fine")),
+])
+def test_a_verdict_line_dressed_in_markdown_still_counts(line, expected):
+    assert parse_verdict("Checked.\n" + line) == expected
+
+
+def test_markdown_does_not_make_a_verdict_of_another_word():
+    assert parse_verdict("**VERDICT:** OKAY then") == (None, None)
+    assert parse_verdict("`NO VERDICT: OK`") == (None, None)
+    assert parse_verdict("### The VERDICT: OK is in the middle of a line") == (None, None)
 
 
 def test_last_verdict_line_wins():
