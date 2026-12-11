@@ -481,16 +481,18 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
     setSavingGuest(false);
   };
 
-  const handleSourceReplies = async (enabled: boolean) => {
-    const key = "slack_investigation_complete_notifications";
+  const saveSlackSwitch = async (key: PreferenceKey, enabled: boolean, failure: string) => {
     setSavingPrefs((prev) => ({ ...prev, [key]: true }));
     if (await persistPreference(key, enabled)) {
       setPreferences((prev) => ({ ...prev, [key]: enabled }));
     } else {
-      toast({ title: "Couldn't save alert thread replies", variant: "destructive" });
+      toast({ title: failure, variant: "destructive" });
     }
     setSavingPrefs((prev) => ({ ...prev, [key]: false }));
   };
+
+  const handleSourceReplies = (enabled: boolean) =>
+    saveSlackSwitch("slack_investigation_complete_notifications", enabled, "Couldn't save alert thread replies");
 
   const handleGroupModeChange = async (
     group: typeof notificationGroups[number],
@@ -847,6 +849,40 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                   checked={preferences.slack_investigation_complete_notifications}
                   onCheckedChange={handleSourceReplies}
                   disabled={isLoadingPrefs || savingPrefs.slack_investigation_complete_notifications || !canWrite}
+                />
+              </div>
+            )}
+            {config.id === "slack" && (
+              <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div>
+                  <h4 className="font-medium text-sm">Reply in thread</h4>
+                  <p className="text-xs text-muted-foreground">
+                    On: the RCA is a reply under the alert or incident post. Off: the RCA is its own message in that channel.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Reply in thread"
+                  checked={preferences.slack_rca_reply_in_thread}
+                  onCheckedChange={(enabled) =>
+                    saveSlackSwitch("slack_rca_reply_in_thread", enabled, "Couldn't save reply in thread")}
+                  disabled={isLoadingPrefs || savingPrefs.slack_rca_reply_in_thread || !canWrite}
+                />
+              </div>
+            )}
+            {config.id === "slack" && (
+              <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div>
+                  <h4 className="font-medium text-sm">Announce investigations in the incident channel</h4>
+                  <p className="text-xs text-muted-foreground">
+                    When an incident.io incident has its own Slack channel, Aurora posts there when it starts investigating.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Announce investigations in the incident channel"
+                  checked={preferences.slack_incident_channel_announcements}
+                  onCheckedChange={(enabled) =>
+                    saveSlackSwitch("slack_incident_channel_announcements", enabled, "Couldn't save the announcement setting")}
+                  disabled={isLoadingPrefs || savingPrefs.slack_incident_channel_announcements || !canWrite}
                 />
               </div>
             )}

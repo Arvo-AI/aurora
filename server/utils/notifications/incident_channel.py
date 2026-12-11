@@ -1,7 +1,9 @@
 """The Slack channel incident.io opens for one incident.
 
-People work the incident there, so that is where Aurora says it is investigating
-and where the finished RCA goes: a channel message, pinned, not a thread reply.
+People work the incident there, so that is where the finished RCA goes, pinned:
+as a reply under the post incident.io opens the channel with, or as its own
+message when the workspace turned thread replies off. Aurora can also say there
+that it is investigating, for workspaces that turned that on.
 """
 import logging
 from typing import Any, Dict, Optional
@@ -13,6 +15,13 @@ from utils.db.connection_pool import db_pool
 logger = logging.getLogger(__name__)
 _LOG = "[IncidentChannel]"
 RCA_EVENT = "aurora_rca_reply"
+STARTED_EVENT = "aurora_rca_started"
+# Org preferences, set on the Slack manage page.
+REPLY_IN_THREAD = "slack_rca_reply_in_thread"            # default on
+ANNOUNCE = "slack_incident_channel_announcements"        # default off
+_INCIDENTIO_APP = "A01DEGPUHHC"
+# incident.io posts the incident in its channel as it creates the channel.
+_OPENING_POSTS_SECONDS = 900
 # Slack refuses these for good: a pin is a convenience, never worth a retry.
 _PIN_GIVE_UP = {"missing_scope", "already_pinned", "not_pinnable", "permission_denied", "too_many_pins"}
 
@@ -66,16 +75,49 @@ def resolve(user_id: str, data: Dict[str, Any]) -> Optional[str]:
     return channel
 
 
-def member_channel(user_id: str, client, data: Dict[str, Any]) -> Optional[str]:
-    """The incident's channel when Aurora can post there. Aurora never joins on its
-    own: it posts once someone, or an incident.io workflow, has invited it."""
+def membership(user_id: str, client, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Slack's record of the incident's channel when Aurora can post there, else None.
+    Aurora never joins on its own: it posts once someone, or an incident.io workflow,
+    has invited it. A lookup that fails raises, so that a rate limit or a timeout is
+    retried and never read as "not invited"."""
     channel = resolve(user_id, data)
     if not channel:
         return None
-    info = client.get_channel_info(channel)
-    if not info or not info.get("is_member") or info.get("is_archived"):
+    try:
+        info = client._make_request("GET", "conversations.info", {"channel": channel},
+                                    timeout=15, max_retries=1).get("channel") or {}
+    except SlackAPIError as error:
+        if error.error == "channel_not_found":  # another workspace, or private and not invited
+            return None
+        raise
+    if not info.get("is_member") or info.get("is_archived"):
         return None
-    return channel
+    return dict(info, id=channel)
+
+
+def incidentio_post(client, info: Dict[str, Any]) -> Optional[str]:
+    """The ts of the post incident.io opened the channel with: its first top-level
+    message there. The channel holds one incident, so no link has to be matched and
+    no time since the webhook has to be respected."""
+    created = float(info.get("created") or 0)
+    params = {"channel": info["id"], "oldest": f"{created:.6f}",
+              "latest": f"{created + _OPENING_POSTS_SECONDS:.6f}", "limit": 100}
+    first = None
+    while True:
+        page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
+        for message in page.get("messages") or []:
+            ts = message.get("ts")
+            app = message.get("app_id") or (message.get("bot_profile") or {}).get("app_id")
+            if not ts or app != _INCIDENTIO_APP or message.get("thread_ts") not in (None, ts):
+                continue
+            if first is None or float(ts) < float(first):
+                first = ts
+        cursor = (page.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            if page.get("has_more"):
+                raise ValueError("Incomplete Slack history page")
+            return first
+        params["cursor"] = cursor
 
 
 def started_message(data: Dict[str, Any]):
@@ -85,8 +127,14 @@ def started_message(data: Dict[str, Any]):
     title, _, _ = escaped_fields(data)
     url = _get_incident_url(data["incident_id"])
     text = (f"Aurora is investigating *{title}*. The root cause analysis will be posted "
-            f"and pinned in this channel when it finishes. <{url}|Follow the investigation>")
+            f"here when it finishes. <{url}|Follow the investigation>")
     return text, [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+
+
+def send_started(client, channel: str, data: Dict[str, Any], delivery_id: str) -> Dict[str, Any]:
+    text, blocks = started_message(data)
+    return client.send_message(channel=channel, text=text, blocks=blocks, client_msg_id=delivery_id,
+                               metadata={"event_type": STARTED_EVENT, "event_payload": {"delivery_id": delivery_id}})
 
 
 def send_rca(client, channel: str, data: Dict[str, Any], delivery_id: str) -> Dict[str, Any]:
@@ -97,20 +145,21 @@ def send_rca(client, channel: str, data: Dict[str, Any], delivery_id: str) -> Di
                                metadata={"event_type": RCA_EVENT, "event_payload": {"delivery_id": delivery_id}})
 
 
-def find_rca(client, channel: str, delivery_id: str, since: float) -> Optional[Dict[str, Any]]:
-    """The RCA this delivery already left in the channel after `since`, or None.
+def find_posted(client, channel: str, event: str, delivery_id: str, since: float) -> Optional[Dict[str, Any]]:
+    """The channel message this delivery already left after `since`, or None.
     Slack can accept a post whose response never arrives."""
     for message in client.get_channel_messages_since(channel, since):
         metadata = message.get("metadata") or {}
-        if (metadata.get("event_type") == RCA_EVENT
+        if (metadata.get("event_type") == event
                 and (metadata.get("event_payload") or {}).get("delivery_id") == delivery_id):
             return message
     return None
 
 
 def pin(client, channel: str, ts: str) -> bool:
-    """Pin the RCA so it stays findable in a long incident conversation. Needs the
-    pins:write scope; an install without it still gets the message."""
+    """Pin the RCA, a thread reply or its own message, so it stays findable in a long
+    incident conversation. Needs the pins:write scope; an install without it still
+    gets the RCA."""
     try:
         client.pin_message(channel, ts)
         return True

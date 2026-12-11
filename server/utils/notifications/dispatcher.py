@@ -536,11 +536,13 @@ def notify_worth_a_look(org_id: str, candidate: Dict[str, Any],
 # ---------------------------------------------------------------------------
 
 
-def _queue_slack_started_notice(user_id: str, incident_id: str, incident_data: Dict[str, Any]) -> None:
+def _queue_slack_started_notice(user_id: str, org_id: str, incident_id: str, incident_data: Dict[str, Any]) -> None:
     """Slack hears about a start only in the channel incident.io opened for this
     incident: the people working it see that an investigation is already running."""
     if incident_data.get('source_type') != 'incidentio' or not _has_slack_connected(user_id):
         return
+    if not get_org_preference(org_id, 'slack_incident_channel_announcements', default=False):
+        return  # off unless the workspace turned it on (Slack manage page)
     try:
         from tasks.slack_source_reply import queue_started_notice
         queue_started_notice(user_id, incident_id)
@@ -566,7 +568,7 @@ def notify_investigation_started(user_id: str, incident_id: str) -> None:
         if email_general and email_start:
             _send_emails(org_id, user_id, 'send_investigation_started_email', incident_data)
 
-        _queue_slack_started_notice(user_id, incident_id, incident_data)
+        _queue_slack_started_notice(user_id, org_id, incident_id, incident_data)
 
         # --- Google Chat ---
         google_chat_enabled = bool(get_org_preference(org_id, 'google_chat_investigation_notifications', default=True))

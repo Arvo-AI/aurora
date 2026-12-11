@@ -78,6 +78,8 @@ export const slackManageConfig: ChatPlatformManageConfig = {
   ],
   defaultPreferences: {
     slack_investigation_complete_notifications: true,
+    slack_rca_reply_in_thread: true,
+    slack_incident_channel_announcements: false,
     slack_action_start_notifications: true,
     slack_action_complete_notifications: true,
   },
