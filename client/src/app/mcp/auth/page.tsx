@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Loader2, Plug, RefreshCw, Trash2 } from "lucide-react";
-import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
+import ConnectorAuthGuard, { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,7 +15,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { getUserFriendlyError } from "@/lib/utils";
 import {
-  mcpService, McpDetectResult, McpRegisterPayload, McpServerSummary, McpToolMode,
+  mcpService, McpDetectResult, McpMemberLink, McpRegisterPayload, McpServerSummary, McpToolMode,
 } from "@/lib/services/mcp";
 
 const EMPTY_FORM: McpRegisterPayload = {
@@ -24,7 +24,19 @@ const EMPTY_FORM: McpRegisterPayload = {
   authType: "bearer",
   token: "",
   headerName: "",
+  tenantId: "",
+  clientId: "",
+  clientSecret: "",
+  scope: "",
 };
+
+/** The Entra app every user signs in with, and the server's delegated scope. */
+const ENTRA_FIELDS = [
+  { key: "tenantId", label: "Tenant ID", placeholder: "00000000-0000-0000-0000-000000000000" },
+  { key: "clientId", label: "Application (client) ID", placeholder: "" },
+  { key: "clientSecret", label: "Client secret", placeholder: "" },
+  { key: "scope", label: "Server scope", placeholder: "api://<server-app-id>/access" },
+] as const;
 
 /** Give up if the user abandons the consent screen, so the form unlocks. */
 const OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
@@ -78,6 +90,9 @@ function waitForOAuthCode(popup: Window, expectedState: string): Promise<{ code:
 
 export default function McpAuthPage() {
   const { toast } = useToast();
+  const { canWrite, isLoaded } = useCanWriteConnectors();
+  const [links, setLinks] = useState<McpMemberLink[]>([]);
+  const [revoking, setRevoking] = useState(false);
   const [servers, setServers] = useState<McpServerSummary[]>([]);
   const [maxServers, setMaxServers] = useState(10);
   const [form, setForm] = useState<McpRegisterPayload>(EMPTY_FORM);
@@ -108,6 +123,30 @@ export default function McpAuthPage() {
   }, [toast]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const loadLinks = useCallback(async () => {
+    try {
+      setLinks(await mcpService.listLinks());
+    } catch (error: unknown) {
+      toast({ title: "Could not load member links", description: getUserFriendlyError(error), variant: "destructive" });
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (isLoaded && canWrite) void loadLinks();
+  }, [isLoaded, canWrite, loadLinks]);
+
+  const revokeLink = async (link: McpMemberLink) => {
+    setRevoking(true);
+    try {
+      await mcpService.revokeLink(link.user, link.server);
+      await Promise.all([loadLinks(), load()]);
+    } catch (error: unknown) {
+      toast({ title: "Could not revoke link", description: getUserFriendlyError(error), variant: "destructive" });
+    } finally {
+      setRevoking(false);
+    }
+  };
 
   const handleRegister = async (payload: McpRegisterPayload = form) => {
     setPhase("connecting");
@@ -186,6 +225,78 @@ export default function McpAuthPage() {
     }
   };
 
+  /**
+   * Sign in with Microsoft Entra in a popup, for a per-user server.
+   *
+   * ``start`` returns the sign-in URL: registering a new server (the registrar
+   * signs in first, so Aurora can list its tools) or linking the caller's own
+   * account to an existing one. The code is redeemed server-side.
+   */
+  const runEntra = async (
+    start: () => Promise<{ authorizeUrl: string; state: string }>,
+    done: (result: { server?: McpServerSummary; label?: string }) => string,
+  ) => {
+    let popup: Window | null = null;
+    try {
+      const { authorizeUrl, state } = await start();
+      popup = window.open(authorizeUrl, "mcp-entra", "width=600,height=760");
+      if (!popup) {
+        throw new Error("Allow pop-ups for this site to sign in.");
+      }
+      const { code } = await waitForOAuthCode(popup, state);
+      const result = await mcpService.completeEntra(code, state);
+      toast({ title: done(result) });
+      await load();
+      return true;
+    } catch (error: unknown) {
+      toast({
+        title: "Could not sign in",
+        description: getUserFriendlyError(error),
+        variant: "destructive",
+      });
+      return false;
+    } finally {
+      popup?.close();
+    }
+  };
+
+  const handleEntraRegister = async () => {
+    setPhase("signin");
+    const ok = await runEntra(
+      () => mcpService.startEntra(form),
+      ({ server }) => `Connected to ${server?.label ?? form.label} as you. Each user links their own account.`,
+    );
+    if (ok) {
+      setForm(EMPTY_FORM);
+      setDetected(null);
+      setManual(false);
+    }
+    setPhase("idle");
+  };
+
+  const handleLink = async (label: string) => {
+    setBusyLabel(label);
+    await runEntra(() => mcpService.linkEntra(label), () => `Your account is linked to ${label}`);
+    setBusyLabel(null);
+  };
+
+  const handleUnlink = async (label: string) => {
+    setBusyLabel(label);
+    try {
+      await mcpService.unlinkEntra(label);
+      toast({ title: `Your account is unlinked from ${label}` });
+      await load();
+    } catch (error: unknown) {
+      toast({
+        title: `Could not unlink ${label}`,
+        description: getUserFriendlyError(error),
+        variant: "destructive",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
   const handleRefresh = async (label: string) => {
     setBusyLabel(label);
     try {
@@ -245,9 +356,11 @@ export default function McpAuthPage() {
   };
 
   const isOAuth = form.authType === "oauth";
+  const isEntra = form.authType === "entra";
   // OAuth collects its credential in the popup, not the form. Before detection
   // has run there is nothing to ask for yet, so the field stays hidden.
-  const needsToken = (manual || detected === "token") && form.authType !== "none" && !isOAuth;
+  const needsToken =
+    (manual || detected === "token") && form.authType !== "none" && !isOAuth && !isEntra;
   const atCapacity = servers.length >= maxServers;
   // Before detection runs there is nothing to validate beyond name and URL:
   // which credential fields matter is not known yet.
@@ -256,6 +369,7 @@ export default function McpAuthPage() {
     Boolean(form.url.trim()) &&
     (!needsToken || Boolean(form.token?.trim())) &&
     (form.authType !== "header" || Boolean(form.headerName?.trim())) &&
+    (!isEntra || ENTRA_FIELDS.every(({ key }) => form[key]?.trim())) &&
     !submitting &&
     !atCapacity;
 
@@ -273,6 +387,9 @@ export default function McpAuthPage() {
    * from the user: a token it does not have.
    */
   const handleSubmit = async () => {
+    if (manual && isEntra) {
+      return handleEntraRegister();
+    }
     if (manual || detected) {
       return isOAuth ? handleOAuth() : handleRegister();
     }
@@ -437,12 +554,35 @@ export default function McpAuthPage() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="oauth">OAuth (sign in)</SelectItem>
+                        <SelectItem value="entra">Microsoft Entra (each user signs in)</SelectItem>
                         <SelectItem value="bearer">Bearer token</SelectItem>
                         <SelectItem value="header">Custom header</SelectItem>
                         <SelectItem value="none">None</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
+                  {isEntra && (
+                    <>
+                      {ENTRA_FIELDS.map(({ key, label, placeholder }) => (
+                        <div key={key} className="space-y-2">
+                          <Label htmlFor={`mcp-entra-${key}`}>{label}</Label>
+                          <Input
+                            id={`mcp-entra-${key}`}
+                            type={key === "clientSecret" ? "password" : "text"}
+                            autoComplete="off"
+                            placeholder={placeholder}
+                            value={form[key]}
+                            onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                          />
+                        </div>
+                      ))}
+                      <p className="text-xs text-muted-foreground sm:col-span-2">
+                        Every user signs in with their own Microsoft account, so the server
+                        sees who is asking and applies their roles. You sign in first.
+                        The app needs a Web redirect URI of {`${typeof window === "undefined" ? "" : window.location.origin}/mcp/callback`}.
+                      </p>
+                    </>
+                  )}
                   {form.authType === "header" && (
                     <div className="space-y-2">
                       <Label htmlFor="mcp-header">Header name</Label>
@@ -484,12 +624,37 @@ export default function McpAuthPage() {
               ) : (
                 <>
                   <Plug className="mr-2 h-4 w-4" />
-                  {isOAuth ? "Sign in and connect" : "Connect"}
+                  {isOAuth || isEntra ? "Sign in and connect" : "Connect"}
                 </>
               )}
             </Button>
           </CardContent>
         </Card>
+
+        {canWrite && (
+          <Card>
+            <CardHeader><CardTitle>Member links</CardTitle></CardHeader>
+            <CardContent>
+              {links.length === 0 ? <p>No linked accounts.</p> : (
+                <ul className="space-y-3">
+                  {links.map((link) => (
+                    <li key={JSON.stringify([link.user, link.server])} className="flex items-center justify-between gap-3">
+                      <div>
+                        <p>{link.displayName || link.user} · {link.server}</p>
+                        <p className="text-sm text-muted-foreground">
+                          Linked {new Date(link.linkedAt).toLocaleString()} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
+                        </p>
+                      </div>
+                      <Button variant="outline" size="sm" disabled={revoking} onClick={() => revokeLink(link)}>
+                        Revoke
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardHeader>
@@ -517,14 +682,35 @@ export default function McpAuthPage() {
                           {/* Tool count lives on the expander below, which is
                               where it is actionable. */}
                           <Badge variant="outline" className="text-xs font-normal">
-                            {server.authType === "none" ? "no auth" : server.authType}
+                            {server.authType === "none"
+                              ? "no auth"
+                              : server.authType === "entra"
+                                ? "entra, per user"
+                                : server.authType}
                           </Badge>
+                          {server.authType === "entra" && (
+                            <Badge variant={server.linked ? "secondary" : "destructive"} className="text-xs font-normal">
+                              {server.link === "reconnect" ? "reconnect needed" : server.linked ? "your account linked" : "your account not linked"}
+                            </Badge>
+                          )}
                         </div>
                         <p className="mt-1 truncate text-xs text-muted-foreground">
                           {server.url}
                         </p>
                       </div>
                       <div className="flex gap-2">
+                        {server.authType === "entra" && (
+                          <Button
+                            variant={server.linked ? "ghost" : "default"}
+                            size="sm"
+                            disabled={busyLabel === server.label}
+                            onClick={() =>
+                              server.linked ? handleUnlink(server.label) : handleLink(server.label)
+                            }
+                          >
+                            {server.link === "reconnect" ? "Reconnect" : server.linked ? "Unlink my account" : "Connect my account"}
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"

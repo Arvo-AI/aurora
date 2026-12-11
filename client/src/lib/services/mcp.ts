@@ -16,11 +16,16 @@ export interface McpServerSummary {
   label: string;
   url: string;
   transport: 'streamable_http' | 'sse';
-  authType: 'bearer' | 'header' | 'oauth' | 'none';
+  authType: McpAuthType;
   toolCount: number;
+  /** Per-user (entra) servers only: whether the signed-in user linked their account. */
+  linked?: boolean;
+  link?: 'linked' | 'not_linked' | 'reconnect';
   tools: McpToolSummary[];
   validatedAt?: string;
 }
+
+export type McpAuthType = 'bearer' | 'header' | 'oauth' | 'entra' | 'none';
 
 export interface McpServerList {
   servers: McpServerSummary[];
@@ -32,9 +37,14 @@ export interface McpRegisterPayload {
   url: string;
   /** Omitted means "detect it" -- the backend tries streamable HTTP then SSE. */
   transport?: 'streamable_http' | 'sse';
-  authType: 'bearer' | 'header' | 'oauth' | 'none';
+  authType: McpAuthType;
   token?: string;
   headerName?: string;
+  /** entra: the Entra app every user signs in with, and the server's delegated scope. */
+  tenantId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
 }
 
 /** What a URL needs to connect, probed before the user is asked anything. */
@@ -44,6 +54,15 @@ export interface McpDetectResult {
 }
 
 const API_BASE = '/api/mcp/servers';
+const LINKS_API = '/api/mcp/links';
+
+export interface McpMemberLink {
+  user: string;
+  displayName?: string;
+  server: string;
+  linkedAt: string;
+  lastUsedAt: string | null;
+}
 const CONNECTED_FLAG = 'isMcpConnected';
 
 // Registration probes the remote server, so it can legitimately take a while.
@@ -58,6 +77,15 @@ function setConnectedFlag(connected: boolean): void {
 }
 
 export const mcpService = {
+  async listLinks(): Promise<McpMemberLink[]> {
+    const { links } = await apiRequest<{ links: McpMemberLink[] }>(LINKS_API, { cache: 'no-store' });
+    return links;
+  },
+
+  async revokeLink(user: string, server: string): Promise<void> {
+    await apiRequest(`${LINKS_API}/${encodeURIComponent(user)}/${encodeURIComponent(server)}`, { method: 'DELETE', retries: 0 });
+  },
+
   async listServers(): Promise<McpServerList> {
     const data = await apiRequest<McpServerList>(API_BASE, { cache: 'no-store' });
     const servers = data?.servers ?? [];
@@ -121,6 +149,43 @@ export const mcpService = {
       ...REGISTER_OPTIONS,
       method: 'POST',
       body: JSON.stringify(payload),
+      cache: 'no-store',
+    });
+  },
+
+  /** Register a per-user Entra server: returns the registrar's sign-in URL. */
+  async startEntra(payload: McpRegisterPayload): Promise<{ authorizeUrl: string; state: string }> {
+    return apiRequest<{ authorizeUrl: string; state: string }>(`${API_BASE}/entra/start`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    });
+  },
+
+  /** Link the signed-in user's own Microsoft account to a per-user server. */
+  async linkEntra(label: string): Promise<{ authorizeUrl: string; state: string }> {
+    return apiRequest<{ authorizeUrl: string; state: string }>(
+      `${API_BASE}/${encodeURIComponent(label)}/entra/link`,
+      { ...REGISTER_OPTIONS, method: 'POST', cache: 'no-store' },
+    );
+  },
+
+  async completeEntra(code: string, state: string): Promise<{ server?: McpServerSummary; label?: string }> {
+    const data = await apiRequest<{ server?: McpServerSummary; label?: string }>(`${API_BASE}/entra/complete`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify({ code, state }),
+      cache: 'no-store',
+    });
+    if (data.server) setConnectedFlag(true);
+    return data;
+  },
+
+  async unlinkEntra(label: string): Promise<void> {
+    await apiRequest(`${API_BASE}/${encodeURIComponent(label)}/entra/link`, {
+      method: 'DELETE',
+      retries: 0,
       cache: 'no-store',
     });
   },

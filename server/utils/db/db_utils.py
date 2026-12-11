@@ -1279,6 +1279,24 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
                 """,
+                # One user's own credential for one per-user (Entra) custom MCP
+                # server (connectors/mcp_connector/entra.py). The secret is in Vault.
+                "mcp_user_credentials": """
+                    CREATE TABLE IF NOT EXISTS mcp_user_credentials (
+                        id SERIAL PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(255) NOT NULL,
+                        label VARCHAR(64) NOT NULL,
+                        secret_ref VARCHAR(512) NOT NULL,
+                        server_url TEXT NOT NULL,
+                        client_id VARCHAR(255) NOT NULL,
+                        last_used_at TIMESTAMP,
+                        created_at TIMESTAMP DEFAULT NOW(),
+                        status VARCHAR(16) NOT NULL DEFAULT 'linked',
+                        updated_at TIMESTAMP DEFAULT NOW(),
+                        UNIQUE (org_id, user_id, label)
+                    );
+                """,
                 # A laptop running the aurora CLI. It runs Aurora's read-only commands
                 # with the engineer's own login and returns the output
                 # (services/laptop). Only a hash of its token is stored.
@@ -2168,6 +2186,7 @@ def initialize_tables():
                 "rca_notification_emails",
                 "kubectl_agent_tokens",
                 "mcp_tokens",
+                "mcp_user_credentials",
                 "kubeconfig_clusters",
                 "user_manual_vms",
             ]
