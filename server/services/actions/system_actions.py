@@ -21,6 +21,7 @@ from services.actions.coverage_scan_action import (
     DEFAULT_COVERAGE_SCAN_INSTRUCTIONS,
     SYSTEM_KEY as COVERAGE_SCAN_KEY,
 )
+from services.detection import MONITORING_LEGACY, monitoring_version
 from utils.db.connection_pool import db_pool
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,12 @@ SYSTEM_ACTIONS = [
         "instructions": None,
     },
 ]
+
+# The built-ins that belong to legacy Monitoring. An install on another version
+# does not seed them; rows an org already has are kept.
+LEGACY_MONITORING_KEYS = (CHECK_REVIEW_KEY, COVERAGE_SCAN_KEY)
+if monitoring_version() != MONITORING_LEGACY:
+    SYSTEM_ACTIONS = [a for a in SYSTEM_ACTIONS if a["system_key"] not in LEGACY_MONITORING_KEYS]
 
 
 _DEFAULT_INSTRUCTIONS = {

@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 
 from celery_config import celery_app
-from services.detection import PROVIDER_LAPTOP, STATE_PROVEN, STATUS_ERROR, checks_enabled
+from services.detection import PROVIDER_LAPTOP, STATE_PROVEN, STATUS_ERROR, checks_enabled, checks_run
 from services.detection import access, attention, cases, consolidation, describe, ownership, record, replay
 from services.detection.assertion import Verdict
 from services.detection.execution import judge
@@ -144,7 +144,7 @@ def run_due_checks():
     Also asks for the title of any check that has none yet (describe.py), so
     the Monitoring page only ever reads.
     """
-    if not checks_enabled():
+    if not checks_run():
         return
 
     claimed, awaiting, handed_over, untitled = [], [], [], []
@@ -166,7 +166,8 @@ def run_due_checks():
             for fire_id, check_id, observed, created_by
             in fires_awaiting_a_case(cur, org_id, MAX_CASE_RETRIES_PER_ORG_PER_TICK)
         )
-        if describe.pending(cur, org_id):
+        # Titles are for the legacy page: none is written where there is no such page.
+        if checks_enabled() and describe.pending(cur, org_id):
             untitled.append((org_id, user_id))
 
     _for_each_org(_claim, "claiming due checks")
@@ -241,7 +242,7 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
     """Execute one claimed check, record the result, and open a case if it earned one."""
     # Checked here too: runs queued before the switch was turned off must not
     # execute commands after it.
-    if not checks_enabled():
+    if not checks_run():
         return
     started = time.monotonic()
     try:
@@ -299,7 +300,7 @@ def run_due_questions():
     Also closes looks that ended without answering, and opens the incident a
     problem is still waiting for.
     """
-    if not checks_enabled():
+    if not checks_run():
         return
     from services.detection import questions
 
@@ -335,7 +336,7 @@ def run_due_questions():
 @celery_app.task(name="services.detection.runner.grade_fires")
 def grade_fires():
     """Decide which fires were real, and move checks between silent and proven."""
-    if not checks_enabled():
+    if not checks_run():
         return
 
     def _grade(cur, conn, _user_id, org_id):
@@ -351,7 +352,7 @@ def grade_fires():
 @celery_app.task(name="services.detection.runner.watch_access")
 def watch_access():
     """Tell the installer, once per outage, when Aurora cannot run its checks."""
-    if not checks_enabled():
+    if not checks_run():
         return
 
     def _watch(cur, conn, user_id, org_id):
@@ -376,7 +377,7 @@ def watch_access():
 @celery_app.task(name="services.detection.runner.consolidate_checks")
 def consolidate_checks():
     """Retire duplicates, checks that were only ever wrong, and the weakest past the ceiling."""
-    if not checks_enabled():
+    if not checks_run():
         return
 
     def _consolidate(cur, conn, _user_id, org_id):
@@ -408,7 +409,7 @@ def describe_checks(org_id: str, user_id: str):
 @celery_app.task(name="services.detection.runner.spend_attention")
 def spend_attention():
     """Post "worth a look" for long failures of unproven checks, within the weekly budget."""
-    if not checks_enabled():
+    if not checks_run():
         return
 
     def _spend(cur, conn, user_id, org_id):
@@ -540,7 +541,7 @@ def run_fire_drills():
     against a customer's system and can take as long as the command timeout,
     so a few hundred of them in one task would not finish.
     """
-    if not checks_enabled():
+    if not checks_run():
         return
 
     targets = []
@@ -567,7 +568,7 @@ def run_fire_drill(check_id: str, org_id: str, user_id: str):
     test that says so. A demoted check is put up for review, so the agent
     looks at why.
     """
-    if not checks_enabled():
+    if not checks_run():
         return
     try:
         with _org_cursor(user_id, org_id) as (cur, _conn):

@@ -14,6 +14,7 @@ from functools import wraps
 from flask import Blueprint, g, jsonify, request
 
 from services.laptop import accounts, anonymous_accounts_enabled, channel, findings, max_new_accounts_per_hour, runner_enabled, store
+from services.detection import MONITORING_LEGACY, monitoring_version
 from services.laptop import onboarding
 from utils.web.limiter_ext import limiter
 
@@ -221,7 +222,8 @@ def status(install):
     """What the CLI prints for `aurora status`."""
     state = accounts.claim_state(install.org_id)
     try:
-        checks = _check_counts(install)
+        # Checks are legacy Monitoring's. On any other version there is no count to report.
+        checks = _check_counts(install) if monitoring_version() == MONITORING_LEGACY else None
     except Exception:
         logger.debug("[Laptop] could not count checks for status", exc_info=True)
         checks = None

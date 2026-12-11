@@ -27,6 +27,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from celery_config import celery_app
 from connectors.slack_connector import read_limit
+from services.detection import MONITORING_LEGACY, monitoring_version
 from services.detection import chat_intake_enabled, chat_memory, chat_pace, chat_reader, chat_signals
 from services.detection.runner import _for_each_org, _org_cursor
 from utils.log_sanitizer import sanitize
@@ -310,7 +311,7 @@ def _keep(cur, org_id: str, turn: chat_signals.Turn, new: list, reports, newest_
         return
     for report in reports:
         kept = chat_signals.keep_report(cur, org_id, channel_id, report)
-        if kept and report.asset:
+        if kept and report.asset and _has_checks():
             chat_signals.run_checks_now(cur, org_id, report.asset)
     chat_signals.advance(cur, org_id, channel_id, newest_ts, turn.claim, upto)
     chat_pace.done(org_id, channel_id)
@@ -456,6 +457,11 @@ def _related_lines(related: List[Dict[str, Any]]) -> str:
     )
 
 
+def _has_checks() -> bool:
+    """Whether this install has checks for a look to draw on: they are legacy Monitoring's."""
+    return monitoring_version() == MONITORING_LEGACY
+
+
 def verification_prompt(report: Dict[str, Any], checks: List[Dict[str, Any]],
                         level: str = chat_signals.LEVEL_LISTEN,
                         related: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -475,7 +481,9 @@ def verification_prompt(report: Dict[str, Any], checks: List[Dict[str, Any]],
                                            c["last_observed"] or "none")
             for c in checks
         ) + "\n"
-    return VERIFY_PROMPT.format(
+    # Where there are no checks the prompt has no line for them.
+    template = VERIFY_PROMPT if _has_checks() else VERIFY_PROMPT.replace("{checks}\n", "")
+    return template.format(
         claim=report["claim"], asset_line=asset_line, checks=lines, report_id=report["id"],
         related=_related_lines(related or []), reply=reply,
     )
@@ -502,7 +510,7 @@ def _start_verifications(user_id: str, org_id: str, team_id: str, company: str) 
         investigator = _investigator(cur, org_id, user_id) if reports else user_id
         for report in reports:
             report["checks"] = (chat_signals.failing_checks_on(cur, org_id, report["asset"])
-                                if report["asset"] else [])
+                                if report["asset"] and _has_checks() else [])
             channel = chat_signals.channel_level(cur, org_id, team_id, report["channel_id"], company)
             report["level"] = channel["level"] if channel else chat_signals.LEVEL_LISTEN
             report["related"] = chat_signals.related_reports(cur, org_id, team_id, report)
