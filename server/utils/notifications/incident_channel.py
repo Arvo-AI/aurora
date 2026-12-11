@@ -5,6 +5,7 @@ as a reply under the post incident.io opens the channel with, or as its own
 message when the workspace turned thread replies off. Aurora can also say there
 that it is investigating, for workspaces that turned that on.
 """
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -22,6 +23,8 @@ ANNOUNCE = "slack_incident_channel_announcements"        # default off
 _INCIDENTIO_APP = "A01DEGPUHHC"
 # incident.io posts the incident in its channel as it creates the channel.
 _OPENING_POSTS_SECONDS = 900
+_PROGRESS_KEY = "rca:incident-opening:v1:"
+_PROGRESS_SECONDS = 3600
 # Slack refuses these for good: a pin is a convenience, never worth a retry.
 _PIN_GIVE_UP = {"missing_scope", "already_pinned", "not_pinnable", "permission_denied", "too_many_pins"}
 
@@ -102,28 +105,62 @@ def _is_incidentio_post(message: Dict[str, Any]) -> bool:
     return bool(ts) and app == _INCIDENTIO_APP and message.get("thread_ts") in (None, ts)
 
 
-def _opening_messages(client, info: Dict[str, Any]):
-    """Every message of the channel's first minutes. Raises unless Slack gave them all."""
+def _read_progress(cache, key: str) -> Dict[str, Any]:
+    try:
+        saved = cache.get(key) if cache is not None else None
+        return json.loads(saved) if saved else {}
+    except Exception:
+        logger.warning("%s Opening-post progress unavailable", _LOG)
+        return {}
+
+
+def _write_progress(cache, key: str, progress: Optional[Dict[str, Any]]) -> None:
+    if cache is None:
+        return
+    try:
+        if progress is None:
+            cache.delete(key)
+        else:
+            cache.setex(key, _PROGRESS_SECONDS, json.dumps(progress))
+    except Exception:
+        logger.warning("%s Could not keep opening-post progress", _LOG)
+
+
+def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
+    """The ts of the post incident.io opened the channel with: its first top-level
+    message in the channel's first minutes. The channel holds one incident, so no link
+    has to be matched and no time since the webhook has to be respected. Raises unless
+    Slack gave every page.
+
+    A workspace may allow one history call a minute, and a busy channel has more than
+    one page. With a `cache`, the pages already read are kept: the attempt after a
+    rate limit carries on from the next page, and the answer is read once."""
+    key = _PROGRESS_KEY + info["id"]
+    progress = _read_progress(cache, key)
+    if progress.get("done"):
+        return progress.get("post")
+    post, cursor = progress.get("post"), progress.get("cursor")
     created = float(info.get("created") or 0)
     params = {"channel": info["id"], "oldest": f"{created:.6f}",
               "latest": f"{created + _OPENING_POSTS_SECONDS:.6f}", "limit": 100}
     while True:
-        page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
-        yield from page.get("messages") or []
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
+        except SlackAPIError as error:
+            if error.error == "invalid_cursor":  # kept too long: the next attempt starts over
+                _write_progress(cache, key, None)
+            raise
+        found = [message["ts"] for message in page.get("messages") or [] if _is_incidentio_post(message)]
+        post = min(found + ([post] if post else []), key=float, default=None)
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
             if page.get("has_more"):
                 raise ValueError("Incomplete Slack history page")
-            return
-        params["cursor"] = cursor
-
-
-def incidentio_post(client, info: Dict[str, Any]) -> Optional[str]:
-    """The ts of the post incident.io opened the channel with: its first top-level
-    message there. The channel holds one incident, so no link has to be matched and
-    no time since the webhook has to be respected."""
-    posts = [message["ts"] for message in _opening_messages(client, info) if _is_incidentio_post(message)]
-    return min(posts, key=float) if posts else None
+            _write_progress(cache, key, {"done": True, "post": post})
+            return post
+        _write_progress(cache, key, {"post": post, "cursor": cursor})
 
 
 def started_message(data: Dict[str, Any]):

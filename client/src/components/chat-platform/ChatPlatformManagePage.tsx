@@ -97,6 +97,8 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
   const [guestPrefError, setGuestPrefError] = useState<string | null>(null);
   const [savingGuest, setSavingGuest] = useState(false);
   const [isLoadingPrefs, setIsLoadingPrefs] = useState(true);
+  // False until a read succeeded: a switch must not show a default as the saved setting.
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState<Record<string, boolean>>({});
 
   const [connectedChannels, setConnectedChannels] = useState<ChatPlatformChannel[]>([]);
@@ -251,6 +253,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
       const data = await response.json();
       const stored = data.preferences as Record<string, unknown> | undefined;
       setPreferences((prev) => ({ ...prev, ...booleansFromPrefs(defaults, stored) }));
+      setPrefsLoaded(true);
       if (config.guestAccess) {
         // Never saved: keep the same default the backend uses.
         setAllowUnregistered(storedBoolean(
@@ -848,7 +851,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                   aria-label="Alert thread replies"
                   checked={preferences.slack_investigation_complete_notifications}
                   onCheckedChange={handleSourceReplies}
-                  disabled={isLoadingPrefs || savingPrefs.slack_investigation_complete_notifications || !canWrite}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_investigation_complete_notifications || !canWrite}
                 />
               </div>
             )}
@@ -865,7 +868,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                   checked={preferences.slack_rca_reply_in_thread}
                   onCheckedChange={(enabled) =>
                     saveSlackSwitch("slack_rca_reply_in_thread", enabled, "Couldn't save reply in thread")}
-                  disabled={isLoadingPrefs || savingPrefs.slack_rca_reply_in_thread || !canWrite}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_rca_reply_in_thread || !canWrite}
                 />
               </div>
             )}
@@ -874,15 +877,16 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                 <div>
                   <h4 className="font-medium text-sm">Announce investigations in the incident channel</h4>
                   <p className="text-xs text-muted-foreground">
-                    When an incident.io incident has its own Slack channel, Aurora posts there when it starts investigating.
+                    When an incident.io incident has its own Slack channel, Aurora posts there when it starts investigating. Needs Alert thread replies on, here and on the incident.io connector.
                   </p>
                 </div>
                 <Switch
                   aria-label="Announce investigations in the incident channel"
-                  checked={preferences.slack_incident_channel_announcements}
+                  checked={preferences.slack_incident_channel_announcements && preferences.slack_investigation_complete_notifications}
                   onCheckedChange={(enabled) =>
                     saveSlackSwitch("slack_incident_channel_announcements", enabled, "Couldn't save the announcement setting")}
-                  disabled={isLoadingPrefs || savingPrefs.slack_incident_channel_announcements || !canWrite}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_incident_channel_announcements || !canWrite
+                    || !preferences.slack_investigation_complete_notifications}
                 />
               </div>
             )}

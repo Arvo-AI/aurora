@@ -16,6 +16,8 @@ from utils.auth.enforcer import enforce_with_reload
 import json
 
 SOURCE_REPLY_KEYS = frozenset(SOURCE_REPLY_PREFERENCES.values())
+# Switches a worker reads as true or false: anything else is refused on write.
+BOOLEAN_KEYS = SOURCE_REPLY_KEYS | {'slack_rca_reply_in_thread', 'slack_incident_channel_announcements'}
 ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     *SOURCE_REPLY_KEYS,
     'rca_email_notifications',
@@ -102,8 +104,8 @@ def set_user_preferences(user_id):
         logger.warning(f"Missing preference key for user {user_id}")
         return jsonify({"error": "Missing preference key"}), 400
 
-    if key in SOURCE_REPLY_KEYS and not isinstance(value, bool):
-        return jsonify({"error": "Alert thread reply preference must be a boolean"}), 400
+    if key in BOOLEAN_KEYS and not isinstance(value, bool):
+        return jsonify({"error": f"{key} must be true or false"}), 400
     if key in ENABLE_VIA_DEDICATED_ENDPOINT and value:
         return jsonify({"error": ENABLE_VIA_DEDICATED_ENDPOINT[key]}), 400
 
@@ -230,8 +232,8 @@ def set_batch_preferences(user_id):
         return jsonify({"error": "preferences must be a dictionary"}), 400
 
     for key, value in preferences.items():
-        if key in SOURCE_REPLY_KEYS and not isinstance(value, bool):
-            return jsonify({"error": "Alert thread reply preference must be a boolean"}), 400
+        if key in BOOLEAN_KEYS and not isinstance(value, bool):
+            return jsonify({"error": f"{key} must be true or false"}), 400
         if key in ENABLE_VIA_DEDICATED_ENDPOINT and value:
             return jsonify({"error": ENABLE_VIA_DEDICATED_ENDPOINT[key]}), 400
 

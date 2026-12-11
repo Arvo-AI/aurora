@@ -113,7 +113,7 @@ def _incident_channel_target(client, org, team, data, target):
         return None, None if target and target.get("own") else target
     parent = None
     if get_org_preference(org, incident_channel.REPLY_IN_THREAD, default=True, strict=True):
-        parent = incident_channel.incidentio_post(client, info)
+        parent = incident_channel.incidentio_post(client, info, cache=get_redis_client())
     found = {"team": team, "channel": info["id"], "own": True}
     found.update({"ts": parent} if parent else {"in_channel": True})
     same_place = target and all(target.get(key) == found.get(key) for key in ("channel", "ts", "in_channel"))
@@ -194,6 +194,11 @@ def _post_in_thread(client, target, data, incident_id, now):
     target.setdefault("post_attempted_at", now)
     result = send_source_rca_reply(client, target["channel"], target["ts"], data, delivery_id)
     if placed_thread_ts(result) == target["ts"]:
+        return result["ts"]
+    if target.get("own"):
+        # The opening post went away between the lookup and the send. In the
+        # incident's own channel a message is where the RCA goes without one: keep it.
+        target["in_channel"] = True
         return result["ts"]
     # Slack can accept a reply as a channel post if the parent
     # disappears. Retain the ts until cleanup succeeds.
@@ -328,21 +333,28 @@ def bot_joined_channel(user_id, channel):
     _bot_joined_channel(user_id, channel)
 
 
-def _resolve_recent_channels(user_id, org):
+# One incident.io call per incident asked about, on every channel Aurora is invited to.
+_JOIN_LOOKBACK = "7 days"
+_JOIN_LOOKUPS = 50
+
+
+def _resolve_recent_channels(user_id, org, channel):
     """Incidents that finished before incident.io had opened their channel have none
-    on record: ask again now that Aurora was invited somewhere."""
+    on record: ask again now that Aurora was invited to `channel`, newest first, until
+    one of them turns out to be that channel's incident."""
     from utils.notifications.dispatcher import _get_incident_data
 
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         set_rls_context(cur, conn, user_id)
         cur.execute("""SELECT user_id, id FROM incidents WHERE org_id=%s AND source_type='incidentio'
                        AND slack_incident_channel IS NULL AND slack_source_reply_ts IS NULL
-                       AND created_at > NOW() - interval '1 day' ORDER BY created_at DESC LIMIT 10""", (org,))
+                       AND created_at > NOW() - %s::interval ORDER BY created_at DESC LIMIT %s""",
+                    (org, _JOIN_LOOKBACK, _JOIN_LOOKUPS))
         unresolved = cur.fetchall()
     for owner, incident in unresolved:
         data = _get_incident_data(str(incident), owner)
-        if data:
-            incident_channel.resolve(owner, data)
+        if data and incident_channel.resolve(owner, data) == channel:
+            return
 
 
 def _bot_joined_channel(user_id, channel):
@@ -352,13 +364,13 @@ def _bot_joined_channel(user_id, channel):
         org = set_rls_context(cur, conn, user_id)
     if not org:
         return
-    _resolve_recent_channels(user_id, org)
+    _resolve_recent_channels(user_id, org, channel)
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         set_rls_context(cur, conn, user_id)
         cur.execute("""SELECT user_id, id, aurora_status='complete' AND rca_unfinished_reason IS NULL
                        FROM incidents WHERE org_id=%s AND source_type='incidentio'
                        AND slack_incident_channel=%s AND slack_source_reply_ts IS NULL
-                       AND created_at > NOW() - interval '7 days'""", (org, channel))
+                       AND created_at > NOW() - %s::interval""", (org, channel, _JOIN_LOOKBACK))
         rows = cur.fetchall()
     for owner, incident, done in rows:
         if done:

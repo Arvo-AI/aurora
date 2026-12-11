@@ -29,6 +29,7 @@ def slack(monkeypatch):
     a post, and what Aurora posted and pinned there."""
     state = SimpleNamespace(
         member=True, posts=[], pins=[], lose_response=False, pin_error=None, info_answer=None,
+        parent_gone=False, deleted=[], pages=None, page_reads=[], limited_page=None,
         opening=[{"ts": "1003.000000", "text": "on it", "user": "U1"},
                  {"ts": "1001.000000", "app_id": INCIDENTIO_APP, "thread_ts": OPENING_POST},
                  {"ts": OPENING_POST, "app_id": INCIDENTIO_APP},
@@ -41,10 +42,13 @@ def slack(monkeypatch):
                 return _answer({"ok": False, "error": state.pin_error})
             state.pins.append((json["channel"], json["timestamp"]))
             return _answer({"ok": True})
+        if url.endswith("/chat.delete"):
+            state.deleted.append(json["ts"])
+            return _answer({"ok": True})
         assert url.endswith("/chat.postMessage")
         state.posts.append(json)
         message = {"ts": f"2000.00000{len(state.posts)}", "metadata": json.get("metadata")}
-        if json.get("thread_ts"):
+        if json.get("thread_ts") and not state.parent_gone:
             message["thread_ts"] = json["thread_ts"]
         state.kept.append(message)
         if state.lose_response:
@@ -66,7 +70,16 @@ def slack(monkeypatch):
         assert url.endswith("/conversations.history")
         if "latest" in params:  # the channel's opening minutes
             assert float(params["oldest"]) == 1000
-            return _answer({"ok": True, "messages": state.opening})
+            if state.pages is None:
+                return _answer({"ok": True, "messages": state.opening})
+            page = int(params.get("cursor", 0))
+            state.page_reads.append(page)
+            if page == state.limited_page:
+                state.limited_page = None
+                return _answer({}, status=429, headers={"Retry-After": "60"})
+            more = page + 1 < len(state.pages)
+            return _answer({"ok": True, "messages": state.pages[page], "has_more": more,
+                            "response_metadata": {"next_cursor": str(page + 1) if more else ""}})
         return _answer({"ok": True, "messages": [m for m in state.kept if "thread_ts" not in m]})
 
     monkeypatch.setattr("connectors.slack_connector.client.requests.post", post)
@@ -133,6 +146,38 @@ def test_channel_without_an_incidentio_post_still_gets_the_rca_as_a_message(inci
     reply, _, _, _ = _deliver(incident)
     assert "thread_ts" not in slack.posts[0]
     assert slack.pins == [(CHANNEL, reply)]
+
+
+def test_opening_post_gone_between_lookup_and_send_leaves_the_rca_as_a_pinned_message(incident, slack):
+    slack.parent_gone = True  # Slack then places the reply in the channel
+    reply, target, errors, delay = _deliver(incident)
+    assert reply == "2000.000001"
+    assert slack.deleted == []
+    assert slack.pins == [(CHANNEL, reply)]
+    assert target["in_channel"] is True
+    assert (errors, delay) == (0, None)
+
+
+class _Cache(dict):
+    def setex(self, key, seconds, value):
+        self[key] = value
+
+    def delete(self, key):
+        self.pop(key, None)
+
+
+def test_rate_limit_on_a_later_history_page_carries_on_from_that_page(incident, slack, monkeypatch):
+    # Slack answers newest first: the opening post is on the last page of a busy channel.
+    slack.pages = [[{"ts": "1500.000000", "user": "U1"}], [{"ts": OPENING_POST, "app_id": INCIDENTIO_APP}]]
+    slack.limited_page = 1
+    cache = _Cache()
+    monkeypatch.setattr(worker, "get_redis_client", lambda: cache)
+    reply, target, errors, delay = _deliver(incident)
+    assert (reply, errors, delay) == (None, 1, 60)
+    reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    assert slack.page_reads == [0, 1, 1]
+    assert slack.posts[0]["thread_ts"] == OPENING_POST
+    assert reply == "2000.000001"
 
 
 def test_without_the_pin_scope_the_rca_is_still_delivered(incident, slack):
@@ -271,3 +316,14 @@ def test_invitation_after_the_fact_delivers_the_finished_rca_and_announces_a_run
     assert resolved == ["owner"]
     assert delivered == [(str(finished), True)]
     assert announced == [str(running)]
+
+
+def test_invitation_stops_asking_incidentio_at_the_incident_whose_channel_it_is(incident, monkeypatch):
+    other, match, never_asked = uuid4(), uuid4(), uuid4()
+    incident.cur.fetchall.side_effect = [[("owner", other), ("owner", match), ("owner", never_asked)], []]
+    asked = []
+    monkeypatch.setattr(dispatcher, "_get_incident_data", lambda incident_id, owner: {"incident_id": incident_id})
+    monkeypatch.setattr(incident_channel, "resolve", lambda owner, data: (
+        asked.append(data["incident_id"]), CHANNEL if data["incident_id"] == str(match) else "C0OTHER")[1])
+    worker._bot_joined_channel("user", CHANNEL)
+    assert asked == [str(other), str(match)]
