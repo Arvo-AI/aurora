@@ -53,10 +53,13 @@ def _validate_trigger_config(body):
 
 
 def _schedule_config(tc, interval):
-    """Schedule config: the interval, plus "monitor" (and "study") when the Action is a monitor."""
+    """Schedule config: the interval, plus "monitor" (and "study", "incidents") when the Action is a monitor."""
     config = {"interval_seconds": int(interval)}
     if is_monitor(tc):
         config["monitor"] = True
+        # A PROBLEM from this monitor opens an incident (services/actions/monitor_incidents.py).
+        if tc.get("incidents") is True:
+            config["incidents"] = True
         if tc.get("study") is True:
             config["study"] = True
     return config
