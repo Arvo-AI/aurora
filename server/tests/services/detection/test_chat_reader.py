@@ -280,6 +280,16 @@ def test_a_section_written_before_the_star_learns_it_once_and_keeps_its_lines():
     assert with_section("").count("ending in `*`") == 1
 
 
+def test_setting_a_channel_stored_under_two_names_drops_the_line_of_its_old_name():
+    from services.detection.chat_memory import level_for, parse, with_channel_level
+
+    memory = "## Dynamic alerting\n- #inc-payments: listen\n- #inc-*: free\n"
+    memory = with_channel_level(memory, ["payments", "inc-payments"], "sure")
+    named = parse(memory)
+    assert level_for(named, "payments", "inc-payments") == "sure"
+    assert named["inc-*"] == "free"
+
+
 def test_a_step_past_either_end_of_the_levels_is_no_step():
     from services.detection.chat_voice import stepped
 

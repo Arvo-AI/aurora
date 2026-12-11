@@ -208,18 +208,29 @@ def ensure_section(user_id: str, org_id: str) -> None:
         logger.exception("[DetectionChat] Could not add the dynamic alerting section to the Slack memory")
 
 
+def with_channel_level(content: str, stored_names: list, level: str) -> str:
+    """*content* with one line for the channel, whatever name it is stored under: the
+    lines of its other names go, so an old one cannot hold the level back. Lines
+    ending in ``*`` are shared with other channels and stay."""
+    names = sorted(name for name in stored_names if name)
+    for name in names[:-1]:
+        content = with_level(content, name, None)
+    return with_level(content, names[-1], level)
+
+
 def set_channel(cursor, org_id: str, user_id: str, channel_id: str, level: str) -> bool:
     """Write one channel's line and apply it. False when Aurora is not in the channel or
     the org has no Slack memory. The caller commits."""
     cursor.execute(
-        "SELECT MAX(channel_name) FROM slack_channels "
-        "WHERE org_id = %s AND provider = 'slack' AND channel_id = %s AND is_member",
+        "SELECT DISTINCT channel_name FROM slack_channels "
+        "WHERE org_id = %s AND provider = 'slack' AND channel_id = %s AND is_member "
+        "AND channel_name IS NOT NULL",
         (org_id, channel_id),
     )
-    row = cursor.fetchone()
+    names = [row[0] for row in cursor.fetchall()]
     entry = _entry(cursor, org_id, lock=True)
-    if not row or not row[0] or entry is None or level not in LEVELS:
+    if not names or entry is None or level not in LEVELS:
         return False
-    _write(cursor, org_id, user_id, entry[0], with_level(entry[1], row[0], level))
+    _write(cursor, org_id, user_id, entry[0], with_channel_level(entry[1], names, level))
     sync(cursor, org_id)
     return True
