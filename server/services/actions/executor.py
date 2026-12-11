@@ -74,7 +74,7 @@ def dispatch_action(
     study = None
     trigger_context.pop("study", None)
     if is_monitor:
-        study = saved_study(user_id, action["name"])
+        study = saved_study(user_id, action)
         if study is None:
             trigger_context["study"] = True
 
@@ -255,7 +255,7 @@ def build_action_prompt(
 
     if monitor:
         if trigger_context.get("study") is True:
-            parts += ["", "## Study", *first_run_lines(action["name"])]
+            parts += ["", "## Study", *first_run_lines(action)]
         elif study:
             parts += ["", "## Study", *later_run_lines(study)]
         parts += ["", "## Monitor", *monitor_prompt_lines()]
