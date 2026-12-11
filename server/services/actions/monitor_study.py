@@ -1,19 +1,15 @@
-"""The study a monitor does on its first run (trigger_config has "monitor": true and "study": true).
+"""The study every monitor does on its first run.
 
 The first run looks at the thing properly, on the main model, and saves what it
 learned in memory as "Monitor study: <name>". Every later run is handed that
 text and starts from it.
 """
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from services.memory.queries import get_memory_content
 
 # write_artifact saves under this category.
 _CATEGORY = "artifact"
-
-
-def wants_study(trigger_config: Any) -> bool:
-    return (trigger_config or {}).get("study") is True
 
 
 def study_title(name: str) -> str:
