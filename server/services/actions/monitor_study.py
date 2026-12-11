@@ -1,10 +1,11 @@
-"""The study a monitor does on its first run (trigger_config has "monitor": true and "study": true).
+"""The study every monitor does on its first run.
 
 The first run looks at the thing properly, on the main model, and saves what it
-learned in memory as "Monitor study: <name>". Every later run is handed that
-text and starts from it.
+learned in memory under the monitor's own title (study_title). Every later run
+is handed that text and starts from it.
 """
-from typing import Any, List, Optional
+import hashlib
+from typing import Any, Dict, List, Optional
 
 from services.memory.queries import get_memory_content
 
@@ -12,22 +13,27 @@ from services.memory.queries import get_memory_content
 _CATEGORY = "artifact"
 
 
-def wants_study(trigger_config: Any) -> bool:
-    return (trigger_config or {}).get("study") is True
+def study_title(action: Dict[str, Any]) -> str:
+    """The title this monitor's study is saved under: its id, and a mark of its instructions.
+
+    The id, not the name: two monitors can have one name, and a name can be used again
+    by a new monitor. Neither is handed a study written for something else.
+    The mark is taken from the instructions, so a monitor whose instructions were
+    changed has no study under its title and its next run studies again.
+    """
+    instructions = (action.get("instructions") or "").strip()
+    mark = hashlib.sha256(instructions.encode("utf-8")).hexdigest()[:8]
+    return f"Monitor study: {action['id']} {mark}"
 
 
-def study_title(name: str) -> str:
-    return f"Monitor study: {name}"
-
-
-def saved_study(user_id: str, name: str) -> Optional[str]:
-    """The saved study's text, or None when this monitor has not been studied yet."""
+def saved_study(user_id: str, action: Dict[str, Any]) -> Optional[str]:
+    """The saved study's text, or None when this monitor, as it is now, has not been studied yet."""
     # strict: a failed read must not look like "never studied" and start a study.
-    text = get_memory_content(user_id, _CATEGORY, study_title(name), strict=True)
+    text = get_memory_content(user_id, _CATEGORY, study_title(action), strict=True)
     return (text or "").strip() or None
 
 
-def first_run_lines(name: str) -> List[str]:
+def first_run_lines(action: Dict[str, Any]) -> List[str]:
     return [
         "This is the first run of this monitor, and it is the study. Later runs are short only",
         "because this one is thorough, so take the time it needs.",
@@ -43,7 +49,7 @@ def first_run_lines(name: str) -> List[str]:
         "  working, a dependency that refuses it.",
         "- What you could not read or verify, and what access would fix that.",
         "",
-        f'Then save the study with write_artifact under exactly this title: "{study_title(name)}".',
+        f'Then save the study with write_artifact under exactly this title: "{study_title(action)}".',
         "Later runs are done by a smaller, faster model that is handed the person's sentence and this study,",
         "and nothing else you learned. Write it for that reader, in this order:",
         "1. Purpose: one or two sentences.",

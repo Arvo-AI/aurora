@@ -14,7 +14,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
-from services.actions.monitor_study import study_title, wants_study
+from services.actions.monitor_study import study_title
 from services.actions.monitor_verdict import final_assistant_text, is_monitor, parse_verdict
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
@@ -56,8 +56,8 @@ def incident_description(action: Dict[str, Any], summary: Optional[str], said: O
     ]
     if said:
         lines += ["", "Its last message:", said[-_SAID_CHARS:]]
-    if wants_study(action.get("trigger_config")):
-        lines += ["", 'Its study of the thing is saved in memory as "%s".' % study_title(action["name"])]
+    # Every monitor studies what it watches on its first run (services/actions/monitor_study.py).
+    lines += ["", 'Its study of the thing is saved in memory as "%s".' % study_title(action)]
     lines += [
         "",
         "First confirm whether this is a real problem. In your conclusion, say that Aurora's monitor",

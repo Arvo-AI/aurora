@@ -18,6 +18,9 @@ def monitoring_version() -> str:
     """Which Monitoring this install runs (MONITORING_VERSION).
 
     actions, the default: a monitor is a scheduled Action (services/actions).
+        The checks and standing questions an install already has keep running
+        in the background (checks_run): an upgrade stops nothing. They are on
+        no page, nobody can change them and no new one is written.
     legacy: the checks, standing questions and coverage scan in this package.
     off: neither. There is no Monitoring page and nothing runs for one.
     The code and the tables of both versions stay in place whichever is chosen,
@@ -31,12 +34,25 @@ def checks_enabled() -> bool:
     """The switch for the whole legacy feature: MONITORING_VERSION=legacy, and
     DETECTION_CHECKS_ENABLED not false.
 
-    Off means off everywhere: no check runs, the agent has no check tools and
-    is not told to save checks, nothing is replayed, and the page says so.
+    Off means the legacy feature is closed: the agent has no check tools and is
+    not told to save checks, nothing new is written, and the legacy page says
+    so. Whether what is already saved still runs is checks_run().
     """
-    return monitoring_version() == MONITORING_LEGACY and (
-        (os.getenv("DETECTION_CHECKS_ENABLED") or "true").strip().lower() != "false"
-    )
+    return monitoring_version() == MONITORING_LEGACY and _checks_switch()
+
+
+def _checks_switch() -> bool:
+    return (os.getenv("DETECTION_CHECKS_ENABLED") or "true").strip().lower() != "false"
+
+
+def checks_run() -> bool:
+    """Whether the checks and standing questions already saved are run.
+
+    On legacy, and on actions, where they run in the background so that moving
+    to the new Monitoring stops nothing an install had. DETECTION_CHECKS_ENABLED=false
+    stops them on either. Never on off.
+    """
+    return monitoring_version() != MONITORING_OFF and _checks_switch()
 
 
 def monitoring_enabled() -> bool:

@@ -12,7 +12,7 @@ from services.actions.monitor_incidents import (
     raised as raised_incidents,
     wants_incidents,
 )
-from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study, wants_study
+from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
@@ -75,11 +75,11 @@ def dispatch_action(
             trigger_context["incident_id"], user_id
         )
 
-    # A monitor that studies: its first run is the study, every later run is handed it.
+    # A monitor's first run is the study, every later run is handed it.
     study = None
     trigger_context.pop("study", None)
-    if is_monitor and wants_study(action.get("trigger_config")):
-        study = saved_study(user_id, action["name"])
+    if is_monitor:
+        study = saved_study(user_id, action)
         if study is None:
             trigger_context["study"] = True
 
@@ -270,7 +270,7 @@ def build_action_prompt(
 
     if monitor:
         if trigger_context.get("study") is True:
-            parts += ["", "## Study", *first_run_lines(action["name"])]
+            parts += ["", "## Study", *first_run_lines(action)]
         elif study:
             parts += ["", "## Study", *later_run_lines(study)]
         before = incident_later_lines(raised)

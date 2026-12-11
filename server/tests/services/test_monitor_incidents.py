@@ -9,6 +9,7 @@ import pytest
 
 from routes.actions import actions_routes
 from services.actions import executor, monitor_incidents
+from services.actions.monitor_study import study_title
 
 CONFIG = {"monitor": True, "incidents": True}
 
@@ -37,8 +38,6 @@ def test_saving_keeps_the_setting_only_on_a_monitor():
     assert kept == {"interval_seconds": 3600, "monitor": True, "incidents": True}
     assert "incidents" not in actions_routes._schedule_config({"incidents": True}, 3600)
     assert "incidents" not in actions_routes._schedule_config({"monitor": True}, 3600)
-    both = actions_routes._schedule_config({"monitor": True, "study": True, "incidents": True}, 3600)
-    assert both == {"interval_seconds": 3600, "monitor": True, "incidents": True, "study": True}
 
 
 # --- what the investigation is handed ------------------------------------------------------------
@@ -51,13 +50,12 @@ def test_the_investigation_is_told_what_the_monitor_saw():
     assert "What it said: orders stopped being processed." in text
     assert "VERDICT: PROBLEM orders stopped." in text
     assert "First confirm whether this is a real problem." in text
-    assert "Monitor study:" not in text
 
 
-def test_a_studied_monitor_names_its_study():
-    text = monitor_incidents.incident_description(
-        _action({"monitor": True, "study": True, "incidents": True}), "slow.", "VERDICT: PROBLEM slow.")
-    assert '"Monitor study: Watch shop"' in text
+def test_the_investigation_is_told_where_the_monitors_study_is():
+    action = _action()
+    text = monitor_incidents.incident_description(action, "slow.", "VERDICT: PROBLEM slow.")
+    assert 'saved in memory as "%s"' % study_title(action) in text
 
 
 def test_a_long_last_message_keeps_its_end_where_the_verdict_is():
@@ -119,7 +117,7 @@ def test_an_unfinished_investigation_is_not_shown_as_a_finding():
 
 
 def test_the_prompt_carries_the_incidents_between_the_study_and_the_monitor_section():
-    action = _action({"monitor": True, "study": True, "incidents": True})
+    action = _action({"monitor": True, "incidents": True})
     prompt, _ = executor.build_action_prompt(action, {}, "the study", [_raised()])
     study, incidents, monitor = (prompt.index(h) for h in ("## Study", "## Incidents", "## Monitor"))
     assert study < incidents < monitor

@@ -29,6 +29,8 @@ def rig(monkeypatch):
     monkeypatch.setattr(executor, "set_rls_context", lambda *a, **k: "org-1")
     monkeypatch.setattr(executor, "_create_run", lambda *a, **k: calls["create"].append(k.get("status")) or "run-1")
     monkeypatch.setattr(executor, "_update_run", lambda *a, **k: calls["update"].append(k))
+    # Every monitor reads its study before it runs; these monitors have one.
+    monkeypatch.setattr(executor, "saved_study", lambda *a, **k: "CHECK: df -h")
     cur.execute.side_effect = lambda sql, *a: calls["delete"].append(sql) if sql.startswith("DELETE") else None
     task = ModuleType("chat.background.task")
     task.is_background_chat_allowed = lambda user_id: rig.allowed
