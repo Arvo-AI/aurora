@@ -88,31 +88,41 @@ def _deliver(incident, attempts=0, errors=0, target=None):
 def test_rca_is_a_pinned_channel_message_not_a_thread_reply(incident, slack):
     reply, target, _, delay = _deliver(incident)
     [post] = slack.posts
-    assert post["channel"] == CHANNEL and "thread_ts" not in post
+    assert post["channel"] == CHANNEL
+    assert "thread_ts" not in post
     assert "The feed lost its upstream connection." in json.dumps(post["blocks"])
     assert slack.pins == [(CHANNEL, reply)]
-    assert delay is None and target["in_channel"] is True
+    assert delay is None
+    assert target["in_channel"] is True
 
 
 def test_without_the_pin_scope_the_rca_is_still_delivered(incident, slack):
     slack.pin_error = "missing_scope"
     reply, _, errors, delay = _deliver(incident)
-    assert reply == "2000.000001" and errors == 0 and delay is None
+    assert reply == "2000.000001"
+    assert errors == 0
+    assert delay is None
 
 
 def test_lost_response_is_not_posted_twice_and_is_pinned_on_the_retry(incident, slack):
     slack.lose_response = True
     reply, target, errors, delay = _deliver(incident)
-    assert reply is None and errors == 1 and delay == 30 and slack.pins == []
+    assert reply is None
+    assert errors == 1
+    assert delay == 30
+    assert slack.pins == []
     reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
-    assert reply == "2000.000001" and len(slack.posts) == 1
+    assert reply == "2000.000001"
+    assert len(slack.posts) == 1
     assert slack.pins == [(CHANNEL, "2000.000001")]
 
 
 def test_channel_aurora_is_not_in_gets_nothing_and_the_alert_thread_search_runs(incident, slack):
     slack.member = False
     reply, target, _, _ = _deliver(incident)
-    assert reply is None and target is None and slack.posts == []
+    assert reply is None
+    assert target is None
+    assert slack.posts == []
 
 
 def test_channel_missing_from_the_webhook_is_read_from_incidentio_and_remembered(incident, slack, monkeypatch):
@@ -125,7 +135,9 @@ def test_channel_missing_from_the_webhook_is_read_from_incidentio_and_remembered
 
     monkeypatch.setattr(incident_channel, "_from_incidentio", from_incidentio)
     reply, _, _, _ = _deliver(incident)
-    assert asked == ["01INC"] and reply and slack.posts[0]["channel"] == CHANNEL
+    assert asked == ["01INC"]
+    assert reply
+    assert slack.posts[0]["channel"] == CHANNEL
     saved = [call.args[1] for call in incident.cur.execute.call_args_list
              if "slack_incident_channel=%s" in call.args[0] and call.args[0].startswith("UPDATE")]
     assert saved == [(CHANNEL, incident.data["incident_id"], "org")]
@@ -142,8 +154,10 @@ def test_started_notice_waits_for_the_invitation_then_posts_once(incident, slack
     slack.member = True
     assert worker._post_started_notice("user", incident.data["incident_id"]) is False
     [post] = slack.posts
-    assert post["channel"] == CHANNEL and "thread_ts" not in post
-    assert "Aurora is investigating" in post["text"] and "Odds feed down" in post["text"]
+    assert post["channel"] == CHANNEL
+    assert "thread_ts" not in post
+    assert "Aurora is investigating" in post["text"]
+    assert "Odds feed down" in post["text"]
 
     incident.cur.rowcount = 0  # the row is already claimed
     assert worker._post_started_notice("user", incident.data["incident_id"]) is False

@@ -92,18 +92,26 @@ def retry_due_source_replies():
     _for_each_org(collect, "retrying due Slack source replies")
 
 
+def _incident_channel_target(client, team, data, target):
+    """An incident with its own Slack channel gets the RCA there, not under a post."""
+    if data["source_type"] != "incidentio":
+        return None
+    own = incident_channel.member_channel(data.get("user_id"), client, data)
+    if not own:
+        return None
+    kept = target if target and target.get("in_channel") and target["channel"] == own else {}
+    return dict(kept, team=team, channel=own, in_channel=True)
+
+
 def _find_target(cur, client, org, team, data, target):
     incident_id = data["incident_id"]
     # users.conversations is scoped to the connected bot. A newly invited channel
     # can receive an alert before our channel registry has finished syncing.
-    if data["source_type"] == "incidentio":
-        # An incident with its own Slack channel gets the RCA there, not under a post.
-        own = incident_channel.member_channel(data.get("user_id"), client, data)
-        if own:
-            kept = target if target and target.get("in_channel") and target["channel"] == own else {}
-            return dict(kept, team=team, channel=own, in_channel=True)
-        if target and target.get("in_channel"):
-            target = None
+    own = _incident_channel_target(client, team, data, target)
+    if own:
+        return own
+    if target and target.get("in_channel"):
+        target = None
     channels = [ch["id"] for ch in client.list_bot_channels() if not ch.get("is_archived")]
     if target and target["channel"] not in channels:
         target = None
