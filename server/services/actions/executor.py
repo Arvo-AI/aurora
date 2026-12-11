@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
 from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
@@ -78,7 +79,15 @@ def dispatch_action(
         if study is None:
             trigger_context["study"] = True
 
-    full_prompt, rail_text = build_action_prompt(action, trigger_context, study)
+    # A monitor's PROBLEM opens an incident: every run is handed what it raised before.
+    raised = None
+    if is_monitor:
+        try:
+            raised = raised_incidents(user_id, action_id)
+        except Exception:
+            logger.exception("[Actions] Could not load the incidents of monitor %s", action_id)
+
+    full_prompt, rail_text = build_action_prompt(action, trigger_context, study, raised)
 
     run_id = _create_run(
         action_id, org_id, user_id,
@@ -207,11 +216,13 @@ def build_action_prompt(
     action: Dict[str, Any],
     trigger_context: Dict[str, Any],
     study: Optional[str] = None,
+    raised: Optional[list] = None,
 ) -> Tuple[str, str]:
     """Build (full_prompt, rail_text) for an action run.
 
     study is a monitor's saved study, for a run after its first.
     trigger_context["study"] marks the run that writes it.
+    raised is the incidents the monitor's earlier runs opened, with what each investigation found.
     """
     rail_text = action["instructions"]
 
@@ -258,6 +269,9 @@ def build_action_prompt(
             parts += ["", "## Study", *first_run_lines(action)]
         elif study:
             parts += ["", "## Study", *later_run_lines(study)]
+        before = incident_later_lines(raised)
+        if before:
+            parts += ["", "## Incidents", *before]
         parts += ["", "## Monitor", *monitor_prompt_lines()]
 
     return "\n".join(parts), rail_text
