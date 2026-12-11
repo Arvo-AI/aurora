@@ -113,7 +113,7 @@ def read_chat_for_org(user_id: str, org_id: str):
         with _org_cursor(user_id, org_id) as (cur, conn):
             if cur is None:
                 return
-            chat_memory.sync(cur, org_id)
+            chat_memory.sync(cur, org_id, user_id)
             # Out of reads for the day: nothing new is read, and what was already kept is
             # still looked into below.
             turns = []

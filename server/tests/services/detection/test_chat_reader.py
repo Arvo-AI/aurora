@@ -250,6 +250,36 @@ def test_a_line_ending_in_a_star_covers_channels_named_that_way_and_a_full_name_
     assert parse(memory) == {"inc-*": "free", "inc-drill": "off"}
 
 
+def test_a_channel_stored_under_two_names_keeps_its_exact_line_over_any_prefix():
+    from services.detection.chat_memory import level_for, parse
+
+    named = parse("## Dynamic alerting\n- #payments: off\n- #inc-*: free\n- #inc-pay*: listen\n- #pay*: sure\n")
+    # Renamed from inc-payments to payments, both names still on record, in either order.
+    assert level_for(named, "inc-payments", "payments") == "off"
+    assert level_for(named, "payments", "inc-payments") == "off"
+    # No exact line: the longest start across its names.
+    assert level_for(named, "inc-payroll", "payroll") == "listen"
+    # Two exact lines for one channel: the quieter one holds.
+    assert level_for({"old": "free", "new": "listen"}, "old", "new") == "listen"
+
+
+def test_a_section_written_before_the_star_learns_it_once_and_keeps_its_lines():
+    from services.detection.chat_memory import parse, with_section
+
+    old = ("## Tone\n- Short.\n\n## Dynamic alerting\nHow much Aurora does in a channel. One line per "
+           "channel, as `- #channel: level`.\n- #payments: listen\n\n## Message format\n- One line.\n")
+    new = with_section(old)
+    assert "ending in `*`" in new
+    assert new.index("ending in `*`") < new.index("- #payments: listen")
+    assert parse(new) == {"payments": "listen"}
+    assert new.startswith("## Tone\n- Short.\n\n## Dynamic alerting\n")
+    assert new.endswith("\n\n## Message format\n- One line.\n")
+    assert with_section(new) == new
+    # A fresh section already says it.
+    assert with_section(with_section("")) == with_section("")
+    assert with_section("").count("ending in `*`") == 1
+
+
 def test_a_step_past_either_end_of_the_levels_is_no_step():
     from services.detection.chat_voice import stepped
 
