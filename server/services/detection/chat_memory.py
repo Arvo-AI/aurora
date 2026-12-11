@@ -14,6 +14,11 @@ One line per channel, one of the four level words. A line wins over the slider
 for that channel, in either direction, except that a slider at off is off
 everywhere. A private channel is read only if a line names it.
 
+A name ending in ``*`` covers every channel whose name starts that way, for
+channels that are created as they are needed and share a naming convention
+(``- #inc-*: free`` for incident channels). A line with the channel's full name
+wins over it, and the longest matching start wins among several.
+
 The lines are the configuration. ``detection_chat_cursors.level`` is a copy of
 them, refreshed by ``sync`` wherever a level is about to be used.
 """
@@ -31,7 +36,8 @@ SECTION = "## Dynamic alerting"
 _INTRO = """\
 How much Aurora does in a channel without being asked. The slider in Settings sets it for every \
 public channel. A line here sets it for one channel, and Aurora adds or changes a line when \
-someone asks it to be quieter or louder somewhere. One line per channel, as `- #channel: level`.
+someone asks it to be quieter or louder somewhere. One line per channel, as `- #channel: level`. \
+A name ending in `*` covers every channel whose name starts that way, as `- #inc-*: free`.
 Levels, quietest first: `off` (Aurora does not read the channel), `listen` (reads it and looks \
 into problems, never posts), `sure` (also replies in the thread once it has confirmed something \
 is broken), `free` (also answers questions and says what it checked when it found nothing wrong).
@@ -39,7 +45,7 @@ A private channel is read only if it has a line here."""
 
 _HEADING = re.compile(r"^##[ \t]+(\S[^\n]*)$", re.MULTILINE)
 _LINE = re.compile(
-    r"^\s*[-*]\s*`?#?(?P<name>[\w.-]{1,80})`?\s*:\s*`?(?P<level>%s)`?\s*$" % "|".join(LEVELS),
+    r"^\s*[-*]\s*`?#?(?P<name>[\w.-]{1,80}\*?)`?\s*:\s*`?(?P<level>%s)`?\s*$" % "|".join(LEVELS),
     re.IGNORECASE,
 )
 
@@ -64,6 +70,16 @@ def parse(content: str) -> Dict[str, str]:
         if found:
             levels[found.group("name").lower()] = found.group("level").lower()
     return levels
+
+
+def level_for(named: Dict[str, str], channel_name: str) -> Optional[str]:
+    """The level the lines give a channel: its own line, else the longest ``start*`` line
+    its name begins with, else None."""
+    name = channel_name.lstrip("#").lower()
+    if name in named:
+        return named[name]
+    starts = [key for key in named if key.endswith("*") and name.startswith(key[:-1])]
+    return named[max(starts, key=len)] if starts else None
 
 
 def with_section(content: str) -> str:
@@ -122,7 +138,8 @@ def sync(cursor, org_id: str) -> None:
         "WHERE org_id = %s AND provider = 'slack' AND is_member AND channel_name IS NOT NULL",
         (org_id,),
     )
-    chosen = {channel_id: named[name] for channel_id, name in cursor.fetchall() if name in named}
+    chosen = {channel_id: level for channel_id, name in cursor.fetchall()
+              if (level := level_for(named, name))}
     cursor.execute(
         "UPDATE detection_chat_cursors SET level = NULL "
         "WHERE org_id = %s AND level IS NOT NULL AND NOT (channel_id = ANY(%s))",

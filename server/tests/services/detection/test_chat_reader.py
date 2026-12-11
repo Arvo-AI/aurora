@@ -235,6 +235,20 @@ def test_a_line_a_person_wrote_by_hand_is_read_and_a_level_that_does_not_exist_i
     assert parse(memory) == {"deploys": "off", "payments-eu": "free"}
 
 
+def test_a_line_ending_in_a_star_covers_channels_named_that_way_and_a_full_name_wins():
+    from services.detection.chat_memory import level_for, parse, with_level
+
+    named = parse("## Dynamic alerting\n- #inc-*: free\n- #inc-2026-*: sure\n- #inc-drill: off\n- #csd: listen\n")
+    assert level_for(named, "inc-payments-down") == "free"
+    assert level_for(named, "#INC-2026-12-10-feed") == "sure"   # the longest start
+    assert level_for(named, "inc-drill") == "off"               # its own line
+    assert level_for(named, "csd") == "listen"
+    assert level_for(named, "incoming") is None and level_for(named, "general") is None
+    # Setting one channel leaves the pattern line alone.
+    memory = with_level("## Dynamic alerting\n- #inc-*: free\n", "inc-drill", "off")
+    assert parse(memory) == {"inc-*": "free", "inc-drill": "off"}
+
+
 def test_a_step_past_either_end_of_the_levels_is_no_step():
     from services.detection.chat_voice import stepped
 
