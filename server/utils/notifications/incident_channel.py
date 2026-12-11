@@ -95,29 +95,35 @@ def membership(user_id: str, client, data: Dict[str, Any]) -> Optional[Dict[str,
     return dict(info, id=channel)
 
 
-def incidentio_post(client, info: Dict[str, Any]) -> Optional[str]:
-    """The ts of the post incident.io opened the channel with: its first top-level
-    message there. The channel holds one incident, so no link has to be matched and
-    no time since the webhook has to be respected."""
+def _is_incidentio_post(message: Dict[str, Any]) -> bool:
+    """A top-level message by the incident.io Slack app."""
+    ts = message.get("ts")
+    app = message.get("app_id") or (message.get("bot_profile") or {}).get("app_id")
+    return bool(ts) and app == _INCIDENTIO_APP and message.get("thread_ts") in (None, ts)
+
+
+def _opening_messages(client, info: Dict[str, Any]):
+    """Every message of the channel's first minutes. Raises unless Slack gave them all."""
     created = float(info.get("created") or 0)
     params = {"channel": info["id"], "oldest": f"{created:.6f}",
               "latest": f"{created + _OPENING_POSTS_SECONDS:.6f}", "limit": 100}
-    first = None
     while True:
         page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
-        for message in page.get("messages") or []:
-            ts = message.get("ts")
-            app = message.get("app_id") or (message.get("bot_profile") or {}).get("app_id")
-            if not ts or app != _INCIDENTIO_APP or message.get("thread_ts") not in (None, ts):
-                continue
-            if first is None or float(ts) < float(first):
-                first = ts
+        yield from page.get("messages") or []
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
             if page.get("has_more"):
                 raise ValueError("Incomplete Slack history page")
-            return first
+            return
         params["cursor"] = cursor
+
+
+def incidentio_post(client, info: Dict[str, Any]) -> Optional[str]:
+    """The ts of the post incident.io opened the channel with: its first top-level
+    message there. The channel holds one incident, so no link has to be matched and
+    no time since the webhook has to be respected."""
+    posts = [message["ts"] for message in _opening_messages(client, info) if _is_incidentio_post(message)]
+    return min(posts, key=float) if posts else None
 
 
 def started_message(data: Dict[str, Any]):

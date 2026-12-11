@@ -114,7 +114,7 @@ def _incident_channel_target(client, org, team, data, target):
     parent = None
     if get_org_preference(org, incident_channel.REPLY_IN_THREAD, default=True, strict=True):
         parent = incident_channel.incidentio_post(client, info)
-    found = dict(team=team, channel=info["id"], own=True)
+    found = {"team": team, "channel": info["id"], "own": True}
     found.update({"ts": parent} if parent else {"in_channel": True})
     same_place = target and all(target.get(key) == found.get(key) for key in ("channel", "ts", "in_channel"))
     if same_place and "post_attempted_at" in target:
