@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Plus, Radar, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
 import { useUser } from '@/hooks/useAuthHooks';
 import { canWrite } from '@/lib/roles';
 import { FilterBar, HeaderButton, PageHeader, PageShell } from '@/components/page/PageShell';
-import { FilterPills, List, ListHeader, ListSearch, SortHeader } from '@/components/ui/list';
+import { FilterPills, List, ListHeader, ListSearch, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { CreateMonitorDialog } from './create-monitor';
@@ -140,7 +140,19 @@ export default function ChecksPage() {
     if (isLoading) return <div className="text-sm text-zinc-500 py-12 text-center">Loading...</div>;
     // One failed poll does not take the list away: what was last loaded stays until the next poll.
     if (error && !data) return <div className="text-sm text-red-400 py-12 text-center">Could not load monitors.</div>;
-    if (questions.length === 0) return null;
+    if (questions.length === 0) {
+      return (
+        <div className={`${SURFACE} flex flex-col items-center justify-center py-16 text-center`}>
+          <Radar className="h-8 w-8 text-zinc-700 mb-3" />
+          <p className="text-sm text-zinc-500">Aurora is not running any monitors yet</p>
+          {canEdit && (
+            <p className="text-xs text-zinc-600 mt-1 max-w-sm">
+              Create monitor adds one: say what to watch in a sentence.
+            </p>
+          )}
+        </div>
+      );
+    }
     if (questionRows.length === 0) {
       return (
         <div className="py-12 text-center">

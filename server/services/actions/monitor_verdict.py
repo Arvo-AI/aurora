@@ -30,24 +30,33 @@ def is_monitor(trigger_config: Any) -> bool:
     return monitors_are_actions() and marked_monitor(trigger_config)
 
 
+# Markdown a model may put around the line: bold, code, a heading, a list item, a quote.
+_LINE_START = "*`#>- \t"
+_EMPHASIS = "*` \t"
+
+
 def _parse_line(line: str) -> Optional[Tuple[str, str]]:
-    """(verdict, rest of line) when the line is a VERDICT line, else None. Linear time, no regex."""
-    rest = line.strip().lstrip("*").lstrip()
+    """(verdict, rest of line) when the line is a VERDICT line, else None. Linear time, no regex.
+
+    The line may be dressed in Markdown: `**VERDICT:** OK`, a line in backticks,
+    `### VERDICT: PROBLEM`, `- VERDICT: OK` and `> VERDICT: UNSURE` all count.
+    """
+    rest = line.strip().lstrip(_LINE_START)
     if rest[:7].upper() != "VERDICT":
         return None
-    rest = rest[7:].lstrip()
+    rest = rest[7:].lstrip(_EMPHASIS)
     if not rest.startswith(":"):
         return None
-    rest = rest[1:].lstrip()
+    rest = rest[1:].lstrip(_EMPHASIS)
     for word in _VERDICTS:
         if rest[: len(word)].upper() == word:
             tail = rest[len(word):]
             if tail and (tail[0].isalnum() or tail[0] == "_"):
                 return None
-            tail = tail.strip().lstrip("*").lstrip()
+            tail = tail.strip().lstrip(_EMPHASIS)
             if tail[:1] in ("-", ":", ".", "\u2014"):
                 tail = tail[1:]
-            return word.lower(), tail.strip().rstrip("*").strip()
+            return word.lower(), tail.strip().strip(_EMPHASIS)
     return None
 
 
