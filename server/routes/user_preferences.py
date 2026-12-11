@@ -26,6 +26,10 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     'rca_text_dynamic_alerting',
     'slack_investigation_start_notifications',
     'slack_investigation_complete_notifications',
+    # Slack manage page: the RCA as a thread reply or its own message, and the
+    # "Aurora is investigating" notice in an incident's own channel.
+    'slack_rca_reply_in_thread',
+    'slack_incident_channel_announcements',
     'slack_action_start_notifications',
     'slack_action_complete_notifications',
     # Slack manage page: may a person with no Aurora account @mention Aurora.

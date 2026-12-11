@@ -751,6 +751,7 @@ In **OAuth & Permissions** > **Scopes** > **Bot Token Scopes**, add (these must 
 |-------|---------|
 | `app_mentions:read` | Receive @mentions |
 | `chat:write` | Send messages |
+| `pins:write` | Pin the RCA in an incident's own channel (without it the RCA is posted, not pinned) |
 | `channels:join` | Join public channels |
 | `channels:manage` | Create channels, invite users, set topics |
 | `channels:read` | List public channels |
@@ -778,7 +779,7 @@ In **Event Subscriptions**, toggle **Enable Events** on.
 |-------|---------|
 | `app_mention` | Aurora replies when @mentioned (required) |
 | `message.im` | Aurora answers direct messages, the same way it answers an @mention (optional) |
-| `member_joined_channel` | *Instant* activation of channels Aurora is added to, e.g. incident.io channels (optional — the connector page also reconciles membership on load) |
+| `member_joined_channel` | *Instant* activation of channels Aurora is added to, e.g. incident.io channels. Also how Aurora posts its RCA in an incident channel it is invited to after the investigation started (optional — the connector page also reconciles membership on load) |
 | `app_home_opened` | Shows the setup checklist and demo button on Aurora's **Home** tab (optional) |
 
 For the Home tab and the welcome DM, also open **App Home** and turn on the

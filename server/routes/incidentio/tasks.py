@@ -585,6 +585,9 @@ def _extract_incident_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
         "custom_fields": incident.get("custom_field_entries") or [],
         "roles": incident.get("incident_role_assignments") or [],
         "is_alert": False,
+        # The incident's own Slack channel. Often absent on the created event:
+        # incident.io opens the channel just after (see utils.notifications.incident_channel).
+        "slack_channel_id": incident.get("slack_channel_id") or "",
     }
 
 
@@ -695,6 +698,8 @@ def _build_alert_metadata(fields: Dict[str, Any], event_type: str) -> Dict[str, 
     }
     if fields.get("reference"):
         meta["reference"] = fields["reference"]
+    if fields.get("slack_channel_id"):
+        meta["slackChannelId"] = fields["slack_channel_id"]
     # Surface the alert's own priority/service/environment (and any other
     # structured attributes) so the RCA prompt sees them instead of only the
     # permalink/summary. Empty for incident events (no alert attributes).

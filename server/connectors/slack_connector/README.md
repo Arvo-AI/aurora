@@ -19,6 +19,7 @@ OAuth 2.0 authentication for Slack workspaces.
 4. Add **Bot Token Scopes** (these must match `SLACK_SCOPES` in `server/connectors/slack_connector/oauth.py`):
    - `app_mentions:read` — listen for @Aurora mentions
    - `chat:write` — send messages
+   - `pins:write` — pin the RCA in an incident's own channel
    - `channels:join` — join public channels
    - `channels:manage` — create channels, invite users, set topics
    - `channels:read` — list public channels
