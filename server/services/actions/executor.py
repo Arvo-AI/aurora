@@ -7,11 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
-from services.actions.monitor_incidents import (
-    later_lines as incident_later_lines,
-    raised as raised_incidents,
-    wants_incidents,
-)
+from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
 from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
@@ -83,9 +79,9 @@ def dispatch_action(
         if study is None:
             trigger_context["study"] = True
 
-    # A monitor whose PROBLEM opens an incident: every run is handed what it raised before.
+    # A monitor's PROBLEM opens an incident: every run is handed what it raised before.
     raised = None
-    if is_monitor and wants_incidents(action.get("trigger_config")):
+    if is_monitor:
         try:
             raised = raised_incidents(user_id, action_id)
         except Exception:

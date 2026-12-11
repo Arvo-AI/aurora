@@ -11,7 +11,7 @@ from routes.actions import actions_routes
 from services.actions import executor, monitor_incidents
 from services.actions.monitor_study import study_title
 
-CONFIG = {"monitor": True, "incidents": True}
+CONFIG = {"monitor": True}
 
 
 @pytest.fixture(autouse=True)
@@ -24,20 +24,11 @@ def _action(config=None, name="Watch shop"):
             "trigger_config": CONFIG if config is None else config}
 
 
-# --- which monitors open incidents ---------------------------------------------------------------
+# --- which monitors open incidents: all of them, there is no setting -------------------------------
 
-def test_only_a_monitor_with_the_setting_opens_incidents():
-    assert monitor_incidents.wants_incidents({"monitor": True, "incidents": True})
-    assert not monitor_incidents.wants_incidents({"monitor": True})
-    assert not monitor_incidents.wants_incidents({"monitor": True, "incidents": "yes"})
-    assert not monitor_incidents.wants_incidents(None)
-
-
-def test_saving_keeps_the_setting_only_on_a_monitor():
+def test_no_setting_is_kept_for_it():
     kept = actions_routes._schedule_config({"monitor": True, "incidents": True}, 3600)
-    assert kept == {"interval_seconds": 3600, "monitor": True, "incidents": True}
-    assert "incidents" not in actions_routes._schedule_config({"incidents": True}, 3600)
-    assert "incidents" not in actions_routes._schedule_config({"monitor": True}, 3600)
+    assert kept == {"interval_seconds": 3600, "monitor": True}
 
 
 # --- what the investigation is handed ------------------------------------------------------------
@@ -117,7 +108,7 @@ def test_an_unfinished_investigation_is_not_shown_as_a_finding():
 
 
 def test_the_prompt_carries_the_incidents_between_the_study_and_the_monitor_section():
-    action = _action({"monitor": True, "incidents": True})
+    action = _action()
     prompt, _ = executor.build_action_prompt(action, {}, "the study", [_raised()])
     study, incidents, monitor = (prompt.index(h) for h in ("## Study", "## Incidents", "## Monitor"))
     assert study < incidents < monitor
@@ -152,10 +143,13 @@ def db(monkeypatch):
     return db
 
 
-def _finish(db, verdict_line, open_incident=None, config=None):
-    """Run after_run for a run whose last message ends with verdict_line."""
+def _finish(db, verdict_line, open_incident=None, config=None, alert=None):
+    """Run after_run for a run whose last message ends with verdict_line.
+
+    open_incident is the open incident this monitor opened, alert an alert attached to it.
+    """
     run = ("Watch shop", "Watch the shop", CONFIG if config is None else config, _messages(verdict_line))
-    db.cur.fetchone.side_effect = [run, open_incident]
+    db.cur.fetchone.side_effect = [run, open_incident, alert]
     return monitor_incidents.after_run("u1", "a1", "run-1", "s1")
 
 
@@ -178,6 +172,40 @@ def test_a_problem_with_nothing_open_opens_an_incident_and_starts_its_investigat
     link = [c for c in db.cur.execute.call_args_list if "UPDATE action_runs SET incident_id" in c.args[0]]
     assert link and link[0].args[1] == ("i-new", "run-1", "org-1")
     db.conn.commit.assert_called()
+
+
+# --- an incident is the monitor's own only when one of its runs opened it --------------------------
+
+def _marks(db):
+    return [c for c in db.cur.execute.call_args_list if "UPDATE action_runs SET trigger_context" in c.args[0]]
+
+
+def test_the_run_that_opens_an_incident_is_marked_as_its_opener(db):
+    _finish(db, "VERDICT: PROBLEM orders stopped.")
+    (mark,) = _marks(db)
+    assert json.loads(mark.args[1][0]) == {"opened_incident": True}
+    assert mark.args[1][1:] == ("run-1", "org-1")
+    # Added to what the run already holds (where it was started from, whether it was the study).
+    assert "COALESCE(trigger_context, '{}'::jsonb) ||" in mark.args[0]
+
+
+def test_a_run_added_to_an_open_incident_is_not_marked(db):
+    _finish(db, "VERDICT: PROBLEM still stopped.", open_incident=("i-open", "analyzed"))
+    assert _marks(db) == []
+
+
+def test_only_an_incident_this_monitor_opened_counts_as_its_open_one():
+    # A run started from someone else's incident (POST /trigger with incident_id) holds that
+    # incident's id and no mark: it is never added to and never closed.
+    sql = " ".join(monitor_incidents._OPEN_SQL.split())
+    assert "r.trigger_context->>'opened_incident' = 'true'" in sql
+    assert "r.action_id = %s" in sql
+
+
+def test_only_incidents_this_monitor_opened_are_shown_to_its_later_runs():
+    sql = " ".join(monitor_incidents._RAISED_SQL.split())
+    assert "EXISTS (SELECT 1 FROM action_runs o WHERE o.action_id = r.action_id AND o.incident_id = i.id " \
+           "AND o.trigger_context->>'opened_incident' = 'true')" in sql
 
 
 def test_a_problem_while_one_is_open_is_added_to_it_and_opens_nothing(db):
@@ -209,6 +237,19 @@ def test_ok_closes_the_open_incident_without_a_person(db):
     assert not _wrote(db, "UPDATE action_runs")
 
 
+def test_ok_leaves_an_incident_open_when_a_real_alert_is_attached_to_it(db):
+    assert _finish(db, "VERDICT: OK orders are flowing.", open_incident=("i-open", "investigating"), alert=(1,)) is None
+    looked = [c for c in db.cur.execute.call_args_list if "FROM incident_alerts" in c.args[0]]
+    assert looked and looked[0].args[1] == ("i-open",)
+    assert not _wrote(db, "UPDATE") and not _wrote(db, "INSERT")
+    db.sse.assert_not_called()
+
+
+def test_a_problem_is_still_added_to_an_incident_with_an_alert_attached(db):
+    assert _finish(db, "VERDICT: PROBLEM still stopped.", open_incident=("i-open", "investigating"), alert=(1,)) == ("added", "i-open")
+    assert not [c for c in db.cur.execute.call_args_list if "FROM incident_alerts" in c.args[0]]
+
+
 def test_ok_with_nothing_open_changes_nothing(db):
     assert _finish(db, "VERDICT: OK all fine.") is None
     assert not _wrote(db, "UPDATE") and not _wrote(db, "INSERT")
@@ -226,8 +267,12 @@ def test_a_run_with_no_verdict_line_changes_nothing(db):
     db.rca.assert_not_called()
 
 
-def test_a_monitor_without_the_setting_opens_nothing(db):
-    assert _finish(db, "VERDICT: PROBLEM orders stopped.", config={"monitor": True}) is None
+def test_a_problem_from_any_monitor_opens_an_incident_and_no_setting_can_stop_it(db):
+    assert _finish(db, "VERDICT: PROBLEM orders stopped.", config={"monitor": True, "incidents": False}) == ("opened", "i-new")
+
+
+def test_an_action_that_is_not_a_monitor_opens_nothing(db):
+    assert _finish(db, "VERDICT: PROBLEM orders stopped.", config={"interval_seconds": 3600}) is None
     db.rca.assert_not_called()
     assert len(db.cur.execute.call_args_list) == 1
 
@@ -299,18 +344,18 @@ def _dispatch(rig, config):
     return rig.task.run_background_chat.delay.call_args.kwargs["initial_message"]
 
 
-def test_a_run_of_a_monitor_with_the_setting_is_handed_what_it_raised(rig):
-    prompt = _dispatch(rig, {"monitor": True, "incidents": True})
+def test_a_run_of_a_monitor_is_handed_what_it_raised(rig):
+    prompt = _dispatch(rig, {"monitor": True})
     rig.raised.assert_called_once_with("u1", "a1")
     assert "## Incidents" in prompt and "The orders worker was scaled to zero." in prompt
 
 
-def test_a_monitor_without_the_setting_is_not_looked_up(rig):
-    assert "## Incidents" not in _dispatch(rig, {"monitor": True})
+def test_an_action_that_is_not_a_monitor_is_not_looked_up(rig):
+    assert "## Incidents" not in _dispatch(rig, {"interval_seconds": 3600})
     rig.raised.assert_not_called()
 
 
 def test_a_run_still_starts_when_its_incidents_cannot_be_read(rig):
     rig.raised.side_effect = RuntimeError("database gone")
-    assert "## Incidents" not in _dispatch(rig, {"monitor": True, "incidents": True})
+    assert "## Incidents" not in _dispatch(rig, {"monitor": True})
     rig.task.run_background_chat.delay.assert_called_once()

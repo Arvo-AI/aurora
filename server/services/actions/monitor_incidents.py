@@ -1,4 +1,4 @@
-"""What a monitor's verdict does (trigger_config has "monitor": true and "incidents": true).
+"""What a monitor's verdict does. Every monitor: there is no setting.
 
 A run that ends PROBLEM opens an ordinary incident with an ordinary RCA, the way
 the previous Monitoring's checks did, so the incidents tab, the thread and the
@@ -8,6 +8,12 @@ closes it; no person has to. UNSURE changes nothing. Every later run is handed
 what the monitor raised before and what each investigation found.
 
 The link is action_runs.incident_id: the incident a run opened or was added to.
+The run that opened it is marked (trigger_context "opened_incident"). An incident
+is the monitor's own only when one of its runs opened it: one a run was merely
+started from is never added to, shown to later runs or closed.
+
+An OK does not close an incident that a real alert has been attached to: the
+monitor's OK is about what the monitor watches, not about that alert.
 """
 import json
 import logging
@@ -33,10 +39,9 @@ _FOUND_CHARS = 1500
 
 OPENED, ADDED, CLOSED = "opened", "added", "closed"
 
-
-def wants_incidents(trigger_config: Any) -> bool:
-    """Whether this monitor's PROBLEM opens an incident."""
-    return (trigger_config or {}).get("incidents") is True
+# On the run that opened an incident (action_runs.trigger_context).
+_OPENER = "opened_incident"
+_IS_OPENER = "trigger_context->>'%s' = 'true'" % _OPENER
 
 
 # --- what the investigation is handed ----------------------------------------------------------
@@ -141,12 +146,14 @@ _RAISED_SQL = """
            i.aurora_summary, COUNT(r.id)
     FROM action_runs r JOIN incidents i ON i.id = r.incident_id
     WHERE r.action_id = %s AND r.org_id = %s AND i.org_id = %s
+      AND EXISTS (SELECT 1 FROM action_runs o
+                  WHERE o.action_id = r.action_id AND o.incident_id = i.id AND o.""" + _IS_OPENER + """)
     GROUP BY i.id ORDER BY i.started_at DESC LIMIT %s
 """
 
 
 def raised(user_id: str, action_id: str) -> List[Dict[str, Any]]:
-    """The last few incidents this monitor's runs opened or were added to, newest first."""
+    """The last few incidents this monitor opened, newest first, with how many of its runs reported each."""
     with _org_cursor(user_id, "raised") as (cur, _conn, org_id):
         cur.execute(_RAISED_SQL, (action_id, org_id, org_id, SHOWN))
         return [
@@ -168,13 +175,14 @@ _OPEN_SQL = """
     SELECT i.id, i.status
     FROM action_runs r JOIN incidents i ON i.id = r.incident_id
     WHERE r.action_id = %s AND r.org_id = %s AND i.org_id = %s
+      AND r.""" + _IS_OPENER + """
       AND i.status IN ('investigating', 'analyzed')
     ORDER BY i.started_at DESC LIMIT 1
 """
 
 
 def _open_incident(cur, org_id: str, action_id: str) -> Optional[Tuple[str, str]]:
-    """(id, status) of the incident this monitor has open, or None."""
+    """(id, status) of the open incident this monitor opened, or None."""
     cur.execute(_OPEN_SQL, (action_id, org_id, org_id))
     row = cur.fetchone()
     return (str(row[0]), row[1]) if row else None
@@ -224,19 +232,37 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
             "UPDATE action_runs SET incident_id = %s WHERE id = %s AND org_id = %s",
             (incident_id, run_id, org_id),
         )
+        if what == OPENED:
+            # What makes the incident this monitor's own (_OPEN_SQL, _RAISED_SQL).
+            cur.execute(
+                "UPDATE action_runs SET trigger_context = COALESCE(trigger_context, '{}'::jsonb) || %s::jsonb "
+                "WHERE id = %s AND org_id = %s",
+                (json.dumps({_OPENER: True}), run_id, org_id),
+            )
         conn.commit()
     logger.info("%s Monitor %s: run %s incident %s", _LOG, sanitize(action["id"]), what, sanitize(incident_id))
     return what, incident_id
 
 
 def _close(user_id: str, action_id: str, run_id: str) -> Optional[str]:
-    """Close the incident this monitor has open, if any. Returns its id."""
+    """Close the incident this monitor has open, if any. Returns its id.
+
+    Not when an alert is attached to it. An incident a monitor opens has none of
+    its own, so one that is there was put there by the alert correlator or the
+    recurrence fold: a real alert (Datadog, PagerDuty, ...) that may still be
+    firing. A person, or that alert's own path, closes it.
+    """
     with _org_cursor(user_id, "close") as (cur, conn, org_id):
         _one_at_a_time(cur, action_id)
         found = _open_incident(cur, org_id, action_id)
         if not found:
             return None
         incident_id, was = found
+        cur.execute("SELECT 1 FROM incident_alerts WHERE incident_id = %s LIMIT 1", (incident_id,))
+        if cur.fetchone():
+            logger.info("%s Monitor %s said OK; incident %s has an alert attached and stays open",
+                        _LOG, sanitize(action_id), sanitize(incident_id))
+            return None
         # An investigation still running keeps going; its report lands on the closed incident.
         cur.execute(
             """UPDATE incidents
@@ -276,7 +302,7 @@ def after_run(user_id: str, action_id: str, run_id: str,
         if not row:
             return None
         config = _json(row[2])
-        if not (is_monitor(config) and wants_incidents(config)):
+        if not is_monitor(config):
             return None
         action = {"id": action_id, "name": row[0], "instructions": row[1], "trigger_config": config}
         said = final_assistant_text(_json(row[3]))
