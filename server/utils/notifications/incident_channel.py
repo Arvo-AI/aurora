@@ -126,6 +126,22 @@ def _write_progress(cache, key: str, progress: Optional[Dict[str, Any]]) -> None
         logger.warning("%s Could not keep opening-post progress", _LOG)
 
 
+def _opening_page(client, params: Dict[str, Any], cursor: Optional[str], cache, key: str):
+    """One page: the incident.io posts on it, and the cursor of the next page or None."""
+    if cursor:
+        params["cursor"] = cursor
+    try:
+        page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
+    except SlackAPIError as error:
+        if error.error == "invalid_cursor":  # kept too long: the next attempt starts over
+            _write_progress(cache, key, None)
+        raise
+    following = (page.get("response_metadata") or {}).get("next_cursor")
+    if not following and page.get("has_more"):
+        raise ValueError("Incomplete Slack history page")
+    return [message["ts"] for message in page.get("messages") or [] if _is_incidentio_post(message)], following
+
+
 def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
     """The ts of the post incident.io opened the channel with: its first top-level
     message in the channel's first minutes. The channel holds one incident, so no link
@@ -144,20 +160,9 @@ def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
     params = {"channel": info["id"], "oldest": f"{created:.6f}",
               "latest": f"{created + _OPENING_POSTS_SECONDS:.6f}", "limit": 100}
     while True:
-        if cursor:
-            params["cursor"] = cursor
-        try:
-            page = client._make_request("GET", "conversations.history", params, timeout=10, max_retries=0)
-        except SlackAPIError as error:
-            if error.error == "invalid_cursor":  # kept too long: the next attempt starts over
-                _write_progress(cache, key, None)
-            raise
-        found = [message["ts"] for message in page.get("messages") or [] if _is_incidentio_post(message)]
+        found, cursor = _opening_page(client, params, cursor, cache, key)
         post = min(found + ([post] if post else []), key=float, default=None)
-        cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
-            if page.get("has_more"):
-                raise ValueError("Incomplete Slack history page")
             _write_progress(cache, key, {"done": True, "post": post})
             return post
         _write_progress(cache, key, {"post": post, "cursor": cursor})
