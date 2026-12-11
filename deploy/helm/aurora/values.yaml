@@ -463,7 +463,8 @@ config:
   # standing questions, coverage scan and Actions page before that. off: no
   # Monitoring page and no monitor runs. Data of both versions is kept.
   MONITORING_VERSION: "actions"
-  # Legacy Monitoring only: false stops its checks; saved checks are kept.
+  # false stops the saved checks and standing questions (they run on legacy, and
+  # in the background on actions); they are kept.
   DETECTION_CHECKS_ENABLED: "true"
   DETECTION_CHAT_INTAKE_ENABLED: "true"
   # The aurora CLI: an engineer's laptop runs Aurora's read-only commands with

@@ -45,6 +45,57 @@ def test_what_each_version_turns_on(monkeypatch, version, checks_switch, expecte
     assert (detection.checks_enabled(), detection.monitoring_enabled(), detection.chat_intake_enabled()) == expected
 
 
+@pytest.mark.parametrize("version, checks_switch, runs", [
+    # Moving to the new Monitoring stops nothing an install had: what is saved keeps running.
+    ("actions", None, True),
+    ("legacy", None, True),
+    ("off", None, False),
+    # Its own switch stops it on either version.
+    ("actions", "false", False),
+    ("legacy", "false", False),
+    ("off", "false", False),
+])
+def test_saved_checks_and_questions_keep_running_on_the_new_monitoring(monkeypatch, version, checks_switch, runs):
+    monkeypatch.setenv("MONITORING_VERSION", version)
+    if checks_switch is None:
+        monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("DETECTION_CHECKS_ENABLED", checks_switch)
+    assert detection.checks_run() is runs
+
+
+# The runner's jobs are Celery tasks, which this suite stubs, so they are read, not called.
+# Each starts with one switch: these run what is saved, and so keep going on the new Monitoring ...
+_RUN_WHAT_IS_SAVED = {"run_due_checks", "run_check", "run_due_questions", "grade_fires", "watch_access",
+                      "consolidate_checks", "spend_attention", "run_fire_drills", "run_fire_drill"}
+# ... and these write or revise (a title for the legacy page, the agent that reviews checks), and do not.
+_WRITE = {"describe_checks", "review_checks"}
+
+
+def test_which_switch_each_legacy_job_starts_with():
+    import ast
+    from pathlib import Path
+
+    source = Path(detection.__file__).with_name("runner.py").read_text()
+    switches = {}
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and getattr(call.func, "id", "") in ("checks_run", "checks_enabled"):
+                switches.setdefault(node.name, call.func.id)
+                break
+    assert {name for name, switch in switches.items() if switch == "checks_run"} == _RUN_WHAT_IS_SAVED
+    assert {name for name, switch in switches.items() if switch == "checks_enabled"} == _WRITE
+
+
+def test_on_the_new_monitoring_nothing_new_is_written_and_nothing_can_be_changed(monkeypatch):
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
+    # The gate of the check tools, the tool that saves a question, the legacy page and the coverage scan.
+    assert detection.checks_enabled() is False
+
+
 @pytest.mark.parametrize("version", ["actions", "legacy", "off"])
 def test_reading_chat_has_its_own_switch_on_every_version(monkeypatch, version):
     monkeypatch.setenv("MONITORING_VERSION", version)
