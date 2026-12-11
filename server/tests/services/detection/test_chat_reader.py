@@ -243,7 +243,8 @@ def test_a_line_ending_in_a_star_covers_channels_named_that_way_and_a_full_name_
     assert level_for(named, "#INC-2026-12-10-feed") == "sure"   # the longest start
     assert level_for(named, "inc-drill") == "off"               # its own line
     assert level_for(named, "csd") == "listen"
-    assert level_for(named, "incoming") is None and level_for(named, "general") is None
+    assert level_for(named, "incoming") is None
+    assert level_for(named, "general") is None
     # Setting one channel leaves the pattern line alone.
     memory = with_level("## Dynamic alerting\n- #inc-*: free\n", "inc-drill", "off")
     assert parse(memory) == {"inc-*": "free", "inc-drill": "off"}
