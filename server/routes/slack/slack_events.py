@@ -103,6 +103,9 @@ def _handle_member_joined(event: dict, team_id: str | None) -> None:
 
         from routes.slack.slack_channels import register_single_channel
         register_single_channel(aurora_user_id, channel_id, team_id=team_id)
+        # The channel may belong to an incident Aurora is investigating or has investigated.
+        from tasks.slack_source_reply import bot_joined_channel
+        bot_joined_channel.delay(aurora_user_id, channel_id)
     except Exception:
         logger.warning("Error handling member_joined_channel", exc_info=True)
 

@@ -11,6 +11,7 @@ from connectors.slack_connector.client import SlackAPIError, SlackClient, SlackR
 from utils.auth.stateless_auth import get_credentials_from_db, get_org_preference, set_rls_context
 from utils.cache.redis_client import get_redis_client
 from utils.db.connection_pool import db_pool
+from utils.notifications import incident_channel
 from utils.notifications.slack_alert_match import SOURCE_REPLY_PREFERENCES, find_source_thread, source_thread_window_end
 from utils.notifications.slack_threading import placed_thread_ts
 
@@ -59,7 +60,9 @@ def _next_error_delay(error, errors):
     return delay
 
 
-def queue_source_reply(user_id, incident_id):
+def queue_source_reply(user_id, incident_id, again=False):
+    """`again`: a delivery that found nowhere to post gets another go, because Aurora
+    has since been invited to the incident's channel."""
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         org = set_rls_context(cur, conn, user_id)
         if not org:
@@ -67,8 +70,9 @@ def queue_source_reply(user_id, incident_id):
         cur.execute("""UPDATE incidents SET slack_source_reply_due = NOW()
                        WHERE id=%s AND user_id=%s AND org_id=%s
                        AND aurora_status='complete' AND rca_unfinished_reason IS NULL
-                       AND slack_source_reply_attempts=0 AND slack_source_reply_ts IS NULL AND slack_source_reply_due IS NULL""",
-                    (incident_id, user_id, org))
+                       AND (slack_source_reply_attempts=0 OR %s)
+                       AND slack_source_reply_ts IS NULL AND slack_source_reply_due IS NULL""",
+                    (incident_id, user_id, org, again))
         queued = cur.rowcount
         conn.commit()
     if queued:
@@ -92,6 +96,14 @@ def _find_target(cur, client, org, team, data, target):
     incident_id = data["incident_id"]
     # users.conversations is scoped to the connected bot. A newly invited channel
     # can receive an alert before our channel registry has finished syncing.
+    if data["source_type"] == "incidentio":
+        # An incident with its own Slack channel gets the RCA there, not under a post.
+        own = incident_channel.member_channel(data.get("user_id"), client, data)
+        if own:
+            kept = target if target and target.get("in_channel") and target["channel"] == own else {}
+            return dict(kept, team=team, channel=own, in_channel=True)
+        if target and target.get("in_channel"):
+            target = None
     channels = [ch["id"] for ch in client.list_bot_channels() if not ch.get("is_archived")]
     if target and target["channel"] not in channels:
         target = None
@@ -124,6 +136,108 @@ def _remove_unthreaded_message(client, target):
         if error.error != "message_not_found":
             raise
     del target["unthreaded_ts"]
+
+
+def _post_in_incident_channel(client, target, data, incident_id, now):
+    """The RCA as a pinned message in the incident's own channel. Returns its ts."""
+    delivery_id = str(uuid5(UUID(incident_id), "slack-source-reply"))
+    posted = "post_attempted_at" in target and incident_channel.find_rca(
+        client, target["channel"], delivery_id, target["post_attempted_at"] - _CLOCK_MARGIN)
+    if posted:
+        logger.info("Slack RCA for %s was already in its incident channel", incident_id)
+    else:
+        target.setdefault("post_attempted_at", now)
+        posted = incident_channel.send_rca(client, target["channel"], data, delivery_id)
+    incident_channel.pin(client, target["channel"], posted["ts"])
+    return posted["ts"]
+
+
+# After the first try: incident.io opens the channel and invites Aurora a little
+# after the webhook that started the RCA. A later invitation is caught by
+# bot_joined_channel.
+_STARTED_RETRY_DELAYS = (20, 60, 180, 600)
+
+
+def queue_started_notice(user_id, incident_id):
+    post_started_notice.delay(user_id, incident_id)
+
+
+@celery_app.task(name="tasks.slack_source_reply.started")
+def post_started_notice(user_id, incident_id, attempt=0):
+    if _post_started_notice(user_id, incident_id) and attempt < len(_STARTED_RETRY_DELAYS):
+        post_started_notice.apply_async((user_id, incident_id, attempt + 1),
+                                        countdown=_STARTED_RETRY_DELAYS[attempt])
+
+
+def _post_started_notice(user_id, incident_id):
+    """Say in the incident's own Slack channel that Aurora is investigating.
+    Returns True when it is worth trying again later (no channel yet, or not invited)."""
+    from utils.notifications.dispatcher import _get_incident_data
+
+    try:
+        data = _get_incident_data(incident_id, user_id)
+        if not data or data.get("source_type") != "incidentio" or data.get("aurora_status") == "complete":
+            return False
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            org = set_rls_context(cur, conn, user_id)
+        # The same two switches that govern the RCA post.
+        if not org or not (
+                get_org_preference(org, "slack_investigation_complete_notifications", default=True, strict=True)
+                and get_org_preference(org, SOURCE_REPLY_PREFERENCES["incidentio"], default=True, strict=True)):
+            return False
+        creds = get_credentials_from_db(user_id, "slack") or {}
+        if not creds.get("access_token"):
+            return False
+        client = SlackClient(creds["access_token"], retry_rate_limits=False)
+        channel = incident_channel.member_channel(user_id, client, data)
+        if not channel:
+            return True
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id)
+            cur.execute("""UPDATE incidents SET slack_started_ts='pending'
+                           WHERE id=%s AND org_id=%s AND slack_started_ts IS NULL
+                           AND slack_source_reply_ts IS NULL AND aurora_status IS DISTINCT FROM 'complete'""",
+                        (incident_id, org))
+            claimed = cur.rowcount
+            conn.commit()
+            if not claimed:
+                return False
+            ts = None
+            try:
+                text, blocks = incident_channel.started_message(data)
+                ts = client.send_message(channel=channel, text=text, blocks=blocks)["ts"]
+            finally:
+                cur.execute("UPDATE incidents SET slack_started_ts=%s WHERE id=%s AND org_id=%s",
+                            (ts, incident_id, org))
+                conn.commit()
+        return False
+    except Exception:
+        logger.warning("Slack started notice failed for %s", incident_id, exc_info=True)
+        return True
+
+
+@celery_app.task(name="tasks.slack_source_reply.joined")
+def bot_joined_channel(user_id, channel):
+    _bot_joined_channel(user_id, channel)
+
+
+def _bot_joined_channel(user_id, channel):
+    """Aurora was invited to a channel. When it is the channel of an incident Aurora
+    investigated or is investigating, say so there: the RCA if it is done, else the notice."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        org = set_rls_context(cur, conn, user_id)
+        if not org:
+            return
+        cur.execute("""SELECT user_id, id, aurora_status='complete' AND rca_unfinished_reason IS NULL
+                       FROM incidents WHERE org_id=%s AND source_type='incidentio'
+                       AND slack_incident_channel=%s AND slack_source_reply_ts IS NULL
+                       AND created_at > NOW() - interval '7 days'""", (org, channel))
+        rows = cur.fetchall()
+    for owner, incident, done in rows:
+        if done:
+            queue_source_reply(owner, str(incident), again=True)
+        else:
+            queue_started_notice(owner, str(incident))
 
 
 @celery_app.task(name="tasks.slack_source_reply.deliver")
@@ -181,7 +295,9 @@ def _deliver_source_reply(user_id, incident_id):
                         raise ValueError("Completed RCA text unavailable")
                     scan_started = time.time()
                     target = _find_target(cur, client, org, team, data, target)
-                    if target:
+                    if target and target.get("in_channel"):
+                        reply_ts = _post_in_incident_channel(client, target, data, incident_id, scan_started)
+                    elif target:
                         delivery_id = str(uuid5(UUID(incident_id), "slack-source-reply"))
                         # Slack can accept a post whose response never arrives. An attempt
                         # that follows one which reached the post looks for that reply first.

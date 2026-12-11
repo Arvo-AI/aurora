@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- incident.io: when an incident has its own Slack channel and Aurora is in it,
+  Aurora says there that it is investigating, then posts the RCA as a channel
+  message and pins it, instead of looking for a post to reply under. Inviting
+  Aurora to the channel later posts the RCA then. Pinning needs the new
+  `pins:write` bot scope: add it to your Slack app and reinstall it, otherwise
+  the RCA is posted without a pin.
+
 ## [1.5.35] - 2026-12-09
 
 ### Changed

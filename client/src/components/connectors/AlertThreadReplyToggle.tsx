@@ -53,7 +53,9 @@ export function AlertThreadReplyToggle({ source }: { source: Source }) {
   return (
     <NotificationToggle
       title="Reply to the alert with the RCA"
-      description="Aurora replies in the original Slack alert thread when the investigation finishes. Requires alert thread replies to be enabled in Slack settings."
+      description={source === "incidentio"
+        ? "In an incident's own Slack channel, Aurora says when it starts investigating, then posts and pins the RCA there. Aurora must be invited to the channel. Elsewhere it replies in the alert thread. Requires alert thread replies to be enabled in Slack settings."
+        : "Aurora replies in the original Slack alert thread when the investigation finishes. Requires alert thread replies to be enabled in Slack settings."}
       icon={<MessageSquareText className="h-4 w-4" aria-hidden="true" />}
       checked={data.value ?? true}
       onChange={save}

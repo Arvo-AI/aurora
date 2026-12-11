@@ -229,6 +229,21 @@ class SlackClient:
             raise ValueError("Incomplete Slack thread page")
         return page.get("messages") or []
 
+    def get_channel_messages_since(self, channel: str, oldest: float) -> List[Dict[str, Any]]:
+        """Top-level messages of `channel` posted after the Unix time `oldest`, each with
+        its full message metadata. Raises unless that was the whole answer. Six decimals,
+        as Slack writes a ts (see get_thread_replies_since)."""
+        params = {"channel": channel, "limit": 200, "include_all_metadata": "true",
+                  "oldest": f"{oldest:.6f}"}
+        page = self._make_request("GET", "conversations.history", params, timeout=10, max_retries=1)
+        if page.get("has_more"):
+            raise ValueError("Incomplete Slack history page")
+        return page.get("messages") or []
+
+    def pin_message(self, channel: str, ts: str) -> None:
+        """Pin a message to its channel (pins:write). Best-effort for callers: short budget."""
+        self._make_request("POST", "pins.add", {"channel": channel, "timestamp": ts}, timeout=10, max_retries=1)
+
     def set_channel_topic(self, channel: str, topic: str) -> Dict[str, Any]:
         """Set channel topic/description."""
         return self._make_request("POST", "conversations.setTopic", {"channel": channel, "topic": topic})

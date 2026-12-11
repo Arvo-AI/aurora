@@ -894,6 +894,10 @@ def initialize_tables():
                          ADD COLUMN IF NOT EXISTS slack_source_reply_errors INTEGER NOT NULL DEFAULT 0;
                      CREATE INDEX IF NOT EXISTS idx_incidents_slack_source_due
                          ON incidents(org_id, slack_source_reply_due) WHERE slack_source_reply_due IS NOT NULL;
+                     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS slack_incident_channel VARCHAR(64),
+                         ADD COLUMN IF NOT EXISTS slack_started_ts VARCHAR(50);
+                     CREATE INDEX IF NOT EXISTS idx_incidents_slack_incident_channel
+                         ON incidents(org_id, slack_incident_channel) WHERE slack_incident_channel IS NOT NULL;
                      CREATE INDEX IF NOT EXISTS idx_incidents_user_id ON incidents(user_id, started_at DESC);
                      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                      CREATE INDEX IF NOT EXISTS idx_incidents_source ON incidents(source_type, source_alert_id);
