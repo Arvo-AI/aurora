@@ -7,6 +7,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
+from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
@@ -69,7 +71,23 @@ def dispatch_action(
             trigger_context["incident_id"], user_id
         )
 
-    full_prompt, rail_text = build_action_prompt(action, trigger_context)
+    # A monitor's first run is the study, every later run is handed it.
+    study = None
+    trigger_context.pop("study", None)
+    if is_monitor:
+        study = saved_study(user_id, action)
+        if study is None:
+            trigger_context["study"] = True
+
+    # A monitor's PROBLEM opens an incident: every run is handed what it raised before.
+    raised = None
+    if is_monitor:
+        try:
+            raised = raised_incidents(user_id, action_id)
+        except Exception:
+            logger.exception("[Actions] Could not load the incidents of monitor %s", action_id)
+
+    full_prompt, rail_text = build_action_prompt(action, trigger_context, study, raised)
 
     run_id = _create_run(
         action_id, org_id, user_id,
@@ -91,6 +109,9 @@ def dispatch_action(
     # Read by the background task to pick the monitor model.
     if (action.get("trigger_config") or {}).get("monitor") is True:
         trigger_meta["monitor"] = True
+        # The study run uses the main model, not the monitor model.
+        if trigger_context.get("study") is True:
+            trigger_meta["monitor_study"] = True
 
     try:
         session_id = create_background_chat_session(
@@ -194,8 +215,15 @@ def _dispatch_postmortem_via_action(user_id: str, incident_id: str) -> None:
 def build_action_prompt(
     action: Dict[str, Any],
     trigger_context: Dict[str, Any],
+    study: Optional[str] = None,
+    raised: Optional[list] = None,
 ) -> Tuple[str, str]:
-    """Build (full_prompt, rail_text) for an action run."""
+    """Build (full_prompt, rail_text) for an action run.
+
+    study is a monitor's saved study, for a run after its first.
+    trigger_context["study"] marks the run that writes it.
+    raised is the incidents the monitor's earlier runs opened, with what each investigation found.
+    """
     rail_text = action["instructions"]
 
     parts = [
@@ -237,6 +265,13 @@ def build_action_prompt(
     ]
 
     if monitor:
+        if trigger_context.get("study") is True:
+            parts += ["", "## Study", *first_run_lines(action)]
+        elif study:
+            parts += ["", "## Study", *later_run_lines(study)]
+        before = incident_later_lines(raised)
+        if before:
+            parts += ["", "## Incidents", *before]
         parts += ["", "## Monitor", *monitor_prompt_lines()]
 
     return "\n".join(parts), rail_text

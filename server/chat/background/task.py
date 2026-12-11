@@ -1735,6 +1735,9 @@ async def _execute_background_chat(
             # A monitor a person asked for gets the strongest model; see monitor_model().
             model=(ModelConfig.monitor_model()
                    if _is_monitor_request or _tm_source == "monitor_question"
+                   # A monitor's first run, the study, is done once on the main model.
+                   else ModelConfig.MAIN_MODEL
+                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True
                    # A monitor Action run (MONITORING_VERSION=actions); see _monitor_model_for_run().
                    else _monitor_model_for_run()
                    if _tm_source == "action" and (trigger_metadata or {}).get("monitor") is True
@@ -1954,6 +1957,14 @@ async def _execute_background_chat(
                     action_status = 'success'
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to update action run status: {e}")
+
+            if action_status == 'success' and trigger_metadata.get('monitor'):
+                # A monitor's PROBLEM opens an incident and its OK closes it.
+                try:
+                    from services.actions.monitor_incidents import after_run
+                    after_run(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'], session_id)
+                except Exception:
+                    logger.exception("[BackgroundChat] Could not act on the monitor's verdict")
 
             if action_status:
                 try:
