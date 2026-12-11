@@ -1735,6 +1735,9 @@ async def _execute_background_chat(
             # A monitor a person asked for gets the strongest model; see monitor_model().
             model=(ModelConfig.monitor_model()
                    if _is_monitor_request or _tm_source == "monitor_question"
+                   # A monitor's first run, the study, is done once on the main model.
+                   else ModelConfig.MAIN_MODEL
+                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True
                    # A monitor Action run (MONITORING_VERSION=actions); see _monitor_model_for_run().
                    else _monitor_model_for_run()
                    if _tm_source == "action" and (trigger_metadata or {}).get("monitor") is True
