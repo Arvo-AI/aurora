@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Link2, Share2 } from "lucide-react";
+import { Building2, Check, Link2, Lock, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 
 export type ChatVisibility = "private" | "org";
@@ -28,16 +28,12 @@ interface ChatShareControlProps {
   onVisibilityChange: (sessionId: string, visibility: ChatVisibility) => void;
 }
 
-/**
- * Share a chat with the rest of the org. The link is the chat's own URL: it
- * only opens for signed-in members of the same org, and only once the chat is
- * shared (or for people who could already read it). Never public.
- */
-export function ChatShareControl({ sessionId, visibility, canShare, onVisibilityChange }: ChatShareControlProps) {
+/** Sharing state and actions. Lives in the component that stays mounted, so a
+ * popover closing mid-request doesn't drop the answer. */
+function useChatShare({ sessionId, onVisibilityChange }: ChatShareControlProps) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const shared = visibility === "org";
   // A completion only counts if this control is still mounted and the request
   // is the latest one it made. Leaving the chat unmounts the control, so a
   // late answer from an earlier visit (A -> B -> A) can't overwrite a newer one.
@@ -92,6 +88,62 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
     }
   };
 
+  return { saving, copied, setShared, copyLink };
+}
+
+type ShareState = ReturnType<typeof useChatShare>;
+
+/**
+ * The sharing settings, laid out like an artifact's share dialog: who can
+ * access the chat, then the link. The link only opens for signed-in members
+ * of the same org, and only once the chat is shared (or for people who could
+ * already read it). Never public.
+ */
+function ShareSettings({ visibility, canShare, share }: { visibility: ChatVisibility; canShare: boolean; share: ShareState }) {
+  const shared = visibility === "org";
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <p className="text-xs font-medium text-muted-foreground">Who can access</p>
+        <Select
+          value={visibility}
+          disabled={!canShare || share.saving}
+          onValueChange={(v) => share.setShared(v === "org")}
+        >
+          <SelectTrigger className="h-9" aria-label="Who can access this chat">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="private">
+              <span className="flex items-center gap-2"><Lock className="h-3.5 w-3.5" aria-hidden="true" />Private</span>
+            </SelectItem>
+            <SelectItem value="org">
+              <span className="flex items-center gap-2"><Building2 className="h-3.5 w-3.5" aria-hidden="true" />Everyone in your org</span>
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {shared
+            ? "Org members with the link can read it. Only the owner can keep sending messages."
+            : "Only the owner, and admins who can read every chat, can open it."}
+        </p>
+        {!canShare && (
+          <p className="text-xs text-muted-foreground">Only the chat&apos;s owner or an admin can change this.</p>
+        )}
+      </div>
+      <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={share.copyLink}>
+        {share.copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
+        {share.copied ? "Link copied" : "Copy link"}
+      </Button>
+      <p className="text-[11px] text-muted-foreground">The link only opens for people signed in to your org. It is never public.</p>
+    </div>
+  );
+}
+
+/** A Share button that opens the settings in a popover (chat header, History rows). */
+export function ChatShareControl(props: ChatShareControlProps) {
+  const share = useChatShare(props);
+  const shared = props.visibility === "org";
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -100,36 +152,15 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
           {shared ? "Shared" : "Share"}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 space-y-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <label htmlFor="chat-share-org" className="text-sm font-medium">
-              Visible to everyone in your org
-            </label>
-            <p className="text-xs text-muted-foreground">
-              Members can open this chat read-only. Only its owner can keep sending messages.
-            </p>
-          </div>
-          <Switch
-            id="chat-share-org"
-            checked={shared}
-            disabled={!canShare || saving}
-            onCheckedChange={setShared}
-          />
-        </div>
-        {!canShare && (
-          <p className="text-xs text-muted-foreground">Only the chat&apos;s owner or an admin can change this.</p>
-        )}
-        <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={copyLink}>
-          {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
-          {copied ? "Link copied" : "Copy link"}
-        </Button>
-        <p className="text-xs text-muted-foreground">
-          {shared
-            ? "The link opens for signed-in members of your org. It is never public."
-            : "While private, the link opens only for you and people who can already read every chat."}
-        </p>
+      <PopoverContent align="end" className="w-80">
+        <ShareSettings visibility={props.visibility} canShare={props.canShare} share={share} />
       </PopoverContent>
     </Popover>
   );
+}
+
+/** The same settings shown in place, for a page's side panel. */
+export function ChatShareSettings(props: ChatShareControlProps) {
+  const share = useChatShare(props);
+  return <ShareSettings visibility={props.visibility} canShare={props.canShare} share={share} />;
 }

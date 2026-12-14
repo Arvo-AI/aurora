@@ -6,7 +6,7 @@ import { AlertTriangle, ArrowLeft, ExternalLink, Eye } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
-import { ChatShareControl, type ChatVisibility } from '@/components/chat/chat-share-control';
+import { ChatShareSettings, type ChatVisibility } from '@/components/chat/chat-share-control';
 import { ChartPanel, EmptyState } from './charts';
 import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
 
@@ -110,10 +110,6 @@ export default function ChatTranscript({
                 : <>Read-only view of another user&apos;s chat. Secrets are redacted.</>}
               {chat.truncated && ` Showing the first ${messages.length} messages.`}
             </span>
-            {(chat.is_own || chat.can_share) && (
-              <ChatShareControl sessionId={sessionId} visibility={visibility ?? chat.visibility ?? 'private'}
-                canShare={chat.can_share ?? false} onVisibilityChange={(_id, v) => setVisibility(v)} />
-            )}
             {chat.is_own && chat.link && (
               <Link href={chat.link} className="inline-flex items-center gap-1 shrink-0 text-zinc-300 hover:text-zinc-100">
                 Open chat <ExternalLink className="h-3 w-3" />
@@ -182,6 +178,13 @@ export default function ChatTranscript({
               </ul>
             )}
           </ChartPanel>
+
+          {(chat.is_own || chat.can_share) && (
+            <ChartPanel title="Sharing">
+              <ChatShareSettings sessionId={sessionId} visibility={visibility ?? chat.visibility ?? 'private'}
+                canShare={chat.can_share ?? false} onVisibilityChange={(_id, v) => setVisibility(v)} />
+            </ChartPanel>
+          )}
         </div>
       </div>
     </div>
