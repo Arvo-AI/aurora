@@ -93,6 +93,10 @@ def get_org_chat(user_id, session_id):
                 transcript = get_transcript(cur, org_id, session_id)
         if transcript is None:
             return jsonify({"error": "Chat not found"}), 404
+        chat = transcript.get("chat")
+        if isinstance(chat, dict):
+            # Lets the page offer "Open chat" on the caller's own chats.
+            chat["is_own"] = bool(user_id) and (chat.get("user") or {}).get("id") == user_id
         return jsonify(transcript), 200
     except Exception:
         logger.exception("get_org_chat failed")

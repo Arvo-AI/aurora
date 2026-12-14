@@ -93,6 +93,14 @@ def test_transcript_ok(call):
     body, status, _ = call("get_org_chat", "admin-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
                            result={"chat": {"id": "s1"}, "messages": []})
     assert status == 200 and body["chat"]["id"] == "s1"
+    assert body["chat"]["is_own"] is False
+
+
+@pytest.mark.parametrize("owner, expected", [("admin-1", True), ("someone-else", False)])
+def test_transcript_says_whose_chat_it_is(call, owner, expected):
+    body, status, _ = call("get_org_chat", "admin-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
+                           result={"chat": {"id": "s1", "user": {"id": owner}}, "messages": []})
+    assert status == 200 and body["chat"]["is_own"] is expected
 
 
 def test_bad_session_id_is_400(call):

@@ -106,13 +106,14 @@ def get_chat_sessions(user_id):
                        CASE WHEN cs.ui_state IS NULL THEN '{}'::jsonb ELSE cs.ui_state END as ui_state,
                        COALESCE(cs.status, 'active') as status,
                        cs.user_id,
-                       u.name as user_name
+                       u.name as user_name,
+                       COALESCE(cs.visibility, %s) as visibility
                 FROM chat_sessions cs
                 LEFT JOIN users u ON cs.user_id = u.id
                 WHERE cs.org_id = %s AND cs.is_active = true
                   AND (cs.ui_state->'triggerMetadata'->>'source') IS DISTINCT FROM 'prediscovery'
                 ORDER BY cs.updated_at DESC
-            """, (org_id,))
+            """, (CHAT_VISIBILITY_PRIVATE, org_id))
         else:
             cursor.execute("""
                 SELECT cs.id, cs.title, cs.created_at, cs.updated_at, 
@@ -121,12 +122,13 @@ def get_chat_sessions(user_id):
                        CASE WHEN cs.ui_state IS NULL THEN '{}'::jsonb ELSE cs.ui_state END as ui_state,
                        COALESCE(cs.status, 'active') as status,
                        cs.user_id,
-                       NULL as user_name
+                       NULL as user_name,
+                       COALESCE(cs.visibility, %s) as visibility
                 FROM chat_sessions cs
                 WHERE cs.org_id = %s AND cs.user_id = %s AND cs.is_active = true
                   AND (cs.ui_state->'triggerMetadata'->>'source') IS DISTINCT FROM 'prediscovery'
                 ORDER BY cs.updated_at DESC
-            """, (org_id, user_id))
+            """, (CHAT_VISIBILITY_PRIVATE, org_id, user_id))
         
         sessions = cursor.fetchall()
         
@@ -142,6 +144,7 @@ def get_chat_sessions(user_id):
                 'status': s[6] if s[6] else 'active',
                 'user_id': s[7],
                 'is_own': s[7] == user_id,
+                'visibility': s[9] or CHAT_VISIBILITY_PRIVATE,
             }
             if scope == 'org' and s[8]:
                 session_dict['user_name'] = s[8]

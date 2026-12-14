@@ -29,6 +29,9 @@ interface TranscriptResponse {
     updated_at: string | null;
     incident_id: string | null;
     message_count: number;
+    turn_count?: number;
+    is_own?: boolean;
+    link: string | null;
     truncated: boolean;
   };
   messages: Message[];
@@ -93,11 +96,20 @@ export default function ChatTranscript({
     <div className="space-y-4">
       {back}
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
-        <ChartPanel title={chat.title} subtitle={`${chat.message_count} messages`} className="min-w-0">
+        <ChartPanel title={chat.title} subtitle={`${chat.turn_count ?? chat.message_count} messages`} className="min-w-0">
           <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-md bg-zinc-800/40 border border-zinc-700/40 text-xs text-zinc-400">
             <Eye className="h-3.5 w-3.5 shrink-0" />
-            Read-only view of another user&apos;s chat. Secrets are redacted.
-            {chat.truncated && ` Showing the first ${messages.length} messages.`}
+            <span className="flex-1">
+              {chat.is_own
+                ? 'Your chat, shown read-only here. Secrets are redacted.'
+                : <>Read-only view of another user&apos;s chat. Secrets are redacted.</>}
+              {chat.truncated && ` Showing the first ${messages.length} messages.`}
+            </span>
+            {chat.is_own && chat.link && (
+              <Link href={chat.link} className="inline-flex items-center gap-1 shrink-0 text-zinc-300 hover:text-zinc-100">
+                Open chat <ExternalLink className="h-3 w-3" />
+              </Link>
+            )}
           </div>
           <div className="space-y-1">
             {messages.map((m, i) => (

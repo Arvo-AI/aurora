@@ -22,6 +22,7 @@ interface ChatRow {
   created_at: string | null;
   updated_at: string | null;
   message_count: number;
+  turn_count?: number;
   issues: Record<string, number>;
   failed_tool_calls: number;
   match: { message_index: number; sender: 'user' | 'aurora'; text: string } | null;
@@ -221,7 +222,7 @@ function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: Audit
       </td>
       <td className={cell}>{formatTimestamp(c.created_at)}</td>
       <td className={cell}>{formatTimestamp(c.updated_at)}</td>
-      <td className={`${cell} text-right`}>{c.message_count}</td>
+      <td className={`${cell} text-right`}>{c.turn_count ?? c.message_count}</td>
     </tr>
   );
 }

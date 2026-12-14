@@ -417,6 +417,12 @@ END)"""
 
 _MESSAGES_ARRAY = "(CASE WHEN jsonb_typeof(cs.messages) = 'array' THEN cs.messages ELSE '[]'::jsonb END)"
 _MESSAGE_COUNT = f"jsonb_array_length({_MESSAGES_ARRAY})"
+# What a reader sees as messages: each user message, and each run of bot
+# messages after it as one reply (a reply's tool steps are saved one per row).
+_TURN_COUNT = f"""(SELECT count(*) FROM (
+    SELECT t.e->>'sender' AS sender, lag(t.e->>'sender') OVER (ORDER BY t.i) AS prev
+    FROM jsonb_array_elements({_MESSAGES_ARRAY}) WITH ORDINALITY AS t(e, i)) turns
+    WHERE turns.sender = 'user' OR turns.prev IS NULL OR turns.prev = 'user')"""
 
 # The user filter takes a user id (from a facet) or an email (typed), so any
 # member can be picked even when the facet list is capped.
@@ -881,7 +887,8 @@ def _snippets_for(cur, org_id: str, chat_ids: list[str], query: str) -> dict[str
 
 _CHAT_COLUMNS = f"""cs.id, cs.title, cs.user_id, u.email AS user_email, u.name AS user_name,
     {SOURCE_SQL} AS source, {_TRIGGER_SRC} AS trigger_source, {STATUS_SQL} AS status,
-    cs.created_at, cs.updated_at, cs.incident_id, {_MESSAGE_COUNT} AS message_count"""
+    cs.created_at, cs.updated_at, cs.incident_id, {_MESSAGE_COUNT} AS message_count,
+    {_TURN_COUNT} AS turn_count"""
 
 
 def _chat_summary(r: dict) -> dict:
@@ -895,6 +902,7 @@ def _chat_summary(r: dict) -> dict:
         "created_at": iso_utc(r.get("created_at")),
         "updated_at": iso_utc(r.get("updated_at")),
         "message_count": r.get("message_count") or 0,
+        "turn_count": r.get("turn_count") or 0,
         "incident_id": str(r["incident_id"]) if r.get("incident_id") else None,
         "link": link_for(r["id"], str(r["incident_id"]) if r.get("incident_id") else None),
     }
