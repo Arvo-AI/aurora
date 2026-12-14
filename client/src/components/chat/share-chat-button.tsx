@@ -1,0 +1,83 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Check, Link2, Share2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/hooks/use-toast";
+
+interface Share { org_id: string; token: string | null; public: boolean }
+
+/**
+ * Share a chat by link: a read-only, redacted copy at /share/<org>/<token>.
+ * Shown only to the chat's owner (the backend answers 404 to anyone else).
+ */
+export function ShareChatButton({ sessionId }: { sessionId: string }) {
+  const { toast } = useToast();
+  const [share, setShare] = useState<Share | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const url = `/api/chat-sessions/${encodeURIComponent(sessionId)}/share`;
+
+  useEffect(() => {
+    let current = true;
+    setShare(null);
+    fetch(url).then(res => (res.ok ? res.json() : null)).then(data => current && setShare(data)).catch(() => {});
+    return () => { current = false; };
+  }, [url]);
+
+  if (!share) return null;
+  const link = share.token ? `${window.location.origin}/share/${share.org_id}/${share.token}` : null;
+
+  const toggle = async (shared: boolean) => {
+    setSaving(true);
+    try {
+      const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared }) });
+      if (!res.ok) throw new Error();
+      setShare(await res.json());
+    } catch {
+      toast({ title: "Sharing not changed", description: "Try again.", variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!link) return;
+    await navigator.clipboard.writeText(link).catch(() => toast({ title: "Copy this link", description: link }));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-muted-foreground">
+          <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+          {link ? "Shared" : "Share"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <label htmlFor="share-chat-link" className="text-sm font-medium">Share by link</label>
+            <p className="text-xs text-muted-foreground">
+              {share.public
+                ? "Anyone with the link can read this chat, including tool output."
+                : "Signed-in members of your org with the link can read this chat."}{" "}
+              Read-only; recognised secrets are redacted.
+            </p>
+          </div>
+          <Switch id="share-chat-link" checked={Boolean(link)} disabled={saving} onCheckedChange={toggle} />
+        </div>
+        {link && (
+          <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={copy}>
+            {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
+            {copied ? "Link copied" : "Copy link"}
+          </Button>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}

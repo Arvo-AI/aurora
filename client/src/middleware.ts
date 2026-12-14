@@ -28,6 +28,8 @@ const publicRoutes = [
   "/laptop/claim",        // A laptop's claim link: signs a signed-out visitor in to its workspace
   "/api/laptops/enter",   // The exchange behind that link (the link is the proof)
   "/api/ping",            // Connection health check
+  "/share",               // A chat shared by link (the backend decides who may read it)
+  "/api/shared-chats",    // The read behind that page
 ]
 
 // Routes that should redirect authenticated users away

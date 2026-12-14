@@ -3095,6 +3095,19 @@ def initialize_tables():
                 logging.warning(f"Error adding pending_turn column: {e}")
                 conn.rollback()
 
+            # Migration: share_token. Set while the owner shares the chat by
+            # link (/share/<org>/<token>); NULL, the default, means not shared.
+            try:
+                cursor.execute("""
+                    ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);
+                    CREATE UNIQUE INDEX IF NOT EXISTS chat_sessions_share_token
+                        ON chat_sessions (share_token) WHERE share_token IS NOT NULL;
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding share_token column: {e}")
+                conn.rollback()
+
             # Migration: Add security_tainted column. When NeMo's input rail
             # blocks the opening user message in a foreground chat, we mark
             # the session tainted instead of hard-failing; every subsequent

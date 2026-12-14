@@ -1,5 +1,7 @@
 import logging
 import json
+import re
+import secrets
 import uuid
 from flask import Blueprint, request, jsonify, session
 from datetime import datetime
@@ -9,7 +11,10 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.web.limiter_ext import limiter
 from utils.db.connection_pool import db_pool
-from utils.auth.viewer_run import CHAT_ACCESS_DENIED, CHAT_SCOPE_SQL, may_audit_chats, may_read_chat
+from routes.audit_routes import record_audit_event
+from utils.auth.viewer_run import (
+    CHAT_ACCESS_DENIED, CHAT_SCOPE_SQL, may_audit_chats, may_read_chat, org_allows_public_links,
+)
 
 
 # Configure logging
@@ -519,6 +524,88 @@ def delete_chat_session(user_id, session_id):
             cursor.close()
         if 'conn' in locals() and conn:
             conn.close() 
+
+# ---------------------------------------------------------------------------
+# Sharing by link. The owner turns a link on or off; it opens a read-only,
+# redacted transcript at /share/<org>/<token>, never the chat itself. Signed-in
+# members of the chat's org can open it; anyone else only when the org allows
+# public links.
+# ---------------------------------------------------------------------------
+
+_SHARE_PART = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+@chat_bp.route('/sessions/<session_id>/share', methods=['GET', 'PUT'])
+@require_permission("chat", "read")
+def share_chat(user_id, session_id):
+    """GET the chat's link token; PUT ``{"shared": bool}`` to turn the link on or off. Owner only."""
+    org_id = get_org_id_from_request()
+    shared = (request.get_json(silent=True) or {}).get("shared") if request.method == 'PUT' else None
+    if request.method == 'PUT' and not isinstance(shared, bool):
+        return jsonify({'error': '`shared` must be a boolean'}), 400
+    if not org_id:
+        return jsonify({'error': 'Chat not found'}), 404
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShare]")
+            cur.execute(
+                """SELECT share_token FROM chat_sessions
+                   WHERE id = %s AND org_id = %s AND user_id = %s AND is_active = true""",
+                (session_id, org_id, user_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return jsonify({'error': 'Chat not found'}), 404
+            token = row[0]
+            if request.method == 'PUT' and shared != bool(token):
+                token = secrets.token_urlsafe(32) if shared else None
+                cur.execute(
+                    "UPDATE chat_sessions SET share_token = %s WHERE id = %s AND org_id = %s AND user_id = %s",
+                    (token, session_id, org_id, user_id),
+                )
+                conn.commit()
+                record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
+                                   "chat_session", session_id, {}, request)
+        return jsonify({'org_id': org_id, 'token': token, 'public': org_allows_public_links(org_id)}), 200
+    except Exception:
+        logging.exception("[ChatShare] Share request failed")
+        return jsonify({'error': 'Failed to change sharing'}), 500
+
+
+# No @require_permission: on a public link nobody is signed in, and the token
+# (32 random bytes) is the proof. It still needs the internal API secret, so
+# only the Next.js proxy reaches it.
+@chat_bp.route('/shared/<org_id>/<token>', methods=['GET'])
+def read_shared_chat(org_id, token):
+    """A shared chat's redacted transcript. 401 when the org requires sign-in and
+    nobody is signed in; 404 for an unknown link or a member of another org."""
+    if not (_SHARE_PART.match(org_id or "") and _SHARE_PART.match(token or "") and len(token) >= 32):
+        return jsonify({'error': 'Chat not found'}), 404
+    reader_org = get_org_id_from_request() if request.headers.get('X-User-ID') else None
+    if reader_org != org_id and not org_allows_public_links(org_id):
+        if not reader_org:
+            return jsonify({'error': 'Sign in to view this chat', 'code': 'sign_in'}), 401
+        return jsonify({'error': 'Chat not found'}), 404
+    try:
+        from services.monitor.chat_audit import get_transcript
+        from utils.auth.stateless_auth import _set_org_rls
+
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            _set_org_rls(cur, org_id)
+            cur.execute(
+                "SELECT id FROM chat_sessions WHERE share_token = %s AND org_id = %s AND is_active = true",
+                (token, org_id),
+            )
+            row = cur.fetchone()
+            # The same redacted view an auditor gets: secrets scrubbed, tool output shaped.
+            transcript = get_transcript(cur, org_id, row[0]) if row else None
+        if not transcript:
+            return jsonify({'error': 'Chat not found'}), 404
+        return jsonify({'title': transcript['chat'].get('title'), 'messages': transcript['messages']}), 200
+    except Exception:
+        logging.exception("[ChatShare] Shared chat read failed")
+        return jsonify({'error': 'Failed to load this chat'}), 500
+
 
 # ---------------------------------------------------------------------------
 # Message-level routes — used by MCP and any non-WebSocket client.

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Check, Loader2, MessageSquare, MessagesSquare, Minus } from "lucide-react";
+import { Brain, Check, Globe, Loader2, MessageSquare, MessagesSquare, Minus } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { connectorRegistry } from "@/components/connectors/ConnectorRegistry";
@@ -346,7 +346,7 @@ function LockedOff() {
 }
 
 function ViewerRunTable({
-  run, disabled, onChange, auditEditors, auditDisabled, onAuditChange,
+  run, disabled, onChange, auditEditors, auditDisabled, onAuditChange, publicLinks, onPublicLinksChange,
 }: {
   run: ViewerRun;
   disabled: boolean;
@@ -354,6 +354,8 @@ function ViewerRunTable({
   auditEditors: boolean;
   auditDisabled: boolean;
   onAuditChange: (editors: boolean) => void;
+  publicLinks: boolean;
+  onPublicLinksChange: (on: boolean) => void;
 }) {
   return (
     <div className="text-sm">
@@ -425,6 +427,30 @@ function ViewerRunTable({
         />
         <LockedOn />
       </div>
+      <div className={`${GRID} px-1 py-1.5 border-b border-border/30`}>
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border border-border/40 bg-muted">
+            <Globe className="h-3.5 w-3.5 text-foreground" />
+          </div>
+          <div className="min-w-0">
+            <span className="font-medium">Public chat links</span>
+            <p className="text-xs text-muted-foreground">
+              Let a shared chat&apos;s link open for anyone, not only signed-in members of your org.
+              Tool output is included; secrets are redacted where recognised.
+            </p>
+          </div>
+        </div>
+        {/* One org switch: any member may share their own chat while it's on. */}
+        {ROLES.map((role) => (
+          <AccessCheck
+            key={role.id}
+            checked={publicLinks}
+            disabled={auditDisabled}
+            label={`${role.label}s' shared chats open for anyone with the link`}
+            onChange={onPublicLinksChange}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -439,6 +465,7 @@ export default function ConnectorAccess() {
   const [savingRun, setSavingRun] = useState(false);
   // Chat history audit: false = admins only (default), true = admins and editors.
   const [auditEditors, setAuditEditors] = useState(false);
+  const [publicLinks, setPublicLinks] = useState(false);
   const [savingAudit, setSavingAudit] = useState(false);
   const audienceRef = useRef(audience);
   audienceRef.current = audience;
@@ -475,6 +502,7 @@ export default function ConnectorAccess() {
         const audit = await auditRes.json();
         if (!still()) return;
         setAuditEditors(audit.editors === true);
+        setPublicLinks(audit.publicLinks === true);
       }
       if (teamsRes.ok) {
         const teamData = await teamsRes.json();
@@ -565,14 +593,15 @@ export default function ConnectorAccess() {
     }
   }
 
-  async function saveAudit(editors: boolean) {
+  async function saveAudit(change: { editors?: boolean; publicLinks?: boolean }) {
     setSavingAudit(true);
-    setAuditEditors(editors);
+    if (change.editors !== undefined) setAuditEditors(change.editors);
+    if (change.publicLinks !== undefined) setPublicLinks(change.publicLinks);
     try {
       const res = await fetch("/api/org/chat-audit", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ editors }),
+        body: JSON.stringify(change),
       });
       if (!res.ok) throw new Error("save failed");
       // The History tab reads this too.
@@ -643,7 +672,8 @@ export default function ConnectorAccess() {
           {audience === EVERYONE && (
             <ViewerRunTable
               run={viewerRun} disabled={savingRun} onChange={saveRun}
-              auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={saveAudit}
+              auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={(editors) => saveAudit({ editors })}
+              publicLinks={publicLinks} onPublicLinksChange={(on) => saveAudit({ publicLinks: on })}
             />
           )}
           <p className="text-sm text-muted-foreground">No connectors are connected yet.</p>
@@ -653,7 +683,8 @@ export default function ConnectorAccess() {
       {audience === EVERYONE && (
             <ViewerRunTable
               run={viewerRun} disabled={savingRun} onChange={saveRun}
-              auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={saveAudit}
+              auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={(editors) => saveAudit({ editors })}
+              publicLinks={publicLinks} onPublicLinksChange={(on) => saveAudit({ publicLinks: on })}
             />
           )}
       <p className="text-sm text-muted-foreground">

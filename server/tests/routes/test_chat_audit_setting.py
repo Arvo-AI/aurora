@@ -1,4 +1,4 @@
-"""GET/PUT /api/org/chat-audit: who can audit conversations."""
+"""GET/PUT /api/org/chat-audit: who can audit conversations, and public chat links."""
 
 import pytest
 from flask import Flask
@@ -15,7 +15,11 @@ def call(monkeypatch):
     saved = []
     monkeypatch.setattr("utils.auth.viewer_run.save_editor_audit", lambda org, user, editors: saved.append(
         (org, user, editors)))
+    monkeypatch.setattr("utils.auth.viewer_run.save_public_links", lambda org, user, on: saved.append(
+        ("public", org, user, on)))
     monkeypatch.setattr("utils.auth.viewer_run.org_allows_editor_audit", lambda org: True)
+    monkeypatch.setattr("utils.auth.viewer_run.org_allows_public_links", lambda org: False)
+    monkeypatch.setattr("routes.audit_routes.record_audit_event", lambda *a, **k: saved.append(("audit", a[2])))
     monkeypatch.setattr("utils.auth.viewer_run.may_audit_chats", lambda user, org: ROLES.get((user, org)) == "admin")
 
     def _run(handler, user, method="GET", body=None):
@@ -39,8 +43,8 @@ def call(monkeypatch):
 
 def test_get_reports_the_setting_and_whether_the_caller_may_audit(call):
     run, _ = call
-    assert run("get_chat_audit", "admin-1") == ({"editors": True, "allowed": True}, 200)
-    assert run("get_chat_audit", "viewer-1") == ({"editors": True, "allowed": False}, 200)
+    assert run("get_chat_audit", "admin-1") == ({"editors": True, "allowed": True, "publicLinks": False}, 200)
+    assert run("get_chat_audit", "viewer-1") == ({"editors": True, "allowed": False, "publicLinks": False}, 200)
 
 
 def test_only_admins_can_change_it(call):
@@ -51,7 +55,17 @@ def test_only_admins_can_change_it(call):
     assert status == 200 and body == {"editors": True} and saved == [("org-1", "admin-1", True)]
 
 
-@pytest.mark.parametrize("body", [{}, {"editors": "yes"}, {"editors": 1}, None])
+def test_admins_turn_public_links_on_and_it_is_audited(call):
+    run, saved = call
+    _, status = run("put_chat_audit", "editor-1", "PUT", {"publicLinks": True})
+    assert status == 403 and saved == []
+    body, status = run("put_chat_audit", "admin-1", "PUT", {"publicLinks": True})
+    assert status == 200 and body == {"publicLinks": True}
+    assert saved == [("public", "org-1", "admin-1", True), ("audit", "change_public_chat_links")]
+
+
+@pytest.mark.parametrize("body", [{}, {"editors": "yes"}, {"editors": 1}, {"publicLinks": "yes"},
+                                  {"editors": True, "publicLinks": 1}, None])
 def test_bad_values_are_400(call, body):
     run, saved = call
     resp, status = run("put_chat_audit", "admin-1", "PUT", body)
