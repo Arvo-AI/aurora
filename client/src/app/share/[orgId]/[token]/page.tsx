@@ -6,7 +6,7 @@ import { MessageItem } from '@/components/chat/message-item';
 
 interface SharedChat { title: string | null; messages: Message[] }
 /** Why a valid link didn't open: signed out, or signed in to another org. */
-interface Blocked { code: 'sign_in' | 'other_org'; org_name: string }
+interface Blocked { code: 'sign_in' | 'other_org' }
 
 /** A chat shared by link: a read-only, redacted transcript. No socket, so nothing can be sent. */
 export default function SharedChatPage({ params }: { params: Promise<{ orgId: string; token: string }> }) {
@@ -37,12 +37,12 @@ export default function SharedChatPage({ params }: { params: Promise<{ orgId: st
     const signIn = `/sign-in?callbackUrl=${encodeURIComponent(`/share/${orgId}/${token}`)}`;
     return (
       <main className="mx-auto max-w-md px-6 py-24 text-center">
-        <h1 className="text-lg font-medium">This chat is shared with {blocked.org_name}</h1>
+        <h1 className="text-lg font-medium">This chat belongs to another organization</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           {blocked.code === 'other_org'
-            ? `You're signed in to a different organization. Sign in with your ${blocked.org_name} account to read it.`
-            : `Sign in with your ${blocked.org_name} account to read it.`}{' '}
-          No account there? Ask the person who sent you the link to invite you to {blocked.org_name} in Aurora.
+            ? "You're signed in to an organization that can't see it. "
+            : "You need to sign in with an account in its organization to read it. "}
+          No account there? Ask the person who sent you the link to invite you.
         </p>
         {blocked.code === 'sign_in' && (
           <a href={signIn} className="mt-6 inline-block rounded-md border px-4 py-2 text-sm hover:bg-muted">Sign in</a>

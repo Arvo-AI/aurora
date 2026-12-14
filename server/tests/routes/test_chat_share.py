@@ -85,7 +85,7 @@ def test_bad_body_is_400(env):
 SIGNED_IN = {"X-User-ID": "reader"}
 
 
-ROW = ("sess-1", "Acme")
+ROW = ("sess-1",)
 
 
 def test_a_member_of_the_org_reads_the_transcript(env):
@@ -96,22 +96,22 @@ def test_a_member_of_the_org_reads_the_transcript(env):
 def test_signed_out_must_sign_in_unless_the_org_allows_public_links(env):
     env["reader_org"] = None
     body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW)
-    assert status == 401 and body["code"] == "sign_in" and body["org_name"] == "Acme" and "messages" not in body
+    assert status == 401 and body["code"] == "sign_in" and "messages" not in body
     env["public"] = True
     _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW)
     assert status == 200
 
 
-def test_another_orgs_member_is_told_which_org_unless_public(env):
+def test_another_orgs_member_is_told_it_belongs_elsewhere_unless_public(env):
     env["reader_org"] = "org-2"
     body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
-    assert status == 403 and body["code"] == "other_org" and body["org_name"] == "Acme" and "messages" not in body
+    assert status == 403 and body["code"] == "other_org" and "messages" not in body
 
 
-def test_an_unknown_link_never_names_the_org(env):
+def test_an_unknown_link_is_404(env):
     env["reader_org"] = None
     body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), None)
-    assert status == 404 and "org_name" not in body
+    assert status == 404 and "code" not in body
 
 
 @pytest.mark.parametrize("org,token,row", [("org-1", "short", ROW), ("org 1", TOKEN, ROW),
