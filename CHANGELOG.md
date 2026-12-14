@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Replies Aurora posts in Slack on its own (the `sure` and `free` dynamic
+  alerting levels) keep tags of people and user groups, so a reply can notify
+  the owner or on-call group it is about. Before, every tag was removed.
+  `@here`, `@channel` and `@everyone` are still removed from these replies.
+
 ## [1.5.36] - 2026-12-11
 
 ### Added

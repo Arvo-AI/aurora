@@ -39,7 +39,9 @@ class ConcludeChatReportArgs(BaseModel):
     summary: str = Field(description="What you checked and what you saw: commands and values.")
     reply: str = Field(default="", description=(
         "What to say in the chat thread, if you were told a reply is allowed and you have "
-        "something solid. Empty to stay silent."))
+        "something solid. Empty to stay silent. To notify someone, copy their `<@USERID>` "
+        "or a group's `<!subteam^ID>` token exactly as it appears in the thread; never invent "
+        "one. @here, @channel and @everyone are removed."))
     same_as: str = Field(default="", description=(
         "The id of another report from the list you were given, when it is clearly the same issue."))
     asset: str = Field(default="", description="For a real problem: the bare name of the affected service or resource.")

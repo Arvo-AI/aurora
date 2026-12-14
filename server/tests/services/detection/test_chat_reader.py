@@ -188,15 +188,24 @@ def test_the_channel_level_alone_decides_whether_aurora_speaks():
     }
 
 
-def test_a_reply_cannot_notify_anyone():
+def test_a_reply_cannot_broadcast():
     from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
 
-    cleaned = clean_reply("<!channel> checkout is down <@U123> <!subteam^S1|oncall> @here @everyone " + "x" * 5000)
-    for ping in ("<!", "<@", "@here", "@everyone"):
+    cleaned = clean_reply("<!channel> checkout is down <!here|here> <!everyone> @here @everyone @channel " + "x" * 5000)
+    for ping in ("<!channel", "<!here", "<!everyone", "@here", "@everyone", "@channel"):
         assert ping not in cleaned
     assert cleaned.startswith("checkout is down")
     assert len(cleaned) == REPLY_MAX_CHARS
     assert clean_reply(None) == ""
+    # A broadcast rebuilt by removing an inner one is removed too.
+    assert "<!here>" not in clean_reply("<<!here>!here> hi")
+
+
+def test_a_reply_keeps_people_and_group_tags():
+    from services.detection.chat_voice import clean_reply
+
+    cleaned = clean_reply("<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02 <!channel>")
+    assert cleaned == "<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02"
 
 
 def test_a_channel_is_set_apart_by_a_line_in_the_slack_memory():
