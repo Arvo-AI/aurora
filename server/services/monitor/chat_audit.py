@@ -352,6 +352,9 @@ class ChatFilters:
     issue: Optional[str] = None      # an issue category (incl. "other"), "any" failure, or None
     user_id: Optional[str] = None
     query: Optional[str] = None
+    # Set by the route, never from the request: someone who may not audit the
+    # org's chats lists only their own. Applied to every query, facets included.
+    owner_id: Optional[str] = None
     page: int = 1
     per_page: int = DEFAULT_PER_PAGE
 
@@ -439,6 +442,9 @@ def _chat_where(f: ChatFilters, org_id: str, *, skip: tuple[str, ...] = ()) -> t
     """WHERE for chat_sessions ``cs``. ``skip`` drops filters for facet queries."""
     clauses = ["cs.org_id = %s", "cs.is_active = true", "cs.updated_at >= NOW() - %s::interval"]
     params: list = [org_id, PERIOD_INTERVALS[f.period]]
+    if f.owner_id:
+        clauses.append("cs.user_id = %s")
+        params.append(f.owner_id)
     if f.source and "source" not in skip:
         clauses.append(f"{SOURCE_SQL} = %s")
         params.append(f.source)
@@ -888,7 +894,7 @@ def _snippets_for(cur, org_id: str, chat_ids: list[str], query: str) -> dict[str
 _CHAT_COLUMNS = f"""cs.id, cs.title, cs.user_id, u.email AS user_email, u.name AS user_name,
     {SOURCE_SQL} AS source, {_TRIGGER_SRC} AS trigger_source, {STATUS_SQL} AS status,
     cs.created_at, cs.updated_at, cs.incident_id, {_MESSAGE_COUNT} AS message_count,
-    {_TURN_COUNT} AS turn_count"""
+    {_TURN_COUNT} AS turn_count, COALESCE(cs.visibility, 'private') AS visibility"""
 
 
 def _chat_summary(r: dict) -> dict:
@@ -903,6 +909,7 @@ def _chat_summary(r: dict) -> dict:
         "updated_at": iso_utc(r.get("updated_at")),
         "message_count": r.get("message_count") or 0,
         "turn_count": r.get("turn_count") or 0,
+        "visibility": "org" if r.get("visibility") == "org" else "private",
         "incident_id": str(r["incident_id"]) if r.get("incident_id") else None,
         "link": link_for(r["id"], str(r["incident_id"]) if r.get("incident_id") else None),
     }

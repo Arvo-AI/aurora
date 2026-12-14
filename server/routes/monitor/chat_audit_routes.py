@@ -7,6 +7,7 @@ editors); everyone else only sees their own chats in the chat UI. There is delib
 no write endpoint here: an admin reads other users' chats, never posts into them.
 """
 import logging
+from dataclasses import replace
 
 from flask import Blueprint, jsonify, request
 
@@ -20,12 +21,19 @@ from services.monitor.chat_audit import (
     validate_session_id,
 )
 from utils.auth.rbac_decorators import require_permission
+from utils.auth.viewer_run import may_share_chat
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.connection_pool import db_pool
 
 logger = logging.getLogger(__name__)
 
 AUDIT_FORBIDDEN = "Access to the organization's chat history isn't enabled for your role."
+
+
+def _may_audit(user_id: str, org_id: str) -> bool:
+    from utils.auth.viewer_run import may_audit_chats
+
+    return bool(may_audit_chats(user_id, org_id))
 
 
 def _audit_denied(user_id: str, org_id: str):
@@ -52,19 +60,24 @@ def list_org_chats(user_id):
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization context"}), 403
-    denied = _audit_denied(user_id, org_id)
-    if denied:
-        return denied
     try:
         filters = ChatFilters.parse(request.args.to_dict())
     except InvalidFilter as exc:
         return jsonify({"error": filter_error_message(exc)}), 400
+    # Everyone gets their own history. Only those who may audit the org's chats
+    # see everyone's; for anyone else the owner filter is forced server-side.
+    audits = _may_audit(user_id, org_id)
+    if not audits:
+        filters = replace(filters, owner_id=user_id, user_id=None)
 
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CHAT_AUDIT]")
                 result = list_chats(cur, org_id, filters)
+        for chat in result.get("chats") or []:
+            chat["is_own"] = (chat.get("user") or {}).get("id") == user_id
+        result["scope"] = "org" if audits else "own"
         return jsonify(result), 200
     except Exception:
         logger.exception("list_org_chats failed")
@@ -74,13 +87,12 @@ def list_org_chats(user_id):
 @chat_audit_bp.route("/api/monitor/chats/<session_id>", methods=["GET"])
 @require_permission("chat", "read")
 def get_org_chat(user_id, session_id):
-    """Read-only transcript of one chat in the caller's org."""
+    """Read-only transcript of one chat in the caller's org: any chat for those
+    who may audit, otherwise only the caller's own (anything else is a 404)."""
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization context"}), 403
-    denied = _audit_denied(user_id, org_id)
-    if denied:
-        return denied
+    audits = _may_audit(user_id, org_id)
     try:
         validate_session_id(session_id)
     except InvalidFilter as exc:
@@ -91,12 +103,17 @@ def get_org_chat(user_id, session_id):
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CHAT_AUDIT]")
                 transcript = get_transcript(cur, org_id, session_id)
-        if transcript is None:
+        chat = transcript.get("chat") if transcript else None
+        is_own = bool(user_id) and isinstance(chat, dict) and (chat.get("user") or {}).get("id") == user_id
+        if transcript is None or not (audits or is_own):
             return jsonify({"error": "Chat not found"}), 404
-        chat = transcript.get("chat")
         if isinstance(chat, dict):
-            # Lets the page offer "Open chat" on the caller's own chats.
-            chat["is_own"] = bool(user_id) and (chat.get("user") or {}).get("id") == user_id
+            # Lets the page offer "Open chat" and sharing on the caller's own chats.
+            chat["is_own"] = is_own
+            chat["can_share"] = may_share_chat(
+                user_id, org_id, (chat.get("user") or {}).get("id"),
+                "private" if chat.get("visibility") == "org" else "org",
+            )
         return jsonify(transcript), 200
     except Exception:
         logger.exception("get_org_chat failed")

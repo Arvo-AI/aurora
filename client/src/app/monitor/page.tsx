@@ -19,7 +19,8 @@ import { PeriodFilter } from './components/audit-controls';
 const UsageTab = lazy(() => import('./components/usage-tab'));
 
 const TABS = [
-  { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
+  // Everyone has History: their own chats, or every chat for those who may audit them.
+  { id: 'chats', label: 'History', icon: MessagesSquare },
   { id: 'memory', label: 'Memory', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
   // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
@@ -35,8 +36,9 @@ export default function MonitorPage() {
   // No tab in the URL, or one that no longer exists (?tab=fleet), opens the first tab.
   const [tabParam, setTab, urlRead] = useUrlParam('tab', '');
   const [period, setPeriod] = useState<Period>('30d');
-  // History lists every user's chats: shown only to people the org's
-  // conversation-audit setting allows. The backend enforces the same rule.
+  // History lists every user's chats for people the org's conversation-audit
+  // setting allows, and only their own chats for everyone else (the backend
+  // enforces both).
   const { data: audit, isLoading: auditLoading } = useQuery<ChatAuditSetting>(
     CHAT_AUDIT_KEY, jsonFetcher, { staleTime: 60_000 },
   );
@@ -82,7 +84,7 @@ export default function MonitorPage() {
 
       {/* Tab content */}
       <div>
-        {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
+        {tab === 'chats' && <ChatsTab period={period} onPeriod={setPeriod} />}
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
         {tab === 'features' && admin && <FeaturesTab />}

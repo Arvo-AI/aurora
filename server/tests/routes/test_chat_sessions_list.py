@@ -39,9 +39,9 @@ def run_list(monkeypatch):
     return _run
 
 
-def _row(count, owner="uid-self", visibility="private"):
+def _row(count, owner="uid-self"):
     now = datetime(2026, 1, 1)
-    return ("sess-1", "Title", now, now, count, {}, "active", owner, None, visibility)
+    return ("sess-1", "Title", now, now, count, {}, "active", owner, None)
 
 
 @pytest.mark.parametrize("query", ["", "?scope=org"])
@@ -66,13 +66,3 @@ def test_null_count_is_zero(run_list):
     body, _, _ = run_list([_row(None)])
 
     assert body["sessions"][0]["message_count"] == 0
-
-
-@pytest.mark.parametrize("query", ["", "?scope=org"])
-def test_each_chat_says_whether_it_is_shared(run_list, query):
-    body, status, cursor = run_list([_row(2, visibility="org"), _row(2, visibility=None)], query)
-
-    assert status == 200
-    assert [s["visibility"] for s in body["sessions"]] == ["org", "private"]
-    sql, params = cursor.execute.call_args.args
-    assert "COALESCE(cs.visibility, %s)" in sql and params[0] == "private"

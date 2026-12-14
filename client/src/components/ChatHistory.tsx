@@ -3,15 +3,13 @@
 import React, { useState, useContext, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Trash2, MoreVertical, Edit3, Loader2, Share2, Lock, Link2 } from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
+import { Trash2, MoreVertical, Edit3, Loader2 } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useChatHistory, type ChatSession } from '@/hooks/useChatHistory';
 import { useCanAuditChats } from '@/hooks/useCanAuditChats';
 import { useChatExpansion } from '@/app/components/ClientShell';
-import { CHAT_VISIBILITY_EVENT, announceChatVisibility } from '@/components/chat/chat-share-control';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -75,13 +73,6 @@ export default function ChatHistory({
   useEffect(() => {
     setRefreshChatHistory(() => () => refreshSessionsRef.current());
   }, [setRefreshChatHistory]); // Only run once, use ref for latest function
-
-  // Any visibility change (here or in the chat header) refreshes the list.
-  useEffect(() => {
-    const onChange = () => { void refreshSessionsRef.current(); };
-    window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
-    return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);
-  }, []);
 
   // Auto-cleanup phantom sessions on mount (only once)
   const cleanupPhantomSessionsRef = useRef(cleanupPhantomSessions);
@@ -184,49 +175,6 @@ export default function ChatHistory({
         setRenamingId(sessionId);
         setNewTitle(session.title);
       }
-    }
-  };
-
-  const { toast } = useToast();
-  const [sharingId, setSharingId] = useState<string | null>(null);
-
-  const handleToggleShare = async (session: ChatSession, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (sharingId) return;
-    const next = session.visibility === 'org' ? 'private' : 'org';
-    setSharingId(session.id);
-    try {
-      const res = await fetch(`/api/chat-sessions/${encodeURIComponent(session.id)}/visibility`, {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visibility: next }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data?.error || "Couldn't change who can see this chat.");
-      }
-      announceChatVisibility(session.id, next);
-      toast({ title: next === 'org' ? 'Shared with your org' : 'Chat is private again' });
-    } catch (err) {
-      toast({
-        title: 'Sharing not changed',
-        description: err instanceof Error ? err.message : 'Try again.',
-        variant: 'destructive',
-      });
-    } finally {
-      setSharingId(null);
-    }
-  };
-
-  const handleCopyLink = async (sessionId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const url = `${window.location.origin}/chat?sessionId=${encodeURIComponent(sessionId)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast({ title: 'Link copied' });
-    } catch {
-      toast({ title: "Couldn't copy the link", description: url });
     }
   };
 
@@ -440,31 +388,13 @@ export default function ChatHistory({
                           <MoreVertical size={10} />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-40">
+                      <DropdownMenuContent align="end" className="w-36">
                         <DropdownMenuItem
                           onClick={(e) => handleRenameSession(session.id, e)}
                           className="text-foreground focus:text-foreground"
                         >
                           <Edit3 size={12} className="mr-2" />
                           Rename
-                        </DropdownMenuItem>
-                        {session.is_own !== false && (
-                          <DropdownMenuItem
-                            onClick={(e) => handleToggleShare(session, e)}
-                            disabled={sharingId === session.id}
-                            className="text-foreground focus:text-foreground"
-                          >
-                            {session.visibility === 'org'
-                              ? <><Lock size={12} className="mr-2" />Make private</>
-                              : <><Share2 size={12} className="mr-2" />Share with org</>}
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem
-                          onClick={(e) => handleCopyLink(session.id, e)}
-                          className="text-foreground focus:text-foreground"
-                        >
-                          <Link2 size={12} className="mr-2" />
-                          Copy link
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onClick={(e) => handleDeleteSession(session.id, e)}

@@ -9,6 +9,7 @@ import { EmptyState, type Period } from './charts';
 import ChatTranscript from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
 import { Tag } from '@/components/ui/tag';
+import { ChatShareControl, type ChatVisibility } from '@/components/chat/chat-share-control';
 import {
   ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, UNFILTERED_SOURCES, formatTimestamp, sourceLabel, type AuditLabels,
 } from './chat-audit-shared';
@@ -23,6 +24,8 @@ interface ChatRow {
   updated_at: string | null;
   message_count: number;
   turn_count?: number;
+  visibility?: ChatVisibility;
+  is_own?: boolean;
   issues: Record<string, number>;
   failed_tool_calls: number;
   match: { message_index: number; sender: 'user' | 'aurora'; text: string } | null;
@@ -37,13 +40,16 @@ interface ChatsResponse {
   sources: { source: string; label: string; count: number }[];
   users: { id: string; email: string | null; name: string | null; count: number }[];
   labels: AuditLabels;
+  /** "org": every chat (an admin, or an editor the org lets audit); "own": only the caller's. */
+  scope?: 'org' | 'own';
 }
 
 const PER_PAGE = 25;
 
 /**
- * Admin audit of every chat in the org (the History tab). Read-only; the
- * backend redacts secrets.
+ * The History tab: every chat in the org for those who may audit chats, and
+ * only your own chats for everyone else (the backend decides). Read-only; the
+ * backend redacts secrets. Your own chats can be shared from here.
  */
 export default function ChatsTab({ period, onPeriod }: { period: Period; onPeriod: (p: Period) => void }) {
   const [open, setOpen] = useState<{ id: string; messageIndex: number | null } | null>(null);
@@ -116,7 +122,7 @@ function ChatHistoryView({ period, onPeriod, onOpen }: Readonly<{
           options={[{ value: '', label: 'Any' }, ...Object.entries(labels?.statuses ?? {}).map(([value, label]) => ({ value, label }))]}
         />
         <PeriodFilter value={period} onChange={onPeriod} />
-        <UserFilter value={user} onChange={setUser} users={users} />
+        {view?.scope !== 'own' && <UserFilter value={user} onChange={setUser} users={users} />}
       </FilterBar>
 
       <FilterError message={filterError} />
@@ -141,6 +147,9 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
   onPage: (page: number) => void;
   onOpen: (chatId: string, messageIndex: number | null) => void;
 }>) {
+  // Sharing changed here, kept until the next load brings it back from the server.
+  const [shared, setShared] = useState<Record<string, ChatVisibility>>({});
+  const ownOnly = view?.scope === 'own';
   if (failed && !view) {
     return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />;
   }
@@ -155,15 +164,18 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
         <table className={`${TABLE} min-w-[900px]`}>
           <thead>
             <tr className={TABLE_HEAD_ROW}>
-              {['Chat', 'User', 'Source', 'Status', 'Issues', 'Started', 'Updated'].map(h => (
+              {['Chat', ...(ownOnly ? [] : ['User']), 'Source', 'Status', 'Issues', 'Started', 'Updated'].map(h => (
                 <th key={h} className={TH}>{h}</th>
               ))}
               <th className={`${TH} text-right`}>Msgs</th>
+              <th className={TH}><span className="sr-only">Sharing</span></th>
             </tr>
           </thead>
           <tbody>
             {view.chats.map(c => (
-              <ChatRowView key={c.id} chat={c} labels={view.labels}
+              <ChatRowView key={c.id} chat={{ ...c, visibility: shared[c.id] ?? c.visibility }} labels={view.labels}
+                showUser={!ownOnly}
+                onShared={v => setShared(prev => ({ ...prev, [c.id]: v }))}
                 onOpen={() => onOpen(c.id, c.match?.message_index ?? null)} />
             ))}
           </tbody>
@@ -176,7 +188,10 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
   );
 }
 
-function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: AuditLabels; onOpen: () => void }) {
+function ChatRowView({ chat: c, labels, showUser, onShared, onOpen }: {
+  chat: ChatRow; labels: AuditLabels; showUser: boolean;
+  onShared: (visibility: ChatVisibility) => void; onOpen: () => void;
+}) {
   const issueEntries = Object.entries(c.issues);
   const otherFailures = c.failed_tool_calls - issueEntries.reduce((n, [, v]) => n + v, 0);
   const cell = `${TD} text-xs text-zinc-500 whitespace-nowrap tabular-nums`;
@@ -199,9 +214,11 @@ function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: Audit
           </div>
         )}
       </td>
-      <td className={`${TD} max-w-[160px] truncate text-xs text-zinc-400`} title={c.user.email ?? undefined}>
-        {c.user.name || c.user.email || '—'}
-      </td>
+      {showUser && (
+        <td className={`${TD} max-w-[160px] truncate text-xs text-zinc-400`} title={c.user.email ?? undefined}>
+          {c.user.name || c.user.email || '—'}
+        </td>
+      )}
       <td className={TD}>
         <Tag tone={SOURCE_TONES[c.source] ?? 'zinc'}>{sourceLabel(labels, c.source)}</Tag>
       </td>
@@ -223,6 +240,13 @@ function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: Audit
       <td className={cell}>{formatTimestamp(c.created_at)}</td>
       <td className={cell}>{formatTimestamp(c.updated_at)}</td>
       <td className={`${cell} text-right`}>{c.turn_count ?? c.message_count}</td>
+      {/* Your own chats can be shared from here; a click on the control never opens the row. */}
+      <td className={TD} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+        {c.is_own && (
+          <ChatShareControl sessionId={c.id} visibility={c.visibility ?? 'private'} canShare
+            onVisibilityChange={(_id, v) => onShared(v)} />
+        )}
+      </td>
     </tr>
   );
 }

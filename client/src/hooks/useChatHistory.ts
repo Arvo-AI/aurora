@@ -16,9 +16,6 @@ export interface ChatSession {
   id: string;
   title: string;
   message_count: number;
-  /** "org" when shared with the org by its owner. */
-  visibility?: 'private' | 'org';
-  is_own?: boolean;
   created_at: string;
   updated_at: string;
   ui_state?: CompleteUiState;

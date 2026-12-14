@@ -46,6 +46,7 @@ def call(monkeypatch):
         monkeypatch.setattr(mod, "list_chats", listing)
         monkeypatch.setattr(mod, "get_transcript", transcript)
         monkeypatch.setattr(mod, "list_tool_calls", failed)
+        monkeypatch.setattr(mod, "may_share_chat", lambda u, o, owner, v: owner == u)
 
         app = Flask(__name__)
         with app.test_request_context(path):
@@ -58,21 +59,48 @@ def call(monkeypatch):
 
 def test_admin_can_list_org_chats(call):
     body, status, m = call("list_org_chats", "admin-1", "org-1", "/api/monitor/chats?source=slack&q=forbidden")
-    assert status == 200 and body == {"chats": []}
+    assert status == 200 and body == {"chats": [], "scope": "org"}
     assert m["rls"].call_args.kwargs["org_id"] == "org-1"
     _, org_id, filters = m["list"].call_args.args
     assert org_id == "org-1" and filters.source == "slack" and filters.query == "forbidden"
 
 
-@pytest.mark.parametrize("handler, args, path", [
-    ("list_org_chats", (), "/api/monitor/chats"),
-    ("get_org_chat", ("s1",), "/api/monitor/chats/s1"),
-])
-def test_non_admin_is_forbidden(call, handler, args, path):
-    body, status, m = call(handler, "viewer-1", "org-1", path, args=args, result={"chat": {}})
+def test_a_non_auditor_lists_only_their_own_chats(call):
+    # The owner filter is forced server-side; a ?user= for someone else is dropped.
+    body, status, m = call("list_org_chats", "viewer-1", "org-1", "/api/monitor/chats?user=admin-1",
+                           result={"chats": [{"id": "c1", "user": {"id": "viewer-1"}}]})
+    assert status == 200 and body["scope"] == "own"
+    _, org_id, filters = m["list"].call_args.args
+    assert org_id == "org-1" and filters.owner_id == "viewer-1" and filters.user_id is None
+    assert body["chats"][0]["is_own"] is True
+
+
+def test_an_auditor_lists_the_whole_org(call):
+    body, status, m = call("list_org_chats", "admin-1", "org-1", "/api/monitor/chats?user=viewer-1",
+                           result={"chats": [{"id": "c1", "user": {"id": "viewer-1"}}]})
+    assert status == 200 and body["scope"] == "org"
+    filters = m["list"].call_args.args[2]
+    assert filters.owner_id is None and filters.user_id == "viewer-1"
+    assert body["chats"][0]["is_own"] is False
+
+
+def test_a_non_auditor_opens_their_own_chat(call):
+    body, status, _ = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
+                           result={"chat": {"id": "s1", "user": {"id": "viewer-1"}}, "messages": []})
+    assert status == 200 and body["chat"]["is_own"] is True and body["chat"]["can_share"] is True
+
+
+def test_a_non_auditor_gets_404_for_someone_elses_chat(call):
+    # Same answer as a chat that doesn't exist: nothing says it is there.
+    body, status, _ = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
+                           result={"chat": {"id": "s1", "user": {"id": "admin-1"}}, "messages": [{"text": "x"}]})
+    assert status == 404 and "messages" not in body
+
+
+def test_tool_calls_stay_audit_only(call):
+    _, status, m = call("list_org_tool_calls", "viewer-1", "org-1", "/api/monitor/tool-calls")
     assert status == 403
-    m["list"].assert_not_called()
-    m["transcript"].assert_not_called()
+    m["failed"].assert_not_called()
 
 
 def test_admin_of_another_org_cannot_read_this_orgs_chat(call):
@@ -182,17 +210,28 @@ def test_tool_calls_bad_status_is_400_with_constant_message(call):
     ("list_org_tool_calls", (), "/api/monitor/tool-calls"),
 ])
 def test_editors_follow_the_org_setting(call, monkeypatch, handler, args, path):
+    # Without the org's permission an editor sees only their own chats.
+    other = {"chats": [{"id": "c1", "user": {"id": "admin-1"}}], "chat": {"id": "s1", "user": {"id": "admin-1"}}}
     monkeypatch.setitem(EDITORS_MAY_AUDIT, "org-1", False)
-    body, status, _ = call(handler, "editor-1", "org-1", path, args=args, result={"chat": {}})
-    assert status == 403 and body["error"] == "Access to the organization's chat history isn't enabled for your role."
+    body, status, m = call(handler, "editor-1", "org-1", path, args=args, result=other)
+    if handler == "list_org_chats":
+        assert status == 200 and body["scope"] == "own" and m["list"].call_args.args[2].owner_id == "editor-1"
+    elif handler == "get_org_chat":
+        assert status == 404
+    else:  # the org-wide tool-call list stays audit-only
+        assert status == 403
     monkeypatch.setitem(EDITORS_MAY_AUDIT, "org-1", True)
-    _, status, _ = call(handler, "editor-1", "org-1", path, args=args, result={"chat": {}})
+    body, status, m = call(handler, "editor-1", "org-1", path, args=args, result=other)
     assert status == 200
+    if handler == "list_org_chats":
+        assert body["scope"] == "org" and m["list"].call_args.args[2].owner_id is None
 
 
-def test_access_is_checked_before_input_validation(call):
-    # A caller without access learns nothing from a bad filter: 403, not 400.
-    _, status, _ = call("list_org_chats", "viewer-1", "org-1", "/api/monitor/chats?source=<b>x</b>")
-    assert status == 403
-    _, status, _ = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/x", args=("../etc",))
-    assert status == 403
+def test_bad_input_is_400_for_everyone(call):
+    # Everyone may list their own chats, so a bad filter is a 400 for any member.
+    _, status, m = call("list_org_chats", "viewer-1", "org-1", "/api/monitor/chats?source=<b>x</b>")
+    assert status == 400
+    _, status, m = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/x", args=("../etc",))
+    assert status == 400 and not m["transcript"].called
+
+

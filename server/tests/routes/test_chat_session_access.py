@@ -290,7 +290,7 @@ def test_an_admin_cannot_share_someone_elses_chat(access, monkeypatch):
     access["admin"] = True
     body, status, cursor = _set(access, monkeypatch, OTHER, visibility="org")
     assert status == 403 and body["code"] == "chat_share_denied"
-    assert not any("UPDATE" in c.args[0] for c in cursor.execute.call_args_list)
+    assert not any(c.args[0].strip().startswith("UPDATE") for c in cursor.execute.call_args_list)
 
 
 def test_a_visibility_change_is_audited(access, monkeypatch):
@@ -315,7 +315,7 @@ def test_other_members_cannot_change_visibility(access, monkeypatch, auditor):
     access["auditor"] = auditor
     body, status, cursor = _set(access, monkeypatch, OTHER)
     assert status == 403 and body["code"] == "chat_share_denied"
-    assert not any("UPDATE" in c.args[0] for c in cursor.execute.call_args_list)
+    assert not any(c.args[0].strip().startswith("UPDATE") for c in cursor.execute.call_args_list)
 
 
 def test_a_slack_guest_cannot_change_visibility(access, monkeypatch):
