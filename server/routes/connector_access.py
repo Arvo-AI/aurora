@@ -17,6 +17,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
+from routes.audit_routes import record_audit_event
 
 logger = logging.getLogger(__name__)
 
@@ -413,8 +414,6 @@ def put_chat_audit(user_id: str):
         logger.exception("Failed to save chat audit setting")
         return jsonify({"error": "Could not save"}), 500
     if public_links is not None:
-        from routes.audit_routes import record_audit_event
-
         record_audit_event(org_id, user_id, "change_public_chat_links", "org", org_id,
                            {"allowed": public_links}, request)
     logger.info("Conversation audit setting updated by user %s", sanitize(user_id))

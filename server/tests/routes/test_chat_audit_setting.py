@@ -19,7 +19,8 @@ def call(monkeypatch):
         ("public", org, user, on)))
     monkeypatch.setattr("utils.auth.viewer_run.org_allows_editor_audit", lambda org: True)
     monkeypatch.setattr("utils.auth.viewer_run.org_allows_public_links", lambda org: False)
-    monkeypatch.setattr("routes.audit_routes.record_audit_event", lambda *a, **k: saved.append(("audit", a[2])))
+    # Patched where it's called: another test may have replaced routes.audit_routes.
+    monkeypatch.setattr(mod, "record_audit_event", lambda *a, **k: saved.append(("audit", a[2])))
     monkeypatch.setattr("utils.auth.viewer_run.may_audit_chats", lambda user, org: ROLES.get((user, org)) == "admin")
 
     def _run(handler, user, method="GET", body=None):
