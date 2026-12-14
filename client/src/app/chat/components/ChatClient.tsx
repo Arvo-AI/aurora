@@ -579,6 +579,9 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   // rule (incidents:write), so they are left as they were.
   const access = resolvedAccess;
   const accessUnknown = !!currentSessionId && accessFailedFor === currentSessionId;
+  // Lookup still in flight for an existing chat: keep the composer disabled
+  // until we know whose chat it is (a 404 resolves at once as a new chat).
+  const accessPending = !!currentSessionId && !access && !accessUnknown;
   const viewingOthersChat = !!access && !access.isOwn;
   const othersChatReadOnly = (viewingOthersChat && !linkedIncidentId) || accessUnknown;
   const isReadOnly = othersChatReadOnly || (role === "viewer" ? viewerChat !== true : !canWrite(role));
@@ -689,7 +692,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
               selectedProviders={selectedProviders}
               placeholder="Ask anything..."
               onCancel={handleCancel}
-              disabled={isSending}
+              disabled={isSending || accessPending}
               incidentContext={activeIncidentContext}
               onRemoveContext={() => setActiveIncidentContext(undefined)}
               images={images}
@@ -743,7 +746,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
             selectedProviders={selectedProviders}
             placeholder="Ask anything..."
             onCancel={handleCancel}
-            disabled={isSending}
+            disabled={isSending || accessPending}
             incidentContext={activeIncidentContext}
             onRemoveContext={() => setActiveIncidentContext(undefined)}
             images={images}
