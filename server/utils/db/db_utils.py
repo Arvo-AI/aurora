@@ -3152,8 +3152,11 @@ def initialize_tables():
                 """)
                 conn.commit()
             except Exception as e:
-                logging.warning(f"Error creating chat_sessions unshare trigger: {e}")
+                # Without the trigger a share would follow a chat into another
+                # org, so startup stops rather than run without it.
+                logging.error(f"Error creating chat_sessions unshare trigger: {e}")
                 conn.rollback()
+                raise
 
             # Migration: Add surcharge fields to llm_usage_tracking table if they don't exist
             try:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Link2, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -27,9 +27,22 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const shared = visibility === "org";
+  // A completion only counts if this control is still mounted and the request
+  // is the latest one it made. Leaving the chat unmounts the control, so a
+  // late answer from an earlier visit (A -> B -> A) can't overwrite a newer one.
+  const mountedRef = useRef(true);
+  const requestRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const setShared = async (on: boolean) => {
     const next: ChatVisibility = on ? "org" : "private";
+    const requestId = ++requestRef.current;
+    const isCurrent = () => mountedRef.current && requestRef.current === requestId;
     setSaving(true);
     try {
       const res = await fetch(`/api/chat-sessions/${encodeURIComponent(sessionId)}/visibility`, {
@@ -42,7 +55,7 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
         const data = await res.json().catch(() => ({}));
         throw new Error(data?.error || "Couldn't change who can see this chat.");
       }
-      onVisibilityChange(sessionId, next);
+      if (isCurrent()) onVisibilityChange(sessionId, next);
     } catch (err) {
       toast({
         title: "Sharing not changed",
