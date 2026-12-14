@@ -51,6 +51,7 @@ Endpoints (all behind ``connectors`` RBAC):
       card (the template). Stored as the ``slack_incidents_channel_id`` pref /
       creds field, not a per-channel flag.
 """
+from datetime import datetime
 import json
 import logging
 
@@ -111,14 +112,16 @@ def _classify_channel(channel: dict) -> tuple[str, str | None]:
 
 
 def _upsert_channel(cur, user_id: str, org_id: str | None, ch: dict,
-                    existing: dict, initial_status: str = "pending") -> tuple[str | None, bool]:
+                    existing: dict, initial_status: str = "pending",
+                    seen_at: datetime | None = None) -> tuple[str | None, bool]:
     """Upsert one Slack channel row. Returns (channel_id, was_newly_added).
     See ``services.channels.registry.upsert_channel`` for the contract
-    (``existing`` ownership, ``initial_status`` semantics)."""
+    (``existing`` ownership, ``initial_status`` and ``seen_at`` semantics)."""
     channel_type, platform = _classify_channel(ch)
     return registry.upsert_channel(
         cur, user_id, org_id, "slack", ch, existing,
         initial_status=initial_status, channel_type=channel_type, detected_platform=platform,
+        seen_at=seen_at,
     )
 
 
@@ -200,7 +203,9 @@ def auto_register_channels(user_id: str, team_id: str | None = None,
         if not client:
             return 0
         # Member channels only: this IS the active set. Complete (no cap) so a
-        # joined channel is never dropped.
+        # joined channel is never dropped. seen_at is taken first: the names are
+        # true as of the request, not as of the write below.
+        seen_at = registry.observed_now()
         member_channels = client.list_bot_channels()
     except Exception:
         logger.warning("[slack_channels] auto-register: failed to list channels", exc_info=True)
@@ -267,7 +272,7 @@ def auto_register_channels(user_id: str, team_id: str | None = None,
                     )
                     _cid, is_new = _upsert_channel(
                         cur, user_id, org_id, ch, existing,
-                        initial_status="pending",
+                        initial_status="pending", seen_at=seen_at,
                     )
                     # Cap the number of descriptions ENQUEUED per pass (not which
                     # members are eligible), so over-cap channels are picked up by
@@ -346,6 +351,7 @@ def register_single_channel(user_id: str, channel_id: str,
         client = get_slack_client_for_user(user_id)
         if not client:
             return False
+        seen_at = registry.observed_now()
         info = client.get_channel_info(channel_id) or {}
     except Exception:
         logger.warning("[slack_channels] single-register: failed to fetch channel info", exc_info=True)
@@ -372,7 +378,7 @@ def register_single_channel(user_id: str, channel_id: str,
                 row = cur.fetchone()
                 existing = {channel_id: row[0]} if row else {}
                 _cid, is_new = _upsert_channel(cur, user_id, org_id, ch, existing,
-                                               initial_status="pending")
+                                               initial_status="pending", seen_at=seen_at)
                 # Nothing will enqueue this row, so don't let it look freshly
                 # queued — age it so the next sweep claims it instead of waiting
                 # out a lost-task window for a task that was never sent.

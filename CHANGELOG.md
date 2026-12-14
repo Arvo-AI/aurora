@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Dynamic alerting: a line in the Slack memory can set the level for every
+  public channel whose name starts a given way, as `- #inc-*: free` under
+  `## Dynamic alerting`. Use it for channels that are created as needed, such
+  as incident channels. A line with a channel's full name still wins, and a
+  private channel is still read only if a line has its own name.
+- Dynamic alerting: Settings lists every channel Aurora is in with the level
+  that applies there, and marks the private ones.
+
 ## [1.5.36] - 2026-12-11
 
 ### Added

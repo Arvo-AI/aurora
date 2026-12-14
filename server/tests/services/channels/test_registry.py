@@ -60,6 +60,33 @@ def test_slack_upsert_binds_provider_classifies_and_preserves_owner():
     assert existing == {"C1": "owner"}
 
 
+def test_upsert_records_when_the_name_was_seen_and_an_older_observation_keeps_the_name():
+    from datetime import datetime, timedelta, timezone
+
+    def utc_now():
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+
+    ch = {"channel_id": "C1", "name": "payments", "team_id": "T1", "is_member": True}
+    seen = datetime(2026, 12, 14, 9, 0)
+    cur = MagicMock()
+    slack_channels._upsert_channel(cur, "u1", "org", ch, {}, seen_at=seen)
+    sql, params = cur.execute.call_args.args
+    flat = " ".join(sql.split())
+    assert params[12] == seen
+    # A write carrying an older observation does not put back an older name.
+    assert ("WHEN slack_channels.name_seen_at IS NULL OR EXCLUDED.name_seen_at >= slack_channels.name_seen_at "
+            "THEN EXCLUDED.channel_name ELSE slack_channels.channel_name END") in flat
+    assert "name_seen_at = GREATEST(slack_channels.name_seen_at, EXCLUDED.name_seen_at)" in flat
+
+    # Without one, the time of the call: UTC, no zone, as the column stores it.
+    cur = MagicMock()
+    before = utc_now() - timedelta(seconds=1)
+    slack_channels._upsert_channel(cur, "u1", "org", ch, {})
+    stamp = cur.execute.call_args.args[1][12]
+    assert stamp.tzinfo is None
+    assert before <= stamp <= utc_now() + timedelta(seconds=1)
+
+
 def test_get_connected_slack_channels_output_is_unchanged():
     for rows, expected in ((golden.CONNECTED_ROWS, golden.CONNECTED_TWO_ROWS_JSON),
                            ([], golden.CONNECTED_NO_ROWS_JSON)):

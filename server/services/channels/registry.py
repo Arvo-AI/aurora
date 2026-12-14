@@ -15,6 +15,7 @@ activation) still lives in ``routes.slack.slack_channels`` and
 
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.auth.stateless_auth import set_rls_context
@@ -33,10 +34,19 @@ def _check_provider(provider: str) -> str:
     return provider
 
 
+def observed_now() -> datetime:
+    """The time to record a channel's name as seen, for ``name_seen_at``: UTC without a
+    zone, as the column stores it. Take it before asking the provider, so it is when
+    the name was true, not when the row was written. Every writer of the column uses
+    this one clock, so rows written by different reconciles compare."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def upsert_channel(cur, user_id: str, org_id: Optional[str], provider: str, ch: Dict[str, Any],
                    existing: Dict[str, str], *, channel_type: str,
                    detected_platform: Optional[str],
-                   initial_status: str = "pending") -> Tuple[Optional[str], bool]:
+                   initial_status: str = "pending",
+                   seen_at: Optional[datetime] = None) -> Tuple[Optional[str], bool]:
     """Upsert one channel row. Returns (channel_id, was_newly_added).
 
     ``existing`` maps channel_id -> owner_user_id and is mutated in place so a
@@ -52,6 +62,11 @@ def upsert_channel(cur, user_id: str, org_id: Optional[str], provider: str, ch: 
     ``channel_type`` / ``detected_platform`` come from the provider's offline
     classifier (``services.channels.classify``) and are required so a provider
     cannot silently register every channel as ``general``.
+
+    ``seen_at`` is when the provider reported *ch* (``observed_now()`` taken before
+    the fetch; now when omitted). A row keeps the name of its newest observation: a
+    reconcile that fetched before a rename and writes after one that fetched since
+    does not put the old name back, and ``name_seen_at`` stays the newest.
     """
     _check_provider(provider)
     channel_id = ch.get("channel_id") or ch.get("id")
@@ -62,10 +77,16 @@ def upsert_channel(cur, user_id: str, org_id: Optional[str], provider: str, ch: 
         """INSERT INTO slack_channels
                (user_id, org_id, provider, team_id, channel_id, channel_name,
                 is_private, is_member, channel_type, detected_platform,
-                channel_data, metadata_status)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                channel_data, metadata_status, name_seen_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT (user_id, provider, channel_id) DO UPDATE SET
-               channel_name = EXCLUDED.channel_name,
+               channel_name = CASE
+                   WHEN slack_channels.name_seen_at IS NULL
+                        OR EXCLUDED.name_seen_at >= slack_channels.name_seen_at
+                   THEN EXCLUDED.channel_name
+                   ELSE slack_channels.channel_name
+               END,
+               name_seen_at = GREATEST(slack_channels.name_seen_at, EXCLUDED.name_seen_at),
                is_private = EXCLUDED.is_private,
                is_member = EXCLUDED.is_member,
                channel_type = EXCLUDED.channel_type,
@@ -90,6 +111,7 @@ def upsert_channel(cur, user_id: str, org_id: Optional[str], provider: str, ch: 
             channel_type, detected_platform,
             json.dumps(ch),
             initial_status,
+            seen_at or observed_now(),
         ),
     )
     is_new = channel_id not in existing
