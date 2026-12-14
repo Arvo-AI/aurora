@@ -355,7 +355,8 @@ def initialize_tables():
                         UNIQUE(user_id, provider, channel_id)
                     );
 
-                    -- When a channel sync last confirmed channel_name. updated_at is
+                    -- When the provider reported channel_name (taken before the fetch,
+                    -- see registry.observed_now). updated_at is
                     -- also moved by the description task, so it cannot tell which of
                     -- a channel's rows (one per user) has its current name.
                     ALTER TABLE slack_channels ADD COLUMN IF NOT EXISTS name_seen_at TIMESTAMP;

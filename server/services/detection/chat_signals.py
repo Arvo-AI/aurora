@@ -171,7 +171,7 @@ _CHANNELS = """
                 ELSE COALESCE(c.level, CASE WHEN s.is_private THEN 'off' ELSE %s END) END AS level,
            c.last_ts, c.updated_at
     FROM (
-        -- The name a channel sync confirmed last: a row another user has not synced
+        -- The name the provider reported last: a row another user has not synced
         -- since keeps an old one. Rows from before name_seen_at: the highest name.
         SELECT channel_id,
                (ARRAY_AGG(channel_name ORDER BY name_seen_at DESC NULLS LAST, channel_name DESC)

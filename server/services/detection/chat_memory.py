@@ -228,7 +228,7 @@ def channel_names(rows: Iterable[tuple]) -> Tuple[Dict[str, List[str]], Dict[str
     first, and whether it is private.
 
     A channel has one row per user, and a row another user has not synced since a
-    rename keeps the old name. The current name is the one a sync confirmed last
+    rename keeps the old name. The current name is the one the provider reported last
     (the highest name for rows from before name_seen_at, as chat_signals._CHANNELS
     orders them). An old name counts for the channel only while no other channel is
     stored under it: once another channel has taken the name, its line is that
@@ -249,7 +249,7 @@ def channel_names(rows: Iterable[tuple]) -> Tuple[Dict[str, List[str]], Dict[str
         stamps[name] = max(stamps.get(name) or datetime.min, name_seen_at or datetime.min)
     names: Dict[str, List[str]] = {}
     for channel_id in member:
-        # Newest confirmation first, then the highest name.
+        # Newest observation first, then the highest name.
         ordered = [name for _, name in sorted(((stamp, name) for name, stamp in seen[channel_id].items()),
                                               reverse=True)]
         names[channel_id] = ordered[:1] + [name for name in ordered[1:] if holders[name] == {channel_id}]
