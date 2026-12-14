@@ -6,7 +6,7 @@ import { useQuery } from '@/lib/query';
 import { FilterBar } from '@/components/page/PageShell';
 import { FilterPills, ListSearch, TABLE, TABLE_HEAD_ROW, TABLE_WRAP, TD, TH, TR } from '@/components/ui/list';
 import { EmptyState, type Period } from './charts';
-import ChatTranscript from './chat-transcript';
+import ChatTranscript, { patchCachedTranscriptVisibility } from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
 import { Tag } from '@/components/ui/tag';
 import { CHAT_VISIBILITY_EVENT, ChatShareControl, type ChatVisibility, type ChatVisibilityEventDetail } from '@/components/chat/chat-share-control';
@@ -155,7 +155,9 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
   useEffect(() => {
     const onChange = (e: Event) => {
       const d = (e as CustomEvent<ChatVisibilityEventDetail>).detail;
-      if (d) setShared(prev => ({ ...prev, [d.sessionId]: d.visibility }));
+      if (!d) return;
+      setShared(prev => ({ ...prev, [d.sessionId]: d.visibility }));
+      patchCachedTranscriptVisibility(d.sessionId, d.visibility);
     };
     window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
     return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);

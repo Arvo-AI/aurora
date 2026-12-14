@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, ArrowLeft, ExternalLink, Eye } from 'lucide-react';
-import { useQuery, jsonFetcher } from '@/lib/query';
+import { useQuery, jsonFetcher, queryClient } from '@/lib/query';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
 import { CHAT_VISIBILITY_EVENT, ChatShareSettings, type ChatVisibility, type ChatVisibilityEventDetail } from '@/components/chat/chat-share-control';
@@ -42,6 +42,18 @@ interface TranscriptResponse {
   labels: AuditLabels;
 }
 
+const transcriptKey = (sessionId: string) => `/api/monitor/chats/${encodeURIComponent(sessionId)}`;
+
+/** Bring a cached transcript in line with a sharing change made while it was
+ * closed, so reopening it within the cache window shows the saved setting. */
+export function patchCachedTranscriptVisibility(sessionId: string, visibility: ChatVisibility) {
+  const key = transcriptKey(sessionId);
+  const cached = queryClient.read<TranscriptResponse>(key);
+  if (cached && cached.chat.visibility !== visibility) {
+    queryClient.set<TranscriptResponse>(key, { ...cached, chat: { ...cached.chat, visibility } });
+  }
+}
+
 /**
  * Read-only view of another user's chat, rendered with the chat's own
  * MessageItem. Read-only because no socket is passed: without `sendRaw`, the
@@ -52,7 +64,7 @@ export default function ChatTranscript({
   sessionId, focusMessage, onBack,
 }: { sessionId: string; focusMessage: number | null; onBack: () => void }) {
   const { data, error } = useQuery<TranscriptResponse>(
-    `/api/monitor/chats/${encodeURIComponent(sessionId)}`, jsonFetcher, { staleTime: 30_000 },
+    transcriptKey(sessionId), jsonFetcher, { staleTime: 30_000 },
   );
   const [messages, setMessages] = useState<Message[]>([]);
   const [highlight, setHighlight] = useState<number | null>(focusMessage);
