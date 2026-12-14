@@ -758,7 +758,11 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
           
           <div className="w-full max-w-3xl mt-6">
             <DynamicPrompts 
-              onPromptClick={handlePromptClickWithSocket}
+              onPromptClick={(prompt: string) => {
+                // Same rule as the composer: no send until access is known.
+                if (accessPending) return;
+                handlePromptClickWithSocket(prompt);
+              }}
               className=""
             />
           </div>
