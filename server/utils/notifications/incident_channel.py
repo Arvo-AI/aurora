@@ -156,6 +156,17 @@ def _opening_page(client, params: Dict[str, Any], cursor: Optional[str], cache, 
     return [message["ts"] for message in page.get("messages") or [] if _is_incidentio_post(message)], following
 
 
+def _next_opening_page(client, params: Dict[str, Any], cursor: Optional[str], cache, key: str, advanced: bool):
+    """_opening_page, where a rate limit after this attempt kept a later cursor is a
+    continuation (LookupContinues) rather than a failure."""
+    try:
+        return _opening_page(client, params, cursor, cache, key)
+    except SlackRateLimited as error:
+        if advanced:
+            raise LookupContinues(error.retry_after) from error
+        raise
+
+
 def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
     """The ts of the post incident.io opened the channel with: its first top-level
     message in the channel's first minutes. The channel holds one incident, so no link
@@ -180,12 +191,7 @@ def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
               "latest": f"{window_end:.6f}", "limit": 100}
     advanced = False  # a later cursor is kept: the next attempt starts past this one's pages
     while True:
-        try:
-            found, cursor = _opening_page(client, params, cursor, cache, key)
-        except SlackRateLimited as error:
-            if advanced:
-                raise LookupContinues(error.retry_after) from error
-            raise
+        found, cursor = _next_opening_page(client, params, cursor, cache, key, advanced)
         post = min(found + ([post] if post else []), key=float, default=None)
         if not cursor:
             final = post is not None or time.time() >= window_end

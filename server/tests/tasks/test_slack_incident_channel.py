@@ -193,7 +193,8 @@ def test_rate_limits_that_keep_advancing_the_lookup_never_exhaust_the_delivery(i
         slack.limited_page = (slack.page_reads[-1] if slack.page_reads else 0) + 1
         reply, target, errors, delay = _deliver(incident, attempts=attempts, target=target)
         attempts += 1
-        assert errors == 0 and (reply or delay == 60)
+        assert errors == 0
+        assert reply or delay == 60
     assert slack.posts[0]["thread_ts"] == OPENING_POST
 
 
@@ -480,7 +481,8 @@ def test_update_webhook_that_names_the_channel_records_it_and_queues_what_is_owe
     fields = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}
     assert incidentio._record_slack_channel(cur, "org", fields) is True
     sql, args = cur.execute.call_args.args
-    assert "slack_incident_channel IS NULL" in sql and "alert_metadata->>'incidentId'" in sql
+    assert "slack_incident_channel IS NULL" in sql
+    assert "alert_metadata->>'incidentId'" in sql
     assert args == (CHANNEL, "org", "01INC")
 
     queued = []
