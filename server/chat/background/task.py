@@ -22,7 +22,7 @@ from utils.auth.stateless_auth import set_rls_context, get_org_id_for_user
 from connectors.google_chat_connector.client import get_chat_app_client
 from connectors.slack_connector.client import get_slack_client_for_user
 from utils.db.connection_pool import db_pool
-from chat.intake_limit import consume_background_chat_slot
+from chat.intake_limit import background_chat_has_room, consume_background_chat_slot
 from chat.investigation_timeout import (
     investigation_soft_timeout_seconds,
     investigation_stale_after_seconds,
@@ -332,6 +332,19 @@ _RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk
                 # connected integrations' skills (services/detection/questions.py).
                 'monitor_question'}
 
+def _monitor_model_for_run() -> str:
+    """Model for a monitor Action run: MONITOR_MODEL, else Haiku where the provider mode has it."""
+    from chat.backend.agent.llm import ModelConfig
+    from chat.backend.agent.monitor_model import pick_monitor_model
+
+    return pick_monitor_model(
+        os.getenv("MONITOR_MODEL"),
+        os.getenv("LLM_PROVIDER_MODE"),
+        os.getenv("MAIN_MODEL"),
+        ModelConfig.memory_selector_model,
+    )
+
+
 def _loggable_trigger(trigger_metadata: Optional[Dict[str, Any]]) -> Any:
     """trigger_metadata as it may appear in a log line: a texter's phone number is masked."""
     from utils.notifications.text_service import loggable_trigger
@@ -375,6 +388,11 @@ def is_background_chat_allowed(user_id: str) -> bool:
     budget and queues instead of dropping, so neither starves the other.
     """
     return consume_background_chat_slot(user_id, _redis_client)
+
+
+def has_background_chat_room(user_id: str) -> bool:
+    """True while this user is under that cap. Asking takes no slot."""
+    return background_chat_has_room(user_id, _redis_client)
 
 
 def _get_connected_integrations(user_id: str) -> Dict[str, bool]:
@@ -1716,7 +1734,14 @@ async def _execute_background_chat(
             question=rail_question,
             # A monitor a person asked for gets the strongest model; see monitor_model().
             model=(ModelConfig.monitor_model()
-                   if _is_monitor_request or _tm_source == "monitor_question" else ModelConfig.RCA_MODEL),
+                   if _is_monitor_request or _tm_source == "monitor_question"
+                   # A monitor's first run, the study, is done once on the main model.
+                   else ModelConfig.MAIN_MODEL
+                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True
+                   # A monitor Action run (MONITORING_VERSION=actions); see _monitor_model_for_run().
+                   else _monitor_model_for_run()
+                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor") is True
+                   else ModelConfig.RCA_MODEL),
             mode=mode,
             is_background=True,
             is_postmortem_action=_is_postmortem_action,
@@ -1932,6 +1957,14 @@ async def _execute_background_chat(
                     action_status = 'success'
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to update action run status: {e}")
+
+            if action_status == 'success' and trigger_metadata.get('monitor'):
+                # A monitor's PROBLEM opens an incident and its OK closes it.
+                try:
+                    from services.actions.monitor_incidents import after_run
+                    after_run(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'], session_id)
+                except Exception:
+                    logger.exception("[BackgroundChat] Could not act on the monitor's verdict")
 
             if action_status:
                 try:

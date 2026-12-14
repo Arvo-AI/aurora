@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { notFound } from 'next/navigation';
 import { Plus, Radar, RefreshCw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@/lib/query';
@@ -8,7 +9,9 @@ import { FilterBar, HeaderButton, PageHeader, PageShell } from '@/components/pag
 import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, RowText, SortHeader, SURFACE } from '@/components/ui/list';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
 import { useUrlParam } from '@/hooks/useUrlParam';
+import { useMonitoringVersion } from '@/hooks/useDetectionEnabled';
 import { Tag } from '@/components/ui/tag';
+import MonitorsPage from './actions/monitors-page';
 import { CreateMonitorDialog } from './create-monitor';
 import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
 import { CheckRow, COL, HEALTH_LABEL, HEALTH_RANK, healthOf, PRIORITY_LABEL, PRIORITY_RANK, type Health, type RunState } from './row';
@@ -87,7 +90,8 @@ function RequestRow({ request, canEdit, onRetry, onDismiss }: {
   );
 }
 
-export default function ChecksPage() {
+// The Monitoring page of legacy Monitoring (MONITORING_VERSION=legacy): checks and standing questions.
+function LegacyChecksPage() {
   // While something is in flight (titles being written, a monitor being written, a
   // run someone asked for) the list is asked again every few seconds.
   const [busy, setBusy] = useState(false);
@@ -412,4 +416,13 @@ export default function ChecksPage() {
       />
     </PageShell>
   );
+}
+
+// The install's MONITORING_VERSION picks the page: monitors that are Actions (the
+// default), the legacy checks, or no Monitoring page at all.
+export default function ChecksPage() {
+  const version = useMonitoringVersion();
+  if (version === undefined) return null;
+  if (version === 'off') notFound();
+  return version === 'legacy' ? <LegacyChecksPage /> : <MonitorsPage />;
 }

@@ -8,6 +8,10 @@ from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
+from services.actions.monitor_verdict import (
+    MONITOR_MODE, is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages,
+)
+from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
 _ERR_INTERNAL = "Internal server error"
@@ -41,11 +45,77 @@ def _validate_trigger_config(body):
         return None, "trigger_config must be a JSON object or null"
     effective_type = body.get("trigger_type") or None
     if effective_type == "on_schedule" or (not effective_type and "interval_seconds" in (tc or {})):
-        interval = (tc or {}).get("interval_seconds")
-        if not isinstance(interval, (int, float)) or int(interval) < 300:
-            return None, "on_schedule requires trigger_config.interval_seconds >= 300"
-        tc = {"interval_seconds": int(interval)}
+        interval = usable_interval((tc or {}).get("interval_seconds"))
+        if interval is None:
+            return None, INTERVAL_ERROR
+        tc = _schedule_config(tc, interval)
     return tc, None
+
+
+def _schedule_config(tc, interval):
+    """Schedule config: the interval, plus "monitor": true when the Action is a monitor."""
+    config = {"interval_seconds": int(interval)}
+    if is_monitor(tc):
+        config["monitor"] = True
+    return config
+
+
+def _saved_monitor_mark(action_id):
+    """Whether the saved Action carries the monitor mark. None when there is no such Action."""
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT trigger_config FROM actions WHERE id = %s", (action_id,))
+            row = cur.fetchone()
+    if not row:
+        return None
+    return isinstance(row[0], dict) and marked_monitor(row[0])
+
+
+def _keep_saved_mark(tc, saved_mark):
+    """The trigger_config an update sent, carrying the monitor mark the saved Action has.
+
+    The mark is given when an Action is created. An update neither drops it (the monitor
+    would keep running and be on no page) nor adds it (to a built-in Action, say).
+    """
+    if tc is None:
+        return {"monitor": True} if saved_mark else None
+    if not isinstance(tc, dict):
+        return tc  # refused by the validation that follows
+    kept = {key: value for key, value in tc.items() if key != "monitor"}
+    if saved_mark:
+        kept["monitor"] = True
+    return kept
+
+
+def _attach_monitor_results(cur, actions):
+    """Add last_verdict, last_summary and last_run_session_id to monitor Actions.
+
+    Read from the final assistant message of the most recent finished run's chat session.
+    """
+    monitors = {a["id"]: a for a in actions if is_monitor(a.get("trigger_config"))}
+    for a in monitors.values():
+        a["last_verdict"], a["last_summary"], a["last_run_session_id"] = None, None, None
+    if not monitors:
+        return
+    cur.execute(
+        """SELECT DISTINCT ON (r.action_id) r.action_id, r.chat_session_id, s.messages
+           FROM action_runs r
+           LEFT JOIN chat_sessions s ON s.id = r.chat_session_id
+           WHERE r.action_id = ANY(%s::uuid[]) AND r.status IN ('success', 'error')
+           ORDER BY r.action_id, r.started_at DESC""",
+        (list(monitors),),
+    )
+    for action_id, session_id, messages in cur.fetchall():
+        a = monitors.get(str(action_id))
+        if not a:
+            continue
+        if isinstance(messages, str):
+            try:
+                messages = json.loads(messages)
+            except ValueError:
+                messages = None
+        a["last_run_session_id"] = str(session_id) if session_id else None
+        a["last_verdict"], a["last_summary"] = verdict_from_messages(messages)
 
 
 def _validate_name(body):
@@ -175,6 +245,12 @@ def list_actions(user_id):
                 """)
                 cols = [d[0] for d in cur.description]
                 rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+                if not monitors_are_actions():
+                    # Monitors made while MONITORING_VERSION was actions are kept, and are not Actions to list.
+                    rows = [r for r in rows if not marked_monitor(r.get("trigger_config"))]
+                for r in rows:
+                    r["id"] = str(r["id"])
+                _attach_monitor_results(cur, rows)
 
         for r in rows:
             r["id"] = str(r["id"])
@@ -213,10 +289,12 @@ def create_action(user_id):
     trigger_config = body.get("trigger_config", {})
 
     if trigger_type == "on_schedule":
-        interval = trigger_config.get("interval_seconds")
-        if not isinstance(interval, (int, float)) or int(interval) < 300:
-            return jsonify({"error": "on_schedule requires trigger_config.interval_seconds >= 300"}), 400
-        trigger_config = {"interval_seconds": int(interval)}
+        interval = usable_interval(trigger_config.get("interval_seconds"))
+        if interval is None:
+            return jsonify({"error": INTERVAL_ERROR}), 400
+        trigger_config = _schedule_config(trigger_config, interval)
+        if marked_monitor(trigger_config):
+            mode = MONITOR_MODE
 
     with db_pool.get_connection() as conn:
         with conn.cursor() as cur:
@@ -244,6 +322,7 @@ def create_action(user_id):
         "description": description,
         "instructions": instructions,
         "trigger_type": trigger_type,
+        "trigger_config": trigger_config,
         "mode": mode,
         "enabled": True,
         "created_at": (row[1].isoformat() + "Z") if row[1] else None,
@@ -285,6 +364,9 @@ def _get_action_response(action_id):
             run_cols = [d[0] for d in cur.description]
             runs = [dict(zip(run_cols, r)) for r in cur.fetchall()]
 
+            action["id"] = str(action["id"])
+            _attach_monitor_results(cur, [action])
+
     action["id"] = str(action["id"])
     action["created_at"] = (action["created_at"].isoformat() + "Z") if action["created_at"] else None
     action["updated_at"] = (action["updated_at"].isoformat() + "Z") if action["updated_at"] else None
@@ -315,6 +397,12 @@ def update_action(user_id, action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}
 
+    if "trigger_config" in body:
+        saved_mark = _saved_monitor_mark(action_id)
+        if saved_mark is None:
+            return jsonify({"error": _ERR_NOT_FOUND}), 404
+        body = {**body, "trigger_config": _keep_saved_mark(body["trigger_config"], saved_mark)}
+
     columns, vals, err = _parse_update_fields(body)
     if err:
         return jsonify({"error": err}), 400
@@ -335,6 +423,12 @@ def update_action(user_id, action_id):
                 cur.execute(sql, vals)
                 if not cur.fetchone():
                     return jsonify({"error": _ERR_NOT_FOUND}), 404
+                # Whichever field this update changed, a monitor ends in its own mode.
+                cur.execute(
+                    "UPDATE actions SET mode = %s "
+                    "WHERE id = %s AND trigger_config->>'monitor' = 'true' AND mode <> %s",
+                    (MONITOR_MODE, action_id, MONITOR_MODE),
+                )
                 conn.commit()
     except Exception:
         logger.exception("Failed to update action")

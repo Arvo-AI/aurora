@@ -34,7 +34,7 @@ from chat.backend.agent.tools.detection_check_tool import (
     _monitor_request,
     _person_present,
 )
-from services.detection import chat_proof, checks_enabled, questions
+from services.detection import chat_proof, checks_enabled, checks_run, questions
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.validation import is_valid_uuid
@@ -250,7 +250,7 @@ def answer_monitor_question(question_id: str, status: str, answer: str, evidence
     """Record what a scheduled look into a standing question found."""
     if not user_id or not session_id:
         return _NO_USER_CTX
-    if not checks_enabled():
+    if not checks_run():
         return _OFF
     if not is_valid_uuid(question_id):
         return _error(_NOT_THIS_SESSION)

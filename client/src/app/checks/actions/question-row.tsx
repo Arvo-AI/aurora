@@ -1,0 +1,215 @@
+'use client';
+
+import { useState } from 'react';
+import Link from 'next/link';
+import { ChevronDown, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { formatTimeAgo } from '@/lib/utils/time-format';
+import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
+import { PriorityTag, Tag } from '@/components/ui/tag';
+import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
+import type { Question } from './types';
+
+/** The health a monitor counts as in the Status filter and in sorting. */
+export function questionHealth(q: Question): Health {
+  if (!q.enabled) return 'paused';
+  if (q.status === 'problem') return 'firing';
+  if (q.status === 'ok') return 'ok';
+  if (q.status === 'unknown' || q.status === 'error') return 'error';
+  return 'pending';
+}
+
+/** What a row says when it was asked and no look started. */
+export const NOT_STARTED = 'Not started. It is already running, or too many runs were started just now.';
+
+/** "every day", "every 15 minutes". */
+export function askedAgain(seconds: number): string {
+  const unit = (size: number, name: string) => {
+    const n = seconds / size;
+    return n === 1 ? `every ${name}` : `every ${n} ${name}s`;
+  };
+  if (seconds > 0 && seconds % 86400 === 0) return unit(86400, 'day');
+  if (seconds > 0 && seconds % 3600 === 0) return unit(3600, 'hour');
+  if (seconds > 0 && seconds % 60 === 0) return unit(60, 'minute');
+  return `every ${seconds} seconds`;
+}
+
+export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: {
+  readonly question: Question;
+  readonly canEdit: boolean;
+  /** Why the header's run-everything did not start this one, or ''. */
+  readonly askError?: string;
+  readonly onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [runError, setRunError] = useState('');
+
+  const busy = q.running || asking;
+  const live = q.state !== 'retired';
+  const ago = q.last_run_at ? formatTimeAgo(q.last_run_at) : '';
+  const Chevron = open ? ChevronDown : ChevronRight;
+
+  // The latest result, else the first line of what it watches.
+  let line = q.answer || q.question.split('\n')[0];
+  if (q.running) line = 'Aurora is looking into this...';
+
+  let statusTag = <Tag tone="zinc" title="Not run yet">Pending</Tag>;
+  if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
+  else if (!q.enabled) statusTag = <Tag tone={HEALTH_TONES.paused} title="Not running on its schedule. Its last result is kept.">{HEALTH_LABEL.paused}</Tag>;
+  else if (q.status === 'problem') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last run found a problem">Problem</Tag>;
+  else if (q.status === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last run found no problem">OK</Tag>;
+  else if (q.status === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="The last run could not finish">{HEALTH_LABEL.error}</Tag>;
+  else if (q.status === 'unknown') statusTag = <Tag tone={HEALTH_TONES.error} title="Aurora looked and could not tell. Its result says what is missing.">Not sure</Tag>;
+
+  let checked = ago || 'not run yet';
+  let checkedLook = 'text-zinc-500';
+  // Its own cycle icon, or the one in the header that runs every monitor.
+  const notAsked = runError || (q.running ? '' : askError);
+  if (notAsked) [checked, checkedLook] = [notAsked, 'text-red-400'];
+  else if (q.running) [checked, checkedLook] = ['running now...', 'text-zinc-500'];
+
+  const ask = async () => {
+    setAsking(true);
+    setRunError('');
+    try {
+      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}/run`, { method: 'POST', credentials: 'include' });
+      if (res.status === 429) setRunError(NOT_STARTED);
+      else if (!res.ok) throw new Error(String(res.status));
+      onChanged();
+    } catch {
+      setRunError('could not run');
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const remove = async () => {
+    setDeleting(true);
+    setProblem('');
+    try {
+      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}`, { method: 'DELETE', credentials: 'include' });
+      if (!res.ok) throw new Error(String(res.status));
+      onChanged();
+    } catch {
+      setProblem('Could not delete this monitor.');
+    } finally {
+      setDeleting(false);
+      setConfirming(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className={`${LIST_ROW} ${LIST_ROW_HOVER}`}>
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          data-monitor-row
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          <RowText
+            className={COL.monitor}
+            title={q.title}
+            snippet={line}
+            muted={!live}
+          />
+          <span className={`${COL.system} truncate text-zinc-500`}>All systems</span>
+          <span className={COL.priority}>
+            {q.priority ? <PriorityTag priority={q.priority} /> : <span className="text-xs text-zinc-700">—</span>}
+          </span>
+          <span className={COL.status}>{statusTag}</span>
+        </button>
+        <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => setOpen(!open)}
+            className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
+            title={runError || `Runs ${askedAgain(q.interval_seconds)}`}
+          >
+            {checked}
+          </button>
+          {canEdit && live && (
+            <button
+              type="button"
+              onClick={ask}
+              disabled={busy}
+              aria-label="Run this monitor now"
+              title="Run this monitor now"
+              className="shrink-0 rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-zinc-500"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          tabIndex={-1}
+          aria-hidden="true"
+          className="flex min-h-11 shrink-0 items-center"
+        >
+          <span className={COL.end}><Chevron className="h-4 w-4 text-zinc-600" /></span>
+        </button>
+      </div>
+
+      {open && (
+        <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label="What it watches">{q.question}</Field>
+            <Field label="Runs">
+              {q.enabled ? askedAgain(q.interval_seconds) : 'paused'} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
+            </Field>
+            <Field label="Latest result">
+              {q.answer ?? 'No result yet'}
+              {q.session_id && (
+                <>
+                  {' '}
+                  <Link href={`/chat?sessionId=${encodeURIComponent(q.session_id)}`} className="text-zinc-300 underline underline-offset-2 hover:text-zinc-100">
+                    Open the run
+                  </Link>
+                </>
+              )}
+            </Field>
+          </div>
+
+          <div className="flex min-h-9 items-end justify-between gap-3">
+            <span />
+            {canEdit && live && (
+              <div className="flex items-center gap-2">
+                {confirming ? (
+                  <>
+                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list.</span>
+                    <Button variant="destructive" size="sm" disabled={deleting} onClick={remove}>
+                      {deleting ? 'Deleting...' : 'Delete monitor'}
+                    </Button>
+                    <Button variant="outline" size="sm" disabled={deleting} onClick={() => setConfirming(false)}>
+                      Cancel
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    {problem && <span className="text-xs text-red-400">{problem}</span>}
+                    <Button
+                      variant="outline" size="sm" onClick={() => setConfirming(true)}
+                      aria-label="Delete this monitor" title="Delete this monitor"
+                      className="px-2.5 text-zinc-400 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+        </div>
+      )}
+    </div>
+  );
+}

@@ -47,6 +47,13 @@ os.environ.setdefault("POSTGRES_PORT", "5432")
 # it. Inert placeholder; nothing here dials the frontend.
 os.environ.setdefault("FRONTEND_URL", "http://localhost:3000")
 
+# MONITORING_VERSION picks which Monitoring runs, and an install's default is
+# "actions". The tests written for the Monitoring before that (checks, standing
+# questions, the coverage scan) run against it, so the suite's default is
+# "legacy"; services/actions/system_actions.py reads the value at import. A test
+# of another version sets it itself (tests/services/test_monitoring_version.py).
+os.environ.setdefault("MONITORING_VERSION", "legacy")
+
 # Stub heavy third-party packages so source modules import in a lightweight
 # test env. Only stub when the real package isn't installed — some tests
 # (e.g. test_input_rail.py) need real classes like BaseChatModel / AIMessage.

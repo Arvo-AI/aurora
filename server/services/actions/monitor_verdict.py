@@ -1,0 +1,103 @@
+"""Verdict parsing for monitor Actions (an Action whose trigger_config has "monitor": true)."""
+from typing import Any, List, Optional, Tuple
+
+from services.detection import MONITORING_ACTIONS, monitoring_version
+
+MAX_SUMMARY_CHARS = 300
+
+_VERDICTS = ("OK", "PROBLEM", "UNSURE")
+
+# A monitor only reads: it is saved and run in this mode, whatever mode was sent.
+MONITOR_MODE = "ask"
+
+
+def monitors_are_actions() -> bool:
+    """Whether this install's Monitoring is the one where a monitor is an Action."""
+    return monitoring_version() == MONITORING_ACTIONS
+
+
+def marked_monitor(trigger_config: Any) -> bool:
+    """Whether an Action's trigger carries the monitor mark, whatever the install runs."""
+    return (trigger_config or {}).get("monitor") is True
+
+
+def is_monitor(trigger_config: Any) -> bool:
+    """Whether an Action is a monitor on this install.
+
+    It carries the mark and MONITORING_VERSION is actions. On any other version
+    a marked Action is kept as it is and left alone: not listed, not run.
+    """
+    return monitors_are_actions() and marked_monitor(trigger_config)
+
+
+# Markdown a model may put around the line: bold, code, a heading, a list item, a quote.
+_LINE_START = "*`#>- \t"
+_EMPHASIS = "*` \t"
+
+
+def _parse_line(line: str) -> Optional[Tuple[str, str]]:
+    """(verdict, rest of line) when the line is a VERDICT line, else None. Linear time, no regex.
+
+    The line may be dressed in Markdown: `**VERDICT:** OK`, a line in backticks,
+    `### VERDICT: PROBLEM`, `- VERDICT: OK` and `> VERDICT: UNSURE` all count.
+    """
+    rest = line.strip().lstrip(_LINE_START)
+    if rest[:7].upper() != "VERDICT":
+        return None
+    rest = rest[7:].lstrip(_EMPHASIS)
+    if not rest.startswith(":"):
+        return None
+    rest = rest[1:].lstrip(_EMPHASIS)
+    for word in _VERDICTS:
+        if rest[: len(word)].upper() == word:
+            tail = rest[len(word):]
+            if tail and (tail[0].isalnum() or tail[0] == "_"):
+                return None
+            tail = tail.strip().lstrip(_EMPHASIS)
+            if tail[:1] in ("-", ":", ".", "\u2014"):
+                tail = tail[1:]
+            return word.lower(), tail.strip().strip(_EMPHASIS)
+    return None
+
+
+def parse_verdict(text: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Return (verdict, summary) from the last VERDICT line in text.
+
+    verdict is "ok", "problem", "unsure" or None. summary is the rest of that
+    line cut to 300 characters, or None when empty. No VERDICT line gives
+    (None, None).
+    """
+    if not isinstance(text, str):
+        return None, None
+    for line in reversed(text.splitlines()):
+        parsed = _parse_line(line)
+        if parsed:
+            verdict, summary = parsed
+            return verdict, (summary[:MAX_SUMMARY_CHARS] or None)
+    return None, None
+
+
+def final_assistant_text(messages: Any) -> Optional[str]:
+    """Text of the last bot message in a chat session's UI messages that has any."""
+    if not isinstance(messages, list):
+        return None
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("sender") != "bot":
+            continue
+        text = msg.get("text") or msg.get("content")
+        if isinstance(text, str) and text.strip():
+            return text
+    return None
+
+
+def verdict_from_messages(messages: Any) -> Tuple[Optional[str], Optional[str]]:
+    return parse_verdict(final_assistant_text(messages))
+
+
+def monitor_prompt_lines() -> List[str]:
+    return [
+        "You are watching this for the person. Look however you judge best.",
+        "Everything you do here is read-only. Change nothing; the document above is the only thing you write.",
+        "End your final message with exactly one line: `VERDICT: OK`, `VERDICT: PROBLEM` or `VERDICT: UNSURE`,",
+        "followed on the same line by one plain sentence saying why.",
+    ]
