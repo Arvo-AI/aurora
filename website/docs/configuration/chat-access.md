@@ -27,8 +27,9 @@ Incident chats follow the incident (`incidents:read`, and `incidents:write` to
 keep chatting), and an action run's chat follows the action (`actions:read`).
 Sharing does not change either rule.
 
-Opening someone else's chat is always read-only: sending messages, renaming,
-cancelling and deleting stay with the owner. Readers other than the owner do
+Opening someone else's chat is read-only: sending messages, renaming,
+cancelling and deleting stay with the owner. The one exception is an incident
+chat, which anyone with `incidents:write` can keep chatting in, as before. Readers other than the owner do
 not get system or internal messages, or the owner's pending confirmation card.
 
 ## Sharing a chat

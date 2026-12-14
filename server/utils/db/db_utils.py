@@ -3129,6 +3129,32 @@ def initialize_tables():
                 logging.warning(f"Error adding visibility column: {e}")
                 conn.rollback()
 
+            # A share is granted to one org. When a chat moves to another org
+            # (an owner joining or creating an org, the boot backfill), the
+            # share must not carry over, so any org_id change unshares it.
+            # A trigger covers every path that rewrites org_id, present or
+            # future, instead of each one remembering to reset it.
+            try:
+                cursor.execute("""
+                    CREATE OR REPLACE FUNCTION chat_sessions_unshare_on_org_change()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        IF NEW.org_id IS DISTINCT FROM OLD.org_id THEN
+                            NEW.visibility := NULL;
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $$ LANGUAGE plpgsql;
+                    DROP TRIGGER IF EXISTS trg_chat_sessions_unshare_on_org_change ON chat_sessions;
+                    CREATE TRIGGER trg_chat_sessions_unshare_on_org_change
+                        BEFORE UPDATE OF org_id ON chat_sessions
+                        FOR EACH ROW EXECUTE FUNCTION chat_sessions_unshare_on_org_change();
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error creating chat_sessions unshare trigger: {e}")
+                conn.rollback()
+
             # Migration: Add surcharge fields to llm_usage_tracking table if they don't exist
             try:
                 cursor.execute("""

@@ -14,7 +14,7 @@ interface ChatShareControlProps {
   visibility: ChatVisibility;
   /** The owner or an admin may change who sees the chat; anyone else only copies the link. */
   canShare: boolean;
-  onVisibilityChange: (visibility: ChatVisibility) => void;
+  onVisibilityChange: (sessionId: string, visibility: ChatVisibility) => void;
 }
 
 /**
@@ -42,7 +42,7 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
         const data = await res.json().catch(() => ({}));
         throw new Error(data?.error || "Couldn't change who can see this chat.");
       }
-      onVisibilityChange(next);
+      onVisibilityChange(sessionId, next);
     } catch (err) {
       toast({
         title: "Sharing not changed",

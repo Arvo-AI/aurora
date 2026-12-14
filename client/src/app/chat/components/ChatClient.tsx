@@ -110,6 +110,9 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     visibility: ChatVisibility;
     canShare: boolean;
   } | null>(null);
+  // The access lookup for this session failed (not a 404). Until it succeeds
+  // the chat is treated as read-only rather than assumed to be the viewer's.
+  const [accessFailedFor, setAccessFailedFor] = useState<string | null>(null);
 
   const [selectedAction, setSelectedAction] = useState<{ id: string; name: string } | null>(null);
   const clearSelectedAction = useCallback(() => setSelectedAction(null), []);
@@ -364,6 +367,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   useEffect(() => {
     setSelectedSubAgent(null);
     setSessionAccess(null);
+    setAccessFailedFor(null);
     if (!currentSessionId) {
       setLinkedIncidentId(undefined);
       return;
@@ -379,6 +383,12 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
         if (cancelled) return;
         if (!res.ok) {
           setLinkedIncidentId(undefined);
+          if (res.status === 404) {
+            // Not saved yet: a new chat, which is the viewer's own.
+            setSessionAccess({ sessionId: currentSessionId, isOwn: true, visibility: "private", canShare: false });
+          } else {
+            setAccessFailedFor(currentSessionId);
+          }
           return;
         }
         const data = await res.json();
@@ -393,7 +403,10 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
           });
         }
       } catch {
-        if (!cancelled) setLinkedIncidentId(undefined);
+        if (!cancelled) {
+          setLinkedIncidentId(undefined);
+          setAccessFailedFor(currentSessionId);
+        }
       }
     })();
     return () => {
@@ -491,10 +504,14 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
 
   // A viewer whose chat is off must not auto-send a link's initial message.
   const viewerMaySend = role !== "viewer" || viewerChat === true;
+  // Nor into an existing chat until we know the viewer may write to it: their
+  // own chat, or an incident chat. A new chat has no session yet.
+  const resolvedAccess = sessionAccess && sessionAccess.sessionId === currentSessionId ? sessionAccess : null;
+  const mayWriteThisChat = !currentSessionId || (!!resolvedAccess && (resolvedAccess.isOwn || !!linkedIncidentId));
 
   // Auto-send initial message from URL or sessionStorage (e.g., Next Steps execution)
   useEffect(() => {
-    if (initialMessage && chatWebSocket.isReady && userId && !isLoadingSessionMessages && !isSending && viewerMaySend && !initialMessageSentRef.current) {
+    if (initialMessage && chatWebSocket.isReady && userId && !isLoadingSessionMessages && !isSending && viewerMaySend && mayWriteThisChat && !initialMessageSentRef.current) {
       initialMessageSentRef.current = true;
       const timer = setTimeout(() => {
         handleSend(initialMessage, chatWebSocket).then((success) => {
@@ -511,7 +528,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
       return () => clearTimeout(timer);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialMessage, chatWebSocket.isReady, userId, isLoadingSessionMessages, isSending, viewerMaySend]);
+  }, [initialMessage, chatWebSocket.isReady, userId, isLoadingSessionMessages, isSending, viewerMaySend, mayWriteThisChat]);
 
   // Memoized message list
   const memoizedMessages = useMemo(() => {
@@ -560,11 +577,14 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   // Someone else's chat (shared with the org, or opened by an auditor) is
   // read-only: only its owner can keep sending. Incident chats keep their own
   // rule (incidents:write), so they are left as they were.
-  const access = sessionAccess && sessionAccess.sessionId === currentSessionId ? sessionAccess : null;
+  const access = resolvedAccess;
+  const accessUnknown = !!currentSessionId && accessFailedFor === currentSessionId;
   const viewingOthersChat = !!access && !access.isOwn;
-  const othersChatReadOnly = viewingOthersChat && !linkedIncidentId;
+  const othersChatReadOnly = (viewingOthersChat && !linkedIncidentId) || accessUnknown;
   const isReadOnly = othersChatReadOnly || (role === "viewer" ? viewerChat !== true : !canWrite(role));
-  const readOnlyNote = othersChatReadOnly
+  const readOnlyNote = accessUnknown
+    ? "Couldn't confirm your access to this chat. Reload to try again."
+    : othersChatReadOnly
     ? "Only the owner of this chat can send messages in it."
     : role === "viewer"
       ? "Chat isn't enabled for viewers in this organization."
@@ -583,7 +603,9 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
             {othersChatReadOnly && (
               <p className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                {access?.visibility === "org"
+                {accessUnknown
+                  ? "Couldn't confirm your access to this chat."
+                  : access?.visibility === "org"
                   ? "Shared with your org. You're viewing it read-only."
                   : "You're viewing another member's chat read-only."}
               </p>
@@ -593,8 +615,10 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
                 sessionId={currentSessionId}
                 visibility={access.visibility}
                 canShare={access.canShare}
-                onVisibilityChange={(visibility) =>
-                  setSessionAccess((prev) => (prev ? { ...prev, visibility } : prev))
+                onVisibilityChange={(sharedSessionId, visibility) =>
+                  setSessionAccess((prev) =>
+                    prev && prev.sessionId === sharedSessionId ? { ...prev, visibility } : prev,
+                  )
                 }
               />
             )}
