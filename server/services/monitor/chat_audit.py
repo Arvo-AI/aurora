@@ -352,6 +352,8 @@ class ChatFilters:
     issue: Optional[str] = None      # an issue category (incl. "other"), "any" failure, or None
     user_id: Optional[str] = None
     query: Optional[str] = None
+    # Only this user's chats. Set by the route for non-auditors, never from the request.
+    owner_id: Optional[str] = None
     page: int = 1
     per_page: int = DEFAULT_PER_PAGE
 
@@ -433,6 +435,9 @@ def _chat_where(f: ChatFilters, org_id: str, *, skip: tuple[str, ...] = ()) -> t
     """WHERE for chat_sessions ``cs``. ``skip`` drops filters for facet queries."""
     clauses = ["cs.org_id = %s", "cs.is_active = true", "cs.updated_at >= NOW() - %s::interval"]
     params: list = [org_id, PERIOD_INTERVALS[f.period]]
+    if f.owner_id:  # never skipped, so facets and counts stay scoped too
+        clauses.append("cs.user_id = %s")
+        params.append(f.owner_id)
     if f.source and "source" not in skip:
         clauses.append(f"{SOURCE_SQL} = %s")
         params.append(f.source)

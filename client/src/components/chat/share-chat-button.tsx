@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Link2, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,9 +11,14 @@ interface Share { org_id: string; token: string | null; public: boolean }
 
 /**
  * Share a chat by link: a read-only, redacted copy at /share/<org>/<token>.
- * Shown only to the chat's owner (the backend answers 404 to anyone else).
+ * Shown only to the chat's owner (the backend answers 404 to anyone else),
+ * as a button with a popover, or in place with `panel`.
  */
-export function ShareChatButton({ sessionId }: { sessionId: string }) {
+export function ShareChatButton({ sessionId, panel }: {
+  sessionId: string;
+  /** Show the settings in place, inside this frame, instead of behind a button. */
+  panel?: (content: ReactNode) => ReactNode;
+}) {
   const { toast } = useToast();
   const [share, setShare] = useState<Share | null>(null);
   const [saving, setSaving] = useState(false);
@@ -58,6 +63,30 @@ export function ShareChatButton({ sessionId }: { sessionId: string }) {
     }
   };
 
+  const settings = (
+    <div className="space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <label htmlFor="share-chat-link" className="text-sm font-medium">Share by link</label>
+          <p className="text-xs text-muted-foreground">
+            {share.public
+              ? "Anyone with the link can read this chat, including tool output."
+              : "Signed-in members of your org with the link can read this chat."}{" "}
+            Read-only; recognised secrets are redacted.
+          </p>
+        </div>
+        <Switch id="share-chat-link" checked={Boolean(link)} disabled={saving} onCheckedChange={toggle} />
+      </div>
+      {link && (
+        <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={copy}>
+          {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
+          {copied ? "Link copied" : "Copy link"}
+        </Button>
+      )}
+    </div>
+  );
+  if (panel) return <>{panel(settings)}</>;
+
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -66,26 +95,7 @@ export function ShareChatButton({ sessionId }: { sessionId: string }) {
           {link ? "Shared" : "Share"}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 space-y-3">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <label htmlFor="share-chat-link" className="text-sm font-medium">Share by link</label>
-            <p className="text-xs text-muted-foreground">
-              {share.public
-                ? "Anyone with the link can read this chat, including tool output."
-                : "Signed-in members of your org with the link can read this chat."}{" "}
-              Read-only; recognised secrets are redacted.
-            </p>
-          </div>
-          <Switch id="share-chat-link" checked={Boolean(link)} disabled={saving} onCheckedChange={toggle} />
-        </div>
-        {link && (
-          <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={copy}>
-            {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
-            {copied ? "Link copied" : "Copy link"}
-          </Button>
-        )}
-      </PopoverContent>
+      <PopoverContent align="end" className="w-80">{settings}</PopoverContent>
     </Popover>
   );
 }

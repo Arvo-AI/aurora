@@ -19,7 +19,8 @@ import { PeriodFilter } from './components/audit-controls';
 const UsageTab = lazy(() => import('./components/usage-tab'));
 
 const TABS = [
-  { id: 'chats', label: 'History', icon: MessagesSquare, auditOnly: true },
+  // Everyone: the server shows non-auditors only their own chats.
+  { id: 'chats', label: 'History', icon: MessagesSquare },
   { id: 'memory', label: 'Memory', icon: BookOpen },
   { id: 'audit', label: 'Audit Log', icon: ShieldCheck },
   // LLM usage and cost. It was a section of Settings; it is something you read, like the tabs beside it.
@@ -82,7 +83,7 @@ export default function MonitorPage() {
 
       {/* Tab content */}
       <div>
-        {tab === 'chats' && canAudit && <ChatsTab period={period} onPeriod={setPeriod} />}
+        {tab === 'chats' && <ChatsTab period={period} onPeriod={setPeriod} />}
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
         {tab === 'features' && admin && <FeaturesTab />}

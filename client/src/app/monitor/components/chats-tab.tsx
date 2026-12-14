@@ -28,6 +28,8 @@ interface ChatRow {
 }
 
 interface ChatsResponse {
+  /** "own" when the caller only sees their own chats. */
+  scope?: 'org' | 'own';
   chats: ChatRow[];
   total: number;
   search_capped?: boolean;
@@ -115,7 +117,7 @@ function ChatHistoryView({ period, onPeriod, onOpen }: Readonly<{
           options={[{ value: '', label: 'Any' }, ...Object.entries(labels?.statuses ?? {}).map(([value, label]) => ({ value, label }))]}
         />
         <PeriodFilter value={period} onChange={onPeriod} />
-        <UserFilter value={user} onChange={setUser} users={users} />
+        {view?.scope !== 'own' && <UserFilter value={user} onChange={setUser} users={users} />}
       </FilterBar>
 
       <FilterError message={filterError} />

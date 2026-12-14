@@ -1,12 +1,13 @@
-"""Admin chat audit for the monitor page.
+"""Chat history for the monitor page.
 
-Lists every chat in the org (all users, all channels) with search, filters and
-detected issues, and serves a read-only transcript of any one chat. Access follows
-the org's conversation-audit rule (``may_audit_chats``: admins, or admins and
-editors); everyone else only sees their own chats in the chat UI. There is deliberately
+Lists chats with search, filters and detected issues, and serves a read-only
+transcript of one chat. Those the org's conversation-audit rule allows
+(``may_audit_chats``: admins, or admins and editors) see every chat in the org;
+everyone else sees only their own. There is deliberately
 no write endpoint here: an admin reads other users' chats, never posts into them.
 """
 import logging
+from dataclasses import replace
 
 from flask import Blueprint, jsonify, request
 
@@ -52,19 +53,23 @@ def list_org_chats(user_id):
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization context"}), 403
-    denied = _audit_denied(user_id, org_id)
-    if denied:
-        return denied
     try:
         filters = ChatFilters.parse(request.args.to_dict())
     except InvalidFilter as exc:
         return jsonify({"error": filter_error_message(exc)}), 400
+    from utils.auth.viewer_run import may_audit_chats
+
+    # Everyone gets History; only auditors see other people's chats in it.
+    audits = may_audit_chats(user_id, org_id)
+    if not audits:
+        filters = replace(filters, owner_id=user_id, user_id=None)
 
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CHAT_AUDIT]")
                 result = list_chats(cur, org_id, filters)
+        result["scope"] = "org" if audits else "own"
         return jsonify(result), 200
     except Exception:
         logger.exception("list_org_chats failed")
@@ -74,13 +79,11 @@ def list_org_chats(user_id):
 @chat_audit_bp.route("/api/monitor/chats/<session_id>", methods=["GET"])
 @require_permission("chat", "read")
 def get_org_chat(user_id, session_id):
-    """Read-only transcript of one chat in the caller's org."""
+    """Read-only transcript of one chat in the caller's org: any chat for an
+    auditor, otherwise only the caller's own (anyone else's is a 404)."""
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization context"}), 403
-    denied = _audit_denied(user_id, org_id)
-    if denied:
-        return denied
     try:
         validate_session_id(session_id)
     except InvalidFilter as exc:
@@ -91,7 +94,10 @@ def get_org_chat(user_id, session_id):
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[CHAT_AUDIT]")
                 transcript = get_transcript(cur, org_id, session_id)
-        if transcript is None:
+        from utils.auth.viewer_run import may_audit_chats
+
+        is_own = transcript is not None and (transcript["chat"].get("user") or {}).get("id") == user_id
+        if transcript is None or not (is_own or may_audit_chats(user_id, org_id)):
             return jsonify({"error": "Chat not found"}), 404
         return jsonify(transcript), 200
     except Exception:
