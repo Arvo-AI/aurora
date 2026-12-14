@@ -62,10 +62,11 @@ def upsert_channel(cur, user_id: str, org_id: Optional[str], provider: str, ch: 
         """INSERT INTO slack_channels
                (user_id, org_id, provider, team_id, channel_id, channel_name,
                 is_private, is_member, channel_type, detected_platform,
-                channel_data, metadata_status)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                channel_data, metadata_status, name_seen_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
            ON CONFLICT (user_id, provider, channel_id) DO UPDATE SET
                channel_name = EXCLUDED.channel_name,
+               name_seen_at = NOW(),
                is_private = EXCLUDED.is_private,
                is_member = EXCLUDED.is_member,
                channel_type = EXCLUDED.channel_type,

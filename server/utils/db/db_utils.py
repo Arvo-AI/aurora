@@ -351,8 +351,14 @@ def initialize_tables():
                         channel_data JSONB,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        name_seen_at TIMESTAMP,
                         UNIQUE(user_id, provider, channel_id)
                     );
+
+                    -- When a channel sync last confirmed channel_name. updated_at is
+                    -- also moved by the description task, so it cannot tell which of
+                    -- a channel's rows (one per user) has its current name.
+                    ALTER TABLE slack_channels ADD COLUMN IF NOT EXISTS name_seen_at TIMESTAMP;
                 """,
                 "github_installations": """
                     CREATE TABLE IF NOT EXISTS github_installations (

@@ -234,13 +234,15 @@ def with_channel_level(content: str, stored_names: list, level: str) -> str:
 def set_channel(cursor, org_id: str, user_id: str, channel_id: str, level: str) -> bool:
     """Write one channel's line and apply it. False when Aurora is not in the channel or
     the org has no Slack memory. The caller commits."""
-    # Every reconcile refreshes a row's name and updated_at, so the newest row has
-    # the channel's current name; a row another user has not refreshed keeps an old one.
+    # The row whose name a channel sync confirmed last has the current name; a row
+    # another user has not synced since keeps an old one. Not updated_at: the
+    # description task moves it without touching the name. Rows from before
+    # name_seen_at fall back to the highest name, as before.
     cursor.execute(
         "SELECT channel_name FROM slack_channels "
         "WHERE org_id = %s AND provider = 'slack' AND channel_id = %s AND is_member "
         "AND channel_name IS NOT NULL "
-        "GROUP BY channel_name ORDER BY MAX(updated_at) DESC NULLS LAST, channel_name",
+        "GROUP BY channel_name ORDER BY MAX(name_seen_at) DESC NULLS LAST, channel_name DESC",
         (org_id, channel_id),
     )
     names = [row[0] for row in cursor.fetchall()]

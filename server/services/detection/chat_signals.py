@@ -150,9 +150,10 @@ _CHANNELS = """
                 ELSE COALESCE(c.level, CASE WHEN s.is_private THEN 'off' ELSE %s END) END AS level,
            c.last_ts, c.updated_at
     FROM (
-        -- The newest row's name: a row another user has not refreshed keeps a channel's old name.
+        -- The name a channel sync confirmed last: a row another user has not synced
+        -- since keeps an old one. Rows from before name_seen_at: the highest name.
         SELECT channel_id,
-               (ARRAY_AGG(channel_name ORDER BY updated_at DESC NULLS LAST)
+               (ARRAY_AGG(channel_name ORDER BY name_seen_at DESC NULLS LAST, channel_name DESC)
                     FILTER (WHERE channel_name IS NOT NULL))[1] AS name,
                BOOL_OR(COALESCE(is_private, FALSE)) AS is_private
         FROM slack_channels

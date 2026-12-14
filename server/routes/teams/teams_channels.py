@@ -711,7 +711,7 @@ def rename_channel(user_id: str, channel_id: str, name: str) -> None:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, log_prefix="[TeamsChannels:renamed]")
             cur.execute(
-                """UPDATE slack_channels SET channel_name = %s, updated_at = NOW()
+                """UPDATE slack_channels SET channel_name = %s, updated_at = NOW(), name_seen_at = NOW()
                     WHERE provider = %s AND channel_id = %s""",
                 (name[:512], _PROVIDER, channel_id),
             )
