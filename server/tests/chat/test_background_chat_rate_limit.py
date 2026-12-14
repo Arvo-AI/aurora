@@ -5,6 +5,7 @@ from chat.intake_limit import (
     MAX_MAX_REQUESTS,
     MIN_MAX_REQUESTS,
     WINDOW_SECONDS,
+    background_chat_has_room,
     background_chat_rate_limit_max,
     consume_background_chat_slot,
 )
@@ -26,6 +27,10 @@ class _FakeRedis:
 
     def ttl(self, key):
         return self.ttls.get(key, -1)
+
+    def get(self, key):
+        # Redis answers with text, not a number.
+        return str(self.counts[key]).encode() if key in self.counts else None
 
 
 def test_default_is_twenty_per_window(monkeypatch):
@@ -86,3 +91,19 @@ def test_ttl_is_set_only_on_the_first_hit(monkeypatch):
     consume_background_chat_slot("uid-a", redis)
     assert redis.expire_calls == [("background_chat_rate_limit:uid-a", WINDOW_SECONDS)]
     assert WINDOW_SECONDS == 300
+
+
+def test_asking_whether_there_is_room_takes_no_slot(monkeypatch):
+    monkeypatch.setenv("BACKGROUND_CHAT_RATE_LIMIT_MAX", "2")
+    redis = _FakeRedis()
+    assert background_chat_has_room("user-1", redis) is True
+    assert redis.counts == {}
+    assert consume_background_chat_slot("user-1", redis) is True
+    assert background_chat_has_room("user-1", redis) is True
+    assert consume_background_chat_slot("user-1", redis) is True
+    # At the cap: the next one to ask for a slot would be refused.
+    assert background_chat_has_room("user-1", redis) is False
+    assert background_chat_has_room("user-1", redis) is False
+    assert redis.counts == {"background_chat_rate_limit:user-1": 2}
+    # Another user has their own count.
+    assert background_chat_has_room("user-2", redis) is True

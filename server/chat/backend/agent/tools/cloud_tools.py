@@ -2270,7 +2270,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     # look gets it, and it only works inside the session started for that
     # question (services/detection/questions.py).
     try:
-        if is_question_look and _detection_checks_enabled():
+        from services.detection import checks_run as _detection_checks_run
+        if is_question_look and _detection_checks_run():
             from chat.backend.agent.tools.detection_question_tool import (
                 answer_monitor_question,
                 AnswerMonitorQuestionArgs,

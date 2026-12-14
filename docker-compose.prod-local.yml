@@ -136,6 +136,8 @@ x-common-env: &common-env
 
   # Root-cause recurrence detection (dedup layer 1): off | shadow | live
   RECURRENCE_DETECTION_MODE: ${RECURRENCE_DETECTION_MODE:-live}
+  # Which Monitoring runs: actions (default) | legacy | off
+  MONITORING_VERSION: ${MONITORING_VERSION:-actions}
   DETECTION_CHECKS_ENABLED: ${DETECTION_CHECKS_ENABLED:-true}
   DETECTION_CHAT_INTAKE_ENABLED: ${DETECTION_CHAT_INTAKE_ENABLED:-true}
   LAPTOP_RUNNER_ENABLED: ${LAPTOP_RUNNER_ENABLED:-true}
