@@ -290,6 +290,36 @@ def test_setting_a_channel_stored_under_two_names_drops_the_line_of_its_old_name
     assert named["inc-*"] == "free"
 
 
+def test_setting_a_renamed_channel_writes_its_line_under_the_current_name():
+    from services.detection.chat_memory import level_for, parse, with_channel_level
+
+    # Renamed payments -> inc-payments; another user's row still has the old name.
+    memory = "## Dynamic alerting\n- #inc-*: free\n- #payments: listen\n"
+    memory = with_channel_level(memory, ["inc-payments", "payments"], "off")
+    named = parse(memory)
+    assert named == {"inc-*": "free", "inc-payments": "off"}
+    # Once the old name is refreshed away, the channel is still off.
+    assert level_for(named, "inc-payments") == "off"
+
+
+def test_a_line_ending_in_a_star_never_covers_a_private_channel():
+    from services.detection.chat_memory import level_for, parse
+
+    named = parse("## Dynamic alerting\n- #inc-*: free\n- #inc-security-review: listen\n")
+    assert level_for(named, "inc-security-leak", private=True) is None
+    assert level_for(named, "inc-security-review", private=True) == "listen"
+    assert level_for(named, "inc-db-latency") == "free"
+
+
+def test_the_star_sentence_is_matched_itself_not_any_text_with_a_star():
+    from services.detection.chat_memory import with_section
+
+    old = "## Dynamic alerting\nSome **`bold`** words.\n- #payments: listen\n"
+    new = with_section(old)
+    assert "ending in `*`" in new
+    assert with_section(new) == new
+
+
 def test_a_step_past_either_end_of_the_levels_is_no_step():
     from services.detection.chat_voice import stepped
 

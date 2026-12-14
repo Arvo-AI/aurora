@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Lock } from "lucide-react";
 import { useQuery } from "@/lib/query";
 
 export type Level = "off" | "listen" | "sure" | "free";
@@ -375,10 +376,15 @@ drag === null ? `transition-transform duration-500 ${SPRING}` : "transition-tran
         {locked && " Only an admin can move this."}
       </p>
       {data.channels.length > 0 && (
-        <ul className="mt-3 divide-y divide-border rounded-lg border border-border text-sm">
+        <ul className="mt-3 max-h-80 overflow-y-auto divide-y divide-border rounded-lg border border-border text-sm">
           {[...data.channels].sort((a, b) => a.name.localeCompare(b.name)).map((c) => (
             <li key={c.channel_id} className="flex items-center justify-between gap-4 px-3 py-2">
-              <span className="truncate">#{c.name}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate">#{c.name}</span>
+                {c.is_private && (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Private channel" />
+                )}
+              </span>
               <span className="shrink-0 text-muted-foreground">
                 {STOPS.find((s) => s.key === c.level)?.name}
               </span>

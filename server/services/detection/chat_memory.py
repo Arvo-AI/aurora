@@ -14,10 +14,12 @@ One line per channel, one of the four level words. A line wins over the slider
 for that channel, in either direction, except that a slider at off is off
 everywhere. A private channel is read only if a line names it.
 
-A name ending in ``*`` covers every channel whose name starts that way, for
-channels that are created as they are needed and share a naming convention
+A name ending in ``*`` covers every public channel whose name starts that way,
+for channels that are created as they are needed and share a naming convention
 (``- #inc-*: free`` for incident channels). A line with the channel's full name
-wins over it, and the longest matching start wins among several.
+wins over it, and the longest matching start wins among several. It never covers
+a private channel: being invited to one is not consent to read it, and a rule
+written for ordinary incident channels must not reach the private ones.
 
 The lines are the configuration. ``detection_chat_cursors.level`` is a copy of
 them, refreshed by ``sync`` wherever a level is about to be used.
@@ -41,12 +43,15 @@ someone asks it to be quieter or louder somewhere. One line per channel, as `- #
 Levels, quietest first: `off` (Aurora does not read the channel), `listen` (reads it and looks \
 into problems, never posts), `sure` (also replies in the thread once it has confirmed something \
 is broken), `free` (also answers questions and says what it checked when it found nothing wrong).
-A private channel is read only if it has a line here.""" % (
-    "A name ending in `*` covers every channel whose name starts that way, as `- #inc-*: free`.")
+A private channel is read only if a line with its own name is here.""" % (
+    "A name ending in `*` covers every public channel whose name starts that way, as `- #inc-*: free`.")
+# The sentence a section must carry for Aurora there to know a name can end in `*`.
+_STAR_SENTENCE = ("A name ending in `*` covers every public channel whose name starts that way, as "
+                  "`- #inc-*: free`.")
 # Added to a section written before a name could end in `*`, so that Aurora there
 # learns it too.
-_STAR_NOTE = ("A name ending in `*` covers every channel whose name starts that way, as "
-              "`- #inc-*: free`. A line with a channel's full name wins over it.")
+_STAR_NOTE = _STAR_SENTENCE + (" A line with a channel's full name wins over it. A private channel "
+                               "needs a line with its own name.")
 
 _HEADING = re.compile(r"^##[ \t]+(\S[^\n]*)$", re.MULTILINE)
 _LINE = re.compile(
@@ -77,15 +82,18 @@ def parse(content: str) -> Dict[str, str]:
     return levels
 
 
-def level_for(named: Dict[str, str], *channel_names: str) -> Optional[str]:
+def level_for(named: Dict[str, str], *channel_names: str, private: bool = False) -> Optional[str]:
     """The level the lines give a channel, across every name it is stored under (a
     renamed channel can keep an old one). A line with one of its full names wins,
-    always. Else the longest ``start*`` line one of its names begins with. When two
+    always. Else the longest ``start*`` line one of its names begins with, unless
+    the channel is *private*: only its own name opts a private channel in. When two
     lines tie, the quieter level holds: ``off`` on a named channel is never undone."""
     names = [name.lstrip("#").lower() for name in channel_names if name]
     exact = [named[name] for name in names if name in named]
     if exact:
         return min(exact, key=LEVELS.index)
+    if private:
+        return None
     starts = [key for key in named if key.endswith("*") and any(name.startswith(key[:-1]) for name in names)]
     if not starts:
         return None
@@ -100,10 +108,9 @@ def with_section(content: str) -> str:
     span = _section_span(content)
     if span is None:
         return content.rstrip("\n") + "\n\n" + SECTION + "\n" + _INTRO + "\n"
-    lines = content[span[0]:span[1]].split("\n")
-    words = [line for line in lines if not _LINE.match(line)]
-    if any("*`" in line for line in words):
+    if _STAR_SENTENCE in content[span[0]:span[1]]:
         return content
+    lines = content[span[0]:span[1]].split("\n")
     # After the section's own words, before its first channel line.
     # lines[0] is what is left of the heading's own line.
     at = next((i for i, line in enumerate(lines) if _LINE.match(line)), len(lines))
@@ -154,9 +161,10 @@ def sync(cursor, org_id: str, user_id: Optional[str] = None) -> None:
     The entry is locked while it is read: a level someone is setting right now
     is waited for, not overwritten with what the entry said a moment before.
 
-    With *user_id*, a section written before a name could end in ``*`` gets that
-    sentence, once: an org that set its slider long ago never passes through
-    ``ensure_section`` again.
+    With *user_id*, a section without the sentence saying a name can end in ``*``
+    gets it: an org that set its slider long ago never passes through
+    ``ensure_section`` again. It is added back if someone deletes it, since Aurora
+    there would no longer know what such a line means.
     """
     entry = _entry(cursor, org_id, lock=True)
     if entry and user_id and _section_span(entry[1]) is not None:
@@ -166,15 +174,19 @@ def sync(cursor, org_id: str, user_id: Optional[str] = None) -> None:
             entry = (entry[0], current)
     named = parse(entry[1]) if entry else {}
     cursor.execute(
-        "SELECT DISTINCT channel_id, lower(channel_name) FROM slack_channels "
+        "SELECT DISTINCT channel_id, lower(channel_name), COALESCE(is_private, FALSE) FROM slack_channels "
         "WHERE org_id = %s AND provider = 'slack' AND is_member AND channel_name IS NOT NULL",
         (org_id,),
     )
     names: Dict[str, list] = {}
-    for channel_id, name in cursor.fetchall():
-        names.setdefault(channel_id, []).append(name)
+    private: Dict[str, bool] = {}
+    for channel_id, name, is_private in cursor.fetchall():
+        if name not in names.setdefault(channel_id, []):
+            names[channel_id].append(name)
+        # Private if any row says so, as the page counts it (chat_signals._CHANNELS).
+        private[channel_id] = private.get(channel_id, False) or is_private
     chosen = {channel_id: level for channel_id, stored in names.items()
-              if (level := level_for(named, *stored))}
+              if (level := level_for(named, *stored, private=private[channel_id]))}
     cursor.execute(
         "UPDATE detection_chat_cursors SET level = NULL "
         "WHERE org_id = %s AND level IS NOT NULL AND NOT (channel_id = ANY(%s))",
@@ -209,22 +221,26 @@ def ensure_section(user_id: str, org_id: str) -> None:
 
 
 def with_channel_level(content: str, stored_names: list, level: str) -> str:
-    """*content* with one line for the channel, whatever name it is stored under: the
-    lines of its other names go, so an old one cannot hold the level back. Lines
-    ending in ``*`` are shared with other channels and stay."""
-    names = sorted(name for name in stored_names if name)
-    for name in names[:-1]:
+    """*content* with one line for the channel, under its current name: *stored_names*
+    is every name it is stored under, current first. The lines of its other names go,
+    so a line cannot be left on an old name that stops applying once that name is
+    refreshed away. Lines ending in ``*`` are shared with other channels and stay."""
+    names = [name for name in stored_names if name]
+    for name in names[1:]:
         content = with_level(content, name, None)
-    return with_level(content, names[-1], level)
+    return with_level(content, names[0], level)
 
 
 def set_channel(cursor, org_id: str, user_id: str, channel_id: str, level: str) -> bool:
     """Write one channel's line and apply it. False when Aurora is not in the channel or
     the org has no Slack memory. The caller commits."""
+    # Every reconcile refreshes a row's name and updated_at, so the newest row has
+    # the channel's current name; a row another user has not refreshed keeps an old one.
     cursor.execute(
-        "SELECT DISTINCT channel_name FROM slack_channels "
+        "SELECT channel_name FROM slack_channels "
         "WHERE org_id = %s AND provider = 'slack' AND channel_id = %s AND is_member "
-        "AND channel_name IS NOT NULL",
+        "AND channel_name IS NOT NULL "
+        "GROUP BY channel_name ORDER BY MAX(updated_at) DESC NULLS LAST, channel_name",
         (org_id, channel_id),
     )
     names = [row[0] for row in cursor.fetchall()]
