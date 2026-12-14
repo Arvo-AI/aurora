@@ -302,6 +302,57 @@ def test_setting_a_renamed_channel_writes_its_line_under_the_current_name():
     assert level_for(named, "inc-payments") == "off"
 
 
+def test_setting_a_channel_keeps_the_line_of_an_old_name_another_channel_now_has():
+    from datetime import datetime
+
+    from services.detection.chat_memory import channel_names, level_for, parse, with_channel_level
+
+    # A was renamed payments -> payments-old (another user's row still says payments),
+    # and a new channel B was created as payments and set off.
+    day, later = datetime(2026, 12, 14), datetime(2026, 12, 15)
+    names, _ = channel_names([
+        ("A", "payments-old", True, False, later),
+        ("A", "payments", True, False, day),
+        ("B", "payments", True, False, later),
+    ])
+    memory = with_channel_level("## Dynamic alerting\n- #payments: off\n", names["A"], "free")
+    named = parse(memory)
+    assert named == {"payments": "off", "payments-old": "free"}
+    assert level_for(named, *names["A"]) == "free"
+    assert level_for(named, *names["B"]) == "off"
+
+
+def test_a_channel_goes_by_its_last_confirmed_name_and_old_names_no_other_channel_has():
+    from datetime import datetime
+
+    from services.detection.chat_memory import channel_names
+
+    day = datetime(2026, 12, 14)
+    later = datetime(2026, 12, 15)
+    rows = [
+        # A, renamed payments -> payments-old; another user's row still says payments.
+        ("A", "payments-old", True, False, later),
+        ("A", "payments", True, False, day),
+        # B, renamed deploys -> deploys-eu; the old name is no other channel's.
+        ("B", "deploys-eu", True, False, later),
+        ("B", "deploys", True, False, day),
+        # C, created later as payments, in a private channel.
+        ("C", "payments", True, True, later),
+        # D: Aurora is not in it.
+        ("D", "general", False, False, later),
+        # E: rows from before name_seen_at; the highest name, as before.
+        ("E", "alpha", True, False, None),
+        ("E", "beta", True, False, None),
+    ]
+    names, private = channel_names(rows)
+    assert names["A"] == ["payments-old"]
+    assert names["B"] == ["deploys-eu", "deploys"]
+    assert names["C"] == ["payments"]
+    assert "D" not in names
+    assert names["E"] == ["beta", "alpha"]
+    assert private == {"A": False, "B": False, "C": True, "E": False}
+
+
 def test_a_line_ending_in_a_star_never_covers_a_private_channel():
     from services.detection.chat_memory import level_for, parse
 

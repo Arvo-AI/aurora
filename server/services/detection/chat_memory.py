@@ -27,7 +27,8 @@ them, refreshed by ``sync`` wherever a level is about to be used.
 
 import logging
 import re
-from typing import Dict, Optional
+from datetime import datetime
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from services.detection.chat_signals import LEVELS
 from services.memory import SLACK_MEMORY_CATEGORY, SLACK_MEMORY_TITLE
@@ -173,18 +174,7 @@ def sync(cursor, org_id: str, user_id: Optional[str] = None) -> None:
             _write(cursor, org_id, user_id, entry[0], current)
             entry = (entry[0], current)
     named = parse(entry[1]) if entry else {}
-    cursor.execute(
-        "SELECT DISTINCT channel_id, lower(channel_name), COALESCE(is_private, FALSE) FROM slack_channels "
-        "WHERE org_id = %s AND provider = 'slack' AND is_member AND channel_name IS NOT NULL",
-        (org_id,),
-    )
-    names: Dict[str, list] = {}
-    private: Dict[str, bool] = {}
-    for channel_id, name, is_private in cursor.fetchall():
-        if name not in names.setdefault(channel_id, []):
-            names[channel_id].append(name)
-        # Private if any row says so, as the page counts it (chat_signals._CHANNELS).
-        private[channel_id] = private.get(channel_id, False) or is_private
+    names, private = channel_names(_channel_rows(cursor, org_id))
     chosen = {channel_id: level for channel_id, stored in names.items()
               if (level := level_for(named, *stored, private=private[channel_id]))}
     cursor.execute(
@@ -220,11 +210,56 @@ def ensure_section(user_id: str, org_id: str) -> None:
         logger.exception("[DetectionChat] Could not add the dynamic alerting section to the Slack memory")
 
 
+def _channel_rows(cursor, org_id: str) -> List[tuple]:
+    """Every slack_channels row of the org with a name, as channel_names takes them:
+    other channels' rows too, Aurora in them or not, to know who holds a name."""
+    cursor.execute(
+        "SELECT channel_id, lower(channel_name), COALESCE(is_member, FALSE), COALESCE(is_private, FALSE), "
+        "name_seen_at FROM slack_channels "
+        "WHERE org_id = %s AND provider = 'slack' AND channel_name IS NOT NULL",
+        (org_id,),
+    )
+    return cursor.fetchall()
+
+
+def channel_names(rows: Iterable[tuple]) -> Tuple[Dict[str, List[str]], Dict[str, bool]]:
+    """From slack_channels rows of one org, as (channel_id, lowercase name, is_member,
+    is_private, name_seen_at): the names each channel Aurora is in goes by, current
+    first, and whether it is private.
+
+    A channel has one row per user, and a row another user has not synced since a
+    rename keeps the old name. The current name is the one a sync confirmed last
+    (the highest name for rows from before name_seen_at, as chat_signals._CHANNELS
+    orders them). An old name counts for the channel only while no other channel is
+    stored under it: once another channel has taken the name, its line is that
+    channel's, and must not hold this one back.
+    """
+    seen: Dict[str, Dict[str, datetime]] = {}
+    member: Dict[str, bool] = {}
+    private: Dict[str, bool] = {}
+    holders: Dict[str, set] = {}
+    for channel_id, name, is_member, is_private, name_seen_at in rows:
+        holders.setdefault(name, set()).add(channel_id)
+        if not is_member:
+            continue
+        member[channel_id] = True
+        # Private if any row says so, as the page counts it (chat_signals._CHANNELS).
+        private[channel_id] = private.get(channel_id, False) or bool(is_private)
+        stamps = seen.setdefault(channel_id, {})
+        stamps[name] = max(stamps.get(name) or datetime.min, name_seen_at or datetime.min)
+    names: Dict[str, List[str]] = {}
+    for channel_id in member:
+        ordered = sorted(seen[channel_id], key=lambda name: (seen[channel_id][name], name), reverse=True)
+        names[channel_id] = ordered[:1] + [name for name in ordered[1:] if holders[name] == {channel_id}]
+    return names, private
+
+
 def with_channel_level(content: str, stored_names: list, level: str) -> str:
     """*content* with one line for the channel, under its current name: *stored_names*
-    is every name it is stored under, current first. The lines of its other names go,
-    so a line cannot be left on an old name that stops applying once that name is
-    refreshed away. Lines ending in ``*`` are shared with other channels and stay."""
+    is what channel_names gives for it, current first. The lines of its other names
+    go, so a line cannot be left on an old name that stops applying once that name is
+    refreshed away. A name another channel holds is not among them, so that channel's
+    line stays. Lines ending in ``*`` are shared with other channels and stay."""
     names = [name for name in stored_names if name]
     for name in names[1:]:
         content = with_level(content, name, None)
@@ -234,18 +269,8 @@ def with_channel_level(content: str, stored_names: list, level: str) -> str:
 def set_channel(cursor, org_id: str, user_id: str, channel_id: str, level: str) -> bool:
     """Write one channel's line and apply it. False when Aurora is not in the channel or
     the org has no Slack memory. The caller commits."""
-    # The row whose name a channel sync confirmed last has the current name; a row
-    # another user has not synced since keeps an old one. Not updated_at: the
-    # description task moves it without touching the name. Rows from before
-    # name_seen_at fall back to the highest name, as before.
-    cursor.execute(
-        "SELECT channel_name FROM slack_channels "
-        "WHERE org_id = %s AND provider = 'slack' AND channel_id = %s AND is_member "
-        "AND channel_name IS NOT NULL "
-        "GROUP BY channel_name ORDER BY MAX(name_seen_at) DESC NULLS LAST, channel_name DESC",
-        (org_id, channel_id),
-    )
-    names = [row[0] for row in cursor.fetchall()]
+    # The same names sync reads levels by, so the line is written where it is read.
+    names = channel_names(_channel_rows(cursor, org_id))[0].get(channel_id)
     entry = _entry(cursor, org_id, lock=True)
     if not names or entry is None or level not in LEVELS:
         return False
