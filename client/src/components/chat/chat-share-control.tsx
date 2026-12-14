@@ -9,6 +9,17 @@ import { useToast } from "@/hooks/use-toast";
 
 export type ChatVisibility = "private" | "org";
 
+/** Fired on window after any control changes a chat's visibility, so the
+ * chat header and the history sidebar stay in step. */
+export const CHAT_VISIBILITY_EVENT = "chatVisibilityChanged";
+export type ChatVisibilityEventDetail = { sessionId: string; visibility: ChatVisibility };
+
+export function announceChatVisibility(sessionId: string, visibility: ChatVisibility) {
+  window.dispatchEvent(
+    new CustomEvent<ChatVisibilityEventDetail>(CHAT_VISIBILITY_EVENT, { detail: { sessionId, visibility } }),
+  );
+}
+
 interface ChatShareControlProps {
   sessionId: string;
   visibility: ChatVisibility;
@@ -55,6 +66,7 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
         const data = await res.json().catch(() => ({}));
         throw new Error(data?.error || "Couldn't change who can see this chat.");
       }
+      announceChatVisibility(sessionId, next);
       if (isCurrent()) onVisibilityChange(sessionId, next);
     } catch (err) {
       toast({

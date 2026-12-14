@@ -1192,7 +1192,8 @@ async def handle_connection(websocket) -> None:
                         )
                         await websocket.send(json.dumps({
                             "type": "error",
-                            "data": {"text": CHAT_ACCESS_DENIED}
+                            "data": {"text": CHAT_ACCESS_DENIED},
+                            "session_id": session_id,
                         }))
                         continue
                     if row and row[0]:
@@ -1205,7 +1206,8 @@ async def handle_connection(websocket) -> None:
                             )
                             await websocket.send(json.dumps({
                                 "type": "error",
-                                "data": {"text": "You do not have permission to interact with incident investigations."}
+                                "data": {"text": "You do not have permission to interact with incident investigations."},
+                                "session_id": session_id,
                             }))
                             continue
                 except Exception as e:
@@ -1215,6 +1217,7 @@ async def handle_connection(websocket) -> None:
                     await websocket.send(json.dumps({
                         "type": "error",
                         "data": {"text": "Could not check access to this chat. Try again."},
+                        "session_id": session_id,
                     }))
                     continue
 

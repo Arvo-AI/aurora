@@ -11,7 +11,7 @@ import dynamic from "next/dynamic";
 import { MessageList } from "@/components/chat/message-list";
 import EnhancedChatInput from "@/components/chat/enhanced-chat-input";
 import EmptyStateHeader from "@/components/chat/empty-state-header";
-import { ChatShareControl, type ChatVisibility } from "@/components/chat/chat-share-control";
+import { ChatShareControl, CHAT_VISIBILITY_EVENT, type ChatVisibility, type ChatVisibilityEventDetail } from "@/components/chat/chat-share-control";
 
 // Dynamic imports for heavy components
 const DynamicPrompts = dynamic(() => import("@/components/DynamicPrompts"), {
@@ -113,6 +113,25 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   // The access lookup for this session failed (not a 404). Until it succeeds
   // the chat is treated as read-only rather than assumed to be the viewer's.
   const [accessFailedFor, setAccessFailedFor] = useState<string | null>(null);
+  // Apply a visibility change to the open chat. The owner can switch either
+  // way; anyone else (an admin) can only make it private, so once it is
+  // private they can no longer share it.
+  const applyVisibility = useCallback((changedSessionId: string, visibility: ChatVisibility) => {
+    setSessionAccess((prev) =>
+      prev && prev.sessionId === changedSessionId
+        ? { ...prev, visibility, canShare: prev.isOwn || (visibility === "org" && prev.canShare) }
+        : prev,
+    );
+  }, []);
+  // Changes made from the history sidebar.
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<ChatVisibilityEventDetail>).detail;
+      if (detail) applyVisibility(detail.sessionId, detail.visibility);
+    };
+    window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
+    return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);
+  }, [applyVisibility]);
 
   const [selectedAction, setSelectedAction] = useState<{ id: string; name: string } | null>(null);
   const clearSelectedAction = useCallback(() => setSelectedAction(null), []);
@@ -618,11 +637,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
                 sessionId={currentSessionId}
                 visibility={access.visibility}
                 canShare={access.canShare}
-                onVisibilityChange={(sharedSessionId, visibility) =>
-                  setSessionAccess((prev) =>
-                    prev && prev.sessionId === sharedSessionId ? { ...prev, visibility } : prev,
-                  )
-                }
+                onVisibilityChange={applyVisibility}
               />
             )}
           </div>

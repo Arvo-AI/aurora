@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatHistory, type ChatSession } from '@/hooks/useChatHistory';
 import { useCanAuditChats } from '@/hooks/useCanAuditChats';
 import { useChatExpansion } from '@/app/components/ClientShell';
+import { CHAT_VISIBILITY_EVENT, announceChatVisibility } from '@/components/chat/chat-share-control';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -74,6 +75,13 @@ export default function ChatHistory({
   useEffect(() => {
     setRefreshChatHistory(() => () => refreshSessionsRef.current());
   }, [setRefreshChatHistory]); // Only run once, use ref for latest function
+
+  // Any visibility change (here or in the chat header) refreshes the list.
+  useEffect(() => {
+    const onChange = () => { void refreshSessionsRef.current(); };
+    window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
+    return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);
+  }, []);
 
   // Auto-cleanup phantom sessions on mount (only once)
   const cleanupPhantomSessionsRef = useRef(cleanupPhantomSessions);
@@ -198,7 +206,7 @@ export default function ChatHistory({
         const data = await res.json().catch(() => ({}));
         throw new Error(data?.error || "Couldn't change who can see this chat.");
       }
-      await refreshSessions();
+      announceChatVisibility(session.id, next);
       toast({ title: next === 'org' ? 'Shared with your org' : 'Chat is private again' });
     } catch (err) {
       toast({

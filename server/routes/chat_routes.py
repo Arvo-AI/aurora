@@ -572,6 +572,7 @@ def set_chat_visibility(user_id, session_id):
         cursor.execute("""
             SELECT user_id, COALESCE(visibility, %s) FROM chat_sessions
             WHERE id = %s AND org_id = %s AND is_active = true
+            FOR UPDATE
         """, (CHAT_VISIBILITY_PRIVATE, session_id, org_id))
         row = cursor.fetchone()
         if not row:
