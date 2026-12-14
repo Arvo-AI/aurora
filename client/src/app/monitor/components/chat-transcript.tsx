@@ -6,7 +6,7 @@ import { AlertTriangle, ArrowLeft, ExternalLink, Eye } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
-import { ChatShareSettings, type ChatVisibility } from '@/components/chat/chat-share-control';
+import { CHAT_VISIBILITY_EVENT, ChatShareSettings, type ChatVisibility, type ChatVisibilityEventDetail } from '@/components/chat/chat-share-control';
 import { ChartPanel, EmptyState } from './charts';
 import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
 
@@ -58,6 +58,16 @@ export default function ChatTranscript({
   const [highlight, setHighlight] = useState<number | null>(focusMessage);
   // Set when the share control changes it here, until the next load.
   const [visibility, setVisibility] = useState<ChatVisibility | null>(null);
+  // A fresh load is the truth again; a change made elsewhere applies here too.
+  useEffect(() => { setVisibility(null); }, [data, sessionId]);
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const d = (e as CustomEvent<ChatVisibilityEventDetail>).detail;
+      if (d && d.sessionId === sessionId) setVisibility(d.visibility);
+    };
+    window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
+    return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);
+  }, [sessionId]);
 
   const scrollTo = useCallback((index: number | null) => {
     if (index === null) return;

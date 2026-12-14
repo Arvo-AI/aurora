@@ -554,7 +554,9 @@ def set_chat_visibility(user_id, session_id):
     makes a chat public, and only the owner can keep sending in it.
     """
     org_id = get_org_id_from_request()
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Body must be a JSON object with a visibility field.'}), 400
     visibility = data.get('visibility')
     if visibility not in CHAT_VISIBILITIES:
         return jsonify({'error': f"visibility must be one of: {', '.join(CHAT_VISIBILITIES)}"}), 400
@@ -564,7 +566,7 @@ def set_chat_visibility(user_id, session_id):
     try:
         conn = connect_to_db_as_user()
         cursor = conn.cursor()
-        set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+        set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
 
         cursor.execute("""
             SELECT user_id, COALESCE(visibility, %s) FROM chat_sessions

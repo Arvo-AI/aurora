@@ -9,7 +9,7 @@ import { EmptyState, type Period } from './charts';
 import ChatTranscript from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
 import { Tag } from '@/components/ui/tag';
-import { ChatShareControl, type ChatVisibility } from '@/components/chat/chat-share-control';
+import { CHAT_VISIBILITY_EVENT, ChatShareControl, type ChatVisibility, type ChatVisibilityEventDetail } from '@/components/chat/chat-share-control';
 import {
   ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, UNFILTERED_SOURCES, formatTimestamp, sourceLabel, type AuditLabels,
 } from './chat-audit-shared';
@@ -149,6 +149,17 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
 }>) {
   // Sharing changed here, kept until the next load brings it back from the server.
   const [shared, setShared] = useState<Record<string, ChatVisibility>>({});
+  // A fresh load is the truth again.
+  useEffect(() => { setShared({}); }, [view]);
+  // A change made anywhere else (the transcript's settings, the chat page).
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const d = (e as CustomEvent<ChatVisibilityEventDetail>).detail;
+      if (d) setShared(prev => ({ ...prev, [d.sessionId]: d.visibility }));
+    };
+    window.addEventListener(CHAT_VISIBILITY_EVENT, onChange);
+    return () => window.removeEventListener(CHAT_VISIBILITY_EVENT, onChange);
+  }, []);
   const ownOnly = view?.scope === 'own';
   if (failed && !view) {
     return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />;

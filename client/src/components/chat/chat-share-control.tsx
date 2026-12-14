@@ -125,7 +125,7 @@ function ShareSettings({ visibility, canShare, share }: { visibility: ChatVisibi
         <p className="text-xs text-muted-foreground">
           {shared
             ? "Org members with the link can read it. Only the owner can keep sending messages."
-            : "Only the owner, and admins who can read every chat, can open it."}
+            : "No one opens it by link. People who could already read it still can: chat auditors, and readers of its incident or action."}
         </p>
         {!canShare && (
           <p className="text-xs text-muted-foreground">Only the chat&apos;s owner or an admin can change this.</p>

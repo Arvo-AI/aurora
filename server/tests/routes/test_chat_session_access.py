@@ -329,6 +329,19 @@ def test_visibility_must_be_known(access, monkeypatch):
     assert status == 400
 
 
+@pytest.mark.parametrize("body", [[1], "org", 7])
+def test_a_body_that_is_not_an_object_is_400(access, monkeypatch, body):
+    _, status, _ = _call(access, monkeypatch, "set_chat_visibility", (OWNER, "private"), OWNER, json=body)
+    assert status == 400
+
+
+def test_the_visibility_change_pins_rls_to_the_request_org(access, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(access["routes"], "set_rls_context", lambda *a, **k: seen.update(k))
+    _set(access, monkeypatch, OWNER)
+    assert seen.get("org_id")
+
+
 def test_visibility_of_an_unknown_chat_is_404(access, monkeypatch):
     _, status, _ = _set(access, monkeypatch, OWNER, owner=None)
     assert status == 404
