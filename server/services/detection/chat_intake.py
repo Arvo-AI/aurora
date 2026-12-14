@@ -418,7 +418,11 @@ channel."""
 
 _REPLY_STYLE = """Write reply as a short message to the people in that thread: the finding first, \
 then what you looked at, in plain sentences. At most five lines. No greeting, no headings, no \
-mentions, no offer of more help.
+offer of more help.
+Tag a person or group only when this team's Slack memory says to for this kind of problem, or \
+when someone in the thread clearly owns it. Copy the tag exactly as it appears in the thread or \
+from list_slack_users (<@U…> for a person, <!subteam^…> for a group); never make one up. Never \
+@here, @channel or @everyone: they are removed.
 The reply has to be right. Before it is posted, every statement in it is checked against the \
 output of the commands you ran in this session, by a reviewer who sees only that output. A reply \
 that says more than the output shows is not posted. So: only names, numbers and states you saw \
