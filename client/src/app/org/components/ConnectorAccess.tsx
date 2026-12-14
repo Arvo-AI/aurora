@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Brain, Check, Globe, Loader2, MessageSquare, MessagesSquare, Minus } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { connectorRegistry } from "@/components/connectors/ConnectorRegistry";
 import { toast } from "@/hooks/use-toast";
@@ -440,16 +441,15 @@ function ViewerRunTable({
             </p>
           </div>
         </div>
-        {/* One org switch: any member may share their own chat while it's on. */}
-        {ROLES.map((role) => (
-          <AccessCheck
-            key={role.id}
+        {/* One org-wide switch, not per role. */}
+        <div className="col-span-3 flex justify-end pr-8">
+          <Switch
             checked={publicLinks}
             disabled={auditDisabled}
-            label={`${role.label}s' shared chats open for anyone with the link`}
-            onChange={onPublicLinksChange}
+            aria-label="Shared chat links open for anyone"
+            onCheckedChange={onPublicLinksChange}
           />
-        ))}
+        </div>
       </div>
     </div>
   );

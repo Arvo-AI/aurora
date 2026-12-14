@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Link2, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -20,11 +20,14 @@ export function ShareChatButton({ sessionId }: { sessionId: string }) {
   const [copied, setCopied] = useState(false);
   const url = `/api/chat-sessions/${encodeURIComponent(sessionId)}/share`;
 
+  // The chat this button currently shows; answers for an earlier chat are dropped.
+  const currentUrl = useRef(url);
+  currentUrl.current = url;
+
   useEffect(() => {
-    let current = true;
     setShare(null);
-    fetch(url).then(res => (res.ok ? res.json() : null)).then(data => current && setShare(data)).catch(() => {});
-    return () => { current = false; };
+    fetch(url).then(res => (res.ok ? res.json() : null))
+      .then(data => { if (currentUrl.current === url) setShare(data); }).catch(() => {});
   }, [url]);
 
   if (!share) return null;
@@ -35,7 +38,8 @@ export function ShareChatButton({ sessionId }: { sessionId: string }) {
     try {
       const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared }) });
       if (!res.ok) throw new Error();
-      setShare(await res.json());
+      const data = await res.json();
+      if (currentUrl.current === url) setShare(data);
     } catch {
       toast({ title: "Sharing not changed", description: "Try again.", variant: "destructive" });
     } finally {
@@ -45,9 +49,13 @@ export function ShareChatButton({ sessionId }: { sessionId: string }) {
 
   const copy = async () => {
     if (!link) return;
-    await navigator.clipboard.writeText(link).catch(() => toast({ title: "Copy this link", description: link }));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast({ title: "Copy this link", description: link });
+    }
   };
 
   return (

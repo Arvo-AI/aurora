@@ -110,3 +110,9 @@ def test_another_orgs_member_gets_404_unless_public(env):
 def test_bad_or_unknown_links_are_404(env, org, token, row):
     _, status, _ = env["call"]("read_shared_chat", (org, token), row, headers=SIGNED_IN)
     assert status == 404
+
+
+def test_another_orgs_member_reads_it_when_the_org_allows_public_links(env):
+    env["reader_org"], env["public"] = "org-2", True
+    _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",), headers=SIGNED_IN)
+    assert status == 200
