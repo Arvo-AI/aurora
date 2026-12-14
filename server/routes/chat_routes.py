@@ -540,7 +540,8 @@ _SHARE_PART = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 def share_chat(user_id, session_id):
     """GET the chat's link token; PUT ``{"shared": bool}`` to turn the link on or off. Owner only."""
     org_id = get_org_id_from_request()
-    shared = (request.get_json(silent=True) or {}).get("shared") if request.method == 'PUT' else None
+    body = request.get_json(silent=True) if request.method == 'PUT' else None
+    shared = body.get("shared") if isinstance(body, dict) else None
     if request.method == 'PUT' and not isinstance(shared, bool):
         return jsonify({'error': '`shared` must be a boolean'}), 400
     if not org_id:
@@ -550,7 +551,8 @@ def share_chat(user_id, session_id):
             set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShare]")
             cur.execute(
                 """SELECT share_token FROM chat_sessions
-                   WHERE id = %s AND org_id = %s AND user_id = %s AND is_active = true""",
+                   WHERE id = %s AND org_id = %s AND user_id = %s AND is_active = true"""
+                + (" FOR UPDATE" if request.method == 'PUT' else ""),  # two enables can't mint two tokens
                 (session_id, org_id, user_id),
             )
             row = cur.fetchone()
@@ -566,7 +568,8 @@ def share_chat(user_id, session_id):
                 conn.commit()
                 record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
                                    "chat_session", session_id, {}, request)
-        return jsonify({'org_id': org_id, 'token': token, 'public': org_allows_public_links(org_id)}), 200
+        path = f"/share/{org_id}/{token}" if token else None
+        return jsonify({'path': path, 'public': org_allows_public_links(org_id)}), 200
     except Exception:
         logging.exception("[ChatShare] Share request failed")
         return jsonify({'error': 'Failed to change sharing'}), 500
@@ -605,7 +608,8 @@ def read_shared_chat(org_id, token):
             transcript = get_transcript(cur, org_id, session_id)
         if not transcript:
             return jsonify({'error': 'Chat not found'}), 404
-        return jsonify({'title': transcript['chat'].get('title'), 'messages': transcript['messages']}), 200
+        return jsonify({'title': transcript['chat'].get('title'), 'messages': transcript['messages'],
+                        'truncated': bool(transcript['chat'].get('truncated'))}), 200
     except Exception:
         logging.exception("[ChatShare] Shared chat read failed")
         return jsonify({'error': 'Failed to load this chat'}), 500

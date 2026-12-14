@@ -257,7 +257,7 @@ def save_public_links(org_id: str, user_id: str, allowed: bool) -> None:
 
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, log_prefix="[ChatPublicLinks]")
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatPublicLinks]")
             _write_flag(cur, org_id, _PUBLIC_LINKS_KEY, allowed)
         conn.commit()
 
@@ -268,6 +268,6 @@ def save_editor_audit(org_id: str, user_id: str, editors: bool) -> None:
 
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, log_prefix="[ChatAudit]")
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatAudit]")
             _write_flag(cur, org_id, _EDITOR_AUDIT_KEY, editors)
         conn.commit()

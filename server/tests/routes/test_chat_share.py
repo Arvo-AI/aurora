@@ -64,11 +64,13 @@ def env(monkeypatch):
 
 def test_the_owner_turns_the_link_on_and_off(env):
     body, status, cur = env["call"]("share_chat", ("owner", "sess-1"), (None,), "PUT", {"shared": True})
-    assert status == 200 and len(body["token"]) >= 32 and body["org_id"] == "org-1"
+    assert status == 200 and body["path"].startswith("/share/org-1/") and len(body["path"]) >= 13 + 32
+    # The row is locked before deciding, so two enables can't mint two tokens.
+    assert cur.executed[0][0].rstrip().endswith("FOR UPDATE")
     # Only the owner's own row is read or written.
     assert all("user_id = %s" in sql and "owner" in params for sql, params in cur.executed)
     body, status, _ = env["call"]("share_chat", ("owner", "sess-1"), (TOKEN,), "PUT", {"shared": False})
-    assert status == 200 and body["token"] is None
+    assert status == 200 and body["path"] is None
     assert env["audits"] == ["share_chat", "unshare_chat"]
 
 
@@ -77,8 +79,9 @@ def test_someone_elses_chat_is_404(env):
     assert status == 404 and not any(sql.startswith("UPDATE") for sql, _ in cur.executed)
 
 
-def test_bad_body_is_400(env):
-    _, status, _ = env["call"]("share_chat", ("owner", "sess-1"), (None,), "PUT", {"shared": "yes"})
+@pytest.mark.parametrize("payload", [{"shared": "yes"}, ["invalid"], None])
+def test_bad_body_is_400(env, payload):
+    _, status, _ = env["call"]("share_chat", ("owner", "sess-1"), (None,), "PUT", payload)
     assert status == 400
 
 
@@ -90,7 +93,7 @@ ROW = ("sess-1",)
 
 def test_a_member_of_the_org_reads_the_transcript(env):
     body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
-    assert status == 200 and body == {"title": "Checkout 502s", "messages": [{"id": 0, "sender": "user", "text": "hi"}]}
+    assert status == 200 and body == {"title": "Checkout 502s", "messages": [{"id": 0, "sender": "user", "text": "hi"}], "truncated": False}
 
 
 def test_signed_out_must_sign_in_unless_the_org_allows_public_links(env):

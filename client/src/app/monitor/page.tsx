@@ -3,10 +3,8 @@
 import { lazy, Suspense, useState } from 'react';
 import { useUrlParam } from '@/hooks/useUrlParam';
 import { ShieldCheck, BookOpen, MessagesSquare, DollarSign, ToggleRight } from 'lucide-react';
-import { CHAT_AUDIT_KEY, type ChatAuditSetting } from '@/hooks/useCanAuditChats';
 import { useAuth } from '@/hooks/useAuthHooks';
 import { isAdmin } from '@/lib/roles';
-import { jsonFetcher, useQuery } from '@/lib/query';
 import { FilterBar, PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
 import type { Period } from './components/charts';
 import AuditTab from './components/audit-tab';
@@ -36,19 +34,13 @@ export default function MonitorPage() {
   // No tab in the URL, or one that no longer exists (?tab=fleet), opens the first tab.
   const [tabParam, setTab, urlRead] = useUrlParam('tab', '');
   const [period, setPeriod] = useState<Period>('30d');
-  // History lists every user's chats: shown only to people the org's
-  // conversation-audit setting allows. The backend enforces the same rule.
-  const { data: audit, isLoading: auditLoading } = useQuery<ChatAuditSetting>(
-    CHAT_AUDIT_KEY, jsonFetcher, { staleTime: 60_000 },
-  );
-  const canAudit = audit?.allowed === true;
   // Usage shows what the organization spends: admins only, as it was in Settings.
   // Features is the organization's switches in one place: admins only too.
   const { role, isLoaded } = useAuth();
   // Signed in, but the account has no role: nothing on this page is theirs to see.
   const noRole = isLoaded && role === null;
   const admin = isAdmin(role);
-  const tabs = TABS.filter(t => (!('auditOnly' in t && t.auditOnly) || canAudit) && (!('adminOnly' in t && t.adminOnly) || admin));
+  const tabs = TABS.filter(t => !('adminOnly' in t && t.adminOnly) || admin);
   // History is the first tab for those who have it. Until the URL has been read
   // and we know whether this person has it, no tab is selected, so the page does
   // not open on one tab and jump to another.
@@ -57,7 +49,7 @@ export default function MonitorPage() {
   const chosen = tabs.find(t => t.id === wanted)?.id;
   // Nothing is chosen before the session is read either: a link to a tab would
   // otherwise mount it, and load its data, for an account that turns out to have no role.
-  const known = urlRead && isLoaded && (chosen !== undefined || ((audit !== undefined || !auditLoading) && role !== null));
+  const known = urlRead && isLoaded && (chosen !== undefined || role !== null);
   // With no role no tab is chosen at all, so none of them loads anything.
   const tab: TabId | undefined = known && !noRole ? (chosen ?? tabs[0].id) : undefined;
 

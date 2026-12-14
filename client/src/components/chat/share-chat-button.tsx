@@ -7,7 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 
-interface Share { org_id: string; token: string | null; public: boolean }
+/** `path` is the link's path, or null when the chat isn't shared. */
+interface Share { path: string | null; public: boolean }
 
 /**
  * Share a chat by link: a read-only, redacted copy at /share/<org>/<token>.
@@ -25,30 +26,33 @@ export function ShareChatButton({ sessionId, panel }: {
   const [copied, setCopied] = useState(false);
   const url = `/api/chat-sessions/${encodeURIComponent(sessionId)}/share`;
 
-  // The chat this button currently shows; answers for an earlier chat are dropped.
-  const currentUrl = useRef(url);
-  currentUrl.current = url;
+  // Bumped on every chat switch: answers from an earlier one (even for the same
+  // chat, after A -> B -> A) are dropped, so they can't bring back a revoked link.
+  const generation = useRef(0);
 
   useEffect(() => {
+    const gen = ++generation.current;
     setShare(null);
+    setSaving(false);
     fetch(url).then(res => (res.ok ? res.json() : null))
-      .then(data => { if (currentUrl.current === url) setShare(data); }).catch(() => {});
+      .then(data => { if (generation.current === gen) setShare(data); }).catch(() => {});
   }, [url]);
 
   if (!share) return null;
-  const link = share.token ? `${window.location.origin}/share/${share.org_id}/${share.token}` : null;
+  const link = share.path ? `${window.location.origin}${share.path}` : null;
 
   const toggle = async (shared: boolean) => {
+    const gen = generation.current;
     setSaving(true);
     try {
       const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared }) });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      if (currentUrl.current === url) setShare(data);
+      if (generation.current === gen) setShare(data);
     } catch {
-      toast({ title: "Sharing not changed", description: "Try again.", variant: "destructive" });
+      if (generation.current === gen) toast({ title: "Sharing not changed", description: "Try again.", variant: "destructive" });
     } finally {
-      setSaving(false);
+      if (generation.current === gen) setSaving(false);
     }
   };
 

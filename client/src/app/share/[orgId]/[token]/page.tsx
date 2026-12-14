@@ -4,7 +4,7 @@ import { use, useCallback, useEffect, useState } from 'react';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
 
-interface SharedChat { title: string | null; messages: Message[] }
+interface SharedChat { title: string | null; messages: Message[]; truncated?: boolean }
 /** Why a valid link didn't open: signed out, or signed in to another org. */
 interface Blocked { code: 'sign_in' | 'other_org' }
 
@@ -63,7 +63,10 @@ export default function SharedChatPage({ params }: { params: Promise<{ orgId: st
   return (
     <main className="mx-auto max-w-3xl px-6 py-10">
       <h1 className="text-xl font-semibold">{chat.title || 'Shared chat'}</h1>
-      <p className="mt-1 mb-6 text-xs text-muted-foreground">Shared from Aurora. Read-only; recognised secrets are redacted.</p>
+      <p className="mt-1 mb-6 text-xs text-muted-foreground">
+        Shared from Aurora. Read-only; recognised secrets are redacted.
+        {chat.truncated && ' This chat is long, so only its first part is shown.'}
+      </p>
       <div className="space-y-1">
         {chat.messages.map((m, i) => (
           <MessageItem key={m.id} message={m} onUpdateMessage={updateMessage} allMessages={chat.messages} messageIndex={i} />

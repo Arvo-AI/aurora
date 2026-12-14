@@ -1172,6 +1172,14 @@ async def handle_connection(websocket) -> None:
             # and anyone from continuing someone else's chat: the agent would load
             # that chat's history and could repeat it.
             _rbac_incident_id = None
+            if session_id and user_id and not org_id:
+                # Fail closed: without the org we can't check whose chat this is.
+                await websocket.send(json.dumps({
+                    "type": "error",
+                    "session_id": session_id,
+                    "data": {"text": "Could not check access to this chat. Try again."}
+                }))
+                continue
             if session_id and user_id and org_id:
                 try:
                     from utils.db.connection_pool import db_pool
@@ -1213,6 +1221,7 @@ async def handle_connection(websocket) -> None:
                     logger.error("Error checking incident session RBAC: %s", type(e).__name__)
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {"text": "Could not check access to this chat. Try again."}
                     }))
                     continue
