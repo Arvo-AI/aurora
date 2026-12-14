@@ -168,13 +168,14 @@ def may_read_chat(user_id: str, org_id: str, owner_id, incident_linked: bool, ac
     return may_audit_chats(user_id, org_id)
 
 
-def may_share_chat(user_id: str, org_id: str, owner_id) -> bool:
-    """Whether this person may change who can see a chat (share or unshare it).
+def may_share_chat(user_id: str, org_id: str, owner_id,
+                   visibility: str = CHAT_VISIBILITY_PRIVATE) -> bool:
+    """Whether this person may set a chat's ``visibility``.
 
-    The chat's owner, or an org admin (who can already read every chat, and
-    needs to be able to unshare one the owner can no longer reach). Editors
-    allowed to audit chats may read them but not share them: sharing widens
-    who sees a chat, which is the owner's call. Fails closed.
+    The chat's owner may set either value. An org admin may only make someone
+    else's chat private (to unshare one the owner can no longer reach): sharing
+    widens who sees a chat, which is the owner's call. Editors allowed to audit
+    chats may read them but change nothing. Fails closed.
     """
     if not user_id or not org_id:
         return False
@@ -186,6 +187,8 @@ def may_share_chat(user_id: str, org_id: str, owner_id) -> bool:
             return False
         if owner_id and owner_id == user_id:
             return True
+        if visibility != CHAT_VISIBILITY_PRIVATE:
+            return False
         names = {str(role) for role in (get_user_roles_in_org(user_id, org_id) or []) if role}
     except Exception:
         logger.exception("Could not resolve share access for org %s", sanitize(org_id))

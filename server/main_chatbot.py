@@ -1209,8 +1209,15 @@ async def handle_connection(websocket) -> None:
                             }))
                             continue
                 except Exception as e:
+                    # Fail closed: without the owner check, anyone who can open a
+                    # shared chat could continue it as its owner.
                     logger.error("Error checking incident session RBAC: %s", type(e).__name__)
-            
+                    await websocket.send(json.dumps({
+                        "type": "error",
+                        "data": {"text": "Could not check access to this chat. Try again."},
+                    }))
+                    continue
+
             # Get verified providers (cloud + SkillRegistry-validated integrations)
             from chat.background.rca_prompt_builder import get_user_providers
             if user_id:

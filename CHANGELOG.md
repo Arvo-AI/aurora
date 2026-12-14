@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewers included; only its owner can keep sending messages in it (an
   incident chat still lets anyone with `incidents:write` continue it). The link
   is the chat's usual `/chat?sessionId=…` address and never works outside the
-  org. Only the owner or an org admin can share or unshare a chat. Chats stay
+  org. Only the owner can share a chat; an org admin can only unshare one, and
+  every change is in the audit log. Chats stay
   private until someone shares them: existing chats, and who can open them,
   are unchanged. Readers other than the owner never get system or internal
   messages.

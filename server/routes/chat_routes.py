@@ -21,6 +21,7 @@ from utils.auth.viewer_run import (
     messages_for_reader,
 )
 from utils.log_sanitizer import sanitize
+from routes.audit_routes import record_audit_event
 
 
 # Configure logging
@@ -322,7 +323,11 @@ def get_chat_session(user_id, session_id):
             # The live confirmation card belongs to the owner's turn.
             'pending_turn': session_data[9] if (session_data[9] and is_own) else None,
             'visibility': CHAT_VISIBILITY_ORG if org_shared else CHAT_VISIBILITY_PRIVATE,
-            'can_share': may_share_chat(user_id, org_id, session_data[7]),
+            # Whether this reader may flip the switch from where it is now.
+            'can_share': may_share_chat(
+                user_id, org_id, session_data[7],
+                CHAT_VISIBILITY_PRIVATE if org_shared else CHAT_VISIBILITY_ORG,
+            ),
         }
         
         return jsonify(result), 200
@@ -562,14 +567,15 @@ def set_chat_visibility(user_id, session_id):
         set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
 
         cursor.execute("""
-            SELECT user_id FROM chat_sessions
+            SELECT user_id, COALESCE(visibility, %s) FROM chat_sessions
             WHERE id = %s AND org_id = %s AND is_active = true
-        """, (session_id, org_id))
+        """, (CHAT_VISIBILITY_PRIVATE, session_id, org_id))
         row = cursor.fetchone()
         if not row:
             return jsonify({'error': CHAT_NOT_FOUND}), 404
-        if not may_share_chat(user_id, org_id, row[0]):
-            return jsonify({'error': "Only the chat's owner or an admin can change who sees it.",
+        owner_id, previous = row[0], row[1]
+        if not may_share_chat(user_id, org_id, owner_id, visibility):
+            return jsonify({'error': "Only the chat's owner can share it. An admin can only make it private.",
                             'code': 'chat_share_denied'}), 403
 
         # updated_at is left alone: sharing is not activity, and bumping it
@@ -582,6 +588,10 @@ def set_chat_visibility(user_id, session_id):
         logging.info(
             "%s Chat %s visibility set to %s by user %s",
             _LOG_PREFIX, sanitize(session_id), visibility, sanitize(user_id),
+        )
+        record_audit_event(
+            org_id, user_id, "change_chat_visibility", "chat_session", session_id,
+            {"from": previous, "to": visibility, "owner_id": owner_id}, request,
         )
         return jsonify({'id': session_id, 'visibility': visibility}), 200
 

@@ -263,8 +263,10 @@ def test_the_owner_sees_their_chat_unchanged(access, monkeypatch):
 
 # --- changing visibility -----------------------------------------------------
 
-def _set(access, monkeypatch, caller, owner=OWNER, visibility="org"):
-    return _call(access, monkeypatch, "set_chat_visibility", (owner,) if owner else None, caller,
+def _set(access, monkeypatch, caller, owner=OWNER, visibility="org", previous="private", audit=None):
+    audit = audit if audit is not None else []
+    monkeypatch.setattr(access["routes"], "record_audit_event", lambda *a, **k: audit.append(a))
+    return _call(access, monkeypatch, "set_chat_visibility", (owner, previous) if owner else None, caller,
                  json={"visibility": visibility})
 
 
@@ -277,10 +279,34 @@ def test_the_owner_can_share_and_unshare(access, monkeypatch, visibility):
     assert "updated_at" not in sql and params == (visibility, "sess-1", "org-1")
 
 
-def test_an_admin_can_change_someone_elses_chat(access, monkeypatch):
+def test_an_admin_can_unshare_someone_elses_chat(access, monkeypatch):
     access["admin"] = True
-    _, status, _ = _set(access, monkeypatch, OTHER, visibility="private")
+    _, status, _ = _set(access, monkeypatch, OTHER, visibility="private", previous="org")
     assert status == 200
+
+
+def test_an_admin_cannot_share_someone_elses_chat(access, monkeypatch):
+    # Sharing widens who sees a chat: that is the owner's call, not an admin's.
+    access["admin"] = True
+    body, status, cursor = _set(access, monkeypatch, OTHER, visibility="org")
+    assert status == 403 and body["code"] == "chat_share_denied"
+    assert not any("UPDATE" in c.args[0] for c in cursor.execute.call_args_list)
+
+
+def test_a_visibility_change_is_audited(access, monkeypatch):
+    access["admin"] = True
+    audit = []
+    _, status, _ = _set(access, monkeypatch, OTHER, visibility="private", previous="org", audit=audit)
+    assert status == 200
+    (org, actor, action, kind, resource, detail, _req), = audit
+    assert (org, actor, action, kind, resource) == ("org-1", OTHER, "change_chat_visibility", "chat_session", "sess-1")
+    assert detail == {"from": "org", "to": "private", "owner_id": OWNER}
+
+
+def test_a_refused_visibility_change_is_not_audited(access, monkeypatch):
+    audit = []
+    _, status, _ = _set(access, monkeypatch, OTHER, audit=audit)
+    assert status == 403 and audit == []
 
 
 @pytest.mark.parametrize("auditor", [False, True])

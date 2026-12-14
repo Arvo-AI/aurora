@@ -245,6 +245,18 @@ def test_only_the_owner_or_an_admin_may_share(monkeypatch):
         assert may_share_chat("u", "org", owner) is expected, (roles, owner)
 
 
+def test_only_the_owner_may_share_an_admin_may_only_unshare(monkeypatch):
+    for roles, owner, visibility, expected in (
+        (["viewer"], "u", "org", True),
+        (["admin"], "u", "org", True),
+        (["admin"], "someone", "org", False),
+        (["admin"], "someone", "private", True),
+        (["editor"], "someone", "private", False),
+    ):
+        _roles(monkeypatch, roles)
+        assert may_share_chat("u", "org", owner, visibility) is expected, (roles, owner, visibility)
+
+
 def test_a_slack_guest_never_shares_even_their_own_chat(monkeypatch):
     _roles(monkeypatch, ["admin"])
     monkeypatch.setattr(

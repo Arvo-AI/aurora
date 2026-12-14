@@ -43,16 +43,21 @@ signed-in members of the same org, and only while the chat is shared. Turn the
 switch off to make the chat private again; the link then stops working for
 anyone who could not open the chat before.
 
-Only the chat's owner or an org admin can share or unshare a chat. Editors who
-may audit chat history can read every chat but cannot share one.
+Only the chat's owner can share a chat. An org admin can make someone else's
+shared chat private again, but cannot share it. Editors who may audit chat
+history can read every chat but cannot change who sees one. Every change is
+recorded in the audit log (`change_chat_visibility`, with the old and new value
+and the chat's owner).
 
 ## API
 
 `PUT /chat_api/sessions/<session_id>/visibility` with
 `{"visibility": "org"}` or `{"visibility": "private"}`. It requires
-`chat:write`, and the caller must be the chat's owner or an org admin. The
+`chat:write`, and the caller must be the chat's owner (either value) or an org
+admin (`private` only). The
 chat's `GET /chat_api/sessions/<session_id>` response includes `visibility`
-(`private` or `org`) and `can_share`.
+(`private` or `org`) and `can_share` (whether this caller may switch it from
+its current value).
 
 Visibility is stored in `chat_sessions.visibility`. The column is added on
 startup with no default and no backfill: an empty value means private, so an
