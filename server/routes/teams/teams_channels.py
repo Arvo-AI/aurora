@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import logging
 
@@ -87,7 +88,7 @@ def _team_id_for_channel(user_id: str, channel_id: str) -> str | None:
 
 
 def _upsert_channel(cur, user_id: str, org_id: str | None, ch: dict, existing: dict, *,
-                    initial_status: str = "pending") -> tuple[str | None, bool]:
+                    initial_status: str = "pending", seen_at: datetime | None = None) -> tuple[str | None, bool]:
     channel_type, platform = _classify_channel(
         ch.get("channel_name") or ch.get("name") or "",
         ch.get("description") or "",
@@ -95,6 +96,7 @@ def _upsert_channel(cur, user_id: str, org_id: str | None, ch: dict, existing: d
     return registry.upsert_channel(
         cur, user_id, org_id, _PROVIDER, ch, existing,
         initial_status=initial_status, channel_type=channel_type, detected_platform=platform,
+        seen_at=seen_at,
     )
 
 
@@ -218,6 +220,8 @@ def auto_register_channels(user_id: str, team_id: str | None = None, *,
             sanitize(user_id),
         )
         return 0
+    # Taken before the listing: the names are true as of the request, not the write.
+    seen_at = registry.observed_now()
     member_channels = _enumerate_member_channels(user_id, client)
     installed, unknown = teams_installs.resolve_installed_teams(
         user_id, client, {c["team_id"] for c in member_channels},
@@ -251,7 +255,8 @@ def auto_register_channels(user_id: str, team_id: str | None = None, *,
                     status in (None, "skipped")
                     or (status == "pending" and is_stale_by_id.get(cid, False))
                 )
-                _cid, is_new = _upsert_channel(cur, user_id, org_id, ch, existing, initial_status="pending")
+                _cid, is_new = _upsert_channel(cur, user_id, org_id, ch, existing, initial_status="pending",
+                                               seen_at=seen_at)
                 if _cid and (is_new or needs_describe) and len(newly_added) < describe_limit:
                     newly_added.append(_cid)
 
@@ -285,6 +290,7 @@ def register_single_channel(
     client = get_teams_client_for_user(user_id)
     if not client:
         return False
+    seen_at = registry.observed_now()
     info = client.get_channel(tid, channel_id) or {}
     name = info.get("displayName") or "channel"
     ch = {
@@ -308,7 +314,8 @@ def register_single_channel(
             )
             row = cur.fetchone()
             existing = {channel_id: row[0]} if row else {}
-            _cid, is_new = _upsert_channel(cur, user_id, org_id, ch, existing, initial_status="pending")
+            _cid, is_new = _upsert_channel(cur, user_id, org_id, ch, existing, initial_status="pending",
+                                           seen_at=seen_at)
             if is_new and _cid and not describe:
                 _backdate_for_backfill(cur, channel_id)
             conn.commit()
@@ -711,9 +718,9 @@ def rename_channel(user_id: str, channel_id: str, name: str) -> None:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, log_prefix="[TeamsChannels:renamed]")
             cur.execute(
-                """UPDATE slack_channels SET channel_name = %s, updated_at = NOW()
+                """UPDATE slack_channels SET channel_name = %s, updated_at = NOW(), name_seen_at = %s
                     WHERE provider = %s AND channel_id = %s""",
-                (name[:512], _PROVIDER, channel_id),
+                (name[:512], registry.observed_now(), _PROVIDER, channel_id),
             )
             conn.commit()
     except Exception:

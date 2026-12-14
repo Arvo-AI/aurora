@@ -244,6 +244,142 @@ def test_a_line_a_person_wrote_by_hand_is_read_and_a_level_that_does_not_exist_i
     assert parse(memory) == {"deploys": "off", "payments-eu": "free"}
 
 
+def test_a_line_ending_in_a_star_covers_channels_named_that_way_and_a_full_name_wins():
+    from services.detection.chat_memory import level_for, parse, with_level
+
+    named = parse("## Dynamic alerting\n- #inc-*: free\n- #inc-2026-*: sure\n- #inc-drill: off\n- #csd: listen\n")
+    assert level_for(named, "inc-payments-down") == "free"
+    assert level_for(named, "#INC-2026-12-10-feed") == "sure"   # the longest start
+    assert level_for(named, "inc-drill") == "off"               # its own line
+    assert level_for(named, "csd") == "listen"
+    assert level_for(named, "incoming") is None
+    assert level_for(named, "general") is None
+    # Setting one channel leaves the pattern line alone.
+    memory = with_level("## Dynamic alerting\n- #inc-*: free\n", "inc-drill", "off")
+    assert parse(memory) == {"inc-*": "free", "inc-drill": "off"}
+
+
+def test_a_channel_stored_under_two_names_keeps_its_exact_line_over_any_prefix():
+    from services.detection.chat_memory import level_for, parse
+
+    named = parse("## Dynamic alerting\n- #payments: off\n- #inc-*: free\n- #inc-pay*: listen\n- #pay*: sure\n")
+    # Renamed from inc-payments to payments, both names still on record, in either order.
+    assert level_for(named, "inc-payments", "payments") == "off"
+    assert level_for(named, "payments", "inc-payments") == "off"
+    # No exact line: the longest start across its names.
+    assert level_for(named, "inc-payroll", "payroll") == "listen"
+    # Two exact lines for one channel: the quieter one holds.
+    assert level_for({"old": "free", "new": "listen"}, "old", "new") == "listen"
+
+
+def test_a_section_written_before_the_star_learns_it_once_and_keeps_its_lines():
+    from services.detection.chat_memory import parse, with_section
+
+    old = ("## Tone\n- Short.\n\n## Dynamic alerting\nHow much Aurora does in a channel. One line per "
+           "channel, as `- #channel: level`.\n- #payments: listen\n\n## Message format\n- One line.\n")
+    new = with_section(old)
+    assert "ending in `*`" in new
+    assert new.index("ending in `*`") < new.index("- #payments: listen")
+    assert parse(new) == {"payments": "listen"}
+    assert new.startswith("## Tone\n- Short.\n\n## Dynamic alerting\n")
+    assert new.endswith("\n\n## Message format\n- One line.\n")
+    assert with_section(new) == new
+    # A fresh section already says it.
+    assert with_section(with_section("")) == with_section("")
+    assert with_section("").count("ending in `*`") == 1
+
+
+def test_setting_a_channel_stored_under_two_names_drops_the_line_of_its_old_name():
+    from services.detection.chat_memory import level_for, parse, with_channel_level
+
+    memory = "## Dynamic alerting\n- #inc-payments: listen\n- #inc-*: free\n"
+    memory = with_channel_level(memory, ["payments", "inc-payments"], "sure")
+    named = parse(memory)
+    assert level_for(named, "payments", "inc-payments") == "sure"
+    assert named["inc-*"] == "free"
+
+
+def test_setting_a_renamed_channel_writes_its_line_under_the_current_name():
+    from services.detection.chat_memory import level_for, parse, with_channel_level
+
+    # Renamed payments -> inc-payments; another user's row still has the old name.
+    memory = "## Dynamic alerting\n- #inc-*: free\n- #payments: listen\n"
+    memory = with_channel_level(memory, ["inc-payments", "payments"], "off")
+    named = parse(memory)
+    assert named == {"inc-*": "free", "inc-payments": "off"}
+    # Once the old name is refreshed away, the channel is still off.
+    assert level_for(named, "inc-payments") == "off"
+
+
+def test_setting_a_channel_keeps_the_line_of_an_old_name_another_channel_now_has():
+    from datetime import datetime
+
+    from services.detection.chat_memory import channel_names, level_for, parse, with_channel_level
+
+    # A was renamed payments -> payments-old (another user's row still says payments),
+    # and a new channel B was created as payments and set off.
+    day, later = datetime(2026, 12, 14), datetime(2026, 12, 15)
+    names, _ = channel_names([
+        ("A", "payments-old", True, False, later),
+        ("A", "payments", True, False, day),
+        ("B", "payments", True, False, later),
+    ])
+    memory = with_channel_level("## Dynamic alerting\n- #payments: off\n", names["A"], "free")
+    named = parse(memory)
+    assert named == {"payments": "off", "payments-old": "free"}
+    assert level_for(named, *names["A"]) == "free"
+    assert level_for(named, *names["B"]) == "off"
+
+
+def test_a_channel_goes_by_its_last_confirmed_name_and_old_names_no_other_channel_has():
+    from datetime import datetime
+
+    from services.detection.chat_memory import channel_names
+
+    day = datetime(2026, 12, 14)
+    later = datetime(2026, 12, 15)
+    rows = [
+        # A, renamed payments -> payments-old; another user's row still says payments.
+        ("A", "payments-old", True, False, later),
+        ("A", "payments", True, False, day),
+        # B, renamed deploys -> deploys-eu; the old name is no other channel's.
+        ("B", "deploys-eu", True, False, later),
+        ("B", "deploys", True, False, day),
+        # C, created later as payments, in a private channel.
+        ("C", "payments", True, True, later),
+        # D: Aurora is not in it.
+        ("D", "general", False, False, later),
+        # E: rows from before name_seen_at; the highest name, as before.
+        ("E", "alpha", True, False, None),
+        ("E", "beta", True, False, None),
+    ]
+    names, private = channel_names(rows)
+    assert names["A"] == ["payments-old"]
+    assert names["B"] == ["deploys-eu", "deploys"]
+    assert names["C"] == ["payments"]
+    assert "D" not in names
+    assert names["E"] == ["beta", "alpha"]
+    assert private == {"A": False, "B": False, "C": True, "E": False}
+
+
+def test_a_line_ending_in_a_star_never_covers_a_private_channel():
+    from services.detection.chat_memory import level_for, parse
+
+    named = parse("## Dynamic alerting\n- #inc-*: free\n- #inc-security-review: listen\n")
+    assert level_for(named, "inc-security-leak", private=True) is None
+    assert level_for(named, "inc-security-review", private=True) == "listen"
+    assert level_for(named, "inc-db-latency") == "free"
+
+
+def test_the_star_sentence_is_matched_itself_not_any_text_with_a_star():
+    from services.detection.chat_memory import with_section
+
+    old = "## Dynamic alerting\nSome **`bold`** words.\n- #payments: listen\n"
+    new = with_section(old)
+    assert "ending in `*`" in new
+    assert with_section(new) == new
+
+
 def test_a_step_past_either_end_of_the_levels_is_no_step():
     from services.detection.chat_voice import stepped
 
