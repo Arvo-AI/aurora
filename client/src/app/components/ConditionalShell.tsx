@@ -11,8 +11,10 @@ export default function ConditionalShell({ children }: { children: React.ReactNo
   const isTransitionPage = pathname?.startsWith("/org/switching")
   // Full-screen cards, and the claim link is opened by people who are signed out.
   const isLaptopCard = pathname?.startsWith("/laptop/claim") || pathname?.startsWith("/laptop/keep")
+  // A shared chat link is opened by people who may be signed out or in another org.
+  const isSharedChat = pathname?.startsWith("/share/")
 
-  if (isAuthPage || isLegalPage || isTransitionPage || isLaptopCard) {
+  if (isAuthPage || isLegalPage || isTransitionPage || isLaptopCard || isSharedChat) {
     return <>{children}</>
   }
 

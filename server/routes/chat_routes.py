@@ -577,15 +577,12 @@ def share_chat(user_id, session_id):
 # only the Next.js proxy reaches it.
 @chat_bp.route('/shared/<org_id>/<token>', methods=['GET'])
 def read_shared_chat(org_id, token):
-    """A shared chat's redacted transcript. 401 when the org requires sign-in and
-    nobody is signed in; 404 for an unknown link or a member of another org."""
+    """A shared chat's redacted transcript. For a valid link the reader may not
+    open, 401 (signed out) or 403 (signed in to another org), naming the org so
+    the page can say how to get access. Unknown links are 404."""
     if not (_SHARE_PART.match(org_id or "") and _SHARE_PART.match(token or "") and len(token) >= 32):
         return jsonify({'error': 'Chat not found'}), 404
     reader_org = get_org_id_from_request() if request.headers.get('X-User-ID') else None
-    if reader_org != org_id and not org_allows_public_links(org_id):
-        if not reader_org:
-            return jsonify({'error': 'Sign in to view this chat', 'code': 'sign_in'}), 401
-        return jsonify({'error': 'Chat not found'}), 404
     try:
         from services.monitor.chat_audit import get_transcript
         from utils.auth.stateless_auth import _set_org_rls
@@ -593,12 +590,21 @@ def read_shared_chat(org_id, token):
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             _set_org_rls(cur, org_id)
             cur.execute(
-                "SELECT id FROM chat_sessions WHERE share_token = %s AND org_id = %s AND is_active = true",
+                """SELECT cs.id, o.name FROM chat_sessions cs JOIN organizations o ON o.id = cs.org_id
+                   WHERE cs.share_token = %s AND cs.org_id = %s AND cs.is_active = true""",
                 (token, org_id),
             )
             row = cur.fetchone()
+            if not row:
+                return jsonify({'error': 'Chat not found'}), 404
+            session_id, org_name = row
+            if reader_org != org_id and not org_allows_public_links(org_id):
+                if not reader_org:
+                    return jsonify({'error': 'Sign in to view this chat', 'code': 'sign_in', 'org_name': org_name}), 401
+                return jsonify({'error': 'This chat is shared with another organization',
+                                'code': 'other_org', 'org_name': org_name}), 403
             # The same redacted view an auditor gets: secrets scrubbed, tool output shaped.
-            transcript = get_transcript(cur, org_id, row[0]) if row else None
+            transcript = get_transcript(cur, org_id, session_id)
         if not transcript:
             return jsonify({'error': 'Chat not found'}), 404
         return jsonify({'title': transcript['chat'].get('title'), 'messages': transcript['messages']}), 200

@@ -85,27 +85,36 @@ def test_bad_body_is_400(env):
 SIGNED_IN = {"X-User-ID": "reader"}
 
 
+ROW = ("sess-1", "Acme")
+
+
 def test_a_member_of_the_org_reads_the_transcript(env):
-    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",), headers=SIGNED_IN)
+    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
     assert status == 200 and body == {"title": "Checkout 502s", "messages": [{"id": 0, "sender": "user", "text": "hi"}]}
 
 
 def test_signed_out_must_sign_in_unless_the_org_allows_public_links(env):
     env["reader_org"] = None
-    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",))
-    assert status == 401 and body["code"] == "sign_in"
+    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW)
+    assert status == 401 and body["code"] == "sign_in" and body["org_name"] == "Acme" and "messages" not in body
     env["public"] = True
-    _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",))
+    _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW)
     assert status == 200
 
 
-def test_another_orgs_member_gets_404_unless_public(env):
+def test_another_orgs_member_is_told_which_org_unless_public(env):
     env["reader_org"] = "org-2"
-    _, status, cur = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",), headers=SIGNED_IN)
-    assert status == 404 and cur.executed == []
+    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
+    assert status == 403 and body["code"] == "other_org" and body["org_name"] == "Acme" and "messages" not in body
 
 
-@pytest.mark.parametrize("org,token,row", [("org-1", "short", ("sess-1",)), ("org 1", TOKEN, ("sess-1",)),
+def test_an_unknown_link_never_names_the_org(env):
+    env["reader_org"] = None
+    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), None)
+    assert status == 404 and "org_name" not in body
+
+
+@pytest.mark.parametrize("org,token,row", [("org-1", "short", ROW), ("org 1", TOKEN, ROW),
                                            ("org-1", TOKEN, None)])
 def test_bad_or_unknown_links_are_404(env, org, token, row):
     _, status, _ = env["call"]("read_shared_chat", (org, token), row, headers=SIGNED_IN)
@@ -114,5 +123,5 @@ def test_bad_or_unknown_links_are_404(env, org, token, row):
 
 def test_another_orgs_member_reads_it_when_the_org_allows_public_links(env):
     env["reader_org"], env["public"] = "org-2", True
-    _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ("sess-1",), headers=SIGNED_IN)
+    _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
     assert status == 200
