@@ -9,7 +9,18 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.web.limiter_ext import limiter
 from utils.db.connection_pool import db_pool
-from utils.auth.viewer_run import CHAT_ACCESS_DENIED, CHAT_SCOPE_SQL, may_audit_chats, may_read_chat
+from utils.auth.viewer_run import (
+    CHAT_ACCESS_DENIED,
+    CHAT_SCOPE_SQL,
+    CHAT_VISIBILITIES,
+    CHAT_VISIBILITY_ORG,
+    CHAT_VISIBILITY_PRIVATE,
+    may_audit_chats,
+    may_read_chat,
+    may_share_chat,
+    messages_for_reader,
+)
+from utils.log_sanitizer import sanitize
 
 
 # Configure logging
@@ -27,13 +38,13 @@ CHAT_NOT_FOUND = "Chat not found"
 def _read_refusal(user_id, org_id, row, scope_at):
     """The response refusing a chat read, or None when the caller may read it.
 
-    ``row[scope_at:scope_at + 3]`` is the chat's owner then ``CHAT_SCOPE_SQL``'s
-    two flags. A missing chat is 404; one the caller may not read
+    ``row[scope_at:scope_at + 4]`` is the chat's owner then ``CHAT_SCOPE_SQL``'s
+    three flags. A missing chat is 404; one the caller may not read
     (``may_read_chat``) is 403, with a message the chat page shows as is.
     """
     if not row:
         return jsonify({'error': CHAT_NOT_FOUND}), 404
-    if not may_read_chat(user_id, org_id, *row[scope_at:scope_at + 3]):
+    if not may_read_chat(user_id, org_id, *row[scope_at:scope_at + 4]):
         return jsonify({'error': CHAT_ACCESS_DENIED, 'code': 'chat_access_denied'}), 403
     return None
 
@@ -237,8 +248,12 @@ def get_chat_session(user_id, session_id):
         if refusal:
             return refusal
         
-        # Parse messages and extract images from multimodal content
-        raw_messages = session_data[2] if session_data[2] else []
+        is_own = session_data[7] == user_id
+        org_shared = bool(session_data[13])
+
+        # Parse messages and extract images from multimodal content. A reader
+        # who does not own the chat never gets system or internal messages.
+        raw_messages = messages_for_reader(session_data[2] or [], is_own)
         parsed_messages = []
         
         for msg in raw_messages:
@@ -302,9 +317,12 @@ def get_chat_session(user_id, session_id):
             'ui_state': session_data[5] if session_data[5] else {},
             'status': session_data[6] if session_data[6] else 'active',
             'user_id': session_data[7],
-            'is_own': session_data[7] == user_id,
+            'is_own': is_own,
             'incident_id': str(session_data[8]) if session_data[8] else None,
-            'pending_turn': session_data[9] if session_data[9] else None,
+            # The live confirmation card belongs to the owner's turn.
+            'pending_turn': session_data[9] if (session_data[9] and is_own) else None,
+            'visibility': CHAT_VISIBILITY_ORG if org_shared else CHAT_VISIBILITY_PRIVATE,
+            'can_share': may_share_chat(user_id, org_id, session_data[7]),
         }
         
         return jsonify(result), 200
@@ -520,6 +538,63 @@ def delete_chat_session(user_id, session_id):
         if 'conn' in locals() and conn:
             conn.close() 
 
+@chat_bp.route('/sessions/<session_id>/visibility', methods=['PUT'])
+@require_permission("chat", "write")
+def set_chat_visibility(user_id, session_id):
+    """Share a chat with the org, or make it private again.
+
+    Body: ``{"visibility": "org" | "private"}``. Only the chat's owner or an
+    org admin may change it (``may_share_chat``). ``org`` lets any member of
+    this org with ``chat:read`` open the chat read-only by its link; it never
+    makes a chat public, and only the owner can keep sending in it.
+    """
+    org_id = get_org_id_from_request()
+    data = request.get_json(silent=True) or {}
+    visibility = data.get('visibility')
+    if visibility not in CHAT_VISIBILITIES:
+        return jsonify({'error': f"visibility must be one of: {', '.join(CHAT_VISIBILITIES)}"}), 400
+    if not org_id:
+        return jsonify({'error': CHAT_NOT_FOUND}), 404
+
+    try:
+        conn = connect_to_db_as_user()
+        cursor = conn.cursor()
+        set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+
+        cursor.execute("""
+            SELECT user_id FROM chat_sessions
+            WHERE id = %s AND org_id = %s AND is_active = true
+        """, (session_id, org_id))
+        row = cursor.fetchone()
+        if not row:
+            return jsonify({'error': CHAT_NOT_FOUND}), 404
+        if not may_share_chat(user_id, org_id, row[0]):
+            return jsonify({'error': "Only the chat's owner or an admin can change who sees it.",
+                            'code': 'chat_share_denied'}), 403
+
+        # updated_at is left alone: sharing is not activity, and bumping it
+        # would reorder the owner's chat list.
+        cursor.execute("""
+            UPDATE chat_sessions SET visibility = %s
+            WHERE id = %s AND org_id = %s AND is_active = true
+        """, (visibility, session_id, org_id))
+        conn.commit()
+        logging.info(
+            "%s Chat %s visibility set to %s by user %s",
+            _LOG_PREFIX, sanitize(session_id), visibility, sanitize(user_id),
+        )
+        return jsonify({'id': session_id, 'visibility': visibility}), 200
+
+    except Exception:
+        logging.exception("Error changing chat visibility")
+        return jsonify({'error': 'Failed to change chat visibility'}), 500
+    finally:
+        if 'cursor' in locals() and cursor:
+            cursor.close()
+        if 'conn' in locals() and conn:
+            conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Message-level routes — used by MCP and any non-WebSocket client.
 # Dispatches the same Celery-driven agent the WebSocket handler uses.
@@ -671,7 +746,7 @@ def get_chat_messages(user_id, session_id):
                 if refusal:
                     return refusal
 
-                messages = row[0] or []
+                messages = messages_for_reader(row[0] or [], row[2] == user_id)
                 status = row[1]
 
         total = len(messages)

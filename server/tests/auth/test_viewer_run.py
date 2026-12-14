@@ -188,3 +188,92 @@ def test_a_failed_setting_read_keeps_editors_out(monkeypatch):
 
     monkeypatch.setattr("utils.db.connection_pool.db_pool", Pool())
     assert may_audit_chats("u", "org") is False
+
+
+# --- chats shared with the org -----------------------------------------------
+
+from utils.auth.viewer_run import may_read_chat, may_share_chat, messages_for_reader  # noqa: E402
+
+
+def _grants(monkeypatch, *grants):
+    monkeypatch.setattr(
+        "utils.auth.enforcer.enforce_with_reload",
+        lambda _u, _o, resource, action: (resource, action) in grants,
+    )
+
+
+def test_a_private_chat_stays_closed_to_non_auditors(monkeypatch):
+    _grants(monkeypatch, ("chat", "read"))
+    monkeypatch.setattr("utils.auth.viewer_run.may_audit_chats", lambda _u, _o: False)
+    assert may_read_chat("u", "org", "owner", False, False) is False
+    assert may_read_chat("u", "org", "owner", False, False, False) is False
+
+
+def test_a_shared_chat_opens_for_members_with_chat_read(monkeypatch):
+    monkeypatch.setattr("utils.auth.viewer_run.may_audit_chats", lambda _u, _o: False)
+    _grants(monkeypatch, ("chat", "read"))
+    assert may_read_chat("u", "org", "owner", False, False, True) is True
+    _grants(monkeypatch)
+    assert may_read_chat("u", "org", "owner", False, False, True) is False
+
+
+def test_a_slack_guest_never_opens_a_shared_chat(monkeypatch):
+    monkeypatch.setattr("utils.auth.viewer_run.may_audit_chats", lambda _u, _o: False)
+    _grants(monkeypatch, ("chat", "read"))
+    monkeypatch.setattr(
+        "utils.auth.connector_access.general_viewer_access", lambda _uid: Access([], ["viewer"]),
+    )
+    with pin_sender_access("u", "general_viewer"):
+        assert may_read_chat("u", "org", "owner", False, False, True) is False
+
+
+def test_a_shared_chat_needs_an_org(monkeypatch):
+    _grants(monkeypatch, ("chat", "read"))
+    assert may_read_chat("u", "", "owner", False, False, True) is False
+
+
+def test_only_the_owner_or_an_admin_may_share(monkeypatch):
+    for roles, owner, expected in (
+        (["viewer"], "u", True),
+        (["editor"], "u", True),
+        (["admin"], "someone", True),
+        (["editor"], "someone", False),
+        (["viewer"], "someone", False),
+        ([], "someone", False),
+    ):
+        _roles(monkeypatch, roles)
+        assert may_share_chat("u", "org", owner) is expected, (roles, owner)
+
+
+def test_a_slack_guest_never_shares_even_their_own_chat(monkeypatch):
+    _roles(monkeypatch, ["admin"])
+    monkeypatch.setattr(
+        "utils.auth.connector_access.general_viewer_access", lambda _uid: Access([], ["viewer"]),
+    )
+    with pin_sender_access("u", "general_viewer"):
+        assert may_share_chat("u", "org", "u") is False
+
+
+def test_a_failed_role_lookup_means_no_share(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("casbin down")
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", boom)
+    assert may_share_chat("u", "org", "someone") is False
+    assert may_share_chat("", "org", "") is False
+
+
+def test_readers_other_than_the_owner_never_get_the_system_prompt():
+    history = [
+        {"sender": "system", "text": "PROMPT"},
+        {"role": "developer", "text": "PROMPT"},
+        {"sender": "user", "text": "q", "llm_context": "PROMPT"},
+        {"sender": "bot", "text": "x", "internal": True},
+        {"sender": "bot", "text": "a"},
+        "not a message",
+    ]
+    assert messages_for_reader(history, True) is history
+    shown = messages_for_reader(history, False)
+    assert shown == [{"sender": "user", "text": "q"}, {"sender": "bot", "text": "a"}]
+    assert "llm_context" in history[2]  # the stored history is not changed
+    assert messages_for_reader(None, False) == []

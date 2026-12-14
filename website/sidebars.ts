@@ -27,6 +27,7 @@ const sidebars: SidebarsConfig = {
         'configuration/command-safety',
         'configuration/model-routing',
         'configuration/sso',
+        'configuration/chat-access',
         {
           type: 'category',
           label: 'Data Access',

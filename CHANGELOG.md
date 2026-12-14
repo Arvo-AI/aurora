@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A chat can be shared with the rest of the org. The Share button above a chat
+  has a "Visible to everyone in your org" switch and Copy link. A shared chat
+  opens read-only for any signed-in member of the same org who can use chat,
+  viewers included; only its owner can keep sending messages in it. The link
+  is the chat's usual `/chat?sessionId=…` address and never works outside the
+  org. Only the owner or an org admin can share or unshare a chat. Chats stay
+  private until someone shares them: existing chats, and who can open them,
+  are unchanged. Readers other than the owner never get system or internal
+  messages.
+
 ## [1.5.36] - 2026-12-11
 
 ### Added

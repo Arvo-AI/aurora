@@ -7,7 +7,9 @@ edits follow their own switches; admins can always edit memory.
 Chat history audit (Monitor → Chat history, and the agent tools that answer
 the same questions) is admins only by default; the org can extend it to
 editors. Viewers and Slack guests never get it. The same rule decides who may
-open another person's chat by id (``may_read_chat``).
+open another person's chat by id (``may_read_chat``), unless the owner shared
+that chat with the org (``CHAT_VISIBILITY_ORG``), which lets any member open
+it read-only.
 """
 
 from __future__ import annotations
@@ -112,32 +114,50 @@ def may_audit_chats(user_id: str, org_id: str) -> bool:
 CHAT_ACCESS_DENIED = "You don't have access to this chat. Ask an admin if you need to see it."
 
 # Over chat_sessions ``cs``: whether a chat belongs to an incident (its own link,
-# or the RCA session the incident points at) and whether it is an action run.
-# Selected with the chat so ``may_read_chat`` needs no second query.
+# or the RCA session the incident points at), whether it is an action run, and
+# whether its owner shared it with the org. Selected with the chat so
+# ``may_read_chat`` needs no second query.
 CHAT_SCOPE_SQL = """(cs.incident_id IS NOT NULL OR EXISTS (
         SELECT 1 FROM incidents i
         WHERE i.org_id = cs.org_id AND i.aurora_chat_session_id::text = cs.id)) AS incident_linked,
     EXISTS (SELECT 1 FROM action_runs ar
-            WHERE ar.org_id = cs.org_id AND ar.chat_session_id = cs.id) AS action_run"""
+            WHERE ar.org_id = cs.org_id AND ar.chat_session_id = cs.id) AS action_run,
+    COALESCE(cs.visibility, 'private') = 'org' AS org_shared"""
+
+# A chat's visibility. NULL in the column is private: every chat stays private
+# until someone shares it, so existing rows need no backfill.
+CHAT_VISIBILITY_PRIVATE = "private"
+CHAT_VISIBILITY_ORG = "org"
+CHAT_VISIBILITIES = (CHAT_VISIBILITY_PRIVATE, CHAT_VISIBILITY_ORG)
 
 
-def may_read_chat(user_id: str, org_id: str, owner_id, incident_linked: bool, action_run: bool) -> bool:
+def may_read_chat(user_id: str, org_id: str, owner_id, incident_linked: bool, action_run: bool,
+                  org_shared: bool = False) -> bool:
     """Whether this person may open one chat by its id.
 
-    The owner always may. Otherwise only someone the org lets read other
-    people's chats (``may_audit_chats``), except that an incident's chats
-    follow the incident (``incidents:read``: the incident page already shows
-    them) and an action run's chat follows the action (``actions:read``: the
-    actions page lists its runs). Callers answer 403 on False (a missing
-    chat is 404). Fails closed: a failed lookup is a refusal.
+    The owner always may. A chat its owner shared with the org
+    (``org_shared``) may be opened by any member with ``chat:read``, viewers
+    included, but never by a Slack guest. Otherwise only someone the org lets
+    read other people's chats (``may_audit_chats``), except that an incident's
+    chats follow the incident (``incidents:read``: the incident page already
+    shows them) and an action run's chat follows the action (``actions:read``:
+    the actions page lists its runs). Reading is all this grants: sending,
+    renaming and deleting stay with the owner. Callers answer 403 on False (a
+    missing chat is 404). Fails closed: a failed lookup is a refusal.
     """
     if not user_id or not org_id:
         return False
     if owner_id and owner_id == user_id:
         return True
     try:
+        from utils.auth.connector_access import pinned_roles
         from utils.auth.enforcer import enforce_with_reload
 
+        # The caller's org is the one the chat was looked up in, so a shared
+        # chat never reaches another org. A Slack guest runs under the
+        # connector owner's id and must not inherit the owner's membership.
+        if org_shared and pinned_roles() is None and enforce_with_reload(user_id, org_id, "chat", "read"):
+            return True
         if incident_linked and enforce_with_reload(user_id, org_id, "incidents", "read"):
             return True
         if action_run and enforce_with_reload(user_id, org_id, "actions", "read"):
@@ -146,6 +166,64 @@ def may_read_chat(user_id: str, org_id: str, owner_id, incident_linked: bool, ac
         logger.exception("Could not resolve chat access for org %s", sanitize(org_id))
         return False
     return may_audit_chats(user_id, org_id)
+
+
+def may_share_chat(user_id: str, org_id: str, owner_id) -> bool:
+    """Whether this person may change who can see a chat (share or unshare it).
+
+    The chat's owner, or an org admin (who can already read every chat, and
+    needs to be able to unshare one the owner can no longer reach). Editors
+    allowed to audit chats may read them but not share them: sharing widens
+    who sees a chat, which is the owner's call. Fails closed.
+    """
+    if not user_id or not org_id:
+        return False
+    try:
+        from utils.auth.connector_access import pinned_roles
+        from utils.auth.enforcer import get_user_roles_in_org
+
+        if pinned_roles() is not None:
+            return False
+        if owner_id and owner_id == user_id:
+            return True
+        names = {str(role) for role in (get_user_roles_in_org(user_id, org_id) or []) if role}
+    except Exception:
+        logger.exception("Could not resolve share access for org %s", sanitize(org_id))
+        return False
+    return ROLE_ADMIN in names
+
+
+# Message senders and keys a reader who does not own the chat never gets. The
+# saved UI history already leaves the system prompt out; this keeps it (and
+# any internal scaffolding) out of a shared view even if a writer adds it.
+_INTERNAL_SENDERS = frozenset({"system", "developer"})
+_INTERNAL_MESSAGE_FLAGS = ("is_rca_scaffold", "internal", "is_internal")
+_INTERNAL_MESSAGE_KEYS = ("system_prompt", "systemPrompt", "llm_context", "llm_context_history")
+
+
+def messages_for_reader(messages, is_owner: bool) -> list:
+    """The chat's messages as this reader may see them.
+
+    The owner gets them unchanged. Anyone else (a shared view, an auditor, an
+    incident's reader) gets them without system or internal messages and
+    without keys that carry the agent's prompt or LLM context.
+    """
+    if not isinstance(messages, list):
+        return []
+    if is_owner:
+        return messages
+    visible = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("sender") or msg.get("role") or "").lower() in _INTERNAL_SENDERS:
+            continue
+        if any(msg.get(flag) for flag in _INTERNAL_MESSAGE_FLAGS):
+            continue
+        if any(key in msg for key in _INTERNAL_MESSAGE_KEYS):
+            msg = {k: v for k, v in msg.items() if k not in _INTERNAL_MESSAGE_KEYS}
+        visible.append(msg)
+    return visible
 
 
 def _viewer_allowed(user_id: str, org_id: str, org_flag) -> bool:

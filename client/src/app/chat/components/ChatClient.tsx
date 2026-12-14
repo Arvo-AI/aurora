@@ -5,12 +5,13 @@ import { useUser, useAuth } from '@/hooks/useAuthHooks';
 import { canWrite } from '@/lib/roles';
 import { getEnv } from '@/lib/env';
 import { useRouter } from "next/navigation";
-import { Loader2, Lock } from "lucide-react";
+import { Eye, Loader2, Lock } from "lucide-react";
 import dynamic from "next/dynamic";
 // Core chat components
 import { MessageList } from "@/components/chat/message-list";
 import EnhancedChatInput from "@/components/chat/enhanced-chat-input";
 import EmptyStateHeader from "@/components/chat/empty-state-header";
+import { ChatShareControl, type ChatVisibility } from "@/components/chat/chat-share-control";
 
 // Dynamic imports for heavy components
 const DynamicPrompts = dynamic(() => import("@/components/DynamicPrompts"), {
@@ -101,6 +102,14 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     purpose?: string;
   } | null>(null);
   const [linkedIncidentId, setLinkedIncidentId] = useState<string | undefined>(undefined);
+  // Who the open chat belongs to and who can see it, from the backend. Null
+  // until it loads (and for a new chat), which keeps today's behavior.
+  const [sessionAccess, setSessionAccess] = useState<{
+    sessionId: string;
+    isOwn: boolean;
+    visibility: ChatVisibility;
+    canShare: boolean;
+  } | null>(null);
 
   const [selectedAction, setSelectedAction] = useState<{ id: string; name: string } | null>(null);
   const clearSelectedAction = useCallback(() => setSelectedAction(null), []);
@@ -354,6 +363,7 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   // If no session is loaded the panel cannot open and this stays undefined.
   useEffect(() => {
     setSelectedSubAgent(null);
+    setSessionAccess(null);
     if (!currentSessionId) {
       setLinkedIncidentId(undefined);
       return;
@@ -375,6 +385,12 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
         const id = data?.incident_id;
         if (!cancelled) {
           setLinkedIncidentId(typeof id === "string" && id.length > 0 ? id : undefined);
+          setSessionAccess({
+            sessionId: currentSessionId,
+            isOwn: data?.is_own !== false,
+            visibility: data?.visibility === "org" ? "org" : "private",
+            canShare: data?.can_share === true,
+          });
         }
       } catch {
         if (!cancelled) setLinkedIncidentId(undefined);
@@ -541,10 +557,19 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
   // Show empty state when no messages, otherwise show chat interface
   const hasMessages = memoizedMessages.length > 0;
 
-  const isReadOnly = role === "viewer" ? viewerChat !== true : !canWrite(role);
-  const readOnlyNote = role === "viewer"
-    ? "Chat isn't enabled for viewers in this organization."
-    : "Read-only access. Editors and admins can interact with infrastructure.";
+  // Someone else's chat (shared with the org, or opened by an auditor) is
+  // read-only: only its owner can keep sending. Incident chats keep their own
+  // rule (incidents:write), so they are left as they were.
+  const access = sessionAccess && sessionAccess.sessionId === currentSessionId ? sessionAccess : null;
+  const viewingOthersChat = !!access && !access.isOwn;
+  const othersChatReadOnly = viewingOthersChat && !linkedIncidentId;
+  const isReadOnly = othersChatReadOnly || (role === "viewer" ? viewerChat !== true : !canWrite(role));
+  const readOnlyNote = othersChatReadOnly
+    ? "Only the owner of this chat can send messages in it."
+    : role === "viewer"
+      ? "Chat isn't enabled for viewers in this organization."
+      : "Read-only access. Editors and admins can interact with infrastructure.";
+  const showShare = !!access && !!currentSessionId && (access.canShare || access.visibility === "org");
 
   if (hasMessages) {
     // Standard chat interface with messages
@@ -552,6 +577,29 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     return (
       <div className="flex h-full w-full overflow-hidden">
         <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+
+        {(showShare || othersChatReadOnly) && (
+          <div className="flex flex-shrink-0 items-center justify-end gap-3 border-b border-border/40 px-4 py-1.5">
+            {othersChatReadOnly && (
+              <p className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                {access?.visibility === "org"
+                  ? "Shared with your org. You're viewing it read-only."
+                  : "You're viewing another member's chat read-only."}
+              </p>
+            )}
+            {showShare && access && currentSessionId && (
+              <ChatShareControl
+                sessionId={currentSessionId}
+                visibility={access.visibility}
+                canShare={access.canShare}
+                onVisibilityChange={(visibility) =>
+                  setSessionAccess((prev) => (prev ? { ...prev, visibility } : prev))
+                }
+              />
+            )}
+          </div>
+        )}
 
         {/* Messages — full-width so scrollbar sits at page edge */}
         <div className="flex-1 min-h-0">

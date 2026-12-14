@@ -3112,6 +3112,23 @@ def initialize_tables():
                 logging.warning(f"Error adding security_tainted column: {e}")
                 conn.rollback()
 
+            # Migration: Add visibility column. NULL (every existing row) and
+            # 'private' mean only the owner and the usual readers see the chat;
+            # 'org' means its owner shared it read-only with the org. No
+            # default and no backfill, so nothing becomes visible on upgrade.
+            try:
+                cursor.execute("""
+                    ALTER TABLE chat_sessions
+                    ADD COLUMN IF NOT EXISTS visibility VARCHAR(20);
+                """)
+                logging.info(
+                    "Added visibility column to chat_sessions table (if not exists)."
+                )
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding visibility column: {e}")
+                conn.rollback()
+
             # Migration: Add surcharge fields to llm_usage_tracking table if they don't exist
             try:
                 cursor.execute("""
