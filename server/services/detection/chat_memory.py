@@ -249,7 +249,9 @@ def channel_names(rows: Iterable[tuple]) -> Tuple[Dict[str, List[str]], Dict[str
         stamps[name] = max(stamps.get(name) or datetime.min, name_seen_at or datetime.min)
     names: Dict[str, List[str]] = {}
     for channel_id in member:
-        ordered = sorted(seen[channel_id], key=lambda name: (seen[channel_id][name], name), reverse=True)
+        # Newest confirmation first, then the highest name.
+        ordered = [name for _, name in sorted(((stamp, name) for name, stamp in seen[channel_id].items()),
+                                              reverse=True)]
         names[channel_id] = ordered[:1] + [name for name in ordered[1:] if holders[name] == {channel_id}]
     return names, private
 
