@@ -66,8 +66,10 @@ export function ChatShareControl({ sessionId, visibility, canShare, onVisibility
         const data = await res.json().catch(() => ({}));
         throw new Error(data?.error || "Couldn't change who can see this chat.");
       }
-      announceChatVisibility(sessionId, next);
-      if (isCurrent()) onVisibilityChange(sessionId, next);
+      if (isCurrent()) {
+        onVisibilityChange(sessionId, next);
+        announceChatVisibility(sessionId, next);
+      }
     } catch (err) {
       toast({
         title: "Sharing not changed",
