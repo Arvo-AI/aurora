@@ -751,7 +751,7 @@ In **OAuth & Permissions** > **Scopes** > **Bot Token Scopes**, add (these must 
 |-------|---------|
 | `app_mentions:read` | Receive @mentions |
 | `chat:write` | Send messages |
-| `pins:write` | Pin the RCA in an incident's own channel (without it the RCA is posted, not pinned) |
+| `pins:write` | Pin the RCA in an incident's own channel (without it the RCA is posted, not pinned; **Pin the RCA in the incident channel** on the Slack manage page turns pinning off) |
 | `channels:join` | Join public channels |
 | `channels:manage` | Create channels, invite users, set topics |
 | `channels:read` | List public channels |

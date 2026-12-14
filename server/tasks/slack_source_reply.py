@@ -68,6 +68,21 @@ def _next_error_delay(error, errors):
     return delay
 
 
+def _after_failure(incident_id, error, errors):
+    """The delivery's error count and the delay of its next attempt after `error`."""
+    if isinstance(error, incident_channel.LookupContinues):
+        # Slack limited the opening-post lookup after it had kept a later page: carry
+        # on from there. Not an error, and bounded: every continuation reads a page more.
+        delay = max(_INCIDENT_CHANNEL_WAIT, error.retry_after or 0)
+        logger.info("Slack history of %s's channel rate limited; continuing in %ss", incident_id, delay)
+        return errors, delay
+    errors += 1
+    delay = _next_error_delay(error, errors)
+    logger.warning("Slack RCA delivery failed for %s (error %s, next delay %s)", incident_id,
+                   errors, delay, exc_info=True)
+    return errors, delay
+
+
 def queue_source_reply(user_id, incident_id, again=False):
     """`again`: a delivery that found nowhere to post gets another go, because Aurora
     has since been invited to the incident's channel."""
@@ -116,9 +131,14 @@ def _incident_channel_target(client, org, team, data, target):
         parent = incident_channel.incidentio_post(client, info, cache=get_redis_client())
     found = {"team": team, "channel": info["id"], "own": True}
     found.update({"ts": parent} if parent else {"in_channel": True})
-    same_place = target and all(target.get(key) == found.get(key) for key in ("channel", "ts", "in_channel"))
-    if same_place and "post_attempted_at" in target:
+    if target and target.get("channel") == found["channel"] and "post_attempted_at" in target:
+        # An earlier attempt posted in this channel, perhaps under a post that has
+        # since gone, or before thread replies were turned off: look for that post
+        # wherever it may be before sending again.
         found["post_attempted_at"] = target["post_attempted_at"]
+        earlier = target.get("attempted_ts") or target.get("ts")
+        if earlier and earlier != found.get("ts"):
+            found["attempted_ts"] = earlier
     return found, target
 
 
@@ -163,34 +183,60 @@ def _remove_unthreaded_message(client, target):
     del target["unthreaded_ts"]
 
 
+def _delivery_id(incident_id):
+    return str(uuid5(UUID(incident_id), "slack-source-reply"))
+
+
+def _already_posted(client, target, incident_id):
+    """The RCA an earlier attempt left, or None. Slack can accept a post whose response
+    never arrives, so an attempt that follows one which reached the post looks first:
+    in the target's thread, in the thread of an earlier target in the same channel,
+    and in the channel itself where the RCA may be a message (its own message, or a
+    reply whose parent was gone when it arrived)."""
+    from utils.notifications.slack_notification_service import find_source_rca_reply
+
+    if "post_attempted_at" not in target:
+        return None
+    since = target["post_attempted_at"] - _CLOCK_MARGIN
+    delivery_id = _delivery_id(incident_id)
+    if target.get("in_channel") or target.get("own"):
+        posted = incident_channel.find_posted(client, target["channel"], incident_channel.RCA_EVENT,
+                                              delivery_id, since)
+        if posted:
+            return posted
+    threads = [] if target.get("in_channel") else [target["ts"]]
+    if target.get("attempted_ts") not in (None, *threads):
+        threads.append(target["attempted_ts"])
+    for parent in threads:
+        posted = find_source_rca_reply(client, target["channel"], parent, delivery_id, since)
+        if posted:
+            return posted
+    return None
+
+
 def _post_as_message(client, target, data, incident_id, now):
     """The RCA as its own message in the target's channel. Returns its ts."""
-    delivery_id = str(uuid5(UUID(incident_id), "slack-source-reply"))
-    posted = "post_attempted_at" in target and incident_channel.find_posted(
-        client, target["channel"], incident_channel.RCA_EVENT, delivery_id,
-        target["post_attempted_at"] - _CLOCK_MARGIN)
+    posted = _already_posted(client, target, incident_id)
     if posted:
-        logger.info("Slack RCA for %s was already in its channel", incident_id)
+        logger.info("Slack RCA for %s was already in Slack", incident_id)
     else:
         target.setdefault("post_attempted_at", now)
-        posted = incident_channel.send_rca(client, target["channel"], data, delivery_id)
+        posted = incident_channel.send_rca(client, target["channel"], data, _delivery_id(incident_id))
     return posted["ts"]
 
 
 def _post_in_thread(client, target, data, incident_id, now):
     """The RCA as a reply under the target post. Returns its ts, or None when Slack
     placed it outside the thread and it was removed."""
-    from utils.notifications.slack_notification_service import find_source_rca_reply, send_source_rca_reply
+    from utils.notifications.slack_notification_service import send_source_rca_reply
 
-    delivery_id = str(uuid5(UUID(incident_id), "slack-source-reply"))
-    # Slack can accept a post whose response never arrives. An attempt
-    # that follows one which reached the post looks for that reply first.
-    posted = "post_attempted_at" in target and find_source_rca_reply(
-        client, target["channel"], target["ts"], delivery_id,
-        target["post_attempted_at"] - _CLOCK_MARGIN)
+    posted = _already_posted(client, target, incident_id)
     if posted:
-        logger.info("Slack RCA reply for %s was already in its thread", incident_id)
+        logger.info("Slack RCA reply for %s was already in Slack", incident_id)
+        if target.get("own") and posted.get("thread_ts") in (None, posted["ts"]):
+            target["in_channel"] = True  # a message: the post it was meant for was gone
         return posted["ts"]
+    delivery_id = _delivery_id(incident_id)
     target.setdefault("post_attempted_at", now)
     result = send_source_rca_reply(client, target["channel"], target["ts"], data, delivery_id)
     if placed_thread_ts(result) == target["ts"]:
@@ -209,13 +255,16 @@ def _post_in_thread(client, target, data, incident_id, now):
 
 def _post_rca(client, org, target, data, incident_id, now):
     """Place the RCA where the target and the workspace's thread setting say, and pin
-    it when the channel is the incident's own. Returns the RCA's ts, or None."""
+    it when the channel is the incident's own and the workspace pins. Returns the
+    RCA's ts, or None. Both settings are read before the post, so a failed read
+    retries the delivery instead of leaving a posted RCA unpinned."""
     if not target.get("in_channel") and not get_org_preference(
             org, incident_channel.REPLY_IN_THREAD, default=True, strict=True):
         target["in_channel"] = True
+    pin = bool(target.get("own")) and get_org_preference(org, incident_channel.PIN, default=True, strict=True)
     post = _post_as_message if target.get("in_channel") else _post_in_thread
     reply_ts = post(client, target, data, incident_id, now)
-    if reply_ts and target.get("own"):
+    if reply_ts and pin:
         incident_channel.pin(client, target["channel"], reply_ts)
     return reply_ts
 
@@ -365,8 +414,18 @@ def _bot_joined_channel(user_id, channel):
     if not org:
         return
     _resolve_recent_channels(user_id, org, channel)
+    queue_for_incident_channel(user_id, channel)
+
+
+def queue_for_incident_channel(user_id, channel):
+    """Queue what the incidents of this Slack channel are owed: the RCA if it is done,
+    else the notice. Each checks for itself that Aurora is in the channel. Called on an
+    invitation, and when incident.io names the channel of an incident that had none on
+    record (a later webhook of that incident)."""
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
-        set_rls_context(cur, conn, user_id)
+        org = set_rls_context(cur, conn, user_id)
+        if not org:
+            return
         cur.execute("""SELECT user_id, id, aurora_status='complete' AND rca_unfinished_reason IS NULL
                        FROM incidents WHERE org_id=%s AND source_type='incidentio'
                        AND slack_incident_channel=%s AND slack_source_reply_ts IS NULL
@@ -441,10 +500,7 @@ def _deliver_source_reply(user_id, incident_id):
                         if retry_delay is None:
                             logger.info("No matching Slack thread for %s after %s lookups", incident_id, lookups)
         except Exception as error:
-            errors += 1
-            retry_delay = _next_error_delay(error, errors)
-            logger.warning("Slack RCA delivery failed for %s (error %s, next delay %s)", incident_id,
-                           errors, retry_delay, exc_info=True)
+            errors, retry_delay = _after_failure(incident_id, error, errors)
         cur.execute("""UPDATE incidents SET slack_source_reply_ts=%s, slack_source_target=%s,
                        slack_source_reply_attempts=slack_source_reply_attempts+1, slack_source_reply_errors=%s,
                        slack_source_reply_due=clock_timestamp() + %s * interval '1 second'

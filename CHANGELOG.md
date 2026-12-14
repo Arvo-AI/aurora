@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the RCA is posted there as a reply under the post incident.io opened the
   channel with, and pinned. Aurora looks in that channel only and no longer
   gives up three minutes after the webhook. Inviting Aurora to the channel
-  later posts the RCA then. Pinning needs the new `pins:write` bot scope: add
+  later posts the RCA then, and so does a later incident.io webhook of the
+  incident that names its channel. Pinning needs the new `pins:write` bot scope: add
   it to your Slack app and reinstall it, otherwise the RCA is posted without a
   pin.
 

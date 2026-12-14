@@ -173,10 +173,92 @@ def test_rate_limit_on_a_later_history_page_carries_on_from_that_page(incident, 
     cache = _Cache()
     monkeypatch.setattr(worker, "get_redis_client", lambda: cache)
     reply, target, errors, delay = _deliver(incident)
-    assert (reply, errors, delay) == (None, 1, 60)
-    reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    # The lookup got a page further: a continuation, not one of the delivery's errors.
+    assert (reply, errors, delay) == (None, 0, 60)
+    reply, _, _, _ = _deliver(incident, attempts=1, target=target)
     assert slack.page_reads == [0, 1, 1]
     assert slack.posts[0]["thread_ts"] == OPENING_POST
+    assert reply == "2000.000001"
+
+
+def test_rate_limits_that_keep_advancing_the_lookup_never_exhaust_the_delivery(incident, slack, monkeypatch):
+    # One history call a minute and more pages than the delivery has errors to spend.
+    pages = [[{"ts": f"1{i:03d}.000000", "user": "U1"}] for i in range(1, 8)]
+    slack.pages = pages + [[{"ts": OPENING_POST, "app_id": INCIDENTIO_APP}]]
+    cache = _Cache()
+    monkeypatch.setattr(worker, "get_redis_client", lambda: cache)
+    target, attempts, reply = None, 0, None
+    while reply is None:
+        # Each attempt reads one page and is limited on the next.
+        slack.limited_page = (slack.page_reads[-1] if slack.page_reads else 0) + 1
+        reply, target, errors, delay = _deliver(incident, attempts=attempts, target=target)
+        attempts += 1
+        assert errors == 0 and (reply or delay == 60)
+    assert slack.posts[0]["thread_ts"] == OPENING_POST
+
+
+def test_rate_limit_without_a_place_to_keep_the_cursor_counts_as_an_error(incident, slack):
+    # No cache: the next attempt starts over, so this attempt made no progress.
+    slack.pages = [[{"ts": "1500.000000", "user": "U1"}], [{"ts": OPENING_POST, "app_id": INCIDENTIO_APP}]]
+    slack.limited_page = 1
+    reply, _, errors, delay = _deliver(incident)
+    assert (reply, errors, delay) == (None, 1, 60)
+
+
+def test_no_opening_post_yet_is_read_again_until_the_opening_minutes_are_over(slack, monkeypatch):
+    client = worker.SlackClient("t", retry_rate_limits=False)
+    info = {"id": CHANNEL, "created": 1000}
+    cache = _Cache()
+    posted = [m for m in slack.opening if m.get("app_id") == INCIDENTIO_APP]
+    slack.opening = [m for m in slack.opening if m.get("app_id") != INCIDENTIO_APP]
+    monkeypatch.setattr(incident_channel, "time", SimpleNamespace(time=lambda: 1300))
+    assert incident_channel.incidentio_post(client, info, cache=cache) is None
+    assert cache == {}  # not an answer yet
+
+    slack.opening += posted  # incident.io posts a little later
+    assert incident_channel.incidentio_post(client, info, cache=cache) == OPENING_POST
+
+
+def test_no_opening_post_once_the_opening_minutes_are_over_is_final(slack, monkeypatch):
+    client = worker.SlackClient("t", retry_rate_limits=False)
+    cache = _Cache()
+    slack.opening = [m for m in slack.opening if m.get("app_id") != INCIDENTIO_APP]
+    monkeypatch.setattr(incident_channel, "time", SimpleNamespace(time=lambda: 2000))
+    assert incident_channel.incidentio_post(client, {"id": CHANNEL, "created": 1000}, cache=cache) is None
+    assert [json.loads(v) for v in cache.values()] == [{"done": True, "post": None}]
+
+
+@pytest.mark.parametrize("in_thread", [True, False])
+def test_with_pinning_off_the_rca_is_posted_and_not_pinned(incident, slack, in_thread):
+    incident.settings[incident_channel.REPLY_IN_THREAD] = in_thread
+    incident.settings[incident_channel.PIN] = False
+    reply, _, errors, delay = _deliver(incident)
+    assert reply == "2000.000001"
+    assert ("thread_ts" in slack.posts[0]) is in_thread
+    assert slack.pins == []
+    assert (errors, delay) == (0, None)
+
+
+def test_lost_response_then_opening_post_deleted_is_not_posted_twice(incident, slack):
+    # Slack placed the reply in the channel (its parent had just gone) and the
+    # response never arrived. On the retry the opening post is no longer there.
+    slack.parent_gone = True
+    slack.lose_response = True
+    reply, target, errors, _ = _deliver(incident)
+    assert (reply, errors) == (None, 1)
+    slack.opening = [m for m in slack.opening if m.get("app_id") != INCIDENTIO_APP]
+    reply, target, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    assert len(slack.posts) == 1
+    assert reply == "2000.000001"
+    assert slack.pins == [(CHANNEL, reply)]
+
+
+def test_lost_thread_reply_is_found_after_thread_replies_were_turned_off(incident, slack):
+    slack.lose_response = True
+    _, target, _, _ = _deliver(incident)
+    incident.settings[incident_channel.REPLY_IN_THREAD] = False
+    reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    assert len(slack.posts) == 1
     assert reply == "2000.000001"
 
 
@@ -327,3 +409,122 @@ def test_invitation_stops_asking_incidentio_at_the_incident_whose_channel_it_is(
         asked.append(data["incident_id"]), CHANNEL if data["incident_id"] == str(match) else "C0OTHER")[1])
     worker._bot_joined_channel("user", CHANNEL)
     assert asked == [str(other), str(match)]
+
+
+# --- the Slack switches on the manage page --------------------------------------------
+
+SWITCHES = (incident_channel.REPLY_IN_THREAD, incident_channel.PIN, incident_channel.ANNOUNCE)
+
+
+@pytest.fixture
+def prefs(monkeypatch):
+    from flask import Flask
+    from routes import user_preferences as route
+
+    stored = []
+
+    def store(org_id, key, value, strict=False):
+        stored.append((key, value, strict))
+        if strict and route_state["fail"]:
+            raise RuntimeError("database unavailable")
+
+    route_state = {"fail": False}
+    monkeypatch.setattr(route, "store_org_preference", store)
+    monkeypatch.setattr(route, "_org_pref_write_denied", lambda *args: None)
+    monkeypatch.setattr(route, "get_org_id_from_request", lambda: "org")
+    return SimpleNamespace(route=route, app=Flask(__name__), stored=stored, state=route_state)
+
+
+@pytest.mark.parametrize("key", SWITCHES)
+def test_each_switch_is_an_org_setting_refused_unless_true_or_false(prefs, key):
+    assert key in prefs.route.ORG_SCOPED_PREFERENCE_KEYS
+    with prefs.app.test_request_context(json={"key": key, "value": "false"}):
+        _, status = prefs.route.set_user_preferences.__wrapped__("user")
+    with prefs.app.test_request_context(json={"preferences": {key: "false"}}):
+        _, batch_status = prefs.route.set_batch_preferences.__wrapped__("user")
+    assert (status, batch_status) == (400, 400)
+    assert prefs.stored == []
+
+
+@pytest.mark.parametrize("key", SWITCHES)
+def test_a_switch_that_could_not_be_saved_is_reported_as_not_saved(prefs, key):
+    prefs.state["fail"] = True
+    with prefs.app.test_request_context(json={"key": key, "value": False}):
+        with pytest.raises(RuntimeError):
+            prefs.route.set_user_preferences.__wrapped__("user")
+    with prefs.app.test_request_context(json={"preferences": {key: False}}):
+        _, status = prefs.route.set_batch_preferences.__wrapped__("user")
+    assert status == 500
+    assert prefs.stored == [(key, False, True), (key, False, True)]
+
+
+@pytest.mark.parametrize("key", SWITCHES)
+def test_a_switch_that_could_not_be_read_is_not_shown_as_its_default(prefs, key, monkeypatch):
+    def read(org_id, key, default=None, strict=False):
+        assert strict
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(prefs.route, "get_org_preference", read)
+    with prefs.app.test_request_context(query_string={"key": key}):
+        with pytest.raises(RuntimeError):
+            prefs.route.get_user_preferences.__wrapped__("user")
+
+
+# --- the channel named by a later incident.io webhook ----------------------------------
+
+def test_update_webhook_that_names_the_channel_records_it_and_queues_what_is_owed(monkeypatch):
+    from routes.incidentio import tasks as incidentio
+
+    cur = MagicMock()
+    cur.rowcount = 1
+    fields = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}
+    assert incidentio._record_slack_channel(cur, "org", fields) is True
+    sql, args = cur.execute.call_args.args
+    assert "slack_incident_channel IS NULL" in sql and "alert_metadata->>'incidentId'" in sql
+    assert args == (CHANNEL, "org", "01INC")
+
+    queued = []
+    monkeypatch.setattr(worker, "queue_for_incident_channel", lambda user, channel: queued.append(channel))
+    incidentio._incident_channel_learned("user", CHANNEL)
+    assert queued == [CHANNEL]
+
+
+@pytest.mark.parametrize("fields", [
+    {"incident_id": "01INC", "slack_channel_id": "", "is_alert": False},
+    {"incident_id": "01ALERT", "slack_channel_id": CHANNEL, "is_alert": True},
+])
+def test_webhook_without_an_incident_channel_records_nothing(fields):
+    from routes.incidentio import tasks as incidentio
+
+    cur = MagicMock()
+    assert incidentio._record_slack_channel(cur, "org", fields) is False
+    cur.execute.assert_not_called()
+
+
+def test_channel_already_on_record_is_not_queued_again():
+    from routes.incidentio import tasks as incidentio
+
+    cur = MagicMock()
+    cur.rowcount = 0  # the incident had its channel: the invitation path has it
+    assert incidentio._record_slack_channel(
+        cur, "org", {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}) is False
+
+
+def test_incident_update_event_records_the_channel_then_queues_after_commit(monkeypatch):
+    from routes.incidentio import tasks as incidentio
+
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.rowcount = 1
+    order = []
+    conn.commit.side_effect = lambda: order.append("commit")
+    monkeypatch.setattr("utils.db.connection_pool.db_pool.get_admin_connection", lambda: conn)
+    monkeypatch.setattr("utils.auth.stateless_auth.set_rls_context", lambda *args, **kwargs: "org")
+    monkeypatch.setattr(incidentio, "_normalize_alert_severity", lambda *args, **kwargs: "high")
+    monkeypatch.setattr(incidentio, "_upsert_alert", lambda *args, **kwargs: 7)
+    monkeypatch.setattr(incidentio, "_incident_channel_learned",
+                        lambda user, channel: order.append(("queued", channel)))
+    fields = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False, "severity": "high"}
+    incidentio._store_and_process_event("user", "public_incident.incident_updated_v2", fields, {})
+    assert order == ["commit", ("queued", CHANNEL)]

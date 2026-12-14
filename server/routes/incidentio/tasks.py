@@ -884,8 +884,11 @@ def _store_and_process_event(user_id: str, event_type: str,
                 return
 
             if event_type not in _NEW_INCIDENT_EVENTS:
+                learned = _record_slack_channel(cursor, org_id, fields)
                 conn.commit()
                 logger.info("[INCIDENTIO] Stored update event (no RCA trigger)")
+                if learned:
+                    _incident_channel_learned(user_id, fields["slack_channel_id"])
                 return
 
             service = _extract_service(fields)
@@ -938,6 +941,32 @@ def _store_and_process_event(user_id: str, event_type: str,
             payload=payload, alert_metadata=alert_metadata,
             service=service, severity=normalized_severity,
         )
+
+
+def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> bool:
+    """Note the incident's own Slack channel when a later webhook of an incident
+    (an update) names it and none is on record: incident.io opens the channel after
+    the created event. A later invitation to that channel is then tied to the
+    incident without asking incident.io. True when a channel was recorded."""
+    channel = fields.get("slack_channel_id")
+    if not channel or fields.get("is_alert") or not fields.get("incident_id"):
+        return False
+    cursor.execute(
+        """UPDATE incidents SET slack_incident_channel = %s
+           WHERE org_id = %s AND source_type = 'incidentio'
+           AND alert_metadata->>'incidentId' = %s AND slack_incident_channel IS NULL""",
+        (channel, org_id, str(fields["incident_id"])),
+    )
+    return cursor.rowcount > 0
+
+
+def _incident_channel_learned(user_id: str, channel: str) -> None:
+    """Aurora may already be in the channel: post what its incident is owed there."""
+    try:
+        from tasks.slack_source_reply import queue_for_incident_channel
+        queue_for_incident_channel(user_id, channel)
+    except Exception:
+        logger.warning("[INCIDENTIO] Could not queue the Slack post for a newly known channel", exc_info=True)
 
 
 def _upsert_alert(cursor, conn, *, user_id, org_id, fields, payload,

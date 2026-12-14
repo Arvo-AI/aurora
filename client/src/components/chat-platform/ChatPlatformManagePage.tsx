@@ -875,6 +875,24 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
             {config.id === "slack" && (
               <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
                 <div>
+                  <h4 className="font-medium text-sm">Pin the RCA in the incident channel</h4>
+                  <p className="text-xs text-muted-foreground">
+                    When an incident.io incident has its own Slack channel, Aurora pins the RCA it posts there. Needs Alert thread replies on, and the pins:write scope on the Slack app.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Pin the RCA in the incident channel"
+                  checked={preferences.slack_rca_pin_in_incident_channel && preferences.slack_investigation_complete_notifications}
+                  onCheckedChange={(enabled) =>
+                    saveSlackSwitch("slack_rca_pin_in_incident_channel", enabled, "Couldn't save the pin setting")}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_rca_pin_in_incident_channel || !canWrite
+                    || !preferences.slack_investigation_complete_notifications}
+                />
+              </div>
+            )}
+            {config.id === "slack" && (
+              <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div>
                   <h4 className="font-medium text-sm">Announce investigations in the incident channel</h4>
                   <p className="text-xs text-muted-foreground">
                     When an incident.io incident has its own Slack channel, Aurora posts there when it starts investigating. Needs Alert thread replies on, here and on the incident.io connector.

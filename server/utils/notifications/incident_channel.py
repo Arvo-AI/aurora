@@ -7,9 +7,10 @@ that it is investigating, for workspaces that turned that on.
 """
 import json
 import logging
+import time
 from typing import Any, Dict, Optional
 
-from connectors.slack_connector.client import SlackAPIError
+from connectors.slack_connector.client import SlackAPIError, SlackRateLimited
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 
@@ -19,6 +20,7 @@ RCA_EVENT = "aurora_rca_reply"
 STARTED_EVENT = "aurora_rca_started"
 # Org preferences, set on the Slack manage page.
 REPLY_IN_THREAD = "slack_rca_reply_in_thread"            # default on
+PIN = "slack_rca_pin_in_incident_channel"                # default on
 ANNOUNCE = "slack_incident_channel_announcements"        # default off
 _INCIDENTIO_APP = "A01DEGPUHHC"
 # incident.io posts the incident in its channel as it creates the channel.
@@ -27,6 +29,15 @@ _PROGRESS_KEY = "rca:incident-opening:v1:"
 _PROGRESS_SECONDS = 3600
 # Slack refuses these for good: a pin is a convenience, never worth a retry.
 _PIN_GIVE_UP = {"missing_scope", "already_pinned", "not_pinnable", "permission_denied", "too_many_pins"}
+
+
+class LookupContinues(Exception):
+    """Slack limited the opening-post lookup after it had read a page further: the
+    attempt made progress, so the next one is a continuation, not a retry of a failure."""
+
+    def __init__(self, retry_after: Optional[int]):
+        super().__init__(retry_after)
+        self.retry_after = retry_after
 
 
 def _from_incidentio(user_id: str, meta: Dict[str, Any]) -> Optional[str]:
@@ -114,16 +125,19 @@ def _read_progress(cache, key: str) -> Dict[str, Any]:
         return {}
 
 
-def _write_progress(cache, key: str, progress: Optional[Dict[str, Any]]) -> None:
+def _write_progress(cache, key: str, progress: Optional[Dict[str, Any]]) -> bool:
+    """True when the progress is kept for the next attempt."""
     if cache is None:
-        return
+        return False
     try:
         if progress is None:
             cache.delete(key)
         else:
             cache.setex(key, _PROGRESS_SECONDS, json.dumps(progress))
+        return True
     except Exception:
         logger.warning("%s Could not keep opening-post progress", _LOG)
+        return False
 
 
 def _opening_page(client, params: Dict[str, Any], cursor: Optional[str], cache, key: str):
@@ -150,22 +164,34 @@ def incidentio_post(client, info: Dict[str, Any], cache=None) -> Optional[str]:
 
     A workspace may allow one history call a minute, and a busy channel has more than
     one page. With a `cache`, the pages already read are kept: the attempt after a
-    rate limit carries on from the next page, and the answer is read once."""
+    rate limit carries on from the next page, and the answer is read once. A rate
+    limit after this attempt kept a later cursor raises LookupContinues.
+
+    No post is a final answer only once the opening minutes are over: until then
+    incident.io may still post, so the next attempt reads the channel again."""
     key = _PROGRESS_KEY + info["id"]
     progress = _read_progress(cache, key)
     if progress.get("done"):
         return progress.get("post")
     post, cursor = progress.get("post"), progress.get("cursor")
     created = float(info.get("created") or 0)
+    window_end = created + _OPENING_POSTS_SECONDS
     params = {"channel": info["id"], "oldest": f"{created:.6f}",
-              "latest": f"{created + _OPENING_POSTS_SECONDS:.6f}", "limit": 100}
+              "latest": f"{window_end:.6f}", "limit": 100}
+    advanced = False  # a later cursor is kept: the next attempt starts past this one's pages
     while True:
-        found, cursor = _opening_page(client, params, cursor, cache, key)
+        try:
+            found, cursor = _opening_page(client, params, cursor, cache, key)
+        except SlackRateLimited as error:
+            if advanced:
+                raise LookupContinues(error.retry_after) from error
+            raise
         post = min(found + ([post] if post else []), key=float, default=None)
         if not cursor:
-            _write_progress(cache, key, {"done": True, "post": post})
+            final = post is not None or time.time() >= window_end
+            _write_progress(cache, key, {"done": True, "post": post} if final else None)
             return post
-        _write_progress(cache, key, {"post": post, "cursor": cursor})
+        advanced = _write_progress(cache, key, {"post": post, "cursor": cursor})
 
 
 def started_message(data: Dict[str, Any]):

@@ -16,8 +16,13 @@ from utils.auth.enforcer import enforce_with_reload
 import json
 
 SOURCE_REPLY_KEYS = frozenset(SOURCE_REPLY_PREFERENCES.values())
-# Switches a worker reads as true or false: anything else is refused on write.
-BOOLEAN_KEYS = SOURCE_REPLY_KEYS | {'slack_rca_reply_in_thread', 'slack_incident_channel_announcements'}
+# Switches a worker reads as true or false: anything else is refused on write, and
+# a failed read or write is an error, never a default shown or a save reported.
+BOOLEAN_KEYS = SOURCE_REPLY_KEYS | {
+    'slack_rca_reply_in_thread',
+    'slack_rca_pin_in_incident_channel',
+    'slack_incident_channel_announcements',
+}
 ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     *SOURCE_REPLY_KEYS,
     'rca_email_notifications',
@@ -28,9 +33,10 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     'rca_text_dynamic_alerting',
     'slack_investigation_start_notifications',
     'slack_investigation_complete_notifications',
-    # Slack manage page: the RCA as a thread reply or its own message, and the
-    # "Aurora is investigating" notice in an incident's own channel.
+    # Slack manage page: the RCA as a thread reply or its own message, whether it is
+    # pinned in an incident's own channel, and the "Aurora is investigating" notice there.
     'slack_rca_reply_in_thread',
+    'slack_rca_pin_in_incident_channel',
     'slack_incident_channel_announcements',
     'slack_action_start_notifications',
     'slack_action_complete_notifications',
@@ -84,7 +90,7 @@ def get_user_preferences(user_id):
 
     if key in ORG_SCOPED_PREFERENCE_KEYS:
         org_id = get_org_id_from_request() or get_org_id_for_user(user_id)
-        value = get_org_preference(org_id, key, strict=key in SOURCE_REPLY_KEYS) if org_id else None
+        value = get_org_preference(org_id, key, strict=key in BOOLEAN_KEYS) if org_id else None
     else:
         value = get_user_preference(user_id, key)
 
@@ -114,7 +120,7 @@ def set_user_preferences(user_id):
         if denied:
             return denied
         org_id = get_org_id_from_request() or get_org_id_for_user(user_id)
-        store_org_preference(org_id, key, value, strict=key in SOURCE_REPLY_KEYS)
+        store_org_preference(org_id, key, value, strict=key in BOOLEAN_KEYS)
         logger.info("Stored org preference %s", key)
     else:
         store_user_preference(user_id, key, value)
@@ -248,7 +254,7 @@ def set_batch_preferences(user_id):
                 if not org_id:
                     org_id = get_org_id_from_request() or get_org_id_for_user(user_id)
                 if org_id:
-                    store_org_preference(org_id, key, value, strict=key in SOURCE_REPLY_KEYS)
+                    store_org_preference(org_id, key, value, strict=key in BOOLEAN_KEYS)
             else:
                 store_user_preference(user_id, key, value)
 
