@@ -55,6 +55,8 @@ from connectors.mcp_connector.store import (
     upsert_server,
     TOOL_MODES,
 )
+from utils.auth.connector_access import access_for
+from utils.auth.enforcer import enforce_with_reload
 from utils.auth.oauth2_state_cache import retrieve_oauth2_state, store_oauth2_state
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request
@@ -437,14 +439,25 @@ def oauth_complete(user_id):
 @mcp_bp.route("/servers", methods=["GET"])
 @require_permission("connectors", "read")
 def get_servers(user_id):
-    """List registered MCP servers, without credentials."""
-    servers = list_servers(user_id)
-    summaries = [server_summary(s) for s in servers]
+    """List registered MCP servers, without credentials.
+
+    The org's connector access rules decide which servers a member may use.
+    Those who manage connectors still see every server, to refresh or remove
+    it; a per-user server carries the caller's link status only where they may use it.
+    """
     org_id = get_org_id_from_request()
-    for summary, s in zip(summaries, servers):
-        if is_entra(s.get("auth")):
+    access = access_for(user_id)
+    manages = enforce_with_reload(user_id, org_id, "connectors", "write")
+    summaries = []
+    for s in list_servers(user_id):
+        usable = access.may_use(f"mcp:{s['label']}")
+        if not usable and not manages:
+            continue
+        summary = server_summary(s)
+        if usable and is_entra(s.get("auth")):
             summary["link"] = user_tokens.link_status(user_id, s, org_id)
             summary["linked"] = summary["link"] == LinkStatus.LINKED
+        summaries.append(summary)
     return jsonify({
         "servers": summaries,
         "maxServers": MAX_SERVERS,
@@ -525,12 +538,20 @@ def entra_start(user_id):
 def entra_link(user_id, label):
     """Start linking the caller's own Microsoft account to a per-user server."""
     server = find_server(user_id, label)
-    if not server or not is_entra(server.get("auth")):
-        return jsonify({"error": "Unknown per-user MCP server"}), 404
+    if not server or not is_entra(server.get("auth")) or not _may_use(user_id, server["label"]):
+        return jsonify({"error": _UNKNOWN_PER_USER_SERVER}), 404
     return jsonify(_entra_sign_in(
         user_id, _ENTRA_LINK_ENDPOINT, EntraApp.model_validate(server["auth"]),
         server["label"], server["url"],
     ))
+
+
+_UNKNOWN_PER_USER_SERVER = "Unknown per-user MCP server"
+
+
+def _may_use(user_id: str, label: str) -> bool:
+    """Whether the org's connector access rules let this member use the server."""
+    return access_for(user_id).may_use(f"mcp:{label}")
 
 
 def _entra_sign_in(
@@ -643,7 +664,8 @@ def _roll_back_registration(user_id: str, org_id: str, label: str) -> Tuple[Any,
 
 
 def _changed_since_sign_in(user_id: str, sign_in: Dict[str, Any]) -> Tuple[Any, int] | None:
-    """A refusal unless the server has exactly the settings the sign-in started with.
+    """A refusal unless the caller may still use the server, and it has exactly
+    the settings the sign-in started with.
 
     Read strictly: a list that cannot be read is not a server that was removed.
     """
@@ -653,6 +675,8 @@ def _changed_since_sign_in(user_id: str, sign_in: Dict[str, Any]) -> Tuple[Any, 
     except Exception as exc:
         logger.warning("[MCP] Could not read servers to link '%s': %s", sanitize(label), type(exc).__name__)
         return jsonify({"error": "Could not read the server list; try again shortly"}), 503
+    if server and not _may_use(user_id, label):
+        return jsonify({"error": _UNKNOWN_PER_USER_SERVER}), 404
     if server and is_entra(server.get("auth")) and server.get("url") == sign_in["url"]:
         try:
             if EntraApp.model_validate(server["auth"]).model_dump() == sign_in["auth"]:

@@ -45,7 +45,7 @@ def env(web, monkeypatch):
     state = SimpleNamespace(
         flows={}, servers={}, links=[], probe_error=None, add_result=(True, "", 200),
         link_error=None, removed=[], revoked=[], remove_error=None,
-        read_errors=[],
+        read_errors=[], blocked=set(),
     )
 
     def enforce(user_id, org_id, _resource, action):
@@ -53,6 +53,13 @@ def env(web, monkeypatch):
         return role == "editor" or (role == "viewer" and action == "read")
 
     monkeypatch.setattr(rbac, "enforce_with_reload", enforce)
+    monkeypatch.setattr(routes, "enforce_with_reload", enforce)
+    # The org's connector access rules: (member, label) pairs an admin blocked.
+    monkeypatch.setattr(routes, "access_for", lambda user_id: SimpleNamespace(
+        may_use=lambda connector: (user_id, connector.removeprefix("mcp:")) not in state.blocked,
+    ))
+    monkeypatch.setattr(routes, "list_servers", lambda _u: list(state.servers.values()))
+    monkeypatch.setattr(routes.user_tokens, "link_status", lambda *_a: routes.LinkStatus.NOT_LINKED)
     monkeypatch.setattr(rbac, "_audit_auth_failure", lambda *a, **k: None)
 
     def store_state(state_token, user_id, endpoint, project_id=None, code_verifier=None):
@@ -353,3 +360,61 @@ def test_an_editor_revokes_a_members_link_by_its_id_and_a_viewer_cannot(env, mon
     assert env.client.delete("/mcp/links/7", headers=_as(EDITOR)).status_code == 200
 
     assert revoked == [(EDITOR, ORG, {"row_id": 7})]
+
+
+def _listed(env, user_id):
+    resp = env.client.get("/mcp/servers", headers=_as(user_id))
+    assert resp.status_code == 200
+    return {s["label"]: s for s in resp.get_json()["servers"]}
+
+
+def test_a_viewer_blocked_from_a_server_neither_sees_nor_links_it(env):
+    env.servers["docs"] = {"label": "docs", "url": URL, "auth": dict(AUTH)}
+    env.blocked.add((VIEWER, "docs"))
+
+    assert _listed(env, VIEWER) == {}
+    resp = env.client.post("/mcp/servers/docs/entra/link", headers=_as(VIEWER))
+    assert resp.status_code == 404
+
+
+def test_an_editor_blocked_from_a_server_still_manages_it_but_cannot_link(env):
+    env.servers["docs"] = {"label": "docs", "url": URL, "auth": dict(AUTH)}
+    env.blocked.add((EDITOR, "docs"))
+
+    listed = _listed(env, EDITOR)
+    assert "docs" in listed
+    assert "link" not in listed["docs"]
+    assert env.client.post("/mcp/servers/docs/entra/link", headers=_as(EDITOR)).status_code == 404
+
+
+def test_a_member_who_may_use_a_server_sees_their_link_status(env):
+    env.servers["docs"] = {"label": "docs", "url": URL, "auth": dict(AUTH)}
+
+    assert _listed(env, VIEWER)["docs"]["link"] == "not_linked"
+
+
+def test_a_block_added_during_sign_in_keeps_no_link(env):
+    state = _start_link(env)
+    env.blocked.add((VIEWER, "docs"))
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 404
+    assert env.links == []
+
+
+def test_a_block_added_while_the_link_was_stored_undoes_it(env, monkeypatch):
+    state = _start_link(env)
+    link = env.routes.user_tokens.link
+
+    def link_then_blocked(*args):
+        key = link(*args)
+        env.blocked.add((VIEWER, "docs"))
+        return key
+
+    monkeypatch.setattr(env.routes.user_tokens, "link", link_then_blocked)
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 404
+    assert env.revoked == [(ORG, {"user_id": VIEWER, "label": "docs", "link_id": "link-1"})]

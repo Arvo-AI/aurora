@@ -731,7 +731,7 @@ export default function McpAuthPage() {
                           <Badge variant="outline" className="text-xs font-normal">
                             {authBadgeText(server.authType)}
                           </Badge>
-                          {server.authType === "entra" && (
+                          {server.link && (
                             <Badge variant={server.linked ? "secondary" : "destructive"} className="text-xs font-normal">
                               {linkBadgeText(server)}
                             </Badge>
@@ -742,7 +742,7 @@ export default function McpAuthPage() {
                         </p>
                       </div>
                       <div className="flex gap-2">
-                        {server.authType === "entra" && (
+                        {server.link && (
                           <Button
                             variant={server.linked ? "ghost" : "default"}
                             size="sm"

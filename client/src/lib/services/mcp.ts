@@ -18,7 +18,7 @@ export interface McpServerSummary {
   transport: 'streamable_http' | 'sse';
   authType: McpAuthType;
   toolCount: number;
-  /** Per-user (entra) servers only: whether the signed-in user linked their account. */
+  /** Per-user (entra) servers the signed-in user may use: whether they linked their account. */
   linked?: boolean;
   link?: 'linked' | 'not_linked' | 'reconnect';
   tools: McpToolSummary[];
