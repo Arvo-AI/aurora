@@ -29,8 +29,16 @@ from pydantic.alias_generators import to_camel
 
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, probe
 from connectors.mcp_connector.enums import GrantType, LinkStatus
-from utils.auth.stateless_auth import get_org_id_for_user, set_rls_context
-from utils.db.connection_pool import db_pool
+from utils.auth.stateless_auth import get_org_id_for_user
+from utils.auth.token_management import (
+    delete_mcp_user_credentials,
+    get_mcp_user_credential,
+    list_mcp_user_credentials,
+    mark_mcp_user_credential_used,
+    set_mcp_user_credential_status,
+    store_mcp_user_credential,
+    update_mcp_user_credential,
+)
 from utils.log_sanitizer import sanitize
 from utils.secrets import get_secrets_backend
 
@@ -53,6 +61,21 @@ class EntraUnavailable(EntraError):
 
     Unlike a refusal this says nothing about the user's link, so the link is kept.
     """
+
+
+class EntraConfigError(EntraError):
+    """Entra refused the app, not the user's grant: an expired client secret
+    (``invalid_client``), a scope the app may not ask for, and the like.
+
+    Signing in again cannot fix it, so a user's link is kept.
+    """
+
+
+# OAuth errors that mean the user's own grant is no longer good. They share an
+# HTTP status with app-configuration errors, so only the ``error`` field tells.
+GRANT_REFUSALS = frozenset(
+    {"invalid_grant", "interaction_required", "consent_required", "login_required"}
+)
 
 
 class EntraApp(BaseModel):
@@ -128,7 +151,8 @@ class EntraApp(BaseModel):
             case 400 | 401 | 403, {"error": str() as error}:
                 # Entra's error code (AADSTS65001 is missing consent) is what an admin acts on.
                 detail = str(body.get("error_description") or "").split("\r\n")[0][:240]
-                raise EntraError(
+                refused = EntraError if error in GRANT_REFUSALS else EntraConfigError
+                raise refused(
                     f"Entra refused the token request ({error}). {detail}".strip()
                 )
             case status, _:
@@ -163,21 +187,12 @@ FAILED_LISTING_TTL_SECONDS = 60
 TOKEN_SKEW_SECONDS = 120
 
 
-class Resolution(NamedTuple):
-    """Where one user stands with one per-user server.
-
-    ``reconnect``: Entra refused the stored grant, so the user must sign in again.
-    ``unavailable``: Entra could not be asked, and the link is kept.
-    """
-
-    status: LinkStatus
-    token: str | None = None
-
-
 class CacheKey(NamedTuple):
-    """One credential or tool list: never shared across orgs, users or servers.
+    """One credential or tool list: never shared across orgs, users, servers or links.
 
-    ``user_id`` is None for the Entra app's own token.
+    ``user_id`` and ``link_id`` are None for the Entra app's own token. ``link_id``
+    is new on every sign-in, so what was cached for a revoked or replaced link is
+    never found again, on any worker.
     """
 
     org_id: str | None
@@ -185,14 +200,31 @@ class CacheKey(NamedTuple):
     label: str
     url: str
     client_id: str
+    link_id: str | None = None
+
+
+class Resolution(NamedTuple):
+    """Where one user stands with one per-user server.
+
+    ``reconnect``: Entra refused the stored grant, so the user must sign in again.
+    ``unavailable``: Entra could not be asked, or refused the app itself; the link is kept.
+    """
+
+    status: LinkStatus
+    token: str | None = None
+    key: CacheKey | None = None
 
 
 class UserTokens:
     """Each user's own Entra credential for each per-user server.
 
-    The refresh token lives in the secrets backend, referenced from
-    ``mcp_user_credentials``, whose ``status`` is the outcome of the last time the
-    link was resolved. Access tokens and each user's tool list are cached in memory.
+    The credential itself is kept through the per-user MCP helpers in
+    ``utils.auth.token_management``; ``mcp_user_credentials.status`` is the
+    outcome of the last time the link was resolved. Access tokens and each user's
+    tool list are cached in memory.
+
+    Methods called from a route take the ``org_id`` the route's RBAC check
+    authorized; the agent, which has no request, resolves it from the user.
     """
 
     lock: threading.Lock
@@ -205,122 +237,74 @@ class UserTokens:
         self.access_tokens = {}
         self.tools = {}
 
-    def _link(self, user_id: str, label: str) -> tuple[str, str, str, str] | None:
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
-            cursor.execute(
-                "SELECT secret_ref, server_url, client_id, status FROM mcp_user_credentials "
-                "WHERE org_id = %s AND user_id = %s AND label = %s",
-                (org_id, user_id, label),
-            )
-            return cursor.fetchone()
+    @staticmethod
+    def _org(user_id: str, org_id: str | None) -> str | None:
+        return org_id or get_org_id_for_user(user_id)
 
-    def link_status(self, user_id: str, server: dict[str, Any]) -> LinkStatus:
+    def link_status(
+        self, user_id: str, server: dict[str, Any], org_id: str | None = None
+    ) -> LinkStatus:
         """The stored outcome of the link's last resolution. Reads the database only, never Entra."""
-        link = self._link(user_id, server["label"])
+        org_id = self._org(user_id, org_id)
+        link = get_mcp_user_credential(user_id, org_id, server["label"]) if org_id else None
         if link is None:
             return LinkStatus.NOT_LINKED
-        _, url, client_id, status = link
-        if (url, client_id) != (server["url"], server["auth"]["client_id"]):
+        if (link.server_url, link.client_id) != (server["url"], server["auth"]["client_id"]):
             return LinkStatus.RECONNECT
-        return LinkStatus(status)
+        return LinkStatus(link.status)
 
-    def remember(self, user_id: str, server: dict[str, Any], token: dict[str, Any]) -> None:
-        """Keep a fresh grant's refresh token in the secrets backend, mark the link linked and drop what was cached for it."""
-        if refresh_token := token.get("refresh_token"):
-            label = server["label"]
-            org_id = get_org_id_for_user(user_id)
-            name = (
-                "aurora-mcp-user-"
-                + hashlib.sha256(f"{org_id}|{user_id}|{label}".encode()).hexdigest()[
-                    :40
-                ]
-            )
-            ref = get_secrets_backend().store_secret(name, refresh_token)
-            with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-                set_rls_context(
-                    cursor, conn, user_id, org_id=org_id, log_prefix="[MCP]"
-                )
-                cursor.execute(
-                    "INSERT INTO mcp_user_credentials (org_id, user_id, label, secret_ref, server_url, client_id) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (org_id, user_id, label) DO UPDATE SET secret_ref = EXCLUDED.secret_ref, "
-                    "server_url = EXCLUDED.server_url, client_id = EXCLUDED.client_id, "
-                    "status = 'linked', updated_at = NOW()",
-                    (org_id, user_id, label, ref, server["url"], server["auth"]["client_id"]),
-                )
-                conn.commit()
-            self._forget(org_id, label, user_id)
+    def link(
+        self, user_id: str, org_id: str, server: dict[str, Any], grant: dict[str, Any]
+    ) -> CacheKey:
+        """Keep a fresh sign-in as the user's new link to this server."""
+        refresh_token = grant.get("refresh_token")
+        if not refresh_token:
+            raise EntraError("Entra did not issue a refresh token.")
+        label, client_id = server["label"], server["auth"]["client_id"]
+        link_id = store_mcp_user_credential(
+            user_id, org_id, label, refresh_token, server["url"], client_id
+        )
+        self._forget(org_id, label, user_id)
+        key = CacheKey(org_id, user_id, label, server["url"], client_id, link_id)
+        self._cache(key, grant)
+        return key
 
-    def unlink(self, user_id: str, label: str) -> bool:
-        return self.revoke(user_id, user_id, label)
+    def unlink(self, user_id: str, org_id: str, label: str) -> bool:
+        return self.revoke(user_id, org_id, user_id, label)
 
-    def revoke(self, actor: str, member: str, label: str) -> bool:
-        return self._delete_links(actor, "user_id = %s AND label = %s", (member, label))
+    def revoke(self, actor: str, org_id: str, member: str, label: str) -> bool:
+        deleted = delete_mcp_user_credentials(actor, org_id, user_id=member, label=label)
+        self._forget(org_id, label, member)
+        return deleted > 0
 
-    def drop_server(self, actor: str, label: str) -> None:
-        self._delete_links(actor, "label = %s", (label,))
+    def drop_server(self, actor: str, org_id: str, label: str) -> None:
+        delete_mcp_user_credentials(actor, org_id, label=label)
+        self._forget(org_id, label)
 
-    def _delete_links(self, actor: str, condition: str, values: tuple[str, ...]) -> bool:
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, actor, log_prefix="[MCP]")
-            cursor.execute(
-                f"DELETE FROM mcp_user_credentials WHERE org_id = %s AND {condition} RETURNING secret_ref",
-                (org_id, *values),
-            )
-            refs = cursor.fetchall()
-            conn.commit()
-        delete_link_secrets(refs)
-        return bool(refs)
-
-    def links(self, actor: str) -> list[dict[str, Any]]:
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, actor, log_prefix="[MCP]")
-            cursor.execute(
-                "SELECT c.user_id, u.email, c.label, c.created_at, c.last_used_at "
-                "FROM mcp_user_credentials c JOIN users u ON u.id = c.user_id AND u.org_id = c.org_id "
-                "WHERE c.org_id = %s ORDER BY c.label, u.email",
-                (org_id,),
-            )
-            return [
-                {"user": user, "displayName": email, "server": label, "linkedAt": linked.isoformat(),
-                 "lastUsedAt": used.isoformat() if used else None}
-                for user, email, label, linked, used in cursor.fetchall()
-            ]
+    def links(self, actor: str, org_id: str) -> list[dict[str, Any]]:
+        return list_mcp_user_credentials(actor, org_id)
 
     def mark_used(self, key: CacheKey) -> None:
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            set_rls_context(cursor, conn, key.user_id, org_id=key.org_id, log_prefix="[MCP]")
-            cursor.execute(
-                "UPDATE mcp_user_credentials SET last_used_at = NOW() WHERE org_id = %s "
-                "AND user_id = %s AND label = %s AND server_url = %s AND client_id = %s",
-                key,
+        """Record a successful call on the link. Best-effort: never fails the call."""
+        if key.user_id is None or key.link_id is None or key.org_id is None:
+            return
+        try:
+            mark_mcp_user_credential_used(key.user_id, key.org_id, key.label, key.link_id)
+        except Exception as exc:
+            logger.warning(
+                "[MCP] Could not record the use of '%s': %s",
+                sanitize(key.label), type(exc).__name__,
             )
-            conn.commit()
 
-    def _mark_reconnect(self, user_id: str, label: str) -> None:
-        with db_pool.get_user_connection() as conn, conn.cursor() as cursor:
-            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[MCP]")
-            cursor.execute(
-                "UPDATE mcp_user_credentials SET status = 'reconnect' WHERE org_id = %s AND user_id = %s AND label = %s",
-                (org_id, user_id, label),
-            )
-            conn.commit()
-
-    def _key(self, user_id: str, server: dict[str, Any]) -> CacheKey:
-        return CacheKey(
-            get_org_id_for_user(user_id), user_id, server["label"], server["url"],
-            server["auth"]["client_id"],
-        )
-
-    def _forget(self, org_id: str | None, label: str, user_id: str) -> None:
-        """Drop one user's cached tokens and tool lists for a label in an org."""
+    def _forget(self, org_id: str | None, label: str, user_id: str | None = None) -> None:
+        """Drop cached tokens and tool lists for a label in an org: one user's, or everyone's."""
         with self.lock:
             for cache in (self.access_tokens, self.tools):
                 for key in [
                     k
                     for k in cache
-                    if k.org_id == org_id and k.label == label and k.user_id == user_id
+                    if k.org_id == org_id and k.label == label
+                    and (user_id is None or k.user_id == user_id)
                 ]:
                     del cache[key]
 
@@ -331,46 +315,94 @@ class UserTokens:
         return token if expires - TOKEN_SKEW_SECONDS > time.time() else None
 
     def _cache(self, key: CacheKey, grant: dict[str, Any]) -> None:
+        now = time.time()
         with self.lock:
+            # Keys of replaced links are never read again; let them go once expired.
+            for stale in [k for k, (_, expires) in self.access_tokens.items() if expires <= now]:
+                del self.access_tokens[stale]
             self.access_tokens[key] = (
                 grant["access_token"],
-                time.time() + float(grant.get("expires_in", 3600)),
+                now + float(grant.get("expires_in", 3600)),
             )
 
-    def resolve(self, user_id: str, server: dict[str, Any]) -> Resolution:
+    def resolve(
+        self, user_id: str, server: dict[str, Any], org_id: str | None = None
+    ) -> Resolution:
         """A current access token for this user, or why there is none."""
-        key = self._key(user_id, server)
-        link = self._link(user_id, key.label)
+        org_id = self._org(user_id, org_id)
+        label, url, client_id = server["label"], server["url"], server["auth"]["client_id"]
+        link = get_mcp_user_credential(user_id, org_id, label) if org_id else None
         if link is None:
             return Resolution(LinkStatus.NOT_LINKED)
-        ref, url, client_id, status = link
-        if (url, client_id) != (key.url, key.client_id) or status == LinkStatus.RECONNECT:
+        if (link.server_url, link.client_id) != (url, client_id) or link.status == LinkStatus.RECONNECT:
             return Resolution(LinkStatus.RECONNECT)
+        key = CacheKey(org_id, user_id, label, url, client_id, link.link_id)
         if token := self._cached(key):
-            return Resolution(LinkStatus.LINKED, token)
-        refresh_token = get_secrets_backend().get_secret(ref)
+            return Resolution(LinkStatus.LINKED, token, key)
         try:
+            refresh_token = get_secrets_backend().get_secret(link.secret_ref)
             grant = EntraApp.model_validate(server["auth"]).grant(
                 {"grant_type": GrantType.REFRESH_TOKEN, "refresh_token": refresh_token}
             )
+        except EntraConfigError as exc:
+            logger.warning(
+                "[MCP] Entra refused the app for '%s', keeping the link: %s",
+                sanitize(label), sanitize(exc),
+            )
+            return Resolution(LinkStatus.UNAVAILABLE)
         except EntraUnavailable as exc:
             logger.warning(
-                "[MCP] Entra is unavailable for '%s': %s",
-                sanitize(server["label"]),
-                sanitize(exc),
+                "[MCP] Entra is unavailable for '%s': %s", sanitize(label), sanitize(exc)
             )
             return Resolution(LinkStatus.UNAVAILABLE)
         except EntraError as exc:
             logger.warning(
-                "[MCP] Entra refused the refresh for '%s': %s",
-                sanitize(server["label"]),
-                sanitize(exc),
+                "[MCP] Entra refused the refresh for '%s': %s", sanitize(label), sanitize(exc)
             )
-            self._mark_reconnect(user_id, server["label"])
+            set_mcp_user_credential_status(
+                user_id, org_id, label, link.link_id, LinkStatus.RECONNECT
+            )
             return Resolution(LinkStatus.RECONNECT)
-        self.remember(user_id, server, grant)
+        except Exception as exc:
+            # The secret could not be read: the backend is down, or the link is
+            # being revoked right now. Neither says the grant is bad.
+            logger.warning(
+                "[MCP] Could not read the credential for '%s': %s",
+                sanitize(label), type(exc).__name__,
+            )
+            return Resolution(LinkStatus.UNAVAILABLE)
+        if not self._still_linked(user_id, org_id, label, link.link_id, grant):
+            # Revoked or replaced while the refresh was in flight: the grant is discarded.
+            return Resolution(LinkStatus.NOT_LINKED)
         self._cache(key, grant)
-        return Resolution(LinkStatus.LINKED, grant["access_token"])
+        return Resolution(LinkStatus.LINKED, grant["access_token"], key)
+
+    @staticmethod
+    def _still_linked(
+        user_id: str, org_id: str, label: str, link_id: str, grant: dict[str, Any]
+    ) -> bool:
+        """Keep a rotated refresh token, only for the same link. False when it is gone."""
+        if rotated := grant.get("refresh_token"):
+            return update_mcp_user_credential(user_id, org_id, label, link_id, rotated)
+        link = get_mcp_user_credential(user_id, org_id, label)
+        return link is not None and link.link_id == link_id
+
+    def current_token(self, key: CacheKey, server: dict[str, Any]) -> str | None:
+        """A current token for exactly this link, or None when it changed or is gone.
+
+        For a call that waited, e.g. on the user's confirmation: the token it was
+        listed with may have expired, and the link may have been revoked meanwhile.
+        """
+        if key.user_id is None:
+            try:
+                return self._app_token(key, server)
+            except EntraError:
+                return None
+        match self.resolve(key.user_id, server, key.org_id):
+            case Resolution(LinkStatus.LINKED, str() as token, resolved) if resolved == key:
+                return token
+            case _:
+                return None
 
     def as_user(
         self, user_id: str, server: dict[str, Any], *, ttl_seconds: int = 300
@@ -380,13 +412,18 @@ class UserTokens:
         ttl_seconds: how long a user's tool list is reused, so a server redeploy shows within minutes.
         """
         match self.resolve(user_id, server):
-            case Resolution(LinkStatus.LINKED, str() as token):
-                key = self._key(user_id, server)
-                if listed := self._listed(key, server, token, ttl_seconds):
-                    return {**listed, "entra_user_link": key}
-                return None
+            case Resolution(LinkStatus.LINKED, str() as token, CacheKey() as key):
+                return self._listed(key, server, token, ttl_seconds)
             case _:
                 return None
+
+    def _app_token(self, key: CacheKey, server: dict[str, Any]) -> str:
+        if token := self._cached(key):
+            return token
+        app = EntraApp.model_validate(server["auth"])
+        grant = app.grant({"grant_type": GrantType.CLIENT_CREDENTIALS, "scope": app.app_scope})
+        self._cache(key, grant)
+        return grant["access_token"]
 
     def as_app(
         self, user_id: str, server: dict[str, Any], *, ttl_seconds: int = 300
@@ -396,16 +433,12 @@ class UserTokens:
         None when the token carries no app role, since the server would refuse it for
         every tool, or when Entra could not be asked.
         """
-        key = self._key(user_id, server)._replace(user_id=None)
+        key = CacheKey(
+            get_org_id_for_user(user_id), None, server["label"], server["url"],
+            server["auth"]["client_id"],
+        )
         try:
-            token = self._cached(key)
-            if token is None:
-                app = EntraApp.model_validate(server["auth"])
-                grant = app.grant(
-                    {"grant_type": GrantType.CLIENT_CREDENTIALS, "scope": app.app_scope}
-                )
-                self._cache(key, grant)
-                token = grant["access_token"]
+            token = self._app_token(key, server)
             roles = roles_claim(token)
         except EntraError as exc:
             logger.warning(
@@ -432,7 +465,8 @@ class UserTokens:
         """The server with this token and its tool list, or None while its listing is failing.
 
         A failed listing is remembered for FAILED_LISTING_TTL_SECONDS, so an unreachable
-        server is not probed on every MCP call.
+        server is not probed on every MCP call. The result carries the link and the
+        stored settings, so a call can check the link again before it is sent.
         """
         auth = {"type": "bearer", "token": token}
         with self.lock:
@@ -455,14 +489,14 @@ class UserTokens:
                     sanitize(exc),
                 )
                 tools, ttl = None, FAILED_LISTING_TTL_SECONDS
+            now = time.time()
             with self.lock:
-                self.tools[key] = (tools, time.time() + ttl)
-        return None if tools is None else {**server, "auth": auth, "tools": tools}
-
-
-def delete_link_secrets(rows: list[tuple[str]]) -> None:
-    for (ref,) in rows:
-        get_secrets_backend().delete_secret(ref)
+                for stale in [k for k, (_, until) in self.tools.items() if until <= now]:
+                    del self.tools[stale]
+                self.tools[key] = (tools, now + ttl)
+        if tools is None:
+            return None
+        return {**server, "auth": auth, "tools": tools, "entra_link": key, "entra_server": server}
 
 
 user_tokens = UserTokens()

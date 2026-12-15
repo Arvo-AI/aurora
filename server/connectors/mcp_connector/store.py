@@ -208,6 +208,36 @@ def upsert_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str]:
     return True, ""
 
 
+def add_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str, int]:
+    """Add a server whose label must be new. Returns (ok, error_message, http_status).
+
+    Create-only, unlike ``upsert_server``: when two registrations of one label
+    race, the second is refused rather than replacing the first. The org's
+    server list is one secret written by read-modify-write, so the check and
+    the write hold a per-org database lock.
+    """
+    from utils.auth.stateless_auth import resolve_org_id
+    from utils.db.connection_pool import db_pool
+
+    org_id = resolve_org_id(user_id)
+    if not org_id:
+        return False, "No organization context", 403
+    label = server.get("label", "")
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        # Transaction-scoped: released by the commit, or by the pool's rollback on error.
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"mcp-servers:{org_id}",))
+        servers = list_servers(user_id)
+        if any(s.get("label") == label for s in servers):
+            conn.commit()
+            return False, f"A server labelled '{label}' already exists", 409
+        if len(servers) >= MAX_SERVERS:
+            conn.commit()
+            return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
+        save_servers(user_id, [*servers, server])
+        conn.commit()
+    return True, "", 200
+
+
 def set_tool_mode(user_id: str, label: str, tool_name: str, mode: str) -> Tuple[bool, str]:
     """Persist one tool's override. Returns (ok, error_message).
 

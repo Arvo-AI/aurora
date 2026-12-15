@@ -1250,7 +1250,24 @@ def initialize_tables():
                         created_at TIMESTAMP DEFAULT NOW(),
                         status VARCHAR(16) NOT NULL DEFAULT 'linked',
                         updated_at TIMESTAMP DEFAULT NOW(),
+                        link_id VARCHAR(64) NOT NULL DEFAULT md5(random()::text),
                         UNIQUE (org_id, user_id, label)
+                    );
+
+                    -- A new one per sign-in, so a cached token or a refresh in flight
+                    -- for a revoked or replaced link can never pass as the current one.
+                    ALTER TABLE mcp_user_credentials
+                        ADD COLUMN IF NOT EXISTS link_id VARCHAR(64) NOT NULL DEFAULT md5(random()::text);
+                """,
+                # Secrets whose database rows are already deleted. Queued in the same
+                # transaction as the delete and removed once the secrets backend has
+                # deleted them, so a backend outage leaves them to retry instead of
+                # orphaned (utils/secrets/pending_deletions.py). References only.
+                "pending_secret_deletions": """
+                    CREATE TABLE IF NOT EXISTS pending_secret_deletions (
+                        secret_ref VARCHAR(512) PRIMARY KEY,
+                        queued_at TIMESTAMP DEFAULT NOW(),
+                        attempts INTEGER NOT NULL DEFAULT 0
                     );
                 """,
                 # A laptop running the aurora CLI. It runs Aurora's read-only commands

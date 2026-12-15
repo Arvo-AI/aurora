@@ -164,6 +164,7 @@ celery_app.conf.update(
         'routes.servicenow.tasks',
         'routes.slack.slack_onboarding',
         'utils.terminal.terminal_pod_cleanup',
+        'utils.secrets.pending_deletions',
         'chat.background.task',
         'chat.background.rca_dispatch',
         'chat.background.summarization',
@@ -191,6 +192,7 @@ celery_app.conf.update(
     # Periodic task schedule
     beat_schedule={
         'retry-due-slack-source-replies': {'task': 'tasks.slack_source_reply.retry_due', 'schedule': 60.0},
+        'retry-pending-secret-deletions': {'task': 'utils.secrets.pending_deletions.retry', 'schedule': 3600.0},
         'cleanup-idle-terminal-pods': {
             'task': 'utils.terminal.terminal_pod_cleanup.cleanup_terminal_pods_task',
             'schedule': 600.0,  # Every 10 minutes

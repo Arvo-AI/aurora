@@ -3,10 +3,12 @@ Token storage and retrieval for providers (GCP, AWS, Azure).
 Manages storing tokens in Vault and database references.
 """
 
+import hashlib
 import json
 import logging
+import secrets
 import time
-from typing import Dict, Optional, List, Any
+from typing import Dict, Optional, List, Any, NamedTuple
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from utils.log_sanitizer import safe_provider, hash_for_log
@@ -628,3 +630,223 @@ def _schedule_prediscovery(user_id: str) -> None:
         logger.info("[STORE-TOKENS] Scheduled prediscovery for user_hash=%s (10min delay)", hash_for_log(user_id))
     except Exception as e:
         logger.debug("[STORE-TOKENS] Could not schedule prediscovery: %s", e)
+
+
+# --- Per-user MCP credentials -------------------------------------------------
+# A per-user (Entra) custom MCP server keeps one credential per (org, user, label)
+# in mcp_user_credentials, where user_tokens keeps one per (org, provider) for the
+# whole org. The refresh token is in the secrets backend; the row holds its
+# reference. Every write and delete of those rows goes through these helpers, and
+# every deleted reference goes through utils.secrets.pending_deletions.
+
+_MCP_LOG = "[MCP-CREDENTIALS]"
+
+
+class McpUserCredential(NamedTuple):
+    """One user's link to one per-user MCP server.
+
+    ``link_id`` is new on every sign-in, so a revoked or replaced link never
+    matches what was cached for it, or a refresh that was in flight for it.
+    """
+
+    link_id: str
+    secret_ref: str
+    server_url: str
+    client_id: str
+    status: str
+
+
+def _mcp_secret_name(org_id: str, user_id: str, label: str, link_id: str) -> str:
+    digest = hashlib.sha256(f"{org_id}|{user_id}|{label}|{link_id}".encode()).hexdigest()
+    return f"aurora-mcp-user-{digest[:40]}"
+
+
+def _discard_secrets(refs: List[str]) -> None:
+    """Queue and delete secrets that no row references, outside any transaction."""
+    from utils.secrets.pending_deletions import drain_secret_deletions, queue_secret_deletions
+
+    if not refs:
+        return
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            queue_secret_deletions(cursor, refs)
+            conn.commit()
+    except Exception as exc:
+        logger.warning("%s Could not queue %d secret(s) for deletion: %s", _MCP_LOG, len(refs), type(exc).__name__)
+    drain_secret_deletions(refs)
+
+
+def store_mcp_user_credential(
+    user_id: str, org_id: str, label: str, refresh_token: str, server_url: str, client_id: str
+) -> str:
+    """Keep a fresh sign-in as a new link and return its ``link_id``.
+
+    Replaces the user's earlier link to the same server, whose secret is deleted.
+    """
+    from utils.secrets import get_secrets_backend
+    from utils.secrets.pending_deletions import drain_secret_deletions, queue_secret_deletions
+
+    link_id = secrets.token_hex(16)
+    ref = get_secrets_backend().store_secret(
+        _mcp_secret_name(org_id, user_id, label, link_id), refresh_token
+    )
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_MCP_LOG):
+                raise RuntimeError("no org context for the MCP credential")
+            cursor.execute(
+                "SELECT secret_ref FROM mcp_user_credentials "
+                "WHERE org_id = %s AND user_id = %s AND label = %s FOR UPDATE",
+                (org_id, user_id, label),
+            )
+            previous = cursor.fetchone()
+            cursor.execute(
+                "INSERT INTO mcp_user_credentials "
+                "(org_id, user_id, label, secret_ref, server_url, client_id, link_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (org_id, user_id, label) DO UPDATE SET "
+                "secret_ref = EXCLUDED.secret_ref, server_url = EXCLUDED.server_url, "
+                "client_id = EXCLUDED.client_id, link_id = EXCLUDED.link_id, status = 'linked', "
+                "created_at = NOW(), updated_at = NOW(), last_used_at = NULL",
+                (org_id, user_id, label, ref, server_url, client_id, link_id),
+            )
+            replaced = queue_secret_deletions(cursor, [previous[0]] if previous else [])
+            conn.commit()
+    except Exception:
+        _discard_secrets([ref])
+        raise
+    drain_secret_deletions(replaced)
+    return link_id
+
+
+def update_mcp_user_credential(
+    user_id: str, org_id: str, label: str, link_id: str, refresh_token: str
+) -> bool:
+    """Keep a refreshed grant, only while the same link still exists.
+
+    False, with the new secret deleted again, when the link was revoked or
+    replaced while the refresh was in flight: a refresh must never restore it.
+    """
+    from utils.secrets import get_secrets_backend
+
+    ref = get_secrets_backend().store_secret(
+        _mcp_secret_name(org_id, user_id, label, link_id), refresh_token
+    )
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_MCP_LOG):
+                raise RuntimeError("no org context for the MCP credential")
+            cursor.execute(
+                "UPDATE mcp_user_credentials SET secret_ref = %s, status = 'linked', updated_at = NOW() "
+                "WHERE org_id = %s AND user_id = %s AND label = %s AND link_id = %s",
+                (ref, org_id, user_id, label, link_id),
+            )
+            kept = cursor.rowcount == 1
+            conn.commit()
+    except Exception:
+        _discard_secrets([ref])
+        raise
+    if not kept:
+        _discard_secrets([ref])
+    return kept
+
+
+def get_mcp_user_credential(user_id: str, org_id: str, label: str) -> Optional[McpUserCredential]:
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_MCP_LOG):
+            return None
+        cursor.execute(
+            "SELECT link_id, secret_ref, server_url, client_id, status FROM mcp_user_credentials "
+            "WHERE org_id = %s AND user_id = %s AND label = %s",
+            (org_id, user_id, label),
+        )
+        row = cursor.fetchone()
+    return McpUserCredential(*row) if row else None
+
+
+def set_mcp_user_credential_status(
+    user_id: str, org_id: str, label: str, link_id: str, status: str
+) -> None:
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_MCP_LOG):
+            return
+        cursor.execute(
+            "UPDATE mcp_user_credentials SET status = %s, updated_at = NOW() "
+            "WHERE org_id = %s AND user_id = %s AND label = %s AND link_id = %s",
+            (status, org_id, user_id, label, link_id),
+        )
+        conn.commit()
+
+
+def mark_mcp_user_credential_used(user_id: str, org_id: str, label: str, link_id: str) -> None:
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_MCP_LOG):
+            return
+        cursor.execute(
+            "UPDATE mcp_user_credentials SET last_used_at = NOW() "
+            "WHERE org_id = %s AND user_id = %s AND label = %s AND link_id = %s",
+            (org_id, user_id, label, link_id),
+        )
+        conn.commit()
+
+
+def list_mcp_user_credentials(actor: str, org_id: str) -> List[Dict[str, Any]]:
+    """Every member's links in the org, without credentials."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, actor, org_id=org_id, log_prefix=_MCP_LOG):
+            return []
+        cursor.execute(
+            "SELECT c.user_id, u.email, c.label, c.created_at, c.last_used_at "
+            "FROM mcp_user_credentials c JOIN users u ON u.id = c.user_id AND u.org_id = c.org_id "
+            "WHERE c.org_id = %s ORDER BY c.label, u.email",
+            (org_id,),
+        )
+        rows = cursor.fetchall()
+    return [
+        {
+            "user": user, "displayName": email, "server": label,
+            "linkedAt": linked.isoformat() if linked else None,
+            "lastUsedAt": used.isoformat() if used else None,
+        }
+        for user, email, label, linked, used in rows
+    ]
+
+
+def purge_mcp_user_credentials(
+    cursor, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None
+) -> List[str]:
+    """Delete links in the caller's transaction and queue their secrets.
+
+    With neither ``user_id`` nor ``label``, every link in the org. The caller
+    commits, then passes the returned references to ``drain_secret_deletions``
+    (or leaves them to the retry task).
+    """
+    from utils.secrets.pending_deletions import queue_secret_deletions
+
+    conditions, values = ["org_id = %s"], [org_id]
+    if user_id is not None:
+        conditions.append("user_id = %s")
+        values.append(user_id)
+    if label is not None:
+        conditions.append("label = %s")
+        values.append(label)
+    cursor.execute(
+        f"DELETE FROM mcp_user_credentials WHERE {' AND '.join(conditions)} RETURNING secret_ref",
+        tuple(values),
+    )
+    return queue_secret_deletions(cursor, [row[0] for row in cursor.fetchall()])
+
+
+def delete_mcp_user_credentials(
+    actor: str, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None
+) -> int:
+    """Delete links and their secrets. Returns how many links were deleted."""
+    from utils.secrets.pending_deletions import drain_secret_deletions
+
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, actor, org_id=org_id, log_prefix=_MCP_LOG):
+            return 0
+        refs = purge_mcp_user_credentials(cursor, org_id, user_id=user_id, label=label)
+        conn.commit()
+    drain_secret_deletions(refs)
+    return len(refs)

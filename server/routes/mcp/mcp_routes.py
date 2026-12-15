@@ -44,6 +44,7 @@ from connectors.mcp_connector.oauth import (
 )
 from connectors.mcp_connector.store import (
     MAX_SERVERS,
+    add_server,
     list_servers,
     find_server,
     is_read_tool,
@@ -56,6 +57,7 @@ from connectors.mcp_connector.store import (
 )
 from utils.auth.oauth2_state_cache import retrieve_oauth2_state, store_oauth2_state
 from utils.auth.rbac_decorators import require_permission
+from utils.auth.stateless_auth import get_org_id_from_request
 from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
@@ -69,7 +71,10 @@ MAX_HEADER_NAME_CHARS = 64
 # Namespaces this connector's OAuth state so a state minted for Notion or Jira
 # cannot be redeemed here.
 _OAUTH_ENDPOINT = "mcp_server"
-_ENTRA_ENDPOINT = "mcp_entra"
+# Registering a per-user server and linking one's own account are separate
+# flows with separate permissions, so neither state can complete the other.
+_ENTRA_REGISTER_ENDPOINT = "mcp_entra_register"
+_ENTRA_LINK_ENDPOINT = "mcp_entra_link"
 
 MAX_CLIENT_ERROR_CHARS = 300
 
@@ -142,8 +147,20 @@ def _probe_sync(url: str, auth: Dict[str, Any], transport: str, on_refresh=None)
     return asyncio.run(probe(url, auth, transport, on_refresh))
 
 
-def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]:
-    """Validate, probe, and store one server. Returns (flask_response, status)."""
+def _register(
+    user_id: str,
+    data: Dict[str, Any],
+    label: str,
+    *,
+    probe_token: str | None = None,
+    create_only: bool = False,
+) -> Tuple[Any, int]:
+    """Validate, probe, and store one server. Returns (flask_response, status).
+
+    ``probe_token``: a per-user server is probed with this bearer token instead of
+    the caller's stored link (a registration that has not stored one yet).
+    ``create_only``: refuse with 409 when the label exists by the time of the write.
+    """
     url = str(data.get("url") or "").strip()
     if not url or len(url) > MAX_URL_CHARS:
         return jsonify({"error": "url is required"}), 400
@@ -182,9 +199,11 @@ def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]
 
     # A per-user server is probed as the caller, with their own token.
     probe_auth = auth
-    if is_entra(auth):
+    if is_entra(auth) and probe_token:
+        probe_auth = {"type": "bearer", "token": probe_token}
+    elif is_entra(auth):
         match user_tokens.resolve(
-            user_id, {"label": label, "url": url, "auth": auth}
+            user_id, {"label": label, "url": url, "auth": auth}, get_org_id_from_request()
         ):
             case Resolution(LinkStatus.LINKED, str() as token):
                 probe_auth = {"type": "bearer", "token": token}
@@ -223,9 +242,14 @@ def _register(user_id: str, data: Dict[str, Any], label: str) -> Tuple[Any, int]
         "validated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    ok, error = upsert_server(user_id, server)
-    if not ok:
-        return jsonify({"error": error}), 400
+    if create_only:
+        ok, error, status = add_server(user_id, server)
+        if not ok:
+            return jsonify({"error": error}), status
+    else:
+        ok, error = upsert_server(user_id, server)
+        if not ok:
+            return jsonify({"error": error}), 400
 
     logger.info(
         "[MCP] Registered server '%s' for user %s (%d tools, transport=%s)",
@@ -401,9 +425,10 @@ def get_servers(user_id):
     """List registered MCP servers, without credentials."""
     servers = list_servers(user_id)
     summaries = [server_summary(s) for s in servers]
+    org_id = get_org_id_from_request()
     for summary, s in zip(summaries, servers):
         if is_entra(s.get("auth")):
-            summary["link"] = user_tokens.link_status(user_id, s)
+            summary["link"] = user_tokens.link_status(user_id, s, org_id)
             summary["linked"] = summary["link"] == LinkStatus.LINKED
     return jsonify({
         "servers": summaries,
@@ -444,12 +469,22 @@ def refresh_server(user_id, label):
     }, existing["label"])
 
 
+def _json_object() -> Dict[str, Any] | None:
+    """The request body when it is a JSON object, else None (a list or scalar is a 400)."""
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    return data if isinstance(data, dict) else None
+
+
 @mcp_bp.route("/servers/entra/start", methods=["POST"])
 @require_permission("connectors", "write")
 def entra_start(user_id):
     """Start registering a per-user Entra server. The registrar signs in first;
-    ``entra_complete`` stores the server once it lists tools for them."""
-    data = request.get_json(silent=True) or {}
+    ``entra_register_complete`` stores the server once it lists tools for them."""
+    data = _json_object()
+    if data is None:
+        return jsonify({"error": "Expected a JSON object"}), 400
     label = slugify_label(data.get("label"))
     if not label:
         return jsonify({"error": "label is required (letters, digits and dashes)"}), 400
@@ -464,7 +499,10 @@ def entra_start(user_id):
         fields = ", ".join(str(e["loc"][0]) for e in exc.errors())
         return jsonify({"error": f"Check the Entra settings: {fields}"}), 400
     transport = str(data.get("transport") or "auto").lower()
-    return jsonify(_entra_sign_in(user_id, app, label, url, transport if transport in TRANSPORTS else "auto"))
+    return jsonify(_entra_sign_in(
+        user_id, _ENTRA_REGISTER_ENDPOINT, app, label, url,
+        transport if transport in TRANSPORTS else "auto",
+    ))
 
 
 @mcp_bp.route("/servers/<label>/entra/link", methods=["POST"])
@@ -474,62 +512,127 @@ def entra_link(user_id, label):
     server = find_server(user_id, label)
     if not server or not is_entra(server.get("auth")):
         return jsonify({"error": "Unknown per-user MCP server"}), 404
-    return jsonify(_entra_sign_in(user_id, EntraApp.model_validate(server["auth"]), server["label"], server["url"]))
+    return jsonify(_entra_sign_in(
+        user_id, _ENTRA_LINK_ENDPOINT, EntraApp.model_validate(server["auth"]),
+        server["label"], server["url"],
+    ))
 
 
-def _entra_sign_in(user_id: str, app: EntraApp, label: str, url: str, transport: str | None = None) -> Dict[str, str]:
+def _entra_sign_in(
+    user_id: str, endpoint: str, app: EntraApp, label: str, url: str, transport: str = "auto"
+) -> Dict[str, str]:
     state = secrets.token_urlsafe(32)
     authorize_url, verifier = app.authorize_url(_redirect_uri(), state)
-    # The client secret stays in the state cache with the verifier, never in the browser.
-    flow = {"label": label, "url": url, "auth": app.model_dump(), "transport": transport}
-    store_oauth2_state(state, user_id, _ENTRA_ENDPOINT, project_id=json.dumps(flow), code_verifier=verifier)
+    # The client secret stays in the state cache with the verifier, never in the
+    # browser. The org is the one this request was authorized in, so the flow
+    # cannot be completed in another.
+    flow = {
+        "label": label, "url": url, "auth": app.model_dump(), "transport": transport,
+        "org_id": get_org_id_from_request(),
+    }
+    store_oauth2_state(state, user_id, endpoint, project_id=json.dumps(flow), code_verifier=verifier)
     return {"authorizeUrl": authorize_url, "state": state}
+
+
+class _SignInRefused(Exception):
+    """A sign-in that cannot be completed. The message is safe to show."""
+
+
+def _redeem_entra(user_id: str, endpoint: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Check the sign-in state and redeem its code. Returns ``(sign_in, grant)``.
+
+    Raises _SignInRefused, answered with a 400.
+    """
+    data = _json_object()
+    if data is None:
+        raise _SignInRefused("Expected a JSON object")
+    code, state = data.get("code"), data.get("state")
+    if not isinstance(code, str) or not isinstance(state, str) or not code or not state:
+        raise _SignInRefused("code and state are required")
+    flow = retrieve_oauth2_state(state)
+    if not flow:
+        raise _SignInRefused("Invalid or expired sign-in state")
+    if flow.get("user_id") != user_id or flow.get("endpoint") != endpoint:
+        logger.warning("[MCP] Entra state mismatch for user %s", sanitize(user_id))
+        raise _SignInRefused("Sign-in state mismatch")
+    # Written by _entra_sign_in and bound to this user above, so it is trusted.
+    sign_in = json.loads(flow["project_id"])
+    # Completing in another org than the one that authorized the start would
+    # store the server or link where that check never happened.
+    if not sign_in.get("org_id") or sign_in["org_id"] != get_org_id_from_request():
+        logger.warning("[MCP] Entra sign-in completed in another org by user %s", sanitize(user_id))
+        raise _SignInRefused("Sign-in started in another organization; start again")
+    app = EntraApp.model_validate(sign_in["auth"])
+    try:
+        grant = app.grant({
+            "grant_type": "authorization_code", "code": code,
+            "redirect_uri": _redirect_uri(), "code_verifier": flow["code_verifier"],
+        })
+    except EntraError as exc:
+        raise _SignInRefused(_client_error(exc)) from exc
+    if not grant.get("refresh_token"):
+        raise _SignInRefused("Entra did not issue a refresh token")
+    return sign_in, grant
+
+
+@mcp_bp.route("/servers/entra/register/complete", methods=["POST"])
+@require_permission("connectors", "write")
+def entra_register_complete(user_id):
+    """Redeem the registrar's code, store the server once it lists tools for
+    them, then keep their link. Needs ``connectors:write`` now, not only at the start."""
+    try:
+        sign_in, grant = _redeem_entra(user_id, _ENTRA_REGISTER_ENDPOINT)
+    except _SignInRefused as exc:
+        return jsonify({"error": str(exc)}), 400
+    label, org_id = sign_in["label"], sign_in["org_id"]
+    # Probed with the fresh access token, which is neither stored nor cached: a
+    # server that refuses it must leave no link behind.
+    response, status = _register(
+        user_id,
+        {"url": sign_in["url"], "transport": sign_in["transport"], "_auth": sign_in["auth"]},
+        label,
+        probe_token=grant["access_token"],
+        create_only=True,
+    )
+    if status != 200:
+        return response, status
+    try:
+        user_tokens.link(user_id, org_id, {"label": label, "url": sign_in["url"], "auth": sign_in["auth"]}, grant)
+    except Exception as exc:
+        logger.error(
+            "[MCP] Could not keep the link for '%s', removing the server: %s",
+            sanitize(label), type(exc).__name__,
+        )
+        remove_server(user_id, label)
+        return jsonify({"error": "Could not save your account link; the server was not added"}), 500
+    return response, status
 
 
 @mcp_bp.route("/servers/entra/complete", methods=["POST"])
 @require_permission("connectors", "read")
 def entra_complete(user_id):
-    """Redeem the caller's code and keep their refresh token. A registration
-    (started with ``connectors:write``, state bound to that caller) then stores
-    the server; a link is done."""
-    data = request.get_json(silent=True) or {}
-    code, state = data.get("code"), data.get("state")
-    if not code or not state:
-        return jsonify({"error": "code and state are required"}), 400
-    flow = retrieve_oauth2_state(state)
-    if not flow:
-        return jsonify({"error": "Invalid or expired sign-in state"}), 400
-    if flow.get("user_id") != user_id or flow.get("endpoint") != _ENTRA_ENDPOINT:
-        logger.warning("[MCP] Entra state mismatch for user %s", sanitize(user_id))
-        return jsonify({"error": "Sign-in state mismatch"}), 400
-    # Written by _entra_sign_in and bound to this user above, so it is trusted.
-    sign_in = json.loads(flow["project_id"])
-    label, app = sign_in["label"], EntraApp.model_validate(sign_in["auth"])
+    """Redeem the caller's code and keep it as their own link to an existing server."""
     try:
-        token = app.grant({
-            "grant_type": "authorization_code", "code": code,
-            "redirect_uri": _redirect_uri(), "code_verifier": flow["code_verifier"],
-        })
-    except EntraError as exc:
-        return jsonify({"error": _client_error(exc)}), 400
-    if not token.get("refresh_token"):
-        return jsonify({"error": "Entra did not issue a refresh token"}), 400
-    server = {"label": label, "url": sign_in["url"], "auth": app.model_dump()}
-    user_tokens.remember(user_id, server, token)
-
-    match sign_in["transport"]:
-        case str() as transport:
-            return _register(user_id, {"url": server["url"], "transport": transport, "_auth": server["auth"]}, label)
-        case None:
-            logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
-            return jsonify({"success": True, "linked": True})
+        sign_in, grant = _redeem_entra(user_id, _ENTRA_LINK_ENDPOINT)
+    except _SignInRefused as exc:
+        return jsonify({"error": str(exc)}), 400
+    label = sign_in["label"]
+    server = find_server(user_id, label)
+    # The server may have been removed or reconfigured while the user signed in.
+    if not server or not is_entra(server.get("auth")) or (
+        server["url"], server["auth"].get("client_id")
+    ) != (sign_in["url"], sign_in["auth"]["client_id"]):
+        return jsonify({"error": "This server changed while you signed in; try again"}), 409
+    user_tokens.link(user_id, sign_in["org_id"], server, grant)
+    logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
+    return jsonify({"success": True, "linked": True})
 
 
 @mcp_bp.route("/servers/<label>/entra/link", methods=["DELETE"])
 @require_permission("connectors", "read")
 def entra_unlink(user_id, label):
     """Forget the caller's own credential for a per-user server."""
-    if not user_tokens.unlink(user_id, slugify_label(label)):
+    if not user_tokens.unlink(user_id, get_org_id_from_request(), slugify_label(label)):
         return jsonify({"error": "Not linked"}), 404
     return jsonify({"success": True, "linked": False})
 
@@ -559,7 +662,7 @@ def delete_server(user_id, label):
     """Remove one server; removing the last one deletes the stored secret."""
     if not remove_server(user_id, label):
         return jsonify({"error": "Unknown MCP server"}), 404
-    user_tokens.drop_server(user_id, slugify_label(label))
+    user_tokens.drop_server(user_id, get_org_id_from_request(), slugify_label(label))
     logger.info("[MCP] Removed server '%s' for user %s", sanitize(label), sanitize(user_id))
     return jsonify({"success": True, "remaining": len(list_servers(user_id))})
 
@@ -567,13 +670,15 @@ def delete_server(user_id, label):
 @mcp_bp.route("/links", methods=["GET"])
 @require_permission("connectors", "write")
 def list_links(user_id):
-    return jsonify({"links": user_tokens.links(user_id)})
+    """Every member's account links, without credentials."""
+    return jsonify({"links": user_tokens.links(user_id, get_org_id_from_request())})
 
 
 @mcp_bp.route("/links/<member_id>/<label>", methods=["DELETE"])
 @require_permission("connectors", "write")
 def revoke_link(user_id, member_id, label):
-    if not user_tokens.revoke(user_id, member_id, slugify_label(label)):
+    """Delete one member's account link."""
+    if not user_tokens.revoke(user_id, get_org_id_from_request(), member_id, slugify_label(label)):
         return jsonify({"error": "Not linked"}), 404
     return jsonify({"success": True})
 

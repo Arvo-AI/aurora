@@ -8,7 +8,8 @@ from flask import Blueprint, request, jsonify
 from services.actions.ownership import reassign_actions_to_admin
 from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
-from connectors.mcp_connector.entra import delete_link_secrets
+from utils.auth.token_management import purge_mcp_user_credentials
+from utils.secrets.pending_deletions import drain_secret_deletions
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
 from utils.auth import VALID_ROLES, normalize_email
@@ -94,6 +95,8 @@ def _cleanup_empty_org(cursor, org_id: str) -> bool:
     if cursor.fetchone()[0] == 0:
         cursor.execute("DELETE FROM org_invitations WHERE org_id = %s", (org_id,))
         _purge_vault_secrets(cursor, org_id=org_id)
+        # Queued, not deleted here: the caller commits, and the retry task deletes them.
+        purge_mcp_user_credentials(cursor, org_id)
         cursor.execute(_USER_SCOPED_TABLES_SQL)
         for (tbl,) in cursor.fetchall():
             try:
@@ -114,6 +117,7 @@ def _delete_user_org_data(cursor, user_id: str, org_id: str):
     avoid orphaned secrets.
     """
     _purge_vault_secrets(cursor, user_id=user_id, org_id=org_id)
+    purge_mcp_user_credentials(cursor, org_id, user_id=user_id)
 
     cursor.execute(_USER_SCOPED_TABLES_SQL)
     for (tbl,) in cursor.fetchall():
@@ -125,6 +129,8 @@ def _delete_user_org_data(cursor, user_id: str, org_id: str):
 
 _SHARED_ORG_TABLES = frozenset({
     "user_connections", "user_tokens", "user_manual_vms",
+    # A link to one of the old org's servers means nothing in the new org.
+    "mcp_user_credentials",
 })
 
 
@@ -140,6 +146,9 @@ def _migrate_user_data_only(cursor, user_id: str, new_org_id: str, old_org_id: s
     from utils.db.org_backfill import _safe_update
 
     logger.info("[DBG] _migrate_user_data_only: user=%s old_org=%s new_org=%s", sanitize(user_id), sanitize(old_org_id), sanitize(new_org_id))
+
+    # Deleted below like the other shared tables; their secrets are queued first.
+    purge_mcp_user_credentials(cursor, old_org_id, user_id=user_id)
 
     cursor.execute(_USER_SCOPED_TABLES_SQL)
     for (tbl,) in cursor.fetchall():
@@ -510,11 +519,9 @@ def remove_member(user_id, target_user_id):
                     "WHERE user_id = %s AND org_id = %s AND status = 'active'",
                     (target_user_id, org_id),
                 )
-                cursor.execute(
-                    "DELETE FROM mcp_user_credentials WHERE user_id = %s AND org_id = %s RETURNING secret_ref",
-                    (target_user_id, org_id),
-                )
-                mcp_link_secrets = cursor.fetchall()
+                # Their own Entra links go with them. The secrets are queued in this
+                # transaction and deleted after it commits, or retried later.
+                mcp_link_secrets = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)
                 for tbl in (
                     "user_manual_vms",
                     "user_preferences", "rca_notification_emails", "rca_notification_phones",
@@ -531,12 +538,13 @@ def remove_member(user_id, target_user_id):
                 if not row:
                     return jsonify({"error": "User not found in this org"}), 404
 
-                delete_link_secrets(mcp_link_secrets)
                 for r in get_user_roles_in_org(target_user_id, org_id):
                     remove_role_from_user(target_user_id, r, org_id)
 
                 record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
                                    {"target_user_id": target_user_id}, request)
+                # Never raises: a secret it cannot delete stays queued for the retry task.
+                drain_secret_deletions(mcp_link_secrets)
 
                 return jsonify({"removed": True})
     except Exception as e:

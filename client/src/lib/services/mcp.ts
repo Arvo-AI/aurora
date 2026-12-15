@@ -60,9 +60,27 @@ export interface McpMemberLink {
   user: string;
   displayName?: string;
   server: string;
-  linkedAt: string;
+  linkedAt: string | null;
   lastUsedAt: string | null;
 }
+
+/** A sign-in popup to open: where it goes, and the state its callback must echo. */
+export interface McpSignIn {
+  authorizeUrl: string;
+  state: string;
+}
+
+/** Registering a server: the stored server, and a note when its tools were capped. */
+export interface McpRegistered {
+  server: McpServerSummary;
+  warning?: string;
+}
+
+/** Linking one's own account to an existing per-user server. */
+export interface McpLinked {
+  linked: true;
+}
+
 const CONNECTED_FLAG = 'isMcpConnected';
 
 // Registration probes the remote server, so it can legitimately take a while.
@@ -154,8 +172,8 @@ export const mcpService = {
   },
 
   /** Register a per-user Entra server: returns the registrar's sign-in URL. */
-  async startEntra(payload: McpRegisterPayload): Promise<{ authorizeUrl: string; state: string }> {
-    return apiRequest<{ authorizeUrl: string; state: string }>(`${API_BASE}/entra/start`, {
+  async startEntra(payload: McpRegisterPayload): Promise<McpSignIn> {
+    return apiRequest<McpSignIn>(`${API_BASE}/entra/start`, {
       ...REGISTER_OPTIONS,
       method: 'POST',
       body: JSON.stringify(payload),
@@ -163,23 +181,33 @@ export const mcpService = {
     });
   },
 
-  /** Link the signed-in user's own Microsoft account to a per-user server. */
-  async linkEntra(label: string): Promise<{ authorizeUrl: string; state: string }> {
-    return apiRequest<{ authorizeUrl: string; state: string }>(
-      `${API_BASE}/${encodeURIComponent(label)}/entra/link`,
-      { ...REGISTER_OPTIONS, method: 'POST', cache: 'no-store' },
-    );
-  },
-
-  async completeEntra(code: string, state: string): Promise<{ server?: McpServerSummary; label?: string }> {
-    const data = await apiRequest<{ server?: McpServerSummary; label?: string }>(`${API_BASE}/entra/complete`, {
+  /** Store the server the registrar signed in for. Needs connector write access. */
+  async completeEntraRegistration(code: string, state: string): Promise<McpRegistered> {
+    const data = await apiRequest<McpRegistered>(`${API_BASE}/entra/register/complete`, {
       ...REGISTER_OPTIONS,
       method: 'POST',
       body: JSON.stringify({ code, state }),
       cache: 'no-store',
     });
-    if (data.server) setConnectedFlag(true);
+    setConnectedFlag(true);
     return data;
+  },
+
+  /** Link the signed-in user's own Microsoft account to a per-user server. */
+  async linkEntra(label: string): Promise<McpSignIn> {
+    return apiRequest<McpSignIn>(
+      `${API_BASE}/${encodeURIComponent(label)}/entra/link`,
+      { ...REGISTER_OPTIONS, method: 'POST', cache: 'no-store' },
+    );
+  },
+
+  async completeEntraLink(code: string, state: string): Promise<McpLinked> {
+    return apiRequest<McpLinked>(`${API_BASE}/entra/complete`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify({ code, state }),
+      cache: 'no-store',
+    });
   },
 
   async unlinkEntra(label: string): Promise<void> {

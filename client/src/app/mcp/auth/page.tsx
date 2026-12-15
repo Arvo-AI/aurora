@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Loader2, Plug, RefreshCw, Trash2 } from "lucide-react";
-import ConnectorAuthGuard, { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
+import { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,7 +15,8 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { getUserFriendlyError } from "@/lib/utils";
 import {
-  mcpService, McpDetectResult, McpMemberLink, McpRegisterPayload, McpServerSummary, McpToolMode,
+  mcpService, McpDetectResult, McpMemberLink, McpRegisterPayload, McpServerSummary, McpSignIn,
+  McpToolMode,
 } from "@/lib/services/mcp";
 
 const EMPTY_FORM: McpRegisterPayload = {
@@ -104,6 +105,10 @@ export default function McpAuthPage() {
   // What the probe found this URL needs; null until it runs or the URL changes.
   const [detected, setDetected] = useState<McpDetectResult["authType"] | null>(null);
   const [manual, setManual] = useState(false);
+  // Every Entra sign-in shares one popup window, so a second flow started while
+  // one is open would load over the first one's sign-in page. One at a time.
+  const entraInFlight = useRef(false);
+  const [signingIn, setSigningIn] = useState(false);
   const submitting = phase !== "idle";
 
   const load = useCallback(async () => {
@@ -136,11 +141,17 @@ export default function McpAuthPage() {
     if (isLoaded && canWrite) void loadLinks();
   }, [isLoaded, canWrite, loadLinks]);
 
+  /** Reload the servers, and the member links for those who can see them. */
+  const reload = useCallback(
+    () => Promise.all([load(), canWrite ? loadLinks() : Promise.resolve()]),
+    [load, loadLinks, canWrite],
+  );
+
   const revokeLink = async (link: McpMemberLink) => {
     setRevoking(true);
     try {
       await mcpService.revokeLink(link.user, link.server);
-      await Promise.all([loadLinks(), load()]);
+      await reload();
     } catch (error: unknown) {
       toast({ title: "Could not revoke link", description: getUserFriendlyError(error), variant: "destructive" });
     } finally {
@@ -232,10 +243,14 @@ export default function McpAuthPage() {
    * signs in first, so Aurora can list its tools) or linking the caller's own
    * account to an existing one. The code is redeemed server-side.
    */
-  const runEntra = async (
-    start: () => Promise<{ authorizeUrl: string; state: string }>,
-    done: (result: { server?: McpServerSummary; label?: string }) => string,
-  ) => {
+  const runEntra = async <T,>(
+    start: () => Promise<McpSignIn>,
+    complete: (code: string, state: string) => Promise<T>,
+    done: (result: T) => string,
+  ): Promise<boolean> => {
+    if (entraInFlight.current) return false;
+    entraInFlight.current = true;
+    setSigningIn(true);
     let popup: Window | null = null;
     try {
       const { authorizeUrl, state } = await start();
@@ -244,9 +259,9 @@ export default function McpAuthPage() {
         throw new Error("Allow pop-ups for this site to sign in.");
       }
       const { code } = await waitForOAuthCode(popup, state);
-      const result = await mcpService.completeEntra(code, state);
+      const result = await complete(code, state);
       toast({ title: done(result) });
-      await load();
+      await reload();
       return true;
     } catch (error: unknown) {
       toast({
@@ -257,6 +272,8 @@ export default function McpAuthPage() {
       return false;
     } finally {
       popup?.close();
+      entraInFlight.current = false;
+      setSigningIn(false);
     }
   };
 
@@ -264,7 +281,9 @@ export default function McpAuthPage() {
     setPhase("signin");
     const ok = await runEntra(
       () => mcpService.startEntra(form),
-      ({ server }) => `Connected to ${server?.label ?? form.label} as you. Each user links their own account.`,
+      (code, state) => mcpService.completeEntraRegistration(code, state),
+      ({ server, warning }) =>
+        warning ?? `Connected to ${server.label} as you. Each user links their own account.`,
     );
     if (ok) {
       setForm(EMPTY_FORM);
@@ -276,7 +295,11 @@ export default function McpAuthPage() {
 
   const handleLink = async (label: string) => {
     setBusyLabel(label);
-    await runEntra(() => mcpService.linkEntra(label), () => `Your account is linked to ${label}`);
+    await runEntra(
+      () => mcpService.linkEntra(label),
+      (code, state) => mcpService.completeEntraLink(code, state),
+      () => `Your account is linked to ${label}`,
+    );
     setBusyLabel(null);
   };
 
@@ -285,7 +308,7 @@ export default function McpAuthPage() {
     try {
       await mcpService.unlinkEntra(label);
       toast({ title: `Your account is unlinked from ${label}` });
-      await load();
+      await reload();
     } catch (error: unknown) {
       toast({
         title: `Could not unlink ${label}`,
@@ -343,7 +366,7 @@ export default function McpAuthPage() {
     try {
       await mcpService.remove(label);
       toast({ title: `Removed ${label}` });
-      await load();
+      await reload();
     } catch (error: unknown) {
       toast({
         title: `Could not remove ${label}`,
@@ -371,6 +394,7 @@ export default function McpAuthPage() {
     (form.authType !== "header" || Boolean(form.headerName?.trim())) &&
     (!isEntra || ENTRA_FIELDS.every(({ key }) => form[key]?.trim())) &&
     !submitting &&
+    !signingIn &&
     !atCapacity;
 
   /**
@@ -432,8 +456,12 @@ export default function McpAuthPage() {
     }
   };
 
+  if (!isLoaded) return null;
+
+  // Viewers can't manage servers, but they still link their own account to a
+  // per-user server: that is what lets their chats use it.
   return (
-    <ConnectorAuthGuard connectorName="Custom MCP Servers">
+    <>
       <div className="container mx-auto py-8 px-4 max-w-4xl space-y-6">
         <div>
           <h1 className="text-3xl font-bold">Custom MCP Servers</h1>
@@ -444,192 +472,194 @@ export default function McpAuthPage() {
           </p>
         </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Add a server</CardTitle>
-            <CardDescription>
-              Aurora connects to the server now and only saves it if the handshake succeeds.
-              Remote HTTP servers only &mdash; stdio servers are not supported.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="mcp-label">Name</Label>
-              <Input
-                id="mcp-label"
-                placeholder="netbox"
-                value={form.label}
-                onChange={(e) => setForm({ ...form, label: e.target.value })}
-              />
-              <p className="text-xs text-muted-foreground">
-                How you and the agent refer to this server when picking a tool.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="mcp-url">Server URL</Label>
-              <Input
-                id="mcp-url"
-                placeholder="https://mcp.example.com/mcp"
-                value={form.url}
-                onChange={(e) => { setForm({ ...form, url: e.target.value }); setDetected(null); }}
-              />
-              <p className="text-xs text-muted-foreground">
-                Aurora works out the transport and what credentials the server needs.
-              </p>
-            </div>
-
-            {detected === "token" && (
-              <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
-                This server requires credentials. Paste its token below to connect.
-              </p>
-            )}
-
-            {isOAuth && (
-              <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
-                This server uses OAuth. Aurora will open its sign-in page in a pop-up and
-                register itself automatically &mdash; no token to paste.
-              </p>
-            )}
-
-            {needsToken && (
+        {canWrite && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Add a server</CardTitle>
+              <CardDescription>
+                Aurora connects to the server now and only saves it if the handshake succeeds.
+                Remote HTTP servers only &mdash; stdio servers are not supported.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="mcp-token">Token</Label>
+                <Label htmlFor="mcp-label">Name</Label>
                 <Input
-                  id="mcp-token"
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Paste the server's access token"
-                  value={form.token}
-                  onChange={(e) => setForm({ ...form, token: e.target.value })}
+                  id="mcp-label"
+                  placeholder="netbox"
+                  value={form.label}
+                  onChange={(e) => setForm({ ...form, label: e.target.value })}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Stored encrypted in Vault and sent only to this server.
+                  How you and the agent refer to this server when picking a tool.
                 </p>
               </div>
-            )}
 
-            {/* Escape hatch: detection cannot tell "needs auth" from "forbidden"
-                when a server answers 403, and a server with broken dynamic client
-                registration needs a hand-entered client ID. */}
-            <Collapsible
-              open={manual}
-              onOpenChange={(open) => {
-                setManual(open);
-                if (!open) {
-                  setForm((current) => ({
-                    ...current,
-                    headerName: "",
-                    authType:
-                      detected === "oauth" ? "oauth" : detected === "token" ? "bearer" : "none",
-                  }));
-                }
-              }}
-            >
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full justify-between font-normal"
-                >
-                  Override authentication method
-                  <ChevronRight
-                    className={`h-4 w-4 shrink-0 transition-transform ${manual ? "rotate-90" : ""}`}
-                  />
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="pt-3">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="mcp-auth">Authentication</Label>
-                    <Select
-                      value={form.authType}
-                      onValueChange={(v) =>
-                        setForm({ ...form, authType: v as McpRegisterPayload["authType"] })
-                      }
-                    >
-                      <SelectTrigger id="mcp-auth">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="oauth">OAuth (sign in)</SelectItem>
-                        <SelectItem value="entra">Microsoft Entra (each user signs in)</SelectItem>
-                        <SelectItem value="bearer">Bearer token</SelectItem>
-                        <SelectItem value="header">Custom header</SelectItem>
-                        <SelectItem value="none">None</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {isEntra && (
-                    <>
-                      {ENTRA_FIELDS.map(({ key, label, placeholder }) => (
-                        <div key={key} className="space-y-2">
-                          <Label htmlFor={`mcp-entra-${key}`}>{label}</Label>
-                          <Input
-                            id={`mcp-entra-${key}`}
-                            type={key === "clientSecret" ? "password" : "text"}
-                            autoComplete="off"
-                            placeholder={placeholder}
-                            value={form[key]}
-                            onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                          />
-                        </div>
-                      ))}
-                      <p className="text-xs text-muted-foreground sm:col-span-2">
-                        Every user signs in with their own Microsoft account, so the server
-                        sees who is asking and applies their roles. You sign in first.
-                        The app needs a Web redirect URI of {`${typeof window === "undefined" ? "" : window.location.origin}/mcp/callback`}.
-                      </p>
-                    </>
-                  )}
-                  {form.authType === "header" && (
-                    <div className="space-y-2">
-                      <Label htmlFor="mcp-header">Header name</Label>
-                      <Input
-                        id="mcp-header"
-                        placeholder="X-Api-Key"
-                        value={form.headerName}
-                        onChange={(e) => setForm({ ...form, headerName: e.target.value })}
-                      />
-                    </div>
-                  )}
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-url">Server URL</Label>
+                <Input
+                  id="mcp-url"
+                  placeholder="https://mcp.example.com/mcp"
+                  value={form.url}
+                  onChange={(e) => { setForm({ ...form, url: e.target.value }); setDetected(null); }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Aurora works out the transport and what credentials the server needs.
+                </p>
+              </div>
 
-            <p className="rounded-md border p-3 text-xs text-muted-foreground">
-              Aurora cannot tell what a third-party tool changes, so tools that do not look
-              like reads default to asking you for confirmation before they run, which also
-              keeps them out of automated investigations. You can set this per tool once the
-              server is connected.
-            </p>
-
-            {atCapacity && (
-              <p className="text-sm text-destructive">
-                You have reached the limit of {maxServers} servers. Remove one to add another.
-              </p>
-            )}
-
-            <Button onClick={handleSubmit} disabled={!canSubmit}>
-              {submitting ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {phase === "checking"
-                    ? "Checking server\u2026"
-                    : phase === "signin"
-                      ? "Waiting for sign-in\u2026"
-                      : "Discovering tools\u2026"}
-                </>
-              ) : (
-                <>
-                  <Plug className="mr-2 h-4 w-4" />
-                  {isOAuth || isEntra ? "Sign in and connect" : "Connect"}
-                </>
+              {detected === "token" && (
+                <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  This server requires credentials. Paste its token below to connect.
+                </p>
               )}
-            </Button>
-          </CardContent>
-        </Card>
+
+              {isOAuth && (
+                <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  This server uses OAuth. Aurora will open its sign-in page in a pop-up and
+                  register itself automatically &mdash; no token to paste.
+                </p>
+              )}
+
+              {needsToken && (
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-token">Token</Label>
+                  <Input
+                    id="mcp-token"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Paste the server's access token"
+                    value={form.token}
+                    onChange={(e) => setForm({ ...form, token: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Stored encrypted in Vault and sent only to this server.
+                  </p>
+                </div>
+              )}
+
+              {/* Escape hatch: detection cannot tell "needs auth" from "forbidden"
+                  when a server answers 403, and a server with broken dynamic client
+                  registration needs a hand-entered client ID. */}
+              <Collapsible
+                open={manual}
+                onOpenChange={(open) => {
+                  setManual(open);
+                  if (!open) {
+                    setForm((current) => ({
+                      ...current,
+                      headerName: "",
+                      authType:
+                        detected === "oauth" ? "oauth" : detected === "token" ? "bearer" : "none",
+                    }));
+                  }
+                }}
+              >
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-between font-normal"
+                  >
+                    Override authentication method
+                    <ChevronRight
+                      className={`h-4 w-4 shrink-0 transition-transform ${manual ? "rotate-90" : ""}`}
+                    />
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-3">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-auth">Authentication</Label>
+                      <Select
+                        value={form.authType}
+                        onValueChange={(v) =>
+                          setForm({ ...form, authType: v as McpRegisterPayload["authType"] })
+                        }
+                      >
+                        <SelectTrigger id="mcp-auth">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="oauth">OAuth (sign in)</SelectItem>
+                          <SelectItem value="entra">Microsoft Entra (each user signs in)</SelectItem>
+                          <SelectItem value="bearer">Bearer token</SelectItem>
+                          <SelectItem value="header">Custom header</SelectItem>
+                          <SelectItem value="none">None</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {isEntra && (
+                      <>
+                        {ENTRA_FIELDS.map(({ key, label, placeholder }) => (
+                          <div key={key} className="space-y-2">
+                            <Label htmlFor={`mcp-entra-${key}`}>{label}</Label>
+                            <Input
+                              id={`mcp-entra-${key}`}
+                              type={key === "clientSecret" ? "password" : "text"}
+                              autoComplete="off"
+                              placeholder={placeholder}
+                              value={form[key]}
+                              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                            />
+                          </div>
+                        ))}
+                        <p className="text-xs text-muted-foreground sm:col-span-2">
+                          Every user signs in with their own Microsoft account, so the server
+                          sees who is asking and applies their roles. You sign in first.
+                          The app needs a Web redirect URI of {`${typeof window === "undefined" ? "" : window.location.origin}/mcp/callback`}.
+                        </p>
+                      </>
+                    )}
+                    {form.authType === "header" && (
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-header">Header name</Label>
+                        <Input
+                          id="mcp-header"
+                          placeholder="X-Api-Key"
+                          value={form.headerName}
+                          onChange={(e) => setForm({ ...form, headerName: e.target.value })}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+
+              <p className="rounded-md border p-3 text-xs text-muted-foreground">
+                Aurora cannot tell what a third-party tool changes, so tools that do not look
+                like reads default to asking you for confirmation before they run, which also
+                keeps them out of automated investigations. You can set this per tool once the
+                server is connected.
+              </p>
+
+              {atCapacity && (
+                <p className="text-sm text-destructive">
+                  You have reached the limit of {maxServers} servers. Remove one to add another.
+                </p>
+              )}
+
+              <Button onClick={handleSubmit} disabled={!canSubmit}>
+                {submitting ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    {phase === "checking"
+                      ? "Checking server\u2026"
+                      : phase === "signin"
+                        ? "Waiting for sign-in\u2026"
+                        : "Discovering tools\u2026"}
+                  </>
+                ) : (
+                  <>
+                    <Plug className="mr-2 h-4 w-4" />
+                    {isOAuth || isEntra ? "Sign in and connect" : "Connect"}
+                  </>
+                )}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         {canWrite && (
           <Card>
@@ -642,7 +672,7 @@ export default function McpAuthPage() {
                       <div>
                         <p>{link.displayName || link.user} · {link.server}</p>
                         <p className="text-sm text-muted-foreground">
-                          Linked {new Date(link.linkedAt).toLocaleString()} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
+                          Linked {link.linkedAt ? new Date(link.linkedAt).toLocaleString() : "at an unknown time"} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
                         </p>
                       </div>
                       <Button variant="outline" size="sm" disabled={revoking} onClick={() => revokeLink(link)}>
@@ -703,7 +733,7 @@ export default function McpAuthPage() {
                           <Button
                             variant={server.linked ? "ghost" : "default"}
                             size="sm"
-                            disabled={busyLabel === server.label}
+                            disabled={busyLabel === server.label || signingIn}
                             onClick={() =>
                               server.linked ? handleUnlink(server.label) : handleLink(server.label)
                             }
@@ -711,27 +741,31 @@ export default function McpAuthPage() {
                             {server.link === "reconnect" ? "Reconnect" : server.linked ? "Unlink my account" : "Connect my account"}
                           </Button>
                         )}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={busyLabel === server.label}
-                          onClick={() => handleRefresh(server.label)}
-                        >
-                          {busyLabel === server.label ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-4 w-4" />
-                          )}
-                          <span className="ml-2">Refresh tools</span>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={busyLabel === server.label}
-                          onClick={() => handleRemove(server.label)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {canWrite && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busyLabel === server.label}
+                              onClick={() => handleRefresh(server.label)}
+                            >
+                              {busyLabel === server.label ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-4 w-4" />
+                              )}
+                              <span className="ml-2">Refresh tools</span>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={busyLabel === server.label}
+                              onClick={() => handleRemove(server.label)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                     {server.tools.length > 0 && (
@@ -775,6 +809,7 @@ export default function McpAuthPage() {
                               </Badge>
                               <Select
                                 value={tool.mode}
+                                disabled={!canWrite}
                                 onValueChange={(mode) =>
                                   handleToolMode(server.label, tool.name, mode as McpToolMode)
                                 }
@@ -799,6 +834,6 @@ export default function McpAuthPage() {
           </CardContent>
         </Card>
       </div>
-    </ConnectorAuthGuard>
+    </>
   );
 }
