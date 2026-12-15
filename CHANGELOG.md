@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.38] - 2026-12-15
+
 ### Fixed
 - Team routing runs again for orgs with a few weeks of incidents. The input
   safety check refused any text over 16,000 characters, and the Incident Index
