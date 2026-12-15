@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.37] - 2026-12-15
+
 ### Changed
 - incident.io: when an incident has its own Slack channel and Aurora is in it,
   the RCA is posted there as a reply under the post incident.io opened the
@@ -17,7 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it to your Slack app and reinstall it, otherwise the RCA is posted without a
   pin.
 
+- Activity → History is open to every member. Those who may audit the org's
+  chats (admins, and editors when the org allows) still see every chat;
+  everyone else sees only their own.
+- The chat server refuses a message when it can't check whose chat it is,
+  instead of letting it through.
+
 ### Added
+- Share a chat by link. The chat's owner turns on **Share by link** in the
+  chat header, or in the Sharing panel when opening the chat in Activity →
+  History. The link opens a read-only copy with recognised secrets redacted;
+  new messages show up on the next load. Signed-in members of the org can
+  open it. Turning the link off revokes it, and turning it on again makes a
+  new one.
+- **Public chat links** (Settings → Access, off by default): when an admin
+  turns it on, a shared chat's link opens for anyone, signed in or not.
 - Dynamic alerting: a line in the Slack memory can set the level for every
   public channel whose name starts a given way, as `- #inc-*: free` under
   `## Dynamic alerting`. Use it for channels that are created as needed, such
@@ -32,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts investigating.
 - Slack settings: **Pin the RCA in the incident channel** (on by default).
   Off: the RCA in an incident.io incident's own channel is not pinned.
+
+### Security
+- `dnspython` 2.9.0 → 2.9.2 (GHSA-vvf4-9x63-8xvv).
 
 ## [1.5.36] - 2026-12-11
 
