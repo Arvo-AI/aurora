@@ -217,3 +217,20 @@ def test_a_stalled_tool_listing_is_cut_off_and_remembered_as_failed(monkeypatch)
     assert tokens._listed(key, SERVER, "token", ttl_seconds=300) is None
     tools, _ = tokens.tools[key]
     assert tools is None
+
+
+def test_unlink_exact_deletes_only_that_sign_ins_link(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        entra, "delete_mcp_user_credentials", lambda *a, **k: seen.append((a, k)) or 1,
+    )
+    tokens = UserTokens()
+    key = CacheKey(ORG, USER, LABEL, URL, "client", "link-1")
+    newer = key._replace(link_id="link-2")
+    tokens.access_tokens[key] = ("old", 9e18)
+    tokens.access_tokens[newer] = ("new", 9e18)
+
+    assert tokens.unlink_exact(key)
+
+    assert seen == [((USER, ORG), {"user_id": USER, "label": LABEL, "link_id": "link-1"})]
+    assert list(tokens.access_tokens) == [newer]

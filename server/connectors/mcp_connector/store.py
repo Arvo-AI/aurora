@@ -183,6 +183,13 @@ def find_server(user_id: str, label: str) -> Optional[Dict[str, Any]]:
     return next((s for s in list_servers(user_id) if s.get("label") == target), None)
 
 
+def find_server_strict(user_id: str, label: str) -> Optional[Dict[str, Any]]:
+    """One server by label, or None when there is none. Raises when the list
+    cannot be read, where ``find_server`` would answer None as if it were gone."""
+    target = slugify_label(label)
+    return next((s for s in _read_servers(user_id) if s.get("label") == target), None)
+
+
 def save_servers(user_id: str, servers: List[Dict[str, Any]]) -> None:
     """Persist the server list, deleting the secret entirely when empty.
 

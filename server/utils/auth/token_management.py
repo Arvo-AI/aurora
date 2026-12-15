@@ -843,11 +843,13 @@ def list_mcp_user_credentials(actor: str, org_id: str) -> List[Dict[str, Any]]:
 
 
 def purge_mcp_user_credentials(
-    cursor, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None
+    cursor, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None,
+    link_id: Optional[str] = None,
 ) -> List[str]:
     """Delete links in the caller's transaction and queue their secrets.
 
-    With neither ``user_id`` nor ``label``, every link in the org. The caller
+    With neither ``user_id`` nor ``label``, every link in the org; with
+    ``link_id``, only that one sign-in's link. The caller
     commits, then passes the returned references to ``drain_secret_deletions``
     (or leaves them to the retry task).
     """
@@ -860,6 +862,9 @@ def purge_mcp_user_credentials(
     if label is not None:
         conditions.append("label = %s")
         values.append(label)
+    if link_id is not None:
+        conditions.append("link_id = %s")
+        values.append(link_id)
     cursor.execute(
         f"DELETE FROM mcp_user_credentials WHERE {' AND '.join(conditions)} RETURNING secret_ref",
         tuple(values),
@@ -868,7 +873,8 @@ def purge_mcp_user_credentials(
 
 
 def delete_mcp_user_credentials(
-    actor: str, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None
+    actor: str, org_id: str, *, user_id: Optional[str] = None, label: Optional[str] = None,
+    link_id: Optional[str] = None,
 ) -> int:
     """Delete links and their secrets. Returns how many links were deleted."""
     from utils.secrets.pending_deletions import drain_secret_deletions
@@ -876,7 +882,9 @@ def delete_mcp_user_credentials(
     with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
         if not set_rls_context(cursor, conn, actor, org_id=org_id, log_prefix=_MCP_LOG):
             return 0
-        refs = purge_mcp_user_credentials(cursor, org_id, user_id=user_id, label=label)
+        refs = purge_mcp_user_credentials(
+            cursor, org_id, user_id=user_id, label=label, link_id=link_id
+        )
         conn.commit()
     drain_secret_deletions(refs)
     return len(refs)

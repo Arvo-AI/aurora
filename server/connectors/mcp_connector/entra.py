@@ -276,6 +276,16 @@ class UserTokens:
     def unlink(self, user_id: str, org_id: str, label: str) -> bool:
         return self.revoke(user_id, org_id, user_id, label)
 
+    def unlink_exact(self, key: CacheKey) -> bool:
+        """Delete the one sign-in's link ``key`` names, and nothing newer for the same server."""
+        deleted = delete_mcp_user_credentials(
+            key.user_id, key.org_id, user_id=key.user_id, label=key.label, link_id=key.link_id
+        )
+        with self.lock:
+            self.access_tokens.pop(key, None)
+            self.tools.pop(key, None)
+        return deleted > 0
+
     def revoke(self, actor: str, org_id: str, member: str, label: str) -> bool:
         deleted = delete_mcp_user_credentials(actor, org_id, user_id=member, label=label)
         self._forget(org_id, label, member)

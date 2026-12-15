@@ -47,6 +47,7 @@ from connectors.mcp_connector.store import (
     add_server,
     list_servers,
     find_server,
+    find_server_strict,
     is_read_tool,
     remove_server,
     server_summary,
@@ -650,15 +651,28 @@ def entra_complete(user_id):
         return jsonify({"error": str(exc)}), 400
     label, org_id = sign_in["label"], sign_in["org_id"]
     changed = jsonify({"error": "This server changed while you signed in; try again"}), 409
+    unreadable = jsonify({"error": "Could not read the server list; try again shortly"}), 503
     # The server may have been removed or reconfigured while the user signed in.
-    server = find_server(user_id, label)
+    # Strict reads: a list that cannot be read is not a server that was removed.
+    try:
+        server = find_server_strict(user_id, label)
+    except Exception as exc:
+        logger.warning("[MCP] Could not read servers to link '%s': %s", sanitize(label), type(exc).__name__)
+        return unreadable
     if not _same_entra_server(server, sign_in):
         return changed
-    user_tokens.link(user_id, org_id, server, grant)
+    key = user_tokens.link(user_id, org_id, server, grant)
     # Checked again after the write: a removal that landed in between has already
     # dropped the server's links, and would not see this one.
-    if not _same_entra_server(find_server(user_id, label), sign_in):
-        user_tokens.unlink(user_id, org_id, label)
+    try:
+        current = find_server_strict(user_id, label)
+    except Exception as exc:
+        # The link was kept for a server that existed a moment ago. Leave it.
+        logger.warning("[MCP] Could not re-read servers after linking '%s': %s", sanitize(label), type(exc).__name__)
+        return unreadable
+    if not _same_entra_server(current, sign_in):
+        # Only this sign-in's link: a newer one for the same server stays.
+        user_tokens.unlink_exact(key)
         return changed
     logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
     return jsonify({"success": True, "linked": True})

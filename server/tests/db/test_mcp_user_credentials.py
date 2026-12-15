@@ -235,6 +235,16 @@ def test_a_link_is_revoked_by_its_id_in_the_org_only(db):
     assert len(db.secrets.values) == 1
 
 
+def test_deleting_by_link_id_leaves_a_newer_sign_in(db):
+    stale = _link(refresh="older")
+    _link(refresh="newer")
+
+    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE, label="docs", link_id=stale) == 0
+
+    link = tm.get_mcp_user_credential(ALICE, ORG, "docs")
+    assert db.secrets.values == {link.secret_ref: "newer"}
+
+
 def test_deleting_a_server_deletes_every_members_link_to_it_in_that_org(db):
     _link(ALICE, "docs")
     _link(BOB, "docs")

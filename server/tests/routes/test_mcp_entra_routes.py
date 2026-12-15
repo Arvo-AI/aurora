@@ -45,6 +45,7 @@ def env(web, monkeypatch):
     state = SimpleNamespace(
         flows={}, servers={}, links=[], probe_error=None, add_result=(True, "", 200),
         link_error=None, removed=[], dropped=[], unlinked=[], remove_error=None,
+        read_errors=[],
     )
 
     def enforce(user_id, org_id, _resource, action):
@@ -63,6 +64,15 @@ def env(web, monkeypatch):
     monkeypatch.setattr(routes, "store_oauth2_state", store_state)
     monkeypatch.setattr(routes, "retrieve_oauth2_state", lambda s: state.flows.pop(s, None))
     monkeypatch.setattr(routes, "find_server", lambda _u, label: state.servers.get(label))
+
+    def find_server_strict(_user_id, label):
+        if state.read_errors:
+            error = state.read_errors.pop(0)
+            if error:
+                raise error
+        return state.servers.get(label)
+
+    monkeypatch.setattr(routes, "find_server_strict", find_server_strict)
     monkeypatch.setattr(
         routes.EntraApp, "grant",
         lambda self, form: {"access_token": "fresh-access", "refresh_token": "fresh-refresh"},
@@ -93,14 +103,13 @@ def env(web, monkeypatch):
     monkeypatch.setattr(
         routes.user_tokens, "drop_server", lambda _a, org_id, label: state.dropped.append((org_id, label)),
     )
-    monkeypatch.setattr(
-        routes.user_tokens, "unlink", lambda user_id, org_id, label: state.unlinked.append((user_id, label)),
-    )
+    monkeypatch.setattr(routes.user_tokens, "unlink_exact", lambda key: state.unlinked.append(key))
 
     def link(user_id, org_id, server, grant):
         if state.link_error:
             raise state.link_error
         state.links.append((user_id, org_id, server["label"], grant["refresh_token"]))
+        return f"key-{len(state.links)}"
 
     monkeypatch.setattr(routes.user_tokens, "link", link)
 
@@ -277,15 +286,38 @@ def test_a_link_kept_while_the_server_was_removed_is_undone(env, monkeypatch):
     link = env.routes.user_tokens.link
 
     def link_then_server_removed(*args):
-        link(*args)
+        key = link(*args)
         env.servers.pop("docs")
+        return key
 
     monkeypatch.setattr(env.routes.user_tokens, "link", link_then_server_removed)
 
     resp = _complete(env, "complete", state, VIEWER)
 
     assert resp.status_code == 409
-    assert env.unlinked == [(VIEWER, "docs")]
+    # Only the link this sign-in created.
+    assert env.unlinked == ["key-1"]
+
+
+def test_a_server_list_that_cannot_be_read_before_linking_is_a_503(env):
+    state = _start_link(env)
+    env.read_errors = [RuntimeError("vault sealed")]
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 503
+    assert env.links == []
+
+
+def test_a_failed_re_read_after_linking_keeps_the_link(env):
+    state = _start_link(env)
+    env.read_errors = [None, RuntimeError("vault sealed")]
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 503
+    assert len(env.links) == 1
+    assert env.unlinked == []
 
 
 def test_a_link_state_cannot_register_a_server(env):
