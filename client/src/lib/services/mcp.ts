@@ -57,7 +57,8 @@ const API_BASE = '/api/mcp/servers';
 const LINKS_API = '/api/mcp/links';
 
 export interface McpMemberLink {
-  user: string;
+  /** Opaque handle for revoking this link; not the member's user id. */
+  id: number;
   displayName?: string;
   server: string;
   linkedAt: string | null;
@@ -100,8 +101,8 @@ export const mcpService = {
     return links;
   },
 
-  async revokeLink(user: string, server: string): Promise<void> {
-    await apiRequest(`${LINKS_API}/${encodeURIComponent(user)}/${encodeURIComponent(server)}`, { method: 'DELETE', retries: 0 });
+  async revokeLink(id: number): Promise<void> {
+    await apiRequest(`${LINKS_API}/${id}`, { method: 'DELETE', retries: 0 });
   },
 
   async listServers(): Promise<McpServerList> {

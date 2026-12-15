@@ -44,7 +44,7 @@ def env(web, monkeypatch):
     routes, rbac = web.routes, web.rbac
     state = SimpleNamespace(
         flows={}, servers={}, links=[], probe_error=None, add_result=(True, "", 200),
-        link_error=None, removed=[],
+        link_error=None, removed=[], dropped=[], unlinked=[], remove_error=None,
     )
 
     def enforce(user_id, org_id, _resource, action):
@@ -83,9 +83,18 @@ def env(web, monkeypatch):
         return ok, error, status
 
     monkeypatch.setattr(routes, "add_server", add_server)
+    def remove_server(_user_id, label):
+        if state.remove_error:
+            raise state.remove_error
+        state.removed.append(label)
+        return state.servers.pop(label, None) is not None
+
+    monkeypatch.setattr(routes, "remove_server", remove_server)
     monkeypatch.setattr(
-        routes, "remove_server",
-        lambda _u, label: state.removed.append(label) or state.servers.pop(label, None) is not None,
+        routes.user_tokens, "drop_server", lambda _a, org_id, label: state.dropped.append((org_id, label)),
+    )
+    monkeypatch.setattr(
+        routes.user_tokens, "unlink", lambda user_id, org_id, label: state.unlinked.append((user_id, label)),
     )
 
     def link(user_id, org_id, server, grant):
@@ -207,15 +216,30 @@ def test_a_second_registration_of_the_same_label_is_a_409_and_changes_nothing(en
     assert env.links == []
 
 
-def test_a_link_that_cannot_be_kept_removes_the_new_server(env):
+def test_a_link_that_cannot_be_kept_removes_the_new_server_and_its_links(env):
     state = _start_registration(env)
     env.link_error = RuntimeError("vault down")
 
     resp = _complete(env, "register/complete", state, EDITOR)
 
     assert resp.status_code == 500
+    assert "not added" in resp.get_json()["error"]
     assert env.removed == ["docs"]
     assert env.servers == {}
+    # Another member may have linked while the server was visible.
+    assert env.dropped == [(ORG, "docs")]
+
+
+def test_a_rollback_that_cannot_remove_the_server_says_so(env):
+    state = _start_registration(env)
+    env.link_error = RuntimeError("vault down")
+    env.remove_error = RuntimeError("vault down")
+
+    resp = _complete(env, "register/complete", state, EDITOR)
+
+    assert resp.status_code == 500
+    assert "The server was added" in resp.get_json()["error"]
+    assert env.dropped == []
 
 
 def test_a_viewer_links_their_own_account(env):
@@ -236,6 +260,32 @@ def test_a_link_to_a_server_reconfigured_during_sign_in_is_refused(env):
 
     assert resp.status_code == 409
     assert env.links == []
+
+
+def test_a_link_to_a_server_recreated_with_another_scope_is_refused(env):
+    state = _start_link(env)
+    env.servers["docs"] = {"label": "docs", "url": URL, "auth": {**AUTH, "scope": "api://other/access"}}
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 409
+    assert env.links == []
+
+
+def test_a_link_kept_while_the_server_was_removed_is_undone(env, monkeypatch):
+    state = _start_link(env)
+    link = env.routes.user_tokens.link
+
+    def link_then_server_removed(*args):
+        link(*args)
+        env.servers.pop("docs")
+
+    monkeypatch.setattr(env.routes.user_tokens, "link", link_then_server_removed)
+
+    resp = _complete(env, "complete", state, VIEWER)
+
+    assert resp.status_code == 409
+    assert env.unlinked == [(VIEWER, "docs")]
 
 
 def test_a_link_state_cannot_register_a_server(env):

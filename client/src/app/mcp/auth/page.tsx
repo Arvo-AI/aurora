@@ -150,7 +150,7 @@ export default function McpAuthPage() {
   const revokeLink = async (link: McpMemberLink) => {
     setRevoking(true);
     try {
-      await mcpService.revokeLink(link.user, link.server);
+      await mcpService.revokeLink(link.id);
       await reload();
     } catch (error: unknown) {
       toast({ title: "Could not revoke link", description: getUserFriendlyError(error), variant: "destructive" });
@@ -668,9 +668,9 @@ export default function McpAuthPage() {
               {links.length === 0 ? <p>No linked accounts.</p> : (
                 <ul className="space-y-3">
                   {links.map((link) => (
-                    <li key={JSON.stringify([link.user, link.server])} className="flex items-center justify-between gap-3">
+                    <li key={link.id} className="flex items-center justify-between gap-3">
                       <div>
-                        <p>{link.displayName || link.user} · {link.server}</p>
+                        <p>{link.displayName || "Unknown member"} · {link.server}</p>
                         <p className="text-sm text-muted-foreground">
                           Linked {link.linkedAt ? new Date(link.linkedAt).toLocaleString() : "at an unknown time"} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
                         </p>

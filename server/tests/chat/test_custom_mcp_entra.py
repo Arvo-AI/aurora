@@ -67,9 +67,18 @@ def agent(monkeypatch):
         return "remote result"
 
     monkeypatch.setattr(cmt, "servers_for_user", lambda _uid: control.servers)
+    monkeypatch.setattr(
+        cmt, "find_server",
+        lambda _uid, label: next((s for s in control.servers if s["label"] == label), None),
+    )
     monkeypatch.setattr(cmt.user_tokens, "as_user", as_user)
     monkeypatch.setattr(cmt.user_tokens, "as_app", lambda *_a, **_k: None)
-    monkeypatch.setattr(cmt.user_tokens, "current_token", lambda key, server: control.current)
+    def current_token(key, server):
+        if isinstance(control.current, Exception):
+            raise control.current
+        return control.current
+
+    monkeypatch.setattr(cmt.user_tokens, "current_token", current_token)
     monkeypatch.setattr(cmt.user_tokens, "mark_used", lambda key: control.used.append(key))
     monkeypatch.setattr(cmt, "call", fake_call)
     monkeypatch.setattr(cmt, "may_use", lambda *_a: True)
@@ -81,10 +90,14 @@ def agent(monkeypatch):
         cmt, "get_state_context", lambda: SimpleNamespace(trigger_source=control.trigger)
     )
 
+    control.completions, control.errors = [], []
+
     def run(server="docs", background=False):
         return cmt._call_tool(
             USER, server, "do_thing", {}, is_background=background,
             is_pr_review=False, mode="agent",
+            send_tool_completion=lambda _n, out, status, _id: control.completions.append(status),
+            send_tool_error=lambda _n, msg, _id=None: control.errors.append(msg),
         )
 
     control.run = run
@@ -134,6 +147,17 @@ def test_an_approved_call_is_cancelled_when_the_link_changed_while_waiting(agent
     assert "was not called" in result
     assert agent.calls == []
     assert agent.used == []
+
+
+def test_a_failed_link_check_after_approval_is_reported_as_a_failure(agent):
+    agent.mode = "confirm"
+    agent.current = RuntimeError("database unavailable")
+
+    result = agent.run()
+
+    assert '"mcp_call_failed"' in result
+    assert agent.calls == []
+    assert len(agent.errors) == 1
 
 
 def test_an_allowed_call_uses_the_token_it_was_listed_with(agent):

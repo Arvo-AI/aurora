@@ -21,8 +21,9 @@ from utils.secrets import get_secrets_backend
 logger = logging.getLogger(__name__)
 
 RETRY_BATCH = 200
-# Hourly retries for about two days. Past that the reference is dropped with an
-# error, so one a backend can never delete does not stay in the queue forever.
+# Hourly retries for about two days. Past that the retry task stops trying and
+# logs an error, but the reference stays queued: the secret may still exist, and
+# the queue is the only record of it left. Draining it by name still retries it.
 MAX_ATTEMPTS = 48
 
 
@@ -43,20 +44,40 @@ def queue_secret_deletions(cursor, refs: Iterable[Optional[str]]) -> list[str]:
     return queued
 
 
+def _record_failure(cursor, ref: str, exc: Exception) -> None:
+    cursor.execute(
+        "UPDATE pending_secret_deletions SET attempts = attempts + 1 "
+        "WHERE secret_ref = %s RETURNING attempts",
+        (ref,),
+    )
+    row = cursor.fetchone()
+    if row is not None and row[0] >= MAX_ATTEMPTS:
+        logger.error(
+            "[Secrets] Stopped retrying a queued secret after %d attempts (%s); "
+            "it stays in pending_secret_deletions",
+            row[0], type(exc).__name__,
+        )
+    else:
+        logger.warning(
+            "[Secrets] Deleting a queued secret failed (%s); it will be retried",
+            type(exc).__name__,
+        )
+
+
 def drain_secret_deletions(refs: Optional[Sequence[str]] = None) -> int:
     """Delete queued secrets, ``refs`` only or every queued one. Never raises.
 
     A secret the backend deleted leaves the queue; one it could not delete stays
     for the next attempt, and the others are still tried. Returns how many are left
-    of those attempted.
+    of those attempted. The retry task skips references past MAX_ATTEMPTS.
     """
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
             if refs is None:
                 cursor.execute(
-                    "SELECT secret_ref FROM pending_secret_deletions "
+                    "SELECT secret_ref FROM pending_secret_deletions WHERE attempts < %s "
                     "ORDER BY attempts, queued_at LIMIT %s",
-                    (RETRY_BATCH,),
+                    (MAX_ATTEMPTS, RETRY_BATCH),
                 )
                 refs = [row[0] for row in cursor.fetchall()]
             left = 0
@@ -65,24 +86,10 @@ def drain_secret_deletions(refs: Optional[Sequence[str]] = None) -> int:
                     get_secrets_backend().delete_secret(ref)
                 except Exception as exc:
                     if not _already_gone(exc):
-                        cursor.execute(
-                            "UPDATE pending_secret_deletions SET attempts = attempts + 1 "
-                            "WHERE secret_ref = %s RETURNING attempts",
-                            (ref,),
-                        )
-                        row = cursor.fetchone()
-                        if row is None or row[0] < MAX_ATTEMPTS:
-                            left += 1
-                            logger.warning(
-                                "[Secrets] Deleting a queued secret failed (%s); it will be retried",
-                                type(exc).__name__,
-                            )
-                            conn.commit()
-                            continue
-                        logger.error(
-                            "[Secrets] Gave up deleting a queued secret after %d attempts (%s)",
-                            row[0], type(exc).__name__,
-                        )
+                        _record_failure(cursor, ref, exc)
+                        conn.commit()
+                        left += 1
+                        continue
                 cursor.execute(
                     "DELETE FROM pending_secret_deletions WHERE secret_ref = %s", (ref,)
                 )

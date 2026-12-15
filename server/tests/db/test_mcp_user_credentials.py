@@ -117,7 +117,59 @@ def test_a_refresh_is_kept_only_for_the_same_link(db):
 
     assert tm.update_mcp_user_credential(ALICE, ORG, "docs", link_id, "refresh-2")
     link = tm.get_mcp_user_credential(ALICE, ORG, "docs")
-    assert db.secrets.values[link.secret_ref] == "refresh-2"
+    # The previous secret is deleted once the row points at the new one.
+    assert db.secrets.values == {link.secret_ref: "refresh-2"}
+
+
+class _FailingUpdate:
+    """A connection whose writes of a refreshed secret reference fail."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+    def cursor(self):
+        real = self.conn.cursor()
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                real.close()
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def execute(self, sql, params=None):
+                if sql.startswith("UPDATE mcp_user_credentials SET secret_ref"):
+                    raise RuntimeError("database went away")
+                return real.execute(sql, params)
+
+        return Cursor()
+
+
+def test_a_refresh_that_fails_to_save_keeps_the_links_current_secret(db, monkeypatch):
+    link_id = _link(refresh="refresh-1")
+    before = tm.get_mcp_user_credential(ALICE, ORG, "docs").secret_ref
+
+    @contextmanager
+    def failing():
+        try:
+            yield _FailingUpdate(db.conn)
+        finally:
+            db.conn.rollback()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tm, "db_pool", SimpleNamespace(get_admin_connection=failing))
+        with pytest.raises(RuntimeError):
+            tm.update_mcp_user_credential(ALICE, ORG, "docs", link_id, "refresh-2")
+
+    link = tm.get_mcp_user_credential(ALICE, ORG, "docs")
+    assert link.secret_ref == before
+    assert db.secrets.values == {before: "refresh-1"}
 
 
 def test_a_refresh_in_flight_cannot_restore_a_revoked_link(db):
@@ -164,6 +216,23 @@ def test_links_are_listed_per_org_with_the_members_email(db):
     assert [(row["displayName"], row["server"]) for row in listed] == [
         ("alice@example.com", "docs"), ("bob@example.com", "wiki"),
     ]
+    assert all("user" not in row for row in listed)
+
+
+def test_a_link_is_revoked_by_its_id_in_the_org_only(db):
+    _link(BOB, "wiki")
+    _link(BOB, "wiki", org=OTHER_ORG)
+    link_id = tm.list_mcp_user_credentials(ALICE, ORG)[0]["id"]
+    with db.conn.cursor() as cur:
+        cur.execute("SELECT id FROM mcp_user_credentials WHERE org_id = %s", (OTHER_ORG,))
+        other_id = cur.fetchone()[0]
+
+    assert tm.delete_mcp_user_credential_by_id(ALICE, ORG, other_id) is None
+    assert tm.delete_mcp_user_credential_by_id(ALICE, ORG, link_id) == (BOB, "wiki")
+
+    assert tm.get_mcp_user_credential(BOB, ORG, "wiki") is None
+    assert tm.get_mcp_user_credential(BOB, OTHER_ORG, "wiki") is not None
+    assert len(db.secrets.values) == 1
 
 
 def test_deleting_a_server_deletes_every_members_link_to_it_in_that_org(db):
@@ -217,13 +286,22 @@ def test_a_member_purge_queues_in_the_callers_transaction(db):
     assert len(db.secrets.values) == 1
 
 
-def test_a_reference_the_backend_never_deletes_is_given_up(db, monkeypatch):
+def test_a_reference_past_its_retries_stays_queued_but_is_not_retried(db, monkeypatch):
+    ref = "vault:kv/data/aurora/users/x"
     monkeypatch.setattr(pending_deletions, "MAX_ATTEMPTS", 2)
     with db.conn.cursor() as cur:
-        pending_deletions.queue_secret_deletions(cur, ["vault:kv/data/aurora/users/x"])
+        pending_deletions.queue_secret_deletions(cur, [ref])
     db.conn.commit()
+    db.secrets.values[ref] = "still here"
     db.secrets.down = True
 
     assert pending_deletions.drain_secret_deletions() == 1
+    assert pending_deletions.drain_secret_deletions() == 1
+    # Past MAX_ATTEMPTS: the retry task no longer tries it, but keeps the record.
     assert pending_deletions.drain_secret_deletions() == 0
+    assert _queued(db) == [ref]
+
+    db.secrets.down = False
+    assert pending_deletions.drain_secret_deletions([ref]) == 0
     assert _queued(db) == []
+    assert db.secrets.values == {}

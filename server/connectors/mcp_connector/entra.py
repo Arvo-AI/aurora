@@ -31,6 +31,7 @@ from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, pr
 from connectors.mcp_connector.enums import GrantType, LinkStatus
 from utils.auth.stateless_auth import get_org_id_for_user
 from utils.auth.token_management import (
+    delete_mcp_user_credential_by_id,
     delete_mcp_user_credentials,
     get_mcp_user_credential,
     list_mcp_user_credentials,
@@ -184,6 +185,9 @@ def roles_claim(access_token: str) -> list[str]:
 
 
 FAILED_LISTING_TTL_SECONDS = 60
+# A listing runs before the call it serves, which has its own 60-second budget.
+# Bounded inside the listing's event loop, so the probe is cancelled, not abandoned.
+LISTING_TIMEOUT_SECONDS = 20
 TOKEN_SKEW_SECONDS = 120
 
 
@@ -276,6 +280,15 @@ class UserTokens:
         deleted = delete_mcp_user_credentials(actor, org_id, user_id=member, label=label)
         self._forget(org_id, label, member)
         return deleted > 0
+
+    def revoke_by_id(self, actor: str, org_id: str, row_id: int) -> bool:
+        """Revoke one member's link by its row id, the handle the member-links list returns."""
+        deleted = delete_mcp_user_credential_by_id(actor, org_id, row_id)
+        if deleted is None:
+            return False
+        member, label = deleted
+        self._forget(org_id, label, member)
+        return True
 
     def drop_server(self, actor: str, org_id: str, label: str) -> None:
         delete_mcp_user_credentials(actor, org_id, label=label)
@@ -476,12 +489,15 @@ class UserTokens:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 listing = pool.submit(
                     asyncio.run,
-                    probe(server["url"], auth, server.get("transport", "auto")),
+                    asyncio.wait_for(
+                        probe(server["url"], auth, server.get("transport", "auto")),
+                        timeout=LISTING_TIMEOUT_SECONDS,
+                    ),
                 )
             try:
                 tools, _ = listing.result()
                 ttl = ttl_seconds
-            except (ValueError, MCPAuthError, MCPConnectionError) as exc:
+            except (ValueError, MCPAuthError, MCPConnectionError, TimeoutError) as exc:
                 # One unreachable server must not take the others out of the listing.
                 logger.warning(
                     "[MCP] Listing tools for '%s' failed: %s",

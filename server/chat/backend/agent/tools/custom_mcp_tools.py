@@ -281,20 +281,19 @@ def _make_wrapper(
             return message
 
         call_auth = auth
-        if needs_gate and link is not None:
-            # The token was taken before the user was asked. While they decided it
-            # may have expired, or the link may have been revoked or replaced.
-            token = user_tokens.current_token(link, server["entra_server"])
-            if token is None:
-                message = (
-                    f"MCP tool {tool_name} was not called: the account link for "
-                    f"'{label}' changed while waiting for approval."
-                )
-                _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
-                return message
-            call_auth = {"type": "bearer", "token": token}
-
         try:
+            if needs_gate and link is not None:
+                # The token was taken before the user was asked. While they decided it
+                # may have expired, or the link may have been revoked or replaced.
+                token = user_tokens.current_token(link, server["entra_server"])
+                if token is None:
+                    message = (
+                        f"MCP tool {tool_name} was not called: the account link for "
+                        f"'{label}' changed while waiting for approval."
+                    )
+                    _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
+                    return message
+                call_auth = {"type": "bearer", "token": token}
             result = _invoke({k: v for k, v in kwargs.items() if v is not None}, call_auth)
         except Exception as exc:
             kind, detail = _describe_failure(exc, call_auth)

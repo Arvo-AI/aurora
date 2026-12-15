@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { forwardRequest } from '@/lib/backend-proxy';
 
 // Members' Entra account links for per-user MCP servers: GET lists them,
-// DELETE /<member>/<label> revokes one. The backend requires connectors:write.
+// DELETE /<id> revokes one. The backend requires connectors:write.
 async function proxy(
   request: NextRequest,
   { params }: { params: Promise<{ path?: string[] }> },

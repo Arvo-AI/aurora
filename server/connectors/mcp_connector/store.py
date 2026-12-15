@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 PROVIDER = "mcp"
 
@@ -183,28 +184,67 @@ def find_server(user_id: str, label: str) -> Optional[Dict[str, Any]]:
 
 
 def save_servers(user_id: str, servers: List[Dict[str, Any]]) -> None:
-    """Persist the server list, deleting the secret entirely when empty."""
+    """Persist the server list, deleting the secret entirely when empty.
+
+    Raises when an empty list could not be deleted, so a caller never reports
+    a removal that did not happen.
+    """
     from utils.auth.token_management import store_tokens_in_db
     from utils.secrets.secret_ref_utils import delete_user_secret
 
     if not servers:
-        delete_user_secret(user_id, PROVIDER)
+        ok, deleted = delete_user_secret(user_id, PROVIDER)
+        if not ok and not deleted:
+            raise RuntimeError("Could not delete the MCP server list")
         return
     store_tokens_in_db(user_id, {"servers": servers}, PROVIDER)
 
 
+@contextmanager
+def _servers_locked(user_id: str) -> Iterator[None]:
+    """Hold the org's server-list lock around one read-modify-write.
+
+    The org's servers are one secret, so every writer reads the whole list and
+    writes it back; without one shared lock a concurrent writer is lost.
+    Transaction-scoped: released by the commit, or by the pool's rollback on error.
+    """
+    from utils.auth.stateless_auth import resolve_org_id
+    from utils.db.connection_pool import db_pool
+
+    org_id = resolve_org_id(user_id)
+    if not org_id:
+        raise RuntimeError("No organization context for the MCP server list")
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"mcp-servers:{org_id}",))
+        yield
+        conn.commit()
+
+
+def _read_servers(user_id: str) -> List[Dict[str, Any]]:
+    """The server list for a write: unlike ``list_servers``, a failed read raises
+    instead of reading as empty, which a write would then save over the real list."""
+    from utils.auth.token_management import get_token_data
+
+    blob = get_token_data(user_id, PROVIDER, raise_on_error=True) or {}
+    servers = blob.get("servers")
+    if not isinstance(servers, list):
+        return []
+    return [s for s in servers if isinstance(s, dict) and s.get("label") and s.get("url")]
+
+
 def upsert_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str]:
     """Add or replace a server by label. Returns (ok, error_message)."""
-    servers = list_servers(user_id)
-    label = server.get("label", "")
-    existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
-    if existing is None and len(servers) >= MAX_SERVERS:
-        return False, f"At most {MAX_SERVERS} MCP servers can be registered"
-    if existing is None:
-        servers.append(server)
-    else:
-        servers[existing] = server
-    save_servers(user_id, servers)
+    with _servers_locked(user_id):
+        servers = _read_servers(user_id)
+        label = server.get("label", "")
+        existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
+        if existing is None and len(servers) >= MAX_SERVERS:
+            return False, f"At most {MAX_SERVERS} MCP servers can be registered"
+        if existing is None:
+            servers.append(server)
+        else:
+            servers[existing] = server
+        save_servers(user_id, servers)
     return True, ""
 
 
@@ -212,29 +252,16 @@ def add_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str, int]:
     """Add a server whose label must be new. Returns (ok, error_message, http_status).
 
     Create-only, unlike ``upsert_server``: when two registrations of one label
-    race, the second is refused rather than replacing the first. The org's
-    server list is one secret written by read-modify-write, so the check and
-    the write hold a per-org database lock.
+    race, the second is refused rather than replacing the first.
     """
-    from utils.auth.stateless_auth import resolve_org_id
-    from utils.db.connection_pool import db_pool
-
-    org_id = resolve_org_id(user_id)
-    if not org_id:
-        return False, "No organization context", 403
     label = server.get("label", "")
-    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-        # Transaction-scoped: released by the commit, or by the pool's rollback on error.
-        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"mcp-servers:{org_id}",))
-        servers = list_servers(user_id)
+    with _servers_locked(user_id):
+        servers = _read_servers(user_id)
         if any(s.get("label") == label for s in servers):
-            conn.commit()
             return False, f"A server labelled '{label}' already exists", 409
         if len(servers) >= MAX_SERVERS:
-            conn.commit()
             return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
         save_servers(user_id, [*servers, server])
-        conn.commit()
     return True, "", 200
 
 
@@ -248,54 +275,61 @@ def set_tool_mode(user_id: str, label: str, tool_name: str, mode: str) -> Tuple[
         return False, f"mode must be one of: {', '.join(TOOL_MODES)}"
 
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    server = next((s for s in servers if s.get("label") == target), None)
-    if server is None:
-        return False, "Unknown MCP server"
-    if not any(t.get("name") == tool_name for t in server.get("tools") or []):
-        return False, f"Server '{target}' exposes no tool named '{tool_name}'"
+    with _servers_locked(user_id):
+        servers = _read_servers(user_id)
+        server = next((s for s in servers if s.get("label") == target), None)
+        if server is None:
+            return False, "Unknown MCP server"
+        if not any(t.get("name") == tool_name for t in server.get("tools") or []):
+            return False, f"Server '{target}' exposes no tool named '{tool_name}'"
 
-    modes = dict(server.get("tool_modes") or {})
-    modes[tool_name] = mode
-    server["tool_modes"] = modes
+        modes = dict(server.get("tool_modes") or {})
+        modes[tool_name] = mode
+        server["tool_modes"] = modes
 
-    save_servers(user_id, servers)
+        save_servers(user_id, servers)
     return True, ""
 
 
 def remove_server(user_id: str, label: str) -> bool:
-    """Remove one server by label. Returns False when the label was unknown."""
+    """Remove one server by label. Returns False when the label was unknown.
+
+    Raises when the list cannot be read or written, rather than reporting the
+    server as unknown or removed.
+    """
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    remaining = [s for s in servers if s.get("label") != target]
-    if len(remaining) == len(servers):
-        return False
-    save_servers(user_id, remaining)
+    with _servers_locked(user_id):
+        servers = _read_servers(user_id)
+        remaining = [s for s in servers if s.get("label") != target]
+        if len(remaining) == len(servers):
+            return False
+        save_servers(user_id, remaining)
     return True
 
 
 def update_auth(user_id: str, label: str, auth: Dict[str, Any]) -> None:
     """Replace one server's stored credentials, leaving everything else intact.
 
-    Used after an OAuth refresh. Re-reads the server list rather than taking a
-    caller-held copy so a concurrent edit to a *different* server is not lost.
+    Used after an OAuth refresh. Re-reads the server list under the org's lock
+    rather than taking a caller-held copy, so a concurrent edit to any server is
+    not lost.
 
-    ponytail: still a read-modify-write, so two parallel refreshes of the SAME
-    server can clobber each other -- the loser's rotated refresh token is lost
-    and that server needs reconnecting. Accepted: the window is one HTTP
-    round-trip and the damage is recoverable from the UI. Upgrade path is a
-    short Redis lock keyed on (org_id, label) around refresh-and-store.
+    ponytail: two parallel refreshes of the SAME server still race on the token
+    itself -- the loser's rotated refresh token is overwritten and that server
+    needs reconnecting. Accepted: the window is one HTTP round-trip and the
+    damage is recoverable from the UI.
     """
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    found = False
-    for server in servers:
-        if server.get("label") == target:
-            server["auth"] = auth
-            found = True
-            break
-    if found:
-        save_servers(user_id, servers)
+    with _servers_locked(user_id):
+        servers = _read_servers(user_id)
+        found = False
+        for server in servers:
+            if server.get("label") == target:
+                server["auth"] = auth
+                found = True
+                break
+        if found:
+            save_servers(user_id, servers)
 
 
 def mcp_servers_section(user_id: str) -> str:

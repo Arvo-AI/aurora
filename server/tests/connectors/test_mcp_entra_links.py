@@ -201,3 +201,19 @@ def test_a_route_resolves_in_the_org_it_authorized(store, entra_replies, monkeyp
     UserTokens().link_status(USER, SERVER, "org-from-request")
 
     assert set(seen) == {"org-from-request"}
+
+
+def test_a_stalled_tool_listing_is_cut_off_and_remembered_as_failed(monkeypatch):
+    import asyncio
+
+    async def stalled(*_a, **_k):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(entra, "probe", stalled)
+    monkeypatch.setattr(entra, "LISTING_TIMEOUT_SECONDS", 0.05)
+    tokens = UserTokens()
+    key = CacheKey(ORG, USER, LABEL, URL, "client", "link-1")
+
+    assert tokens._listed(key, SERVER, "token", ttl_seconds=300) is None
+    tools, _ = tokens.tools[key]
+    assert tools is None

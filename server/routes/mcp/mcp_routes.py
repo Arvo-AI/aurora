@@ -603,9 +603,41 @@ def entra_register_complete(user_id):
             "[MCP] Could not keep the link for '%s', removing the server: %s",
             sanitize(label), type(exc).__name__,
         )
-        remove_server(user_id, label)
-        return jsonify({"error": "Could not save your account link; the server was not added"}), 500
+        return _roll_back_registration(user_id, org_id, label)
     return response, status
+
+
+def _roll_back_registration(user_id: str, org_id: str, label: str) -> Tuple[Any, int]:
+    """Remove a server whose registrar's link could not be kept, with every link to it.
+
+    Another member may have linked in the moment the server was visible. Says
+    so when the server could not be removed, rather than claim it was not added.
+    """
+    try:
+        removed = remove_server(user_id, label)
+    except Exception as exc:
+        logger.error("[MCP] Could not remove '%s' after a failed link: %s", sanitize(label), type(exc).__name__)
+        removed = False
+    if removed:
+        try:
+            user_tokens.drop_server(user_id, org_id, label)
+        except Exception as exc:
+            logger.error("[MCP] Could not drop links to '%s': %s", sanitize(label), type(exc).__name__)
+        return jsonify({"error": "Could not save your account link; the server was not added"}), 500
+    return jsonify({
+        "error": "Could not save your account link. The server was added: connect your "
+                 "account from the server list, or remove the server.",
+    }), 500
+
+
+def _same_entra_server(server: Dict[str, Any] | None, sign_in: Dict[str, Any]) -> bool:
+    """The server as it is now has the exact settings the sign-in was started with."""
+    if not server or not is_entra(server.get("auth")) or server.get("url") != sign_in["url"]:
+        return False
+    try:
+        return EntraApp.model_validate(server["auth"]).model_dump() == sign_in["auth"]
+    except ValidationError:
+        return False
 
 
 @mcp_bp.route("/servers/entra/complete", methods=["POST"])
@@ -616,14 +648,18 @@ def entra_complete(user_id):
         sign_in, grant = _redeem_entra(user_id, _ENTRA_LINK_ENDPOINT)
     except _SignInRefused as exc:
         return jsonify({"error": str(exc)}), 400
-    label = sign_in["label"]
-    server = find_server(user_id, label)
+    label, org_id = sign_in["label"], sign_in["org_id"]
+    changed = jsonify({"error": "This server changed while you signed in; try again"}), 409
     # The server may have been removed or reconfigured while the user signed in.
-    if not server or not is_entra(server.get("auth")) or (
-        server["url"], server["auth"].get("client_id")
-    ) != (sign_in["url"], sign_in["auth"]["client_id"]):
-        return jsonify({"error": "This server changed while you signed in; try again"}), 409
-    user_tokens.link(user_id, sign_in["org_id"], server, grant)
+    server = find_server(user_id, label)
+    if not _same_entra_server(server, sign_in):
+        return changed
+    user_tokens.link(user_id, org_id, server, grant)
+    # Checked again after the write: a removal that landed in between has already
+    # dropped the server's links, and would not see this one.
+    if not _same_entra_server(find_server(user_id, label), sign_in):
+        user_tokens.unlink(user_id, org_id, label)
+        return changed
     logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
     return jsonify({"success": True, "linked": True})
 
@@ -674,11 +710,11 @@ def list_links(user_id):
     return jsonify({"links": user_tokens.links(user_id, get_org_id_from_request())})
 
 
-@mcp_bp.route("/links/<member_id>/<label>", methods=["DELETE"])
+@mcp_bp.route("/links/<int:link_id>", methods=["DELETE"])
 @require_permission("connectors", "write")
-def revoke_link(user_id, member_id, label):
-    """Delete one member's account link."""
-    if not user_tokens.revoke(user_id, get_org_id_from_request(), member_id, slugify_label(label)):
+def revoke_link(user_id, link_id):
+    """Delete one member's account link, by the id the member-links list returns."""
+    if not user_tokens.revoke_by_id(user_id, get_org_id_from_request(), link_id):
         return jsonify({"error": "Not linked"}), 404
     return jsonify({"success": True})
 
