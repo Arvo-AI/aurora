@@ -265,7 +265,7 @@ These rules are enforced by automated review (CodeRabbit) and **must** be follow
 - Environment variable changes must stay in sync across all Docker Compose files (`docker-compose.yaml`, `docker-compose.prod-local.yml`) and `.env.example`.
 
 ### Route & Connector Security
-- Routes must use RBAC decorators (`@require_permission`), never manual auth checks.
+- Routes must use RBAC decorators (`@require_permission`), never manual auth checks. One exception: `GET /chat_api/shared/<org>/<token>` (a chat shared by link) has no decorator, since a public link has no signed-in user; the 32-byte token is the credential, the internal API secret is still required, and the route itself decides between org members and the org's public-link setting.
 - Token storage must go through centralized helpers (`store_tokens_in_db` / `get_token_data`), not ad-hoc DB writes.
 - OAuth callbacks must never log full token responses.
 
@@ -292,7 +292,7 @@ These rules are enforced by automated review (CodeRabbit) and **must** be follow
 - Environment variable changes must stay in sync across all Docker Compose files (`docker-compose.yaml`, `docker-compose.prod-local.yml`) and `.env.example`.
 
 ### Route & Connector Security
-- Routes must use RBAC decorators (`@require_permission`), never manual auth checks.
+- Routes must use RBAC decorators (`@require_permission`), never manual auth checks. One exception: `GET /chat_api/shared/<org>/<token>` (a chat shared by link) has no decorator, since a public link has no signed-in user; the 32-byte token is the credential, the internal API secret is still required, and the route itself decides between org members and the org's public-link setting.
 - Token storage must go through centralized helpers (`store_tokens_in_db` / `get_token_data`), not ad-hoc DB writes.
 - OAuth callbacks must never log full token responses.
 

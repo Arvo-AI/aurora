@@ -1,4 +1,4 @@
-"""Conversation audit routes: who may audit, org isolation, errors."""
+"""Chat history routes: auditors see the org, everyone else their own chats; org isolation, errors."""
 
 from unittest.mock import MagicMock
 
@@ -58,21 +58,38 @@ def call(monkeypatch):
 
 def test_admin_can_list_org_chats(call):
     body, status, m = call("list_org_chats", "admin-1", "org-1", "/api/monitor/chats?source=slack&q=forbidden")
-    assert status == 200 and body == {"chats": []}
+    assert status == 200 and body == {"chats": [], "scope": "org"}
     assert m["rls"].call_args.kwargs["org_id"] == "org-1"
     _, org_id, filters = m["list"].call_args.args
     assert org_id == "org-1" and filters.source == "slack" and filters.query == "forbidden"
 
 
-@pytest.mark.parametrize("handler, args, path", [
-    ("list_org_chats", (), "/api/monitor/chats"),
-    ("get_org_chat", ("s1",), "/api/monitor/chats/s1"),
-])
-def test_non_admin_is_forbidden(call, handler, args, path):
-    body, status, m = call(handler, "viewer-1", "org-1", path, args=args, result={"chat": {}})
-    assert status == 403
-    m["list"].assert_not_called()
-    m["transcript"].assert_not_called()
+def test_a_non_auditor_lists_only_their_own_chats(call):
+    body, status, m = call("list_org_chats", "viewer-1", "org-1", "/api/monitor/chats?user=admin-1")
+    filters = m["list"].call_args.args[2]
+    # The route forces the owner and drops any user filter from the request.
+    assert status == 200 and body["scope"] == "own" and filters.owner_id == "viewer-1" and filters.user_id is None
+
+
+def test_an_auditor_lists_the_whole_org(call):
+    _, _, m = call("list_org_chats", "admin-1", "org-1", "/api/monitor/chats")
+    assert m["list"].call_args.args[2].owner_id is None
+
+
+@pytest.mark.parametrize("owner, status", [("viewer-1", 200), ("admin-1", 404)])
+def test_a_non_auditor_opens_only_their_own_transcript(call, owner, status):
+    _, got, _ = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
+                     result={"chat": {"user": {"id": owner}}, "messages": []})
+    assert got == status
+
+
+def test_owner_filter_is_never_read_from_the_request():
+    from services.monitor.chat_audit import ChatFilters, _chat_where
+
+    assert ChatFilters.parse({"owner_id": "someone", "owner": "someone"}).owner_id is None
+    # Facet queries skip filters, never the owner.
+    sql, params = _chat_where(ChatFilters(owner_id="viewer-1"), "org-1", skip=("user", "source", "status", "query", "issue"))
+    assert "cs.user_id = %s" in sql and "viewer-1" in params
 
 
 def test_admin_of_another_org_cannot_read_this_orgs_chat(call):
@@ -174,17 +191,17 @@ def test_tool_calls_bad_status_is_400_with_constant_message(call):
     ("list_org_tool_calls", (), "/api/monitor/tool-calls"),
 ])
 def test_editors_follow_the_org_setting(call, monkeypatch, handler, args, path):
+    other = {"chat": {"user": {"id": "admin-1"}}, "messages": []}
     monkeypatch.setitem(EDITORS_MAY_AUDIT, "org-1", False)
-    body, status, _ = call(handler, "editor-1", "org-1", path, args=args, result={"chat": {}})
-    assert status == 403 and body["error"] == "Access to the organization's chat history isn't enabled for your role."
+    body, status, m = call(handler, "editor-1", "org-1", path, args=args, result=other)
+    if handler == "list_org_chats":
+        assert status == 200 and m["list"].call_args.args[2].owner_id == "editor-1"
+    elif handler == "get_org_chat":
+        assert status == 404
+    else:  # the org-wide tool-call list stays audit-only
+        assert status == 403 and body["error"] == "Access to the organization's chat history isn't enabled for your role."
     monkeypatch.setitem(EDITORS_MAY_AUDIT, "org-1", True)
-    _, status, _ = call(handler, "editor-1", "org-1", path, args=args, result={"chat": {}})
+    _, status, m = call(handler, "editor-1", "org-1", path, args=args, result=other)
     assert status == 200
-
-
-def test_access_is_checked_before_input_validation(call):
-    # A caller without access learns nothing from a bad filter: 403, not 400.
-    _, status, _ = call("list_org_chats", "viewer-1", "org-1", "/api/monitor/chats?source=<b>x</b>")
-    assert status == 403
-    _, status, _ = call("get_org_chat", "viewer-1", "org-1", "/api/monitor/chats/x", args=("../etc",))
-    assert status == 403
+    if handler == "list_org_chats":
+        assert m["list"].call_args.args[2].owner_id is None
