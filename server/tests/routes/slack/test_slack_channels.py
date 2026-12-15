@@ -109,7 +109,7 @@ def test_auto_register_persists_only_members():
 
     upserts = []
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         upserts.append((ch["channel_id"], initial_status))
         existing[ch["channel_id"]] = user_id
         return ch["channel_id"], True
@@ -147,7 +147,7 @@ def test_auto_register_describe_limit_caps_members():
     upserts = []
     enqueued = []
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         upserts.append((ch["channel_id"], initial_status))
         existing[ch["channel_id"]] = user_id
         return ch["channel_id"], True
@@ -279,7 +279,7 @@ def _run_reconcile_with_existing(rows):
     fake_client.list_bot_channels.return_value = members
     enqueued = []
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         existing[ch["channel_id"]] = user_id
         # Existing row -> is_new False (the interesting re-enqueue path).
         return ch["channel_id"], False
@@ -329,7 +329,7 @@ def test_over_cap_member_is_picked_up_on_a_later_pass():
     fake_client = MagicMock()
     fake_client.list_bot_channels.return_value = members
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         # Simulate all rows already existing (so describe decisions ride on status).
         existing[ch["channel_id"]] = user_id
         return ch["channel_id"], False
@@ -367,7 +367,7 @@ def test_auto_register_prunes_non_member_channels():
     fake_client = MagicMock()
     fake_client.list_bot_channels.return_value = members
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         existing[ch["channel_id"]] = user_id
         return ch["channel_id"], False
 
@@ -415,7 +415,7 @@ def test_register_single_channel_marks_member_true():
     dbcm, _cur = _db(fetchone_row=None)
     captured = {}
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         captured["is_member"] = ch.get("is_member")
         return "C1", True
 
@@ -440,7 +440,7 @@ def test_register_single_channel_resolves_the_workspace_when_not_given():
     dbcm, _cur = _db(fetchone_row=None)
     captured = {}
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         captured["team_id"] = ch.get("team_id")
         return "C1", True
 
@@ -464,7 +464,7 @@ def test_register_single_channel_prefers_the_callers_workspace():
     dbcm, _cur = _db(fetchone_row=None)
     captured = {}
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         captured["team_id"] = ch.get("team_id")
         return "C1", True
 
@@ -1036,7 +1036,7 @@ def test_auto_register_clears_card_channel_when_pruned():
     fake_client = MagicMock()
     fake_client.list_bot_channels.return_value = members
 
-    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending"):
+    def fake_upsert(cur, user_id, org_id, ch, existing, initial_status="pending", seen_at=None):
         existing[ch["channel_id"]] = user_id
         return ch["channel_id"], False
 
