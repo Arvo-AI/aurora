@@ -30,7 +30,7 @@ def env(monkeypatch):
     state = {"public": False, "reader_org": "org-1", "audits": []}
     monkeypatch.setattr(chat_routes, "set_rls_context", lambda *a, **k: None)
     monkeypatch.setattr(chat_routes, "get_org_id_from_request", lambda: state["reader_org"])
-    monkeypatch.setattr(chat_routes, "org_allows_public_links", lambda org: state["public"])
+    monkeypatch.setattr(chat_routes, "org_allows_public_links", lambda org, cur=None: state["public"])
     monkeypatch.setattr(chat_routes, "record_audit_event", lambda *a, **k: state["audits"].append(a[2]))
     monkeypatch.setattr("utils.auth.stateless_auth._set_org_rls", lambda cur, org: None)
     monkeypatch.setattr("services.monitor.chat_audit.get_transcript", lambda cur, org, sid: {

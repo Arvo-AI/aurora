@@ -600,7 +600,7 @@ def read_shared_chat(org_id, token):
             if not row:
                 return jsonify({'error': 'Chat not found'}), 404
             session_id = row[0]
-            if reader_org != org_id and not org_allows_public_links(org_id):
+            if reader_org != org_id and not org_allows_public_links(org_id, cur):
                 if not reader_org:
                     return jsonify({'error': 'Sign in to view this chat', 'code': 'sign_in'}), 401
                 return jsonify({'error': 'This chat belongs to another organization', 'code': 'other_org'}), 403

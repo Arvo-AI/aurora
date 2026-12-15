@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Link2, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -30,13 +30,21 @@ export function ShareChatButton({ sessionId, panel }: {
   // chat, after A -> B -> A) are dropped, so they can't bring back a revoked link.
   const generation = useRef(0);
 
-  useEffect(() => {
-    const gen = ++generation.current;
-    setShare(null);
-    setSaving(false);
+  const load = useCallback(() => {
+    const gen = generation.current;
     fetch(url).then(res => (res.ok ? res.json() : null))
       .then(data => { if (generation.current === gen) setShare(data); }).catch(() => {});
   }, [url]);
+  // The chat currently shown, to re-read it if a change made on an earlier visit lands.
+  const shownUrl = useRef(url);
+  shownUrl.current = url;
+
+  useEffect(() => {
+    ++generation.current;
+    setShare(null);
+    setSaving(false);
+    load();
+  }, [load]);
 
   if (!share) return null;
   const link = share.path ? `${window.location.origin}${share.path}` : null;
@@ -49,6 +57,8 @@ export function ShareChatButton({ sessionId, panel }: {
       if (!res.ok) throw new Error();
       const data = await res.json();
       if (generation.current === gen) setShare(data);
+      // Left and came back meanwhile: what's shown was read before this landed.
+      else if (shownUrl.current === url) load();
     } catch {
       if (generation.current === gen) toast({ title: "Sharing not changed", description: "Try again.", variant: "destructive" });
     } finally {

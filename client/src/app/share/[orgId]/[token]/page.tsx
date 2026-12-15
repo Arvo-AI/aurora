@@ -1,6 +1,7 @@
 'use client';
 
-import { use, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
 
@@ -9,8 +10,8 @@ interface SharedChat { title: string | null; messages: Message[]; truncated?: bo
 interface Blocked { code: 'sign_in' | 'other_org' }
 
 /** A chat shared by link: a read-only, redacted transcript. No socket, so nothing can be sent. */
-export default function SharedChatPage({ params }: { params: Promise<{ orgId: string; token: string }> }) {
-  const { orgId, token } = use(params);
+export default function SharedChatPage() {
+  const { orgId, token } = useParams<{ orgId: string; token: string }>();
   const [chat, setChat] = useState<SharedChat | null>(null);
   const [failed, setFailed] = useState(false);
   const [blocked, setBlocked] = useState<Blocked | null>(null);

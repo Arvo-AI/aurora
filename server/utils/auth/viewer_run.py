@@ -49,17 +49,21 @@ def _org_flag(org_id: str, key: str, default: bool = _DEFAULT) -> bool:
             from utils.auth.stateless_auth import _set_org_rls
             # Celery has no request, so the pool never sets the org on its own.
             _set_org_rls(cur, org_id)
-            cur.execute(
-                """SELECT preference_value FROM user_preferences
-                   WHERE user_id = '__org__' AND org_id = %s AND preference_key = %s""",
-                (org_id, key),
-            )
-            row = cur.fetchone()
-        return flag_enabled(row[0] if row else None, default)
+            return _read_flag(cur, org_id, key, default)
     except Exception:
         # A failed read must not grant an edit the org may have turned off.
         logger.exception("Could not read viewer preference %s for org %s", key, sanitize(org_id))
         return False
+
+
+def _read_flag(cur, org_id: str, key: str, default: bool) -> bool:
+    cur.execute(
+        """SELECT preference_value FROM user_preferences
+           WHERE user_id = '__org__' AND org_id = %s AND preference_key = %s""",
+        (org_id, key),
+    )
+    row = cur.fetchone()
+    return flag_enabled(row[0] if row else None, default)
 
 
 def org_allows_viewers(org_id: str) -> bool:
@@ -81,9 +85,12 @@ def org_allows_editor_audit(org_id: str) -> bool:
     return _org_flag(org_id, _EDITOR_AUDIT_KEY, False)
 
 
-def org_allows_public_links(org_id: str) -> bool:
+def org_allows_public_links(org_id: str, cur=None) -> bool:
     # Whether a shared chat's link opens for anyone, not just signed-in members
-    # of the org. Off unless an admin turns it on.
+    # of the org. Off unless an admin turns it on. Pass `cur` (with the org's RLS
+    # set) to read it on a connection already held, instead of taking another.
+    if cur is not None:
+        return _read_flag(cur, org_id, _PUBLIC_LINKS_KEY, False)
     return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
 
 
