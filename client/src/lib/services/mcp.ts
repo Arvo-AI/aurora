@@ -16,11 +16,16 @@ export interface McpServerSummary {
   label: string;
   url: string;
   transport: 'streamable_http' | 'sse';
-  authType: 'bearer' | 'header' | 'oauth' | 'none';
+  authType: McpAuthType;
   toolCount: number;
+  /** Per-user (entra) servers the signed-in user may use: whether they linked their account. */
+  linked?: boolean;
+  link?: 'linked' | 'not_linked' | 'reconnect';
   tools: McpToolSummary[];
   validatedAt?: string;
 }
+
+export type McpAuthType = 'bearer' | 'header' | 'oauth' | 'entra' | 'none';
 
 export interface McpServerList {
   servers: McpServerSummary[];
@@ -32,9 +37,14 @@ export interface McpRegisterPayload {
   url: string;
   /** Omitted means "detect it" -- the backend tries streamable HTTP then SSE. */
   transport?: 'streamable_http' | 'sse';
-  authType: 'bearer' | 'header' | 'oauth' | 'none';
+  authType: McpAuthType;
   token?: string;
   headerName?: string;
+  /** entra: the Entra app every user signs in with, and the server's delegated scope. */
+  tenantId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
 }
 
 /** What a URL needs to connect, probed before the user is asked anything. */
@@ -44,6 +54,29 @@ export interface McpDetectResult {
 }
 
 const API_BASE = '/api/mcp/servers';
+const LINKS_API = '/api/mcp/links';
+
+export interface McpMemberLink {
+  /** Opaque handle for revoking this link; not the member's user id. */
+  id: number;
+  displayName?: string;
+  server: string;
+  linkedAt: string | null;
+  lastUsedAt: string | null;
+}
+
+/** A sign-in popup to open: where it goes, and the state its callback must echo. */
+export interface McpSignIn {
+  authorizeUrl: string;
+  state: string;
+}
+
+/** Registering a server: the stored server, and a note when its tools were capped. */
+export interface McpRegistered {
+  server: McpServerSummary;
+  warning?: string;
+}
+
 const CONNECTED_FLAG = 'isMcpConnected';
 
 // Registration probes the remote server, so it can legitimately take a while.
@@ -58,6 +91,15 @@ function setConnectedFlag(connected: boolean): void {
 }
 
 export const mcpService = {
+  async listLinks(): Promise<McpMemberLink[]> {
+    const { links } = await apiRequest<{ links: McpMemberLink[] }>(LINKS_API, { cache: 'no-store' });
+    return links;
+  },
+
+  async revokeLink(id: number): Promise<void> {
+    await apiRequest(`${LINKS_API}/${id}`, { method: 'DELETE', retries: 0 });
+  },
+
   async listServers(): Promise<McpServerList> {
     const data = await apiRequest<McpServerList>(API_BASE, { cache: 'no-store' });
     const servers = data?.servers ?? [];
@@ -125,8 +167,55 @@ export const mcpService = {
     });
   },
 
-  async completeOAuth(code: string, state: string): Promise<{ server: McpServerSummary; warning?: string }> {
-    const data = await apiRequest<{ server: McpServerSummary; warning?: string }>(
+  /** Register a per-user Entra server: returns the registrar's sign-in URL. */
+  async startEntra(payload: McpRegisterPayload): Promise<McpSignIn> {
+    return apiRequest<McpSignIn>(`${API_BASE}/entra/start`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    });
+  },
+
+  /** Store the server the registrar signed in for. Needs connector write access. */
+  async completeEntraRegistration(code: string, state: string): Promise<McpRegistered> {
+    const data = await apiRequest<McpRegistered>(`${API_BASE}/entra/register/complete`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify({ code, state }),
+      cache: 'no-store',
+    });
+    setConnectedFlag(true);
+    return data;
+  },
+
+  /** Link the signed-in user's own Microsoft account to a per-user server. */
+  async linkEntra(label: string): Promise<McpSignIn> {
+    return apiRequest<McpSignIn>(
+      `${API_BASE}/${encodeURIComponent(label)}/entra/link`,
+      { ...REGISTER_OPTIONS, method: 'POST', cache: 'no-store' },
+    );
+  },
+
+  async completeEntraLink(code: string, state: string): Promise<void> {
+    await apiRequest(`${API_BASE}/entra/complete`, {
+      ...REGISTER_OPTIONS,
+      method: 'POST',
+      body: JSON.stringify({ code, state }),
+      cache: 'no-store',
+    });
+  },
+
+  async unlinkEntra(label: string): Promise<void> {
+    await apiRequest(`${API_BASE}/${encodeURIComponent(label)}/entra/link`, {
+      method: 'DELETE',
+      retries: 0,
+      cache: 'no-store',
+    });
+  },
+
+  async completeOAuth(code: string, state: string): Promise<McpRegistered> {
+    const data = await apiRequest<McpRegistered>(
       `${API_BASE}/oauth/complete`,
       {
         ...REGISTER_OPTIONS,

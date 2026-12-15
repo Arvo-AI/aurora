@@ -10,6 +10,8 @@ import { useRouter } from "next/navigation";
 interface ConnectorAuthGuardProps {
   children: React.ReactNode;
   connectorName?: string;
+  /** Show the page to viewers too, for pages where each user also manages their own access. */
+  allowViewers?: boolean;
 }
 
 export function useCanWriteConnectors() {
@@ -20,13 +22,14 @@ export function useCanWriteConnectors() {
 export default function ConnectorAuthGuard({
   children,
   connectorName,
+  allowViewers = false,
 }: ConnectorAuthGuardProps) {
   const { canWrite, isLoaded } = useCanWriteConnectors();
   const router = useRouter();
 
   if (!isLoaded) return null;
 
-  if (!canWrite) {
+  if (!canWrite && !allowViewers) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <Card className="w-full max-w-md">

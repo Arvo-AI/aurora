@@ -1290,6 +1290,38 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
                 """,
+                # One user's own credential for one per-user (Entra) custom MCP
+                # server (connectors/mcp_connector/entra.py). The secret is in Vault.
+                "mcp_user_credentials": """
+                    CREATE TABLE IF NOT EXISTS mcp_user_credentials (
+                        id SERIAL PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(255) NOT NULL,
+                        label VARCHAR(64) NOT NULL,
+                        -- New on every sign-in, so a cached token or a refresh in flight for a
+                        -- revoked or replaced link can never pass as the current one.
+                        link_id VARCHAR(64) NOT NULL,
+                        secret_ref VARCHAR(512) NOT NULL,
+                        server_url TEXT NOT NULL,
+                        client_id VARCHAR(255) NOT NULL,
+                        status VARCHAR(16) NOT NULL DEFAULT 'linked',
+                        last_used_at TIMESTAMP,
+                        created_at TIMESTAMP DEFAULT NOW(),
+                        updated_at TIMESTAMP DEFAULT NOW(),
+                        UNIQUE (org_id, user_id, label)
+                    );
+                """,
+                # Secrets whose database rows are already deleted. Queued in the same
+                # transaction as the delete and removed once the secrets backend has
+                # deleted them, so a backend outage leaves them to retry instead of
+                # orphaned (utils/secrets/pending_deletions.py). References only.
+                "pending_secret_deletions": """
+                    CREATE TABLE IF NOT EXISTS pending_secret_deletions (
+                        secret_ref VARCHAR(512) PRIMARY KEY,
+                        queued_at TIMESTAMP DEFAULT NOW(),
+                        attempts INTEGER NOT NULL DEFAULT 0
+                    );
+                """,
                 # A laptop running the aurora CLI. It runs Aurora's read-only commands
                 # with the engineer's own login and returns the output
                 # (services/laptop). Only a hash of its token is stored.
@@ -2179,6 +2211,7 @@ def initialize_tables():
                 "rca_notification_emails",
                 "kubectl_agent_tokens",
                 "mcp_tokens",
+                "mcp_user_credentials",
                 "kubeconfig_clusters",
                 "user_manual_vms",
             ]

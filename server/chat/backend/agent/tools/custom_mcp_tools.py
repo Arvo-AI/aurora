@@ -15,6 +15,7 @@ Same shape as ``get_connected_clusters`` then ``kubectl``: discover, then call.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -27,6 +28,7 @@ from pydantic import BaseModel, Field
 from chat.backend.agent.access.mode_access_controller import ModeAccessController
 from chat.backend.agent.utils.tool_output_cap import cap_tool_output
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, call
+from connectors.mcp_connector.entra import LinkStatus, is_entra, user_tokens
 from connectors.mcp_connector.store import (
     find_server,
     is_read_tool,
@@ -38,7 +40,7 @@ from connectors.mcp_connector.store import (
 )
 from utils.auth.connector_access import may_use
 from utils.auth.command_gate import gate_action
-from utils.cloud.cloud_utils import get_user_context
+from utils.cloud.cloud_utils import get_state_context, get_user_context
 from utils.log_sanitizer import sanitize
 from utils.security.output_redaction import redact
 from utils.security.tool_output_redaction import redact_tool_output
@@ -53,6 +55,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIST_LIMIT = 25
 MAX_LIST_LIMIT = 100
 LIST_DESCRIPTION_CHARS = 200
+
+
+# Background trigger sources where a person started the run, so it may use that
+# person's own Entra token. Any other source, including an unknown one, has no person.
+HUMAN_TRIGGER_SOURCES = frozenset({
+    "chat",
+    "chat_messages_route",  # a message a person sent in the chat UI, run in the background
+    "slack", "slack_button",
+    "teams",
+    "google_chat", "google_chat_button",
+    "text",
+    "incident_chat",
+})
 
 # How long one remote call may take before the agent is told it timed out.
 CALL_TIMEOUT_SECONDS = 60
@@ -185,6 +200,40 @@ def _redact_output(public_name: str, text: str, user_id: str) -> str:
     return redact_tool_output(public_name, text, user_id, session_id)
 
 
+def _persist_refresh(user_id: str, label: str, new_auth: Dict[str, Any]) -> None:
+    """Store a rotated OAuth token so the next call does not refresh again.
+
+    Best-effort: the tool call already succeeded with the new token, so a
+    storage failure must not fail the call. It only costs another refresh.
+    """
+    try:
+        update_auth(user_id, label, new_auth)
+    except Exception as exc:
+        logger.warning(
+            "[MCP] Could not persist refreshed token for '%s': %s",
+            sanitize(label), sanitize(exc),
+        )
+
+
+def _auth_after_approval(link: Any, server: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Bearer auth with a token current for exactly ``link``, or None when the
+    link changed or its token cannot be had (see ``UserTokens.current_token``)."""
+    token = user_tokens.current_token(link, server["entra_server"])
+    return None if token is None else {"type": "bearer", "token": token}
+
+
+def _failure_payload(kind: str, label: str, tool_name: str, detail: str) -> str:
+    """The JSON the agent sees for a call that failed."""
+    return json.dumps({
+        "error": "mcp_call_failed",
+        "kind": kind,
+        "server": label,
+        "tool": tool_name,
+        "detail": detail,
+        "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
+    })
+
+
 def _make_wrapper(
     server: Dict[str, Any],
     tool_name: str,
@@ -199,20 +248,10 @@ def _make_wrapper(
     """Build the sync callable LangChain invokes for one remote MCP tool."""
     label = server["label"]
     url, auth, transport = server["url"], server.get("auth"), server.get("transport", "streamable_http")
+    # Set on a per-user (Entra) server: the link, or the app, its token belongs to.
+    link = server.get("entra_link")
 
-    def _persist_refresh(new_auth: Dict[str, Any]) -> None:
-        """Store a rotated OAuth token so the next call does not refresh again.
-
-        Best-effort: the tool call already succeeded with the new token, so a
-        storage failure must not fail the call. It only costs another refresh.
-        """
-        try:
-            update_auth(user_id, label, new_auth)
-        except Exception as exc:
-            logger.warning(
-                "[MCP] Could not persist refreshed token for '%s': %s",
-                sanitize(label), sanitize(exc),
-            )
+    persist_refresh = functools.partial(_persist_refresh, user_id, label)
 
     def _approved(kwargs: Dict[str, Any]) -> bool:
         """Ask the user. ``public_name`` is built from the server's label and
@@ -227,13 +266,13 @@ def _make_wrapper(
             allow_org_preapproval=False,
         ).allowed
 
-    def _invoke(args: Dict[str, Any]) -> Any:
+    def _invoke(args: Dict[str, Any], call_auth: Optional[Dict[str, Any]]) -> Any:
         async def _bounded() -> Any:
             # The deadline is enforced inside the event loop so that a timeout
             # cancels the call and closes its connection. Timing out only the
             # thread would report a failure while the request was still open.
             return await asyncio.wait_for(
-                call(url, auth, transport, tool_name, args, on_refresh=_persist_refresh),
+                call(url, call_auth, transport, tool_name, args, on_refresh=persist_refresh),
                 timeout=CALL_TIMEOUT_SECONDS,
             )
 
@@ -257,27 +296,35 @@ def _make_wrapper(
             _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
             return message
 
+        call_auth = auth
         try:
-            result = _invoke({k: v for k, v in kwargs.items() if v is not None})
+            if needs_gate and link is not None:
+                # The token was taken before the user was asked. While they decided it
+                # may have expired, or the link may have been revoked or replaced.
+                call_auth = _auth_after_approval(link, server)
+                if call_auth is None:
+                    message = (
+                        f"MCP tool {tool_name} was not called: the account link for "
+                        f"'{label}' changed while waiting for approval."
+                    )
+                    _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
+                    return message
+            result = _invoke({k: v for k, v in kwargs.items() if v is not None}, call_auth)
         except Exception as exc:
-            kind, detail = _describe_failure(exc, auth)
+            kind, detail = _describe_failure(exc, call_auth)
             logger.warning(
                 "[MCP] Call to %s failed (%s, %s): %s",
                 sanitize(public_name), kind, type(exc).__name__, sanitize(detail),
             )
             _notify(send_tool_error, "error", public_name, detail, tool_call_id)
-            return json.dumps({
-                "error": "mcp_call_failed",
-                "kind": kind,
-                "server": label,
-                "tool": tool_name,
-                "detail": detail,
-                "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
-            })
+            return _failure_payload(kind, label, tool_name, detail)
+
+        if link is not None:
+            user_tokens.mark_used(link)
 
         # Redact before capping, so the summariser and its truncating fallback
         # only ever see the redacted copy, and a result of any size is covered.
-        text = _redact_output(public_name, result if isinstance(result, str) else str(result), user_id)
+        text = _redact_output(public_name, str(result), user_id)
         text = cap_tool_output(text, public_name)
         _notify(send_tool_completion, "completion", public_name, text, "completed", tool_call_id)
         return text
@@ -310,7 +357,9 @@ def _call_tool(
     where an exception would surface as an opaque tool failure.
     """
     target = slugify_label(server_label)
-    pairs = _visible(user_id, is_background, is_pr_review, mode)
+    # Resolve the named server only: a per-user server costs a token and a
+    # listing, and an unrelated one must not delay or fail this call.
+    pairs = _visible(user_id, is_background, is_pr_review, mode, only=target)
 
     match = next((p for p in pairs if p[0]["label"] == target and p[1]["name"] == tool), None)
     if match is None:
@@ -324,9 +373,7 @@ def _call_tool(
             })
         # Distinguish "does not exist" from "exists but is not available to you
         # right now" -- otherwise the agent retries a tool that will never work.
-        for s in servers_for_user(user_id):
-            if s["label"] != target:
-                continue
+        for s in _servers(user_id, is_background, only=target):
             found = next((t for t in s.get("tools") or [] if t.get("name") == tool), None)
             if found is None:
                 continue
@@ -345,7 +392,7 @@ def _call_tool(
                     "error": "read_only_mode",
                     "detail": f"'{tool}' writes, and Ask mode is read-only. Switch to Agent mode.",
                 })
-        known = sorted({s["label"] for s, _ in pairs})
+        known = sorted({s["label"] for s, _ in _visible(user_id, is_background, is_pr_review, mode)})
         return json.dumps({
             "error": "unknown_tool",
             "detail": f"No tool '{tool}' on server '{server_label}'.",
@@ -383,8 +430,43 @@ def _call_tool(
     )(**args)
 
 
+def _person_started(is_background: bool) -> bool:
+    """Foreground chat is a person; a background run is one only when its trigger source says so."""
+    if not is_background:
+        return True
+    state = get_state_context()
+    return getattr(state, "trigger_source", None) in HUMAN_TRIGGER_SOURCES
+
+
+def _servers(
+    user_id: str, is_background: bool, only: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """Every server as this run calls it, or only the one labelled ``only``.
+
+    A per-user (Entra) server carries the token of the person who started the run and the
+    tools it lists for them, and is left out until they link it. A run no person started
+    uses the Entra app's own token instead, and the server is left out unless that token
+    carries an app role.
+    """
+    person = _person_started(is_background)
+    out: List[Dict[str, Any]] = []
+    for server in servers_for_user(user_id):
+        if only is not None and server["label"] != only:
+            continue
+        if is_entra(server.get("auth")):
+            server = (
+                user_tokens.as_user(user_id, server)
+                if person
+                else user_tokens.as_app(user_id, server)
+            )
+        if server:
+            out.append(server)
+    return out
+
+
 def _visible(
-    user_id: str, is_background: bool, is_pr_review: bool, mode: Optional[str] = None
+    user_id: str, is_background: bool, is_pr_review: bool, mode: Optional[str] = None,
+    only: Optional[str] = None,
 ) -> List[tuple]:
     """Every (server, tool) pair the agent may use right now.
 
@@ -393,7 +475,7 @@ def _visible(
     the agent would retry, burn turns, and report a capability that is not real.
     """
     out: List[tuple] = []
-    for server in servers_for_user(user_id):
+    for server in _servers(user_id, is_background, only):
         for tool_def in server.get("tools") or []:
             if not tool_def.get("name"):
                 continue
@@ -466,8 +548,17 @@ def _list_tools(
         limit = DEFAULT_LIST_LIMIT
 
     pairs = _visible(user_id, is_background, is_pr_review, mode)
+    person = _person_started(is_background)
+    unlinked = [
+        s["label"] for s in servers_for_user(user_id)
+        if person and is_entra(s.get("auth"))
+        and user_tokens.link_status(user_id, s) != LinkStatus.LINKED
+    ]
+    # Without this the agent cannot tell "no such server" from "connect your account first".
+    not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "
+                     "Connectors > Custom MCP Servers."} if unlinked else {}
     if not pairs:
-        return json.dumps({"servers": [], "message": "No MCP servers are registered."})
+        return json.dumps({"servers": [], "message": "No MCP servers are registered.", **not_connected})
 
     if server:
         target = slugify_label(server)
@@ -511,6 +602,7 @@ def _list_tools(
             counts[s["label"]] = counts.get(s["label"], 0) + 1
         return json.dumps({
             "servers": [{"server": label, "tool_count": n} for label, n in sorted(counts.items())],
+            **not_connected,
             "next_step": (
                 "Call mcp_list_tools(server=...) to see one server's tools, or "
                 "mcp_list_tools(query=...) to search across all of them."

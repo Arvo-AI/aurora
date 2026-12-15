@@ -8,9 +8,11 @@ names, and the read/write split.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 PROVIDER = "mcp"
 
@@ -153,10 +155,13 @@ def list_servers(user_id: str) -> List[Dict[str, Any]]:
     from utils.auth.token_management import get_token_data
 
     try:
-        blob = get_token_data(user_id, PROVIDER) or {}
+        return _valid_servers(get_token_data(user_id, PROVIDER))
     except Exception:
         return []
-    servers = blob.get("servers")
+
+
+def _valid_servers(blob: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    servers = (blob or {}).get("servers")
     if not isinstance(servers, list):
         return []
     return [
@@ -182,30 +187,80 @@ def find_server(user_id: str, label: str) -> Optional[Dict[str, Any]]:
     return next((s for s in list_servers(user_id) if s.get("label") == target), None)
 
 
+def find_server_strict(user_id: str, label: str) -> Optional[Dict[str, Any]]:
+    """One server by label, or None when there is none. Raises when the list
+    cannot be read, where ``find_server`` would answer None as if it were gone."""
+    from utils.auth.token_management import get_token_data
+
+    target = slugify_label(label)
+    servers = _valid_servers(get_token_data(user_id, PROVIDER, raise_on_error=True))
+    return next((s for s in servers if s.get("label") == target), None)
+
+
 def save_servers(user_id: str, servers: List[Dict[str, Any]]) -> None:
-    """Persist the server list, deleting the secret entirely when empty."""
+    """Persist the server list, deleting the secret entirely when empty.
+
+    Raises when an empty list could not be deleted, so a caller never reports
+    a removal that did not happen.
+    """
     from utils.auth.token_management import store_tokens_in_db
     from utils.secrets.secret_ref_utils import delete_user_secret
 
     if not servers:
-        delete_user_secret(user_id, PROVIDER)
+        ok, deleted = delete_user_secret(user_id, PROVIDER)
+        if not ok and not deleted:
+            raise RuntimeError("Could not delete the MCP server list")
         return
     store_tokens_in_db(user_id, {"servers": servers}, PROVIDER)
 
 
-def upsert_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str]:
-    """Add or replace a server by label. Returns (ok, error_message)."""
-    servers = list_servers(user_id)
+@contextmanager
+def _edit_servers(user_id: str) -> Iterator[List[Dict[str, Any]]]:
+    """The org's server list to change in place, saved on exit if it changed.
+
+    The org's servers are one secret, so every writer reads the whole list and
+    writes it back; one transaction-scoped lock per org keeps a concurrent
+    writer from being lost. Read strictly: a failed read raises instead of
+    reading as empty, which would then be saved over the real list. Nothing is
+    saved when the block raises.
+    """
+    from utils.auth.stateless_auth import resolve_org_id
+    from utils.auth.token_management import get_token_data
+    from utils.db.connection_pool import db_pool
+
+    org_id = resolve_org_id(user_id)
+    if not org_id:
+        raise RuntimeError("No organization context for the MCP server list")
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"mcp-servers:{org_id}",))
+        servers = _valid_servers(get_token_data(user_id, PROVIDER, raise_on_error=True))
+        before = copy.deepcopy(servers)
+        yield servers
+        if servers != before:
+            save_servers(user_id, servers)
+        conn.commit()
+
+
+def upsert_server(
+    user_id: str, server: Dict[str, Any], *, create_only: bool = False
+) -> Tuple[bool, str, int]:
+    """Add or replace a server by label. Returns (ok, error_message, http_status).
+
+    ``create_only``: refuse a label that exists, so of two registrations of one
+    label that race, the second is refused rather than replacing the first.
+    """
     label = server.get("label", "")
-    existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
-    if existing is None and len(servers) >= MAX_SERVERS:
-        return False, f"At most {MAX_SERVERS} MCP servers can be registered"
-    if existing is None:
-        servers.append(server)
-    else:
-        servers[existing] = server
-    save_servers(user_id, servers)
-    return True, ""
+    with _edit_servers(user_id) as servers:
+        existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
+        if existing is not None and create_only:
+            return False, f"A server labelled '{label}' already exists", 409
+        if existing is None and len(servers) >= MAX_SERVERS:
+            return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
+        if existing is None:
+            servers.append(server)
+        else:
+            servers[existing] = server
+    return True, "", 200
 
 
 def set_tool_mode(user_id: str, label: str, tool_name: str, mode: str) -> Tuple[bool, str]:
@@ -218,54 +273,47 @@ def set_tool_mode(user_id: str, label: str, tool_name: str, mode: str) -> Tuple[
         return False, f"mode must be one of: {', '.join(TOOL_MODES)}"
 
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    server = next((s for s in servers if s.get("label") == target), None)
-    if server is None:
-        return False, "Unknown MCP server"
-    if not any(t.get("name") == tool_name for t in server.get("tools") or []):
-        return False, f"Server '{target}' exposes no tool named '{tool_name}'"
-
-    modes = dict(server.get("tool_modes") or {})
-    modes[tool_name] = mode
-    server["tool_modes"] = modes
-
-    save_servers(user_id, servers)
+    with _edit_servers(user_id) as servers:
+        server = next((s for s in servers if s.get("label") == target), None)
+        if server is None:
+            return False, "Unknown MCP server"
+        if not any(t.get("name") == tool_name for t in server.get("tools") or []):
+            return False, f"Server '{target}' exposes no tool named '{tool_name}'"
+        server["tool_modes"] = {**(server.get("tool_modes") or {}), tool_name: mode}
     return True, ""
 
 
 def remove_server(user_id: str, label: str) -> bool:
-    """Remove one server by label. Returns False when the label was unknown."""
+    """Remove one server by label. Returns False when the label was unknown.
+
+    Raises when the list cannot be read or written, rather than reporting the
+    server as unknown or removed.
+    """
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    remaining = [s for s in servers if s.get("label") != target]
-    if len(remaining) == len(servers):
-        return False
-    save_servers(user_id, remaining)
-    return True
+    with _edit_servers(user_id) as servers:
+        count = len(servers)
+        servers[:] = [s for s in servers if s.get("label") != target]
+    return len(servers) < count
 
 
 def update_auth(user_id: str, label: str, auth: Dict[str, Any]) -> None:
     """Replace one server's stored credentials, leaving everything else intact.
 
-    Used after an OAuth refresh. Re-reads the server list rather than taking a
-    caller-held copy so a concurrent edit to a *different* server is not lost.
+    Used after an OAuth refresh. Re-reads the server list under the org's lock
+    rather than taking a caller-held copy, so a concurrent edit to any server is
+    not lost.
 
-    ponytail: still a read-modify-write, so two parallel refreshes of the SAME
-    server can clobber each other -- the loser's rotated refresh token is lost
-    and that server needs reconnecting. Accepted: the window is one HTTP
-    round-trip and the damage is recoverable from the UI. Upgrade path is a
-    short Redis lock keyed on (org_id, label) around refresh-and-store.
+    ponytail: two parallel refreshes of the SAME server still race on the token
+    itself -- the loser's rotated refresh token is overwritten and that server
+    needs reconnecting. Accepted: the window is one HTTP round-trip and the
+    damage is recoverable from the UI.
     """
     target = slugify_label(label)
-    servers = list_servers(user_id)
-    found = False
-    for server in servers:
-        if server.get("label") == target:
-            server["auth"] = auth
-            found = True
-            break
-    if found:
-        save_servers(user_id, servers)
+    with _edit_servers(user_id) as servers:
+        for server in servers:
+            if server.get("label") == target:
+                server["auth"] = auth
+                break
 
 
 def mcp_servers_section(user_id: str) -> str:
