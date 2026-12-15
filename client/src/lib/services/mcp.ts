@@ -77,11 +77,6 @@ export interface McpRegistered {
   warning?: string;
 }
 
-/** Linking one's own account to an existing per-user server. */
-export interface McpLinked {
-  linked: true;
-}
-
 const CONNECTED_FLAG = 'isMcpConnected';
 
 // Registration probes the remote server, so it can legitimately take a while.
@@ -202,8 +197,8 @@ export const mcpService = {
     );
   },
 
-  async completeEntraLink(code: string, state: string): Promise<McpLinked> {
-    return apiRequest<McpLinked>(`${API_BASE}/entra/complete`, {
+  async completeEntraLink(code: string, state: string): Promise<void> {
+    await apiRequest(`${API_BASE}/entra/complete`, {
       ...REGISTER_OPTIONS,
       method: 'POST',
       body: JSON.stringify({ code, state }),
@@ -219,8 +214,8 @@ export const mcpService = {
     });
   },
 
-  async completeOAuth(code: string, state: string): Promise<{ server: McpServerSummary; warning?: string }> {
-    const data = await apiRequest<{ server: McpServerSummary; warning?: string }>(
+  async completeOAuth(code: string, state: string): Promise<McpRegistered> {
+    const data = await apiRequest<McpRegistered>(
       `${API_BASE}/oauth/complete`,
       {
         ...REGISTER_OPTIONS,

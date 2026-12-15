@@ -75,12 +75,12 @@ def org(monkeypatch):
     "write",
     [
         lambda: store.upsert_server(USER, _server("new")),
-        lambda: store.add_server(USER, _server("new")),
+        lambda: store.upsert_server(USER, _server("new"), create_only=True),
         lambda: store.remove_server(USER, "docs"),
         lambda: store.set_tool_mode(USER, "docs", "t", "confirm"),
         lambda: store.update_auth(USER, "docs", {"type": "bearer", "token": "x"}),
     ],
-    ids=["upsert", "add", "remove", "tool_mode", "update_auth"],
+    ids=["upsert", "create", "remove", "tool_mode", "update_auth"],
 )
 def test_every_writer_holds_the_orgs_lock(org, write):
     write()
@@ -107,8 +107,25 @@ def test_removing_the_last_server_raises_when_the_list_cannot_be_deleted(org):
         store.remove_server(USER, "docs")
 
 
-def test_add_refuses_an_existing_label(org):
-    assert store.add_server(USER, _server("docs")) == (
+def test_create_only_refuses_an_existing_label(org):
+    assert store.upsert_server(USER, _server("docs"), create_only=True) == (
         False, "A server labelled 'docs' already exists", 409,
     )
     assert org.saved == []
+    assert org.commits == 1
+
+
+def test_a_write_that_changes_nothing_saves_nothing(org):
+    assert store.remove_server(USER, "unknown") is False
+    assert store.set_tool_mode(USER, "docs", "missing", "confirm")[0] is False
+
+    assert org.saved == []
+
+
+def test_an_upsert_replaces_a_server_with_the_same_label(org):
+    replacement = {**_server("docs"), "url": "https://moved.example.test/mcp"}
+
+    assert store.upsert_server(USER, replacement) == (True, "", 200)
+
+    assert org.saved == [["docs", "wiki"]]
+    assert org.servers[0]["url"] == "https://moved.example.test/mcp"

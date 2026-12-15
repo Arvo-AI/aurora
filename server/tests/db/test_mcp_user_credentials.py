@@ -49,14 +49,14 @@ def db(db_session, monkeypatch):
                 org_id VARCHAR(255) NOT NULL,
                 user_id VARCHAR(255) NOT NULL,
                 label VARCHAR(64) NOT NULL,
+                link_id VARCHAR(64) NOT NULL,
                 secret_ref VARCHAR(512) NOT NULL,
                 server_url TEXT NOT NULL,
                 client_id VARCHAR(255) NOT NULL,
+                status VARCHAR(16) NOT NULL DEFAULT 'linked',
                 last_used_at TIMESTAMP,
                 created_at TIMESTAMP DEFAULT NOW(),
-                status VARCHAR(16) NOT NULL DEFAULT 'linked',
                 updated_at TIMESTAMP DEFAULT NOW(),
-                link_id VARCHAR(64) NOT NULL DEFAULT md5(random()::text),
                 UNIQUE (org_id, user_id, label)
             );
             CREATE TEMP TABLE pending_secret_deletions (
@@ -121,60 +121,38 @@ def test_a_refresh_is_kept_only_for_the_same_link(db):
     assert db.secrets.values == {link.secret_ref: "refresh-2"}
 
 
-class _FailingUpdate:
-    """A connection whose writes of a refreshed secret reference fail."""
-
-    def __init__(self, conn):
-        self.conn = conn
-
-    def __getattr__(self, name):
-        return getattr(self.conn, name)
-
-    def cursor(self):
-        real = self.conn.cursor()
-
-        class Cursor:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                real.close()
-
-            def __getattr__(self, name):
-                return getattr(real, name)
-
-            def execute(self, sql, params=None):
-                if sql.startswith("UPDATE mcp_user_credentials SET secret_ref"):
-                    raise RuntimeError("database went away")
-                return real.execute(sql, params)
-
-        return Cursor()
-
-
-def test_a_refresh_that_fails_to_save_keeps_the_links_current_secret(db, monkeypatch):
+def test_a_refresh_whose_secret_cannot_be_written_leaves_the_link_as_it_was(db, monkeypatch):
     link_id = _link(refresh="refresh-1")
-    before = tm.get_mcp_user_credential(ALICE, ORG, "docs").secret_ref
+    before = tm.get_mcp_user_credential(ALICE, ORG, "docs")
 
-    @contextmanager
-    def failing():
-        try:
-            yield _FailingUpdate(db.conn)
-        finally:
-            db.conn.rollback()
+    def sealed(_name, _value):
+        raise RuntimeError("vault sealed")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(tm, "db_pool", SimpleNamespace(get_admin_connection=failing))
-        with pytest.raises(RuntimeError):
-            tm.update_mcp_user_credential(ALICE, ORG, "docs", link_id, "refresh-2")
+    monkeypatch.setattr(db.secrets, "store_secret", sealed)
+    with pytest.raises(RuntimeError):
+        tm.update_mcp_user_credential(ALICE, ORG, "docs", link_id, "refresh-2")
 
-    link = tm.get_mcp_user_credential(ALICE, ORG, "docs")
-    assert link.secret_ref == before
-    assert db.secrets.values == {before: "refresh-1"}
+    assert tm.get_mcp_user_credential(ALICE, ORG, "docs") == before
+    assert db.secrets.values == {before.secret_ref: "refresh-1"}
+
+
+def test_a_sign_in_that_cannot_be_saved_leaves_no_secret(db, monkeypatch):
+    _link(refresh="refresh-1")
+    before = tm.get_mcp_user_credential(ALICE, ORG, "docs")
+    monkeypatch.setattr(tm, "set_rls_context", lambda *_a, **_k: None)
+
+    with pytest.raises(RuntimeError):
+        _link(refresh="refresh-2")
+
+    monkeypatch.setattr(tm, "set_rls_context", lambda *_a, org_id=None, **_k: org_id)
+    assert tm.get_mcp_user_credential(ALICE, ORG, "docs") == before
+    assert db.secrets.values == {before.secret_ref: "refresh-1"}
+    assert _queued(db) == []
 
 
 def test_a_refresh_in_flight_cannot_restore_a_revoked_link(db):
     link_id = _link()
-    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE, label="docs") == 1
+    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE, label="docs") == [(ALICE, "docs")]
 
     assert not tm.update_mcp_user_credential(ALICE, ORG, "docs", link_id, "refresh-2")
 
@@ -227,8 +205,8 @@ def test_a_link_is_revoked_by_its_id_in_the_org_only(db):
         cur.execute("SELECT id FROM mcp_user_credentials WHERE org_id = %s", (OTHER_ORG,))
         other_id = cur.fetchone()[0]
 
-    assert tm.delete_mcp_user_credential_by_id(ALICE, ORG, other_id) is None
-    assert tm.delete_mcp_user_credential_by_id(ALICE, ORG, link_id) == (BOB, "wiki")
+    assert tm.delete_mcp_user_credentials(ALICE, ORG, row_id=other_id) == []
+    assert tm.delete_mcp_user_credentials(ALICE, ORG, row_id=link_id) == [(BOB, "wiki")]
 
     assert tm.get_mcp_user_credential(BOB, ORG, "wiki") is None
     assert tm.get_mcp_user_credential(BOB, OTHER_ORG, "wiki") is not None
@@ -239,7 +217,7 @@ def test_deleting_by_link_id_leaves_a_newer_sign_in(db):
     stale = _link(refresh="older")
     _link(refresh="newer")
 
-    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE, label="docs", link_id=stale) == 0
+    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE, label="docs", link_id=stale) == []
 
     link = tm.get_mcp_user_credential(ALICE, ORG, "docs")
     assert db.secrets.values == {link.secret_ref: "newer"}
@@ -251,7 +229,7 @@ def test_deleting_a_server_deletes_every_members_link_to_it_in_that_org(db):
     _link(BOB, "wiki")
     _link(ALICE, "docs", org=OTHER_ORG)
 
-    assert tm.delete_mcp_user_credentials(ALICE, ORG, label="docs") == 2
+    assert sorted(tm.delete_mcp_user_credentials(ALICE, ORG, label="docs")) == [(ALICE, "docs"), (BOB, "docs")]
 
     assert tm.get_mcp_user_credential(BOB, ORG, "wiki") is not None
     assert tm.get_mcp_user_credential(ALICE, OTHER_ORG, "docs") is not None
@@ -263,7 +241,7 @@ def test_a_secret_the_backend_cannot_delete_stays_queued_until_it_can(db):
     _link(ALICE, "wiki")
     db.secrets.down = True
 
-    assert tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE) == 2
+    assert len(tm.delete_mcp_user_credentials(ALICE, ORG, user_id=ALICE)) == 2
 
     assert tm.get_mcp_user_credential(ALICE, ORG, "docs") is None
     assert len(_queued(db)) == 2
@@ -287,7 +265,7 @@ def test_a_member_purge_queues_in_the_callers_transaction(db):
     assert _queued(db) == []
 
     with db.conn.cursor() as cur:
-        refs = tm.purge_mcp_user_credentials(cur, ORG, user_id=ALICE)
+        refs = [ref for _, _, ref in tm.purge_mcp_user_credentials(cur, ORG, user_id=ALICE)]
         db.conn.commit()
     assert _queued(db) == refs
     assert len(refs) == 1
@@ -315,3 +293,12 @@ def test_a_reference_past_its_retries_stays_queued_but_is_not_retried(db, monkey
     assert pending_deletions.drain_secret_deletions([ref]) == 0
     assert _queued(db) == []
     assert db.secrets.values == {}
+
+
+def test_an_unknown_filter_deletes_nothing(db):
+    _link()
+
+    with pytest.raises(TypeError):
+        tm.delete_mcp_user_credentials(ALICE, ORG, member=ALICE)
+
+    assert tm.get_mcp_user_credential(ALICE, ORG, "docs") is not None

@@ -20,6 +20,7 @@ import logging
 import secrets
 import threading
 import time
+from enum import StrEnum
 from typing import Any, Literal, NamedTuple
 from urllib.parse import urlencode
 
@@ -28,13 +29,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, probe
-from connectors.mcp_connector.enums import GrantType, LinkStatus
 from utils.auth.stateless_auth import get_org_id_for_user
 from utils.auth.token_management import (
-    delete_mcp_user_credential_by_id,
+    McpUserCredential,
     delete_mcp_user_credentials,
     get_mcp_user_credential,
-    list_mcp_user_credentials,
     mark_mcp_user_credential_used,
     set_mcp_user_credential_status,
     store_mcp_user_credential,
@@ -47,6 +46,15 @@ logger = logging.getLogger(__name__)
 
 AUTHORITY = "https://login.microsoftonline.com"
 ENTRA_ID = r"^[A-Za-z0-9.-]{1,253}$"
+
+
+class LinkStatus(StrEnum):
+    """Where one user stands with one per-user server. Equal to its stored and wire value."""
+
+    NOT_LINKED = "not_linked"
+    LINKED = "linked"
+    RECONNECT = "reconnect"
+    UNAVAILABLE = "unavailable"
 
 
 def is_entra(auth: dict[str, Any] | None) -> bool:
@@ -242,20 +250,26 @@ class UserTokens:
         self.tools = {}
 
     @staticmethod
-    def _org(user_id: str, org_id: str | None) -> str | None:
-        return org_id or get_org_id_for_user(user_id)
+    def _stored_link(
+        user_id: str, server: dict[str, Any], org_id: str | None
+    ) -> tuple[str | None, McpUserCredential | None, LinkStatus]:
+        """``(org_id, link, status)`` from the database only, never Entra.
+
+        A link made for other server settings (URL or app) needs a new sign-in.
+        """
+        org_id = org_id or get_org_id_for_user(user_id)
+        link = get_mcp_user_credential(user_id, org_id, server["label"]) if org_id else None
+        if link is None:
+            return org_id, None, LinkStatus.NOT_LINKED
+        if (link.server_url, link.client_id) != (server["url"], server["auth"]["client_id"]):
+            return org_id, link, LinkStatus.RECONNECT
+        return org_id, link, LinkStatus(link.status)
 
     def link_status(
         self, user_id: str, server: dict[str, Any], org_id: str | None = None
     ) -> LinkStatus:
-        """The stored outcome of the link's last resolution. Reads the database only, never Entra."""
-        org_id = self._org(user_id, org_id)
-        link = get_mcp_user_credential(user_id, org_id, server["label"]) if org_id else None
-        if link is None:
-            return LinkStatus.NOT_LINKED
-        if (link.server_url, link.client_id) != (server["url"], server["auth"]["client_id"]):
-            return LinkStatus.RECONNECT
-        return LinkStatus(link.status)
+        """The stored outcome of the link's last resolution."""
+        return self._stored_link(user_id, server, org_id)[2]
 
     def link(
         self, user_id: str, org_id: str, server: dict[str, Any], grant: dict[str, Any]
@@ -273,39 +287,21 @@ class UserTokens:
         self._cache(key, grant)
         return key
 
-    def unlink(self, user_id: str, org_id: str, label: str) -> bool:
-        return self.revoke(user_id, org_id, user_id, label)
+    def revoke(self, actor: str, org_id: str, **filters: Any) -> int:
+        """Delete the links matching ``filters`` and what was cached for them.
 
-    def unlink_exact(self, key: CacheKey) -> bool:
-        """Delete the one sign-in's link ``key`` names, and nothing newer for the same server."""
-        deleted = delete_mcp_user_credentials(
-            key.user_id, key.org_id, user_id=key.user_id, label=key.label, link_id=key.link_id
-        )
-        with self.lock:
-            self.access_tokens.pop(key, None)
-            self.tools.pop(key, None)
-        return deleted > 0
-
-    def revoke(self, actor: str, org_id: str, member: str, label: str) -> bool:
-        deleted = delete_mcp_user_credentials(actor, org_id, user_id=member, label=label)
-        self._forget(org_id, label, member)
-        return deleted > 0
-
-    def revoke_by_id(self, actor: str, org_id: str, row_id: int) -> bool:
-        """Revoke one member's link by its row id, the handle the member-links list returns."""
-        deleted = delete_mcp_user_credential_by_id(actor, org_id, row_id)
-        if deleted is None:
-            return False
-        member, label = deleted
-        self._forget(org_id, label, member)
-        return True
-
-    def drop_server(self, actor: str, org_id: str, label: str) -> None:
-        delete_mcp_user_credentials(actor, org_id, label=label)
-        self._forget(org_id, label)
-
-    def links(self, actor: str, org_id: str) -> list[dict[str, Any]]:
-        return list_mcp_user_credentials(actor, org_id)
+        Filters as ``delete_mcp_user_credentials`` takes them: ``user_id``, ``label``,
+        ``link_id`` (one sign-in's link, never a newer one) and ``row_id``. Returns
+        how many links were deleted.
+        """
+        deleted = delete_mcp_user_credentials(actor, org_id, **filters)
+        forget = set(deleted)
+        if "label" in filters:
+            # Also when no row was left: without a user, the app's own token too.
+            forget.add((filters.get("user_id"), filters["label"]))
+        for member, label in forget:
+            self._forget(org_id, label, member)
+        return len(deleted)
 
     def mark_used(self, key: CacheKey) -> None:
         """Record a successful call on the link. Best-effort: never fails the call."""
@@ -352,30 +348,23 @@ class UserTokens:
         self, user_id: str, server: dict[str, Any], org_id: str | None = None
     ) -> Resolution:
         """A current access token for this user, or why there is none."""
-        org_id = self._org(user_id, org_id)
-        label, url, client_id = server["label"], server["url"], server["auth"]["client_id"]
-        link = get_mcp_user_credential(user_id, org_id, label) if org_id else None
-        if link is None:
-            return Resolution(LinkStatus.NOT_LINKED)
-        if (link.server_url, link.client_id) != (url, client_id) or link.status == LinkStatus.RECONNECT:
-            return Resolution(LinkStatus.RECONNECT)
-        key = CacheKey(org_id, user_id, label, url, client_id, link.link_id)
+        org_id, link, status = self._stored_link(user_id, server, org_id)
+        if link is None or status != LinkStatus.LINKED:
+            return Resolution(status)
+        label = server["label"]
+        key = CacheKey(org_id, user_id, label, server["url"], server["auth"]["client_id"], link.link_id)
         if token := self._cached(key):
             return Resolution(LinkStatus.LINKED, token, key)
         try:
             refresh_token = get_secrets_backend().get_secret(link.secret_ref)
             grant = EntraApp.model_validate(server["auth"]).grant(
-                {"grant_type": GrantType.REFRESH_TOKEN, "refresh_token": refresh_token}
+                {"grant_type": "refresh_token", "refresh_token": refresh_token}
             )
-        except EntraConfigError as exc:
+        except (EntraConfigError, EntraUnavailable) as exc:
+            # Says nothing about the user's grant, so the link is kept.
             logger.warning(
-                "[MCP] Entra refused the app for '%s', keeping the link: %s",
+                "[MCP] Entra could not refresh '%s', keeping the link: %s",
                 sanitize(label), sanitize(exc),
-            )
-            return Resolution(LinkStatus.UNAVAILABLE)
-        except EntraUnavailable as exc:
-            logger.warning(
-                "[MCP] Entra is unavailable for '%s': %s", sanitize(label), sanitize(exc)
             )
             return Resolution(LinkStatus.UNAVAILABLE)
         except EntraError as exc:
@@ -444,7 +433,7 @@ class UserTokens:
         if token := self._cached(key):
             return token
         app = EntraApp.model_validate(server["auth"])
-        grant = app.grant({"grant_type": GrantType.CLIENT_CREDENTIALS, "scope": app.app_scope})
+        grant = app.grant({"grant_type": "client_credentials", "scope": app.app_scope})
         self._cache(key, grant)
         return grant["access_token"]
 

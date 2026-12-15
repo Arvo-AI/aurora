@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Loader2, Plug, RefreshCw, Trash2 } from "lucide-react";
-import { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
+import ConnectorAuthGuard, { useCanWriteConnectors } from "@/components/connectors/ConnectorAuthGuard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -475,378 +475,378 @@ export default function McpAuthPage() {
     }
   };
 
-  if (!isLoaded) return null;
-
   // Viewers can't manage servers, but they still link their own account to a
   // per-user server: that is what lets their chats use it.
   return (
-    <div className="container mx-auto py-8 px-4 max-w-4xl space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold">Custom MCP Servers</h1>
-        <p className="text-muted-foreground mt-1">
-          Register your own MCP servers so Aurora can query systems it has no built-in
-          connector for. Aurora discovers each server&apos;s tools on connect and uses them
-          during chat and investigations.
-        </p>
-      </div>
+    <ConnectorAuthGuard connectorName="Custom MCP Servers" allowViewers>
+      <div className="container mx-auto py-8 px-4 max-w-4xl space-y-6">
+        <div>
+          <h1 className="text-3xl font-bold">Custom MCP Servers</h1>
+          <p className="text-muted-foreground mt-1">
+            Register your own MCP servers so Aurora can query systems it has no built-in
+            connector for. Aurora discovers each server&apos;s tools on connect and uses them
+            during chat and investigations.
+          </p>
+        </div>
 
-      {canWrite && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Add a server</CardTitle>
-            <CardDescription>
-              Aurora connects to the server now and only saves it if the handshake succeeds.
-              Remote HTTP servers only &mdash; stdio servers are not supported.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="mcp-label">Name</Label>
-              <Input
-                id="mcp-label"
-                placeholder="netbox"
-                value={form.label}
-                onChange={(e) => setForm({ ...form, label: e.target.value })}
-              />
-              <p className="text-xs text-muted-foreground">
-                How you and the agent refer to this server when picking a tool.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="mcp-url">Server URL</Label>
-              <Input
-                id="mcp-url"
-                placeholder="https://mcp.example.com/mcp"
-                value={form.url}
-                onChange={(e) => { setForm({ ...form, url: e.target.value }); setDetected(null); }}
-              />
-              <p className="text-xs text-muted-foreground">
-                Aurora works out the transport and what credentials the server needs.
-              </p>
-            </div>
-
-            {detected === "token" && (
-              <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
-                This server requires credentials. Paste its token below to connect.
-              </p>
-            )}
-
-            {isOAuth && (
-              <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
-                This server uses OAuth. Aurora will open its sign-in page in a pop-up and
-                register itself automatically &mdash; no token to paste.
-              </p>
-            )}
-
-            {needsToken && (
+        {canWrite && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Add a server</CardTitle>
+              <CardDescription>
+                Aurora connects to the server now and only saves it if the handshake succeeds.
+                Remote HTTP servers only &mdash; stdio servers are not supported.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="mcp-token">Token</Label>
+                <Label htmlFor="mcp-label">Name</Label>
                 <Input
-                  id="mcp-token"
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Paste the server's access token"
-                  value={form.token}
-                  onChange={(e) => setForm({ ...form, token: e.target.value })}
+                  id="mcp-label"
+                  placeholder="netbox"
+                  value={form.label}
+                  onChange={(e) => setForm({ ...form, label: e.target.value })}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Stored encrypted in Vault and sent only to this server.
+                  How you and the agent refer to this server when picking a tool.
                 </p>
               </div>
-            )}
 
-            {/* Escape hatch: detection cannot tell "needs auth" from "forbidden"
-                when a server answers 403, and a server with broken dynamic client
-                registration needs a hand-entered client ID. */}
-            <Collapsible
-              open={manual}
-              onOpenChange={(open) => {
-                setManual(open);
-                if (!open) {
-                  setForm((current) => ({
-                    ...current,
-                    headerName: "",
-                    authType:
-                      detected === "oauth" ? "oauth" : detected === "token" ? "bearer" : "none",
-                  }));
-                }
-              }}
-            >
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full justify-between font-normal"
-                >
-                  Override authentication method
-                  <ChevronRight
-                    className={`h-4 w-4 shrink-0 transition-transform ${manual ? "rotate-90" : ""}`}
-                  />
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="pt-3">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="mcp-auth">Authentication</Label>
-                    <Select
-                      value={form.authType}
-                      onValueChange={(v) =>
-                        setForm({ ...form, authType: v as McpRegisterPayload["authType"] })
-                      }
-                    >
-                      <SelectTrigger id="mcp-auth">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="oauth">OAuth (sign in)</SelectItem>
-                        <SelectItem value="entra">Microsoft Entra (each user signs in)</SelectItem>
-                        <SelectItem value="bearer">Bearer token</SelectItem>
-                        <SelectItem value="header">Custom header</SelectItem>
-                        <SelectItem value="none">None</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {isEntra && (
-                    <>
-                      {ENTRA_FIELDS.map(({ key, label, placeholder }) => (
-                        <div key={key} className="space-y-2">
-                          <Label htmlFor={`mcp-entra-${key}`}>{label}</Label>
-                          <Input
-                            id={`mcp-entra-${key}`}
-                            type={key === "clientSecret" ? "password" : "text"}
-                            autoComplete="off"
-                            placeholder={placeholder}
-                            value={form[key]}
-                            onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                          />
-                        </div>
-                      ))}
-                      <p className="text-xs text-muted-foreground sm:col-span-2">
-                        Every user signs in with their own Microsoft account, so the server
-                        sees who is asking and applies their roles. You sign in first.
-                        The app needs a Web redirect URI of {`${typeof window === "undefined" ? "" : window.location.origin}/mcp/callback`}.
-                      </p>
-                    </>
-                  )}
-                  {form.authType === "header" && (
-                    <div className="space-y-2">
-                      <Label htmlFor="mcp-header">Header name</Label>
-                      <Input
-                        id="mcp-header"
-                        placeholder="X-Api-Key"
-                        value={form.headerName}
-                        onChange={(e) => setForm({ ...form, headerName: e.target.value })}
-                      />
-                    </div>
-                  )}
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
+              <div className="space-y-2">
+                <Label htmlFor="mcp-url">Server URL</Label>
+                <Input
+                  id="mcp-url"
+                  placeholder="https://mcp.example.com/mcp"
+                  value={form.url}
+                  onChange={(e) => { setForm({ ...form, url: e.target.value }); setDetected(null); }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Aurora works out the transport and what credentials the server needs.
+                </p>
+              </div>
 
-            <p className="rounded-md border p-3 text-xs text-muted-foreground">
-              Aurora cannot tell what a third-party tool changes, so tools that do not look
-              like reads default to asking you for confirmation before they run, which also
-              keeps them out of automated investigations. You can set this per tool once the
-              server is connected.
-            </p>
-
-            {atCapacity && (
-              <p className="text-sm text-destructive">
-                You have reached the limit of {maxServers} servers. Remove one to add another.
-              </p>
-            )}
-
-            <Button onClick={handleSubmit} disabled={!canSubmit}>
-              {submitting ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {phase === "checking"
-                    ? "Checking server\u2026"
-                    : phase === "signin"
-                      ? "Waiting for sign-in\u2026"
-                      : "Discovering tools\u2026"}
-                </>
-              ) : (
-                <>
-                  <Plug className="mr-2 h-4 w-4" />
-                  {isOAuth || isEntra ? "Sign in and connect" : "Connect"}
-                </>
+              {detected === "token" && (
+                <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  This server requires credentials. Paste its token below to connect.
+                </p>
               )}
-            </Button>
-          </CardContent>
-        </Card>
-      )}
 
-      {canWrite && (
-        <Card>
-          <CardHeader><CardTitle>Member links</CardTitle></CardHeader>
-          <CardContent>
-            {links.length === 0 ? <p>No linked accounts.</p> : (
-              <ul className="space-y-3">
-                {links.map((link) => (
-                  <li key={link.id} className="flex items-center justify-between gap-3">
-                    <div>
-                      <p>{link.displayName || "Unknown member"} · {link.server}</p>
-                      <p className="text-sm text-muted-foreground">
-                        Linked {link.linkedAt ? new Date(link.linkedAt).toLocaleString() : "at an unknown time"} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
-                      </p>
+              {isOAuth && (
+                <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  This server uses OAuth. Aurora will open its sign-in page in a pop-up and
+                  register itself automatically &mdash; no token to paste.
+                </p>
+              )}
+
+              {needsToken && (
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-token">Token</Label>
+                  <Input
+                    id="mcp-token"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Paste the server's access token"
+                    value={form.token}
+                    onChange={(e) => setForm({ ...form, token: e.target.value })}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Stored encrypted in Vault and sent only to this server.
+                  </p>
+                </div>
+              )}
+
+              {/* Escape hatch: detection cannot tell "needs auth" from "forbidden"
+                  when a server answers 403, and a server with broken dynamic client
+                  registration needs a hand-entered client ID. */}
+              <Collapsible
+                open={manual}
+                onOpenChange={(open) => {
+                  setManual(open);
+                  if (!open) {
+                    setForm((current) => ({
+                      ...current,
+                      headerName: "",
+                      authType:
+                        detected === "oauth" ? "oauth" : detected === "token" ? "bearer" : "none",
+                    }));
+                  }
+                }}
+              >
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-between font-normal"
+                  >
+                    Override authentication method
+                    <ChevronRight
+                      className={`h-4 w-4 shrink-0 transition-transform ${manual ? "rotate-90" : ""}`}
+                    />
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-3">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-auth">Authentication</Label>
+                      <Select
+                        value={form.authType}
+                        onValueChange={(v) =>
+                          setForm({ ...form, authType: v as McpRegisterPayload["authType"] })
+                        }
+                      >
+                        <SelectTrigger id="mcp-auth">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="oauth">OAuth (sign in)</SelectItem>
+                          <SelectItem value="entra">Microsoft Entra (each user signs in)</SelectItem>
+                          <SelectItem value="bearer">Bearer token</SelectItem>
+                          <SelectItem value="header">Custom header</SelectItem>
+                          <SelectItem value="none">None</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
-                    <Button variant="outline" size="sm" disabled={revoking} onClick={() => revokeLink(link)}>
-                      Revoke
-                    </Button>
+                    {isEntra && (
+                      <>
+                        {ENTRA_FIELDS.map(({ key, label, placeholder }) => (
+                          <div key={key} className="space-y-2">
+                            <Label htmlFor={`mcp-entra-${key}`}>{label}</Label>
+                            <Input
+                              id={`mcp-entra-${key}`}
+                              type={key === "clientSecret" ? "password" : "text"}
+                              autoComplete="off"
+                              placeholder={placeholder}
+                              value={form[key]}
+                              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                            />
+                          </div>
+                        ))}
+                        <p className="text-xs text-muted-foreground sm:col-span-2">
+                          Every user signs in with their own Microsoft account, so the server
+                          sees who is asking and applies their roles. You sign in first.
+                          The app needs a Web redirect URI of {`${typeof window === "undefined" ? "" : window.location.origin}/mcp/callback`}.
+                        </p>
+                      </>
+                    )}
+                    {form.authType === "header" && (
+                      <div className="space-y-2">
+                        <Label htmlFor="mcp-header">Header name</Label>
+                        <Input
+                          id="mcp-header"
+                          placeholder="X-Api-Key"
+                          value={form.headerName}
+                          onChange={(e) => setForm({ ...form, headerName: e.target.value })}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+
+              <p className="rounded-md border p-3 text-xs text-muted-foreground">
+                Aurora cannot tell what a third-party tool changes, so tools that do not look
+                like reads default to asking you for confirmation before they run, which also
+                keeps them out of automated investigations. You can set this per tool once the
+                server is connected.
+              </p>
+
+              {atCapacity && (
+                <p className="text-sm text-destructive">
+                  You have reached the limit of {maxServers} servers. Remove one to add another.
+                </p>
+              )}
+
+              <Button onClick={handleSubmit} disabled={!canSubmit}>
+                {submitting ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    {phase === "checking"
+                      ? "Checking server\u2026"
+                      : phase === "signin"
+                        ? "Waiting for sign-in\u2026"
+                        : "Discovering tools\u2026"}
+                  </>
+                ) : (
+                  <>
+                    <Plug className="mr-2 h-4 w-4" />
+                    {isOAuth || isEntra ? "Sign in and connect" : "Connect"}
+                  </>
+                )}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {canWrite && (
+          <Card>
+            <CardHeader><CardTitle>Member links</CardTitle></CardHeader>
+            <CardContent>
+              {links.length === 0 ? <p>No linked accounts.</p> : (
+                <ul className="space-y-3">
+                  {links.map((link) => (
+                    <li key={link.id} className="flex items-center justify-between gap-3">
+                      <div>
+                        <p>{link.displayName || "Unknown member"} · {link.server}</p>
+                        <p className="text-sm text-muted-foreground">
+                          Linked {link.linkedAt ? new Date(link.linkedAt).toLocaleString() : "at an unknown time"} · Last used {link.lastUsedAt ? new Date(link.lastUsedAt).toLocaleString() : "never"}
+                        </p>
+                      </div>
+                      <Button variant="outline" size="sm" disabled={revoking} onClick={() => revokeLink(link)}>
+                        Revoke
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Connected servers</CardTitle>
+            <CardDescription>
+              {servers.length} of {maxServers} registered.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading&hellip;
+              </div>
+            ) : servers.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No MCP servers registered yet.</p>
+            ) : (
+              <ul className="space-y-4">
+                {servers.map((server) => (
+                  <li key={server.label} className="rounded-md border p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium">{server.label}</span>
+                          {/* Tool count lives on the expander below, which is
+                              where it is actionable. */}
+                          <Badge variant="outline" className="text-xs font-normal">
+                            {authBadgeText(server.authType)}
+                          </Badge>
+                          {server.authType === "entra" && (
+                            <Badge variant={server.linked ? "secondary" : "destructive"} className="text-xs font-normal">
+                              {linkBadgeText(server)}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="mt-1 truncate text-xs text-muted-foreground">
+                          {server.url}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        {server.authType === "entra" && (
+                          <Button
+                            variant={server.linked ? "ghost" : "default"}
+                            size="sm"
+                            disabled={busyLabel === server.label || signingIn}
+                            onClick={() =>
+                              server.linked ? handleUnlink(server.label) : handleLink(server.label)
+                            }
+                          >
+                            {linkButtonLabel(server)}
+                          </Button>
+                        )}
+                        {canWrite && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busyLabel === server.label}
+                              onClick={() => handleRefresh(server.label)}
+                            >
+                              {busyLabel === server.label ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-4 w-4" />
+                              )}
+                              <span className="ml-2">Refresh tools</span>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={busyLabel === server.label}
+                              onClick={() => handleRemove(server.label)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {server.tools.length > 0 && (
+                      <Collapsible className="mt-3">
+                        <CollapsibleTrigger className="group flex w-full items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                          <ChevronRight className="h-3.5 w-3.5 transition-transform group-data-[state=open]:rotate-90" />
+                          {/* Collapsed by default: a 76-tool server made the card
+                              unscrollable, and the per-tool selects are a rare edit.
+                              The counts are the part worth seeing at a glance. */}
+                          <span>
+                            {server.tools.length} tools
+                            {(() => {
+                              const confirm = server.tools.filter((t) => t.mode === "confirm").length;
+                              return confirm ? ` · ${confirm} need confirmation` : "";
+                            })()}
+                          </span>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="mt-2 space-y-1.5">
+                          <div className="space-y-1 pb-2 text-xs text-muted-foreground">
+                            <p>
+                              <span className="font-medium text-foreground">Allow</span>
+                              {" — runs without asking, including during automated investigations."}
+                            </p>
+                            <p>
+                              <span className="font-medium text-foreground">Confirm</span>
+                              {" — asks you first; skipped when no one is there to answer."}
+                            </p>
+                            <p>Writes default to Confirm, reads to Allow.</p>
+                          </div>
+                          {server.tools.map((tool) => (
+                            <div key={tool.name} className="flex items-center gap-2">
+                              <Badge
+                                variant={tool.write ? "destructive" : "secondary"}
+                                className="font-mono text-xs font-normal"
+                                title={
+                                  `${tool.write ? "Write tool" : "Read-only tool"} — ` +
+                                  `${tool.declared ? "declared by the server" : "inferred from its name"}`
+                                }
+                              >
+                                {tool.name}
+                              </Badge>
+                              <Select
+                                value={tool.mode}
+                                disabled={!canWrite}
+                                onValueChange={(mode) =>
+                                  handleToolMode(server.label, tool.name, mode as McpToolMode)
+                                }
+                              >
+                                <SelectTrigger className="h-7 w-[150px] text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="allow">Allow</SelectItem>
+                                  <SelectItem value="confirm">Confirm</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          ))}
+                        </CollapsibleContent>
+                      </Collapsible>
+                    )}
                   </li>
                 ))}
               </ul>
             )}
           </CardContent>
         </Card>
-      )}
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Connected servers</CardTitle>
-          <CardDescription>
-            {servers.length} of {maxServers} registered.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {loading ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Loading&hellip;
-            </div>
-          ) : servers.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No MCP servers registered yet.</p>
-          ) : (
-            <ul className="space-y-4">
-              {servers.map((server) => (
-                <li key={server.label} className="rounded-md border p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium">{server.label}</span>
-                        {/* Tool count lives on the expander below, which is
-                            where it is actionable. */}
-                        <Badge variant="outline" className="text-xs font-normal">
-                          {authBadgeText(server.authType)}
-                        </Badge>
-                        {server.authType === "entra" && (
-                          <Badge variant={server.linked ? "secondary" : "destructive"} className="text-xs font-normal">
-                            {linkBadgeText(server)}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-1 truncate text-xs text-muted-foreground">
-                        {server.url}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      {server.authType === "entra" && (
-                        <Button
-                          variant={server.linked ? "ghost" : "default"}
-                          size="sm"
-                          disabled={busyLabel === server.label || signingIn}
-                          onClick={() =>
-                            server.linked ? handleUnlink(server.label) : handleLink(server.label)
-                          }
-                        >
-                          {linkButtonLabel(server)}
-                        </Button>
-                      )}
-                      {canWrite && (
-                        <>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={busyLabel === server.label}
-                            onClick={() => handleRefresh(server.label)}
-                          >
-                            {busyLabel === server.label ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                              <RefreshCw className="h-4 w-4" />
-                            )}
-                            <span className="ml-2">Refresh tools</span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busyLabel === server.label}
-                            onClick={() => handleRemove(server.label)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  {server.tools.length > 0 && (
-                    <Collapsible className="mt-3">
-                      <CollapsibleTrigger className="group flex w-full items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-                        <ChevronRight className="h-3.5 w-3.5 transition-transform group-data-[state=open]:rotate-90" />
-                        {/* Collapsed by default: a 76-tool server made the card
-                            unscrollable, and the per-tool selects are a rare edit.
-                            The counts are the part worth seeing at a glance. */}
-                        <span>
-                          {server.tools.length} tools
-                          {(() => {
-                            const confirm = server.tools.filter((t) => t.mode === "confirm").length;
-                            return confirm ? ` · ${confirm} need confirmation` : "";
-                          })()}
-                        </span>
-                      </CollapsibleTrigger>
-                      <CollapsibleContent className="mt-2 space-y-1.5">
-                        <div className="space-y-1 pb-2 text-xs text-muted-foreground">
-                          <p>
-                            <span className="font-medium text-foreground">Allow</span>
-                            {" — runs without asking, including during automated investigations."}
-                          </p>
-                          <p>
-                            <span className="font-medium text-foreground">Confirm</span>
-                            {" — asks you first; skipped when no one is there to answer."}
-                          </p>
-                          <p>Writes default to Confirm, reads to Allow.</p>
-                        </div>
-                        {server.tools.map((tool) => (
-                          <div key={tool.name} className="flex items-center gap-2">
-                            <Badge
-                              variant={tool.write ? "destructive" : "secondary"}
-                              className="font-mono text-xs font-normal"
-                              title={
-                                `${tool.write ? "Write tool" : "Read-only tool"} — ` +
-                                `${tool.declared ? "declared by the server" : "inferred from its name"}`
-                              }
-                            >
-                              {tool.name}
-                            </Badge>
-                            <Select
-                              value={tool.mode}
-                              disabled={!canWrite}
-                              onValueChange={(mode) =>
-                                handleToolMode(server.label, tool.name, mode as McpToolMode)
-                              }
-                            >
-                              <SelectTrigger className="h-7 w-[150px] text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="allow">Allow</SelectItem>
-                                <SelectItem value="confirm">Confirm</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        ))}
-                      </CollapsibleContent>
-                    </Collapsible>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+      </div>
+    </ConnectorAuthGuard>
   );
 }

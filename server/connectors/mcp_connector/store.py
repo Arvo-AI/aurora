@@ -8,6 +8,7 @@ names, and the read/write split.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 from contextlib import contextmanager
@@ -154,10 +155,13 @@ def list_servers(user_id: str) -> List[Dict[str, Any]]:
     from utils.auth.token_management import get_token_data
 
     try:
-        blob = get_token_data(user_id, PROVIDER) or {}
+        return _valid_servers(get_token_data(user_id, PROVIDER))
     except Exception:
         return []
-    servers = blob.get("servers")
+
+
+def _valid_servers(blob: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    servers = (blob or {}).get("servers")
     if not isinstance(servers, list):
         return []
     return [
@@ -186,8 +190,11 @@ def find_server(user_id: str, label: str) -> Optional[Dict[str, Any]]:
 def find_server_strict(user_id: str, label: str) -> Optional[Dict[str, Any]]:
     """One server by label, or None when there is none. Raises when the list
     cannot be read, where ``find_server`` would answer None as if it were gone."""
+    from utils.auth.token_management import get_token_data
+
     target = slugify_label(label)
-    return next((s for s in _read_servers(user_id) if s.get("label") == target), None)
+    servers = _valid_servers(get_token_data(user_id, PROVIDER, raise_on_error=True))
+    return next((s for s in servers if s.get("label") == target), None)
 
 
 def save_servers(user_id: str, servers: List[Dict[str, Any]]) -> None:
@@ -208,14 +215,17 @@ def save_servers(user_id: str, servers: List[Dict[str, Any]]) -> None:
 
 
 @contextmanager
-def _servers_locked(user_id: str) -> Iterator[None]:
-    """Hold the org's server-list lock around one read-modify-write.
+def _edit_servers(user_id: str) -> Iterator[List[Dict[str, Any]]]:
+    """The org's server list to change in place, saved on exit if it changed.
 
     The org's servers are one secret, so every writer reads the whole list and
-    writes it back; without one shared lock a concurrent writer is lost.
-    Transaction-scoped: released by the commit, or by the pool's rollback on error.
+    writes it back; one transaction-scoped lock per org keeps a concurrent
+    writer from being lost. Read strictly: a failed read raises instead of
+    reading as empty, which would then be saved over the real list. Nothing is
+    saved when the block raises.
     """
     from utils.auth.stateless_auth import resolve_org_id
+    from utils.auth.token_management import get_token_data
     from utils.db.connection_pool import db_pool
 
     org_id = resolve_org_id(user_id)
@@ -223,52 +233,33 @@ def _servers_locked(user_id: str) -> Iterator[None]:
         raise RuntimeError("No organization context for the MCP server list")
     with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"mcp-servers:{org_id}",))
-        yield
+        servers = _valid_servers(get_token_data(user_id, PROVIDER, raise_on_error=True))
+        before = copy.deepcopy(servers)
+        yield servers
+        if servers != before:
+            save_servers(user_id, servers)
         conn.commit()
 
 
-def _read_servers(user_id: str) -> List[Dict[str, Any]]:
-    """The server list for a write: unlike ``list_servers``, a failed read raises
-    instead of reading as empty, which a write would then save over the real list."""
-    from utils.auth.token_management import get_token_data
+def upsert_server(
+    user_id: str, server: Dict[str, Any], *, create_only: bool = False
+) -> Tuple[bool, str, int]:
+    """Add or replace a server by label. Returns (ok, error_message, http_status).
 
-    blob = get_token_data(user_id, PROVIDER, raise_on_error=True) or {}
-    servers = blob.get("servers")
-    if not isinstance(servers, list):
-        return []
-    return [s for s in servers if isinstance(s, dict) and s.get("label") and s.get("url")]
-
-
-def upsert_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str]:
-    """Add or replace a server by label. Returns (ok, error_message)."""
-    with _servers_locked(user_id):
-        servers = _read_servers(user_id)
-        label = server.get("label", "")
+    ``create_only``: refuse a label that exists, so of two registrations of one
+    label that race, the second is refused rather than replacing the first.
+    """
+    label = server.get("label", "")
+    with _edit_servers(user_id) as servers:
         existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
+        if existing is not None and create_only:
+            return False, f"A server labelled '{label}' already exists", 409
         if existing is None and len(servers) >= MAX_SERVERS:
-            return False, f"At most {MAX_SERVERS} MCP servers can be registered"
+            return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
         if existing is None:
             servers.append(server)
         else:
             servers[existing] = server
-        save_servers(user_id, servers)
-    return True, ""
-
-
-def add_server(user_id: str, server: Dict[str, Any]) -> Tuple[bool, str, int]:
-    """Add a server whose label must be new. Returns (ok, error_message, http_status).
-
-    Create-only, unlike ``upsert_server``: when two registrations of one label
-    race, the second is refused rather than replacing the first.
-    """
-    label = server.get("label", "")
-    with _servers_locked(user_id):
-        servers = _read_servers(user_id)
-        if any(s.get("label") == label for s in servers):
-            return False, f"A server labelled '{label}' already exists", 409
-        if len(servers) >= MAX_SERVERS:
-            return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
-        save_servers(user_id, [*servers, server])
     return True, "", 200
 
 
@@ -282,19 +273,13 @@ def set_tool_mode(user_id: str, label: str, tool_name: str, mode: str) -> Tuple[
         return False, f"mode must be one of: {', '.join(TOOL_MODES)}"
 
     target = slugify_label(label)
-    with _servers_locked(user_id):
-        servers = _read_servers(user_id)
+    with _edit_servers(user_id) as servers:
         server = next((s for s in servers if s.get("label") == target), None)
         if server is None:
             return False, "Unknown MCP server"
         if not any(t.get("name") == tool_name for t in server.get("tools") or []):
             return False, f"Server '{target}' exposes no tool named '{tool_name}'"
-
-        modes = dict(server.get("tool_modes") or {})
-        modes[tool_name] = mode
-        server["tool_modes"] = modes
-
-        save_servers(user_id, servers)
+        server["tool_modes"] = {**(server.get("tool_modes") or {}), tool_name: mode}
     return True, ""
 
 
@@ -305,13 +290,10 @@ def remove_server(user_id: str, label: str) -> bool:
     server as unknown or removed.
     """
     target = slugify_label(label)
-    with _servers_locked(user_id):
-        servers = _read_servers(user_id)
-        remaining = [s for s in servers if s.get("label") != target]
-        if len(remaining) == len(servers):
-            return False
-        save_servers(user_id, remaining)
-    return True
+    with _edit_servers(user_id) as servers:
+        count = len(servers)
+        servers[:] = [s for s in servers if s.get("label") != target]
+    return len(servers) < count
 
 
 def update_auth(user_id: str, label: str, auth: Dict[str, Any]) -> None:
@@ -327,16 +309,11 @@ def update_auth(user_id: str, label: str, auth: Dict[str, Any]) -> None:
     damage is recoverable from the UI.
     """
     target = slugify_label(label)
-    with _servers_locked(user_id):
-        servers = _read_servers(user_id)
-        found = False
+    with _edit_servers(user_id) as servers:
         for server in servers:
             if server.get("label") == target:
                 server["auth"] = auth
-                found = True
                 break
-        if found:
-            save_servers(user_id, servers)
 
 
 def mcp_servers_section(user_id: str) -> str:

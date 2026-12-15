@@ -20,7 +20,6 @@ import hashlib
 import json
 import logging
 import re
-from enum import StrEnum
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import StructuredTool
@@ -29,8 +28,7 @@ from pydantic import BaseModel, Field
 from chat.backend.agent.access.mode_access_controller import ModeAccessController
 from chat.backend.agent.utils.tool_output_cap import cap_tool_output
 from connectors.mcp_connector.client import MCPAuthError, MCPConnectionError, call
-from connectors.mcp_connector.entra import is_entra, user_tokens
-from connectors.mcp_connector.enums import LinkStatus
+from connectors.mcp_connector.entra import LinkStatus, is_entra, user_tokens
 from connectors.mcp_connector.store import (
     find_server,
     is_read_tool,
@@ -61,20 +59,15 @@ LIST_DESCRIPTION_CHARS = 200
 
 # Background trigger sources where a person started the run, so it may use that
 # person's own Entra token. Any other source, including an unknown one, has no person.
-class TriggerSource(StrEnum):
-    CHAT = "chat"
-    # A message a person sent in the chat UI, run in the background (chat_routes).
-    CHAT_MESSAGES_ROUTE = "chat_messages_route"
-    SLACK = "slack"
-    SLACK_BUTTON = "slack_button"
-    TEAMS = "teams"
-    GOOGLE_CHAT = "google_chat"
-    GOOGLE_CHAT_BUTTON = "google_chat_button"
-    TEXT = "text"
-    INCIDENT_CHAT = "incident_chat"
-
-
-HUMAN_TRIGGER_SOURCES = frozenset(TriggerSource)
+HUMAN_TRIGGER_SOURCES = frozenset({
+    "chat",
+    "chat_messages_route",  # a message a person sent in the chat UI, run in the background
+    "slack", "slack_button",
+    "teams",
+    "google_chat", "google_chat_button",
+    "text",
+    "incident_chat",
+})
 
 # How long one remote call may take before the agent is told it timed out.
 CALL_TIMEOUT_SECONDS = 60

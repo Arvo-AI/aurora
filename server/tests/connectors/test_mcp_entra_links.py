@@ -17,9 +17,9 @@ from connectors.mcp_connector.entra import (
     EntraConfigError,
     EntraError,
     EntraUnavailable,
+    LinkStatus,
     UserTokens,
 )
-from connectors.mcp_connector.enums import LinkStatus
 from utils.auth.token_management import McpUserCredential
 
 ORG, USER, LABEL, URL = "org-1", "user-1", "docs", "https://mcp.example.test/mcp"
@@ -221,18 +221,48 @@ def test_a_stalled_tool_listing_is_cut_off_and_remembered_as_failed(monkeypatch)
     assert tools is None
 
 
-def test_unlink_exact_deletes_only_that_sign_ins_link(monkeypatch):
+def _cached_tokens(tokens, *keys):
+    for key in keys:
+        tokens.access_tokens[key] = ("token", 9e18)
+
+
+def test_revoking_one_sign_ins_link_forgets_only_that_members_cache(monkeypatch):
     seen = []
     monkeypatch.setattr(
-        entra, "delete_mcp_user_credentials", lambda *a, **k: seen.append((a, k)) or 1,
+        entra, "delete_mcp_user_credentials", lambda *a, **k: seen.append((a, k)) or [(USER, LABEL)],
     )
     tokens = UserTokens()
     key = CacheKey(ORG, USER, LABEL, URL, "client", "link-1")
-    newer = key._replace(link_id="link-2")
-    tokens.access_tokens[key] = ("old", 9e18)
-    tokens.access_tokens[newer] = ("new", 9e18)
+    other_member = key._replace(user_id="user-2", link_id="link-9")
+    app = key._replace(user_id=None, link_id=None)
+    _cached_tokens(tokens, key, other_member, app)
 
-    assert tokens.unlink_exact(key)
+    assert tokens.revoke(USER, ORG, user_id=USER, label=LABEL, link_id="link-1") == 1
 
     assert seen == [((USER, ORG), {"user_id": USER, "label": LABEL, "link_id": "link-1"})]
-    assert list(tokens.access_tokens) == [newer]
+    assert set(tokens.access_tokens) == {other_member, app}
+
+
+def test_removing_a_server_forgets_everything_cached_for_it_even_with_no_links(monkeypatch):
+    monkeypatch.setattr(entra, "delete_mcp_user_credentials", lambda *a, **k: [])
+    tokens = UserTokens()
+    key = CacheKey(ORG, USER, LABEL, URL, "client", "link-1")
+    app = key._replace(user_id=None, link_id=None)
+    other_server = key._replace(label="wiki")
+    _cached_tokens(tokens, key, app, other_server)
+
+    assert tokens.revoke(USER, ORG, label=LABEL) == 0
+
+    assert set(tokens.access_tokens) == {other_server}
+
+
+def test_revoking_by_row_id_forgets_the_deleted_members_cache(monkeypatch):
+    monkeypatch.setattr(entra, "delete_mcp_user_credentials", lambda *a, **k: [("user-2", LABEL)])
+    tokens = UserTokens()
+    mine = CacheKey(ORG, USER, LABEL, URL, "client", "link-1")
+    theirs = mine._replace(user_id="user-2", link_id="link-2")
+    _cached_tokens(tokens, mine, theirs)
+
+    assert tokens.revoke(USER, ORG, row_id=7) == 1
+
+    assert set(tokens.access_tokens) == {mine}

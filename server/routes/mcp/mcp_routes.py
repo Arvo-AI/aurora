@@ -28,11 +28,11 @@ from connectors.mcp_connector.client import (
 from connectors.mcp_connector.entra import (
     EntraApp,
     EntraError,
+    LinkStatus,
     Resolution,
     is_entra,
     user_tokens,
 )
-from connectors.mcp_connector.enums import LinkStatus
 from connectors.mcp_connector.oauth import (
     AuthServer,
     OAuthDiscoveryError,
@@ -44,7 +44,6 @@ from connectors.mcp_connector.oauth import (
 )
 from connectors.mcp_connector.store import (
     MAX_SERVERS,
-    add_server,
     list_servers,
     find_server,
     find_server_strict,
@@ -59,6 +58,7 @@ from connectors.mcp_connector.store import (
 from utils.auth.oauth2_state_cache import retrieve_oauth2_state, store_oauth2_state
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request
+from utils.auth.token_management import list_mcp_user_credentials
 from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
@@ -218,9 +218,9 @@ def _register(
         "validated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    refusal = _save(user_id, server, create_only)
-    if refusal:
-        return refusal
+    ok, error, status = upsert_server(user_id, server, create_only=create_only)
+    if not ok:
+        return jsonify({"error": error}), status
 
     logger.info(
         "[MCP] Registered server '%s' for user %s (%d tools, transport=%s)",
@@ -276,16 +276,6 @@ def _probe_failure(user_id: str, exc: Exception) -> Tuple[Any, int]:
     # Called from the probe's except block, so the traceback is still current.
     logger.exception("[MCP] Unexpected probe failure for user %s", sanitize(user_id))
     return jsonify({"error": "Failed to connect to the MCP server"}), 502
-
-
-def _save(user_id: str, server: Dict[str, Any], create_only: bool) -> Tuple[Any, int] | None:
-    """Store the probed server; a refusal when that failed. ``create_only``
-    refuses with 409 when the label exists by the time of the write."""
-    if create_only:
-        ok, error, status = add_server(user_id, server)
-        return None if ok else (jsonify({"error": error}), status)
-    ok, error = upsert_server(user_id, server)
-    return None if ok else (jsonify({"error": error}), 400)
 
 
 @mcp_bp.route("/servers/detect", methods=["POST"])
@@ -642,7 +632,7 @@ def _roll_back_registration(user_id: str, org_id: str, label: str) -> Tuple[Any,
         removed = False
     if removed:
         try:
-            user_tokens.drop_server(user_id, org_id, label)
+            user_tokens.revoke(user_id, org_id, label=label)
         except Exception:
             logger.exception("[MCP] Could not drop links to '%s'", sanitize(label))
         return jsonify({"error": "Could not save your account link; the server was not added"}), 500
@@ -652,14 +642,24 @@ def _roll_back_registration(user_id: str, org_id: str, label: str) -> Tuple[Any,
     }), 500
 
 
-def _same_entra_server(server: Dict[str, Any] | None, sign_in: Dict[str, Any]) -> bool:
-    """The server as it is now has the exact settings the sign-in was started with."""
-    if not server or not is_entra(server.get("auth")) or server.get("url") != sign_in["url"]:
-        return False
+def _changed_since_sign_in(user_id: str, sign_in: Dict[str, Any]) -> Tuple[Any, int] | None:
+    """A refusal unless the server has exactly the settings the sign-in started with.
+
+    Read strictly: a list that cannot be read is not a server that was removed.
+    """
+    label = sign_in["label"]
     try:
-        return EntraApp.model_validate(server["auth"]).model_dump() == sign_in["auth"]
-    except ValidationError:
-        return False
+        server = find_server_strict(user_id, label)
+    except Exception as exc:
+        logger.warning("[MCP] Could not read servers to link '%s': %s", sanitize(label), type(exc).__name__)
+        return jsonify({"error": "Could not read the server list; try again shortly"}), 503
+    if server and is_entra(server.get("auth")) and server.get("url") == sign_in["url"]:
+        try:
+            if EntraApp.model_validate(server["auth"]).model_dump() == sign_in["auth"]:
+                return None
+        except ValidationError:
+            pass
+    return jsonify({"error": "This server changed while you signed in; try again"}), 409
 
 
 @mcp_bp.route("/servers/entra/complete", methods=["POST"])
@@ -670,31 +670,21 @@ def entra_complete(user_id):
         sign_in, grant = _redeem_entra(user_id, _ENTRA_LINK_ENDPOINT)
     except _SignInRefused as exc:
         return jsonify({"error": str(exc)}), 400
-    label, org_id = sign_in["label"], sign_in["org_id"]
-    changed = jsonify({"error": "This server changed while you signed in; try again"}), 409
-    unreadable = jsonify({"error": "Could not read the server list; try again shortly"}), 503
     # The server may have been removed or reconfigured while the user signed in.
-    # Strict reads: a list that cannot be read is not a server that was removed.
-    try:
-        server = find_server_strict(user_id, label)
-    except Exception as exc:
-        logger.warning("[MCP] Could not read servers to link '%s': %s", sanitize(label), type(exc).__name__)
-        return unreadable
-    if not _same_entra_server(server, sign_in):
-        return changed
-    key = user_tokens.link(user_id, org_id, server, grant)
-    # Checked again after the write: a removal that landed in between has already
+    refusal = _changed_since_sign_in(user_id, sign_in)
+    if refusal:
+        return refusal
+    label, org_id = sign_in["label"], sign_in["org_id"]
+    key = user_tokens.link(
+        user_id, org_id, {"label": label, "url": sign_in["url"], "auth": sign_in["auth"]}, grant
+    )
+    # Again after the write: a removal that landed in between has already
     # dropped the server's links, and would not see this one.
-    try:
-        current = find_server_strict(user_id, label)
-    except Exception as exc:
-        # The link was kept for a server that existed a moment ago. Leave it.
-        logger.warning("[MCP] Could not re-read servers after linking '%s': %s", sanitize(label), type(exc).__name__)
-        return unreadable
-    if not _same_entra_server(current, sign_in):
+    refusal = _changed_since_sign_in(user_id, sign_in)
+    if refusal:
         # Only this sign-in's link: a newer one for the same server stays.
-        user_tokens.unlink_exact(key)
-        return changed
+        user_tokens.revoke(user_id, org_id, user_id=user_id, label=label, link_id=key.link_id)
+        return refusal
     logger.info("[MCP] User %s linked '%s'", sanitize(user_id), sanitize(label))
     return jsonify({"success": True, "linked": True})
 
@@ -703,7 +693,7 @@ def entra_complete(user_id):
 @require_permission("connectors", "read")
 def entra_unlink(user_id, label):
     """Forget the caller's own credential for a per-user server."""
-    if not user_tokens.unlink(user_id, get_org_id_from_request(), slugify_label(label)):
+    if not user_tokens.revoke(user_id, get_org_id_from_request(), user_id=user_id, label=slugify_label(label)):
         return jsonify({"error": "Not linked"}), 404
     return jsonify({"success": True, "linked": False})
 
@@ -733,7 +723,7 @@ def delete_server(user_id, label):
     """Remove one server; removing the last one deletes the stored secret."""
     if not remove_server(user_id, label):
         return jsonify({"error": "Unknown MCP server"}), 404
-    user_tokens.drop_server(user_id, get_org_id_from_request(), slugify_label(label))
+    user_tokens.revoke(user_id, get_org_id_from_request(), label=slugify_label(label))
     logger.info("[MCP] Removed server '%s' for user %s", sanitize(label), sanitize(user_id))
     return jsonify({"success": True, "remaining": len(list_servers(user_id))})
 
@@ -742,14 +732,14 @@ def delete_server(user_id, label):
 @require_permission("connectors", "write")
 def list_links(user_id):
     """Every member's account links, without credentials."""
-    return jsonify({"links": user_tokens.links(user_id, get_org_id_from_request())})
+    return jsonify({"links": list_mcp_user_credentials(user_id, get_org_id_from_request())})
 
 
 @mcp_bp.route("/links/<int:link_id>", methods=["DELETE"])
 @require_permission("connectors", "write")
 def revoke_link(user_id, link_id):
     """Delete one member's account link, by the id the member-links list returns."""
-    if not user_tokens.revoke_by_id(user_id, get_org_id_from_request(), link_id):
+    if not user_tokens.revoke(user_id, get_org_id_from_request(), row_id=link_id):
         return jsonify({"error": "Not linked"}), 404
     return jsonify({"success": True})
 

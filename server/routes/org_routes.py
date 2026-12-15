@@ -521,7 +521,7 @@ def remove_member(user_id, target_user_id):
                 )
                 # Their own Entra links go with them. The secrets are queued in this
                 # transaction and deleted after it commits, or retried later.
-                mcp_link_secrets = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)
+                mcp_links = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)
                 for tbl in (
                     "user_manual_vms",
                     "user_preferences", "rca_notification_emails", "rca_notification_phones",
@@ -544,7 +544,7 @@ def remove_member(user_id, target_user_id):
                 record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
                                    {"target_user_id": target_user_id}, request)
                 # Never raises: a secret it cannot delete stays queued for the retry task.
-                drain_secret_deletions(mcp_link_secrets)
+                drain_secret_deletions([ref for _, _, ref in mcp_links])
 
                 return jsonify({"removed": True})
     except Exception as e:

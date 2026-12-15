@@ -1243,21 +1243,18 @@ def initialize_tables():
                         org_id VARCHAR(255) NOT NULL,
                         user_id VARCHAR(255) NOT NULL,
                         label VARCHAR(64) NOT NULL,
+                        -- New on every sign-in, so a cached token or a refresh in flight for a
+                        -- revoked or replaced link can never pass as the current one.
+                        link_id VARCHAR(64) NOT NULL,
                         secret_ref VARCHAR(512) NOT NULL,
                         server_url TEXT NOT NULL,
                         client_id VARCHAR(255) NOT NULL,
+                        status VARCHAR(16) NOT NULL DEFAULT 'linked',
                         last_used_at TIMESTAMP,
                         created_at TIMESTAMP DEFAULT NOW(),
-                        status VARCHAR(16) NOT NULL DEFAULT 'linked',
                         updated_at TIMESTAMP DEFAULT NOW(),
-                        link_id VARCHAR(64) NOT NULL DEFAULT md5(random()::text),
                         UNIQUE (org_id, user_id, label)
                     );
-
-                    -- A new one per sign-in, so a cached token or a refresh in flight
-                    -- for a revoked or replaced link can never pass as the current one.
-                    ALTER TABLE mcp_user_credentials
-                        ADD COLUMN IF NOT EXISTS link_id VARCHAR(64) NOT NULL DEFAULT md5(random()::text);
                 """,
                 # Secrets whose database rows are already deleted. Queued in the same
                 # transaction as the delete and removed once the secrets backend has

@@ -44,7 +44,7 @@ def env(web, monkeypatch):
     routes, rbac = web.routes, web.rbac
     state = SimpleNamespace(
         flows={}, servers={}, links=[], probe_error=None, add_result=(True, "", 200),
-        link_error=None, removed=[], dropped=[], unlinked=[], remove_error=None,
+        link_error=None, removed=[], revoked=[], remove_error=None,
         read_errors=[],
     )
 
@@ -86,13 +86,14 @@ def env(web, monkeypatch):
 
     monkeypatch.setattr(routes, "_probe_sync", probe)
 
-    def add_server(_user_id, server):
+    def upsert_server(_user_id, server, *, create_only=False):
+        assert create_only, "a registration must never replace an existing server"
         ok, error, status = state.add_result
         if ok:
             state.servers[server["label"]] = server
         return ok, error, status
 
-    monkeypatch.setattr(routes, "add_server", add_server)
+    monkeypatch.setattr(routes, "upsert_server", upsert_server)
     def remove_server(_user_id, label):
         if state.remove_error:
             raise state.remove_error
@@ -101,15 +102,14 @@ def env(web, monkeypatch):
 
     monkeypatch.setattr(routes, "remove_server", remove_server)
     monkeypatch.setattr(
-        routes.user_tokens, "drop_server", lambda _a, org_id, label: state.dropped.append((org_id, label)),
+        routes.user_tokens, "revoke", lambda _actor, org_id, **filters: state.revoked.append((org_id, filters)),
     )
-    monkeypatch.setattr(routes.user_tokens, "unlink_exact", lambda key: state.unlinked.append(key))
 
     def link(user_id, org_id, server, grant):
         if state.link_error:
             raise state.link_error
         state.links.append((user_id, org_id, server["label"], grant["refresh_token"]))
-        return f"key-{len(state.links)}"
+        return SimpleNamespace(link_id=f"link-{len(state.links)}")
 
     monkeypatch.setattr(routes.user_tokens, "link", link)
 
@@ -236,7 +236,7 @@ def test_a_link_that_cannot_be_kept_removes_the_new_server_and_its_links(env):
     assert env.removed == ["docs"]
     assert env.servers == {}
     # Another member may have linked while the server was visible.
-    assert env.dropped == [(ORG, "docs")]
+    assert env.revoked == [(ORG, {"label": "docs"})]
 
 
 def test_a_rollback_that_cannot_remove_the_server_says_so(env):
@@ -248,7 +248,7 @@ def test_a_rollback_that_cannot_remove_the_server_says_so(env):
 
     assert resp.status_code == 500
     assert "The server was added" in resp.get_json()["error"]
-    assert env.dropped == []
+    assert env.revoked == []
 
 
 def test_a_viewer_links_their_own_account(env):
@@ -296,7 +296,7 @@ def test_a_link_kept_while_the_server_was_removed_is_undone(env, monkeypatch):
 
     assert resp.status_code == 409
     # Only the link this sign-in created.
-    assert env.unlinked == ["key-1"]
+    assert env.revoked == [(ORG, {"user_id": VIEWER, "label": "docs", "link_id": "link-1"})]
 
 
 def test_a_server_list_that_cannot_be_read_before_linking_is_a_503(env):
@@ -309,15 +309,15 @@ def test_a_server_list_that_cannot_be_read_before_linking_is_a_503(env):
     assert env.links == []
 
 
-def test_a_failed_re_read_after_linking_keeps_the_link(env):
+def test_a_failed_re_read_after_linking_undoes_the_link(env):
     state = _start_link(env)
     env.read_errors = [None, RuntimeError("vault sealed")]
 
     resp = _complete(env, "complete", state, VIEWER)
 
     assert resp.status_code == 503
-    assert len(env.links) == 1
-    assert env.unlinked == []
+    # Not known to still be there, so not kept: the user tries again.
+    assert env.revoked == [(ORG, {"user_id": VIEWER, "label": "docs", "link_id": "link-1"})]
 
 
 def test_a_link_state_cannot_register_a_server(env):
@@ -327,3 +327,29 @@ def test_a_link_state_cannot_register_a_server(env):
 
     assert resp.status_code == 400
     assert env.links == []
+
+
+def test_unlinking_revokes_only_the_callers_own_link(env, monkeypatch):
+    revoked = []
+    monkeypatch.setattr(
+        env.routes.user_tokens, "revoke",
+        lambda actor, org_id, **filters: revoked.append((actor, org_id, filters)) or 1,
+    )
+
+    resp = env.client.delete("/mcp/servers/Docs/entra/link", headers=_as(VIEWER))
+
+    assert resp.status_code == 200
+    assert revoked == [(VIEWER, ORG, {"user_id": VIEWER, "label": "docs"})]
+
+
+def test_an_editor_revokes_a_members_link_by_its_id_and_a_viewer_cannot(env, monkeypatch):
+    revoked = []
+    monkeypatch.setattr(
+        env.routes.user_tokens, "revoke",
+        lambda actor, org_id, **filters: revoked.append((actor, org_id, filters)) or 1,
+    )
+
+    assert env.client.delete("/mcp/links/7", headers=_as(VIEWER)).status_code == 403
+    assert env.client.delete("/mcp/links/7", headers=_as(EDITOR)).status_code == 200
+
+    assert revoked == [(EDITOR, ORG, {"row_id": 7})]
