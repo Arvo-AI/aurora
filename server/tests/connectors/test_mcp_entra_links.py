@@ -66,8 +66,9 @@ def entra_replies(monkeypatch):
 def test_only_a_refused_grant_reads_as_the_users_problem(entra_replies, error, raised):
     entra_replies.append(_reply(400 if error != "invalid_client" else 401, {"error": error}))
 
+    app = EntraApp.model_validate(AUTH)
     with pytest.raises(EntraError) as caught:
-        EntraApp.model_validate(AUTH).grant({"grant_type": "refresh_token"})
+        app.grant({"grant_type": "refresh_token"})
 
     assert type(caught.value) is raised
 
@@ -75,8 +76,9 @@ def test_only_a_refused_grant_reads_as_the_users_problem(entra_replies, error, r
 def test_an_unreachable_entra_is_unavailable(entra_replies):
     entra_replies.append(_HTTPError("connect timeout"))
 
+    app = EntraApp.model_validate(AUTH)
     with pytest.raises(EntraUnavailable):
-        EntraApp.model_validate(AUTH).grant({"grant_type": "refresh_token"})
+        app.grant({"grant_type": "refresh_token"})
 
 
 @pytest.fixture

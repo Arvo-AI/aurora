@@ -143,6 +143,9 @@ def _parse_auth(data: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     return auth, ""
 
 
+_LABEL_REQUIRED = "label is required (letters, digits and dashes)"
+
+
 def _probe_sync(url: str, auth: Dict[str, Any], transport: str, on_refresh=None):
     """Run the async probe from Flask's synchronous request context."""
     return asyncio.run(probe(url, auth, transport, on_refresh))
@@ -181,14 +184,7 @@ def _register(
         if auth_error:
             return jsonify({"error": auth_error}), 400
 
-    # Carried through rather than rebuilt: a refresh re-probes the server, and
-    # dropping these would silently reset every per-tool override the user set.
-    raw_modes = data.get("toolModes") or data.get("tool_modes") or {}
-    tool_modes = (
-        {k: v for k, v in raw_modes.items() if isinstance(k, str) and v in TOOL_MODES}
-        if isinstance(raw_modes, dict)
-        else {}
-    )
+    tool_modes = _tool_modes(data)
 
     # The probe can refresh an OAuth token; keep whichever blob we end up with
     # so the stored credentials are the ones that actually worked.
@@ -198,34 +194,13 @@ def _register(
         final_auth.clear()
         final_auth.update(new_auth)
 
-    # A per-user server is probed as the caller, with their own token.
-    probe_auth = auth
-    if is_entra(auth) and probe_token:
-        probe_auth = {"type": "bearer", "token": probe_token}
-    elif is_entra(auth):
-        match user_tokens.resolve(
-            user_id, {"label": label, "url": url, "auth": auth}, get_org_id_from_request()
-        ):
-            case Resolution(LinkStatus.LINKED, str() as token):
-                probe_auth = {"type": "bearer", "token": token}
-            case Resolution(LinkStatus.UNAVAILABLE):
-                return jsonify({"error": "Microsoft Entra could not be reached. Try again shortly."}), 503
-            case _:
-                return jsonify({"error": "Connect your account to this server first"}), 400
-
+    probe_auth, refusal = _probe_auth(user_id, label, url, auth, probe_token)
+    if refusal:
+        return refusal
     try:
         tools, transport_used = _probe_sync(url, probe_auth, transport, _capture)
-    except ValueError as exc:  # SSRF / malformed URL — message is user-facing
-        logger.warning("[MCP] Rejected target for user %s: %s", sanitize(user_id), sanitize(exc))
-        return jsonify({"error": _client_error(exc)}), 400
-    except MCPAuthError as exc:
-        return jsonify({"error": _client_error(exc)}), 400
-    except MCPConnectionError as exc:
-        logger.warning("[MCP] Probe failed for user %s: %s", sanitize(user_id), sanitize(exc))
-        return jsonify({"error": f"Could not reach the MCP server: {_client_error(exc)}"}), 502
-    except Exception:
-        logger.exception("[MCP] Unexpected probe failure for user %s", sanitize(user_id))
-        return jsonify({"error": "Failed to connect to the MCP server"}), 502
+    except Exception as exc:
+        return _probe_failure(user_id, exc)
 
     truncated = len(tools) > MAX_TOOLS_PER_SERVER
     if truncated:
@@ -243,14 +218,9 @@ def _register(
         "validated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    if create_only:
-        ok, error, status = add_server(user_id, server)
-        if not ok:
-            return jsonify({"error": error}), status
-    else:
-        ok, error = upsert_server(user_id, server)
-        if not ok:
-            return jsonify({"error": error}), 400
+    refusal = _save(user_id, server, create_only)
+    if refusal:
+        return refusal
 
     logger.info(
         "[MCP] Registered server '%s' for user %s (%d tools, transport=%s)",
@@ -262,6 +232,60 @@ def _register(
         **({"warning": f"Only the first {MAX_TOOLS_PER_SERVER} tools were registered."}
            if truncated else {}),
     }), 200
+
+
+def _tool_modes(data: Dict[str, Any]) -> Dict[str, str]:
+    """Per-tool overrides carried through rather than rebuilt: a refresh re-probes
+    the server, and dropping these would silently reset every one the user set."""
+    raw_modes = data.get("toolModes") or data.get("tool_modes") or {}
+    if not isinstance(raw_modes, dict):
+        return {}
+    return {k: v for k, v in raw_modes.items() if isinstance(k, str) and v in TOOL_MODES}
+
+
+def _probe_auth(
+    user_id: str, label: str, url: str, auth: Dict[str, Any], probe_token: str | None,
+) -> Tuple[Dict[str, Any], Tuple[Any, int] | None]:
+    """The auth to probe with, or a refusal. A per-user server is probed as the
+    caller: with ``probe_token`` when given, else with their stored link."""
+    if not is_entra(auth):
+        return auth, None
+    if probe_token:
+        return {"type": "bearer", "token": probe_token}, None
+    match user_tokens.resolve(
+        user_id, {"label": label, "url": url, "auth": auth}, get_org_id_from_request()
+    ):
+        case Resolution(LinkStatus.LINKED, str() as token):
+            return {"type": "bearer", "token": token}, None
+        case Resolution(LinkStatus.UNAVAILABLE):
+            return auth, (jsonify({"error": "Microsoft Entra could not be reached. Try again shortly."}), 503)
+        case _:
+            return auth, (jsonify({"error": "Connect your account to this server first"}), 400)
+
+
+def _probe_failure(user_id: str, exc: Exception) -> Tuple[Any, int]:
+    """The response for a probe that raised."""
+    if isinstance(exc, ValueError):  # SSRF / malformed URL — message is user-facing
+        logger.warning("[MCP] Rejected target for user %s: %s", sanitize(user_id), sanitize(exc))
+        return jsonify({"error": _client_error(exc)}), 400
+    if isinstance(exc, MCPAuthError):
+        return jsonify({"error": _client_error(exc)}), 400
+    if isinstance(exc, MCPConnectionError):
+        logger.warning("[MCP] Probe failed for user %s: %s", sanitize(user_id), sanitize(exc))
+        return jsonify({"error": f"Could not reach the MCP server: {_client_error(exc)}"}), 502
+    # Called from the probe's except block, so the traceback is still current.
+    logger.exception("[MCP] Unexpected probe failure for user %s", sanitize(user_id))
+    return jsonify({"error": "Failed to connect to the MCP server"}), 502
+
+
+def _save(user_id: str, server: Dict[str, Any], create_only: bool) -> Tuple[Any, int] | None:
+    """Store the probed server; a refusal when that failed. ``create_only``
+    refuses with 409 when the label exists by the time of the write."""
+    if create_only:
+        ok, error, status = add_server(user_id, server)
+        return None if ok else (jsonify({"error": error}), status)
+    ok, error = upsert_server(user_id, server)
+    return None if ok else (jsonify({"error": error}), 400)
 
 
 @mcp_bp.route("/servers/detect", methods=["POST"])
@@ -316,7 +340,7 @@ def oauth_start(user_id):
     data = request.get_json(silent=True) or {}
     label = slugify_label(data.get("label"))
     if not label:
-        return jsonify({"error": "label is required (letters, digits and dashes)"}), 400
+        return jsonify({"error": _LABEL_REQUIRED}), 400
     if find_server(user_id, label):
         return jsonify({"error": f"A server labelled '{label}' already exists"}), 409
 
@@ -444,7 +468,7 @@ def create_server(user_id):
     data = request.get_json(silent=True) or {}
     label = slugify_label(data.get("label"))
     if not label:
-        return jsonify({"error": "label is required (letters, digits and dashes)"}), 400
+        return jsonify({"error": _LABEL_REQUIRED}), 400
     if find_server(user_id, label):
         return jsonify({"error": f"A server labelled '{label}' already exists"}), 409
     data.pop("_auth", None)
@@ -488,7 +512,7 @@ def entra_start(user_id):
         return jsonify({"error": "Expected a JSON object"}), 400
     label = slugify_label(data.get("label"))
     if not label:
-        return jsonify({"error": "label is required (letters, digits and dashes)"}), 400
+        return jsonify({"error": _LABEL_REQUIRED}), 400
     if find_server(user_id, label):
         return jsonify({"error": f"A server labelled '{label}' already exists"}), 409
     url = str(data.get("url") or "").strip()
@@ -599,11 +623,8 @@ def entra_register_complete(user_id):
         return response, status
     try:
         user_tokens.link(user_id, org_id, {"label": label, "url": sign_in["url"], "auth": sign_in["auth"]}, grant)
-    except Exception as exc:
-        logger.error(
-            "[MCP] Could not keep the link for '%s', removing the server: %s",
-            sanitize(label), type(exc).__name__,
-        )
+    except Exception:
+        logger.exception("[MCP] Could not keep the link for '%s', removing the server", sanitize(label))
         return _roll_back_registration(user_id, org_id, label)
     return response, status
 
@@ -616,14 +637,14 @@ def _roll_back_registration(user_id: str, org_id: str, label: str) -> Tuple[Any,
     """
     try:
         removed = remove_server(user_id, label)
-    except Exception as exc:
-        logger.error("[MCP] Could not remove '%s' after a failed link: %s", sanitize(label), type(exc).__name__)
+    except Exception:
+        logger.exception("[MCP] Could not remove '%s' after a failed link", sanitize(label))
         removed = False
     if removed:
         try:
             user_tokens.drop_server(user_id, org_id, label)
-        except Exception as exc:
-            logger.error("[MCP] Could not drop links to '%s': %s", sanitize(label), type(exc).__name__)
+        except Exception:
+            logger.exception("[MCP] Could not drop links to '%s'", sanitize(label))
         return jsonify({"error": "Could not save your account link; the server was not added"}), 500
     return jsonify({
         "error": "Could not save your account link. The server was added: connect your "

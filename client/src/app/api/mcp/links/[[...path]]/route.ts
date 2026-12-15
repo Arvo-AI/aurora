@@ -8,8 +8,8 @@ async function proxy(
   { params }: { params: Promise<{ path?: string[] }> },
 ) {
   const { path = [] } = await params;
-  const suffix = path.map(encodeURIComponent).join('/');
-  return forwardRequest(request, request.method, `/mcp/links${suffix ? `/${suffix}` : ''}`, 'mcp links');
+  const endpoint = ['/mcp/links', ...path.map(encodeURIComponent)].join('/');
+  return forwardRequest(request, request.method, endpoint, 'mcp links');
 }
 
 export const GET = proxy;

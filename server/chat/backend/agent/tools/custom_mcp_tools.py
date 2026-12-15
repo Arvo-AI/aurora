@@ -15,6 +15,7 @@ Same shape as ``get_connected_clusters`` then ``kubectl``: discover, then call.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -206,6 +207,40 @@ def _redact_output(public_name: str, text: str, user_id: str) -> str:
     return redact_tool_output(public_name, text, user_id, session_id)
 
 
+def _persist_refresh(user_id: str, label: str, new_auth: Dict[str, Any]) -> None:
+    """Store a rotated OAuth token so the next call does not refresh again.
+
+    Best-effort: the tool call already succeeded with the new token, so a
+    storage failure must not fail the call. It only costs another refresh.
+    """
+    try:
+        update_auth(user_id, label, new_auth)
+    except Exception as exc:
+        logger.warning(
+            "[MCP] Could not persist refreshed token for '%s': %s",
+            sanitize(label), sanitize(exc),
+        )
+
+
+def _auth_after_approval(link: Any, server: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Bearer auth with a token current for exactly ``link``, or None when the
+    link changed or its token cannot be had (see ``UserTokens.current_token``)."""
+    token = user_tokens.current_token(link, server["entra_server"])
+    return None if token is None else {"type": "bearer", "token": token}
+
+
+def _failure_payload(kind: str, label: str, tool_name: str, detail: str) -> str:
+    """The JSON the agent sees for a call that failed."""
+    return json.dumps({
+        "error": "mcp_call_failed",
+        "kind": kind,
+        "server": label,
+        "tool": tool_name,
+        "detail": detail,
+        "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
+    })
+
+
 def _make_wrapper(
     server: Dict[str, Any],
     tool_name: str,
@@ -223,19 +258,7 @@ def _make_wrapper(
     # Set on a per-user (Entra) server: the link, or the app, its token belongs to.
     link = server.get("entra_link")
 
-    def _persist_refresh(new_auth: Dict[str, Any]) -> None:
-        """Store a rotated OAuth token so the next call does not refresh again.
-
-        Best-effort: the tool call already succeeded with the new token, so a
-        storage failure must not fail the call. It only costs another refresh.
-        """
-        try:
-            update_auth(user_id, label, new_auth)
-        except Exception as exc:
-            logger.warning(
-                "[MCP] Could not persist refreshed token for '%s': %s",
-                sanitize(label), sanitize(exc),
-            )
+    persist_refresh = functools.partial(_persist_refresh, user_id, label)
 
     def _approved(kwargs: Dict[str, Any]) -> bool:
         """Ask the user. ``public_name`` is built from the server's label and
@@ -256,7 +279,7 @@ def _make_wrapper(
             # cancels the call and closes its connection. Timing out only the
             # thread would report a failure while the request was still open.
             return await asyncio.wait_for(
-                call(url, call_auth, transport, tool_name, args, on_refresh=_persist_refresh),
+                call(url, call_auth, transport, tool_name, args, on_refresh=persist_refresh),
                 timeout=CALL_TIMEOUT_SECONDS,
             )
 
@@ -285,15 +308,14 @@ def _make_wrapper(
             if needs_gate and link is not None:
                 # The token was taken before the user was asked. While they decided it
                 # may have expired, or the link may have been revoked or replaced.
-                token = user_tokens.current_token(link, server["entra_server"])
-                if token is None:
+                call_auth = _auth_after_approval(link, server)
+                if call_auth is None:
                     message = (
                         f"MCP tool {tool_name} was not called: the account link for "
                         f"'{label}' changed while waiting for approval."
                     )
                     _notify(send_tool_completion, "cancellation", public_name, message, "cancelled", tool_call_id)
                     return message
-                call_auth = {"type": "bearer", "token": token}
             result = _invoke({k: v for k, v in kwargs.items() if v is not None}, call_auth)
         except Exception as exc:
             kind, detail = _describe_failure(exc, call_auth)
@@ -302,21 +324,14 @@ def _make_wrapper(
                 sanitize(public_name), kind, type(exc).__name__, sanitize(detail),
             )
             _notify(send_tool_error, "error", public_name, detail, tool_call_id)
-            return json.dumps({
-                "error": "mcp_call_failed",
-                "kind": kind,
-                "server": label,
-                "tool": tool_name,
-                "detail": detail,
-                "note": TIMEOUT_NOTE if kind == "timeout" else FAILURE_NOTE,
-            })
+            return _failure_payload(kind, label, tool_name, detail)
 
         if link is not None:
             user_tokens.mark_used(link)
 
         # Redact before capping, so the summariser and its truncating fallback
         # only ever see the redacted copy, and a result of any size is covered.
-        text = _redact_output(public_name, result if isinstance(result, str) else str(result), user_id)
+        text = _redact_output(public_name, str(result), user_id)
         text = cap_tool_output(text, public_name)
         _notify(send_tool_completion, "completion", public_name, text, "completed", tool_call_id)
         return text
