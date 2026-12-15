@@ -565,3 +565,16 @@ class TestGuardrailsLLMCompatGenerate:
         wrapper = _GuardrailsLLMCompat.model_construct(inner=inner)
 
         assert wrapper._llm_type == "fake-gemini"
+
+
+def test_self_check_input_takes_a_routing_sized_prompt():
+    """NeMo's default cap (16,000 characters) blocked every team routing run once
+    the Incident Index outgrew it; the prompt has to fit the index's full budget."""
+    import yaml
+    from services.memory.incident_index import INDEX_INJECTION_CHAR_BUDGET
+
+    config_dir = os.path.join(os.path.dirname(input_rail.__file__), "config")
+    with open(os.path.join(config_dir, "prompts.yml")) as f:
+        prompts = yaml.safe_load(f)["prompts"]
+    task = next(p for p in prompts if p["task"] == "self_check_input")
+    assert task["max_length"] >= INDEX_INJECTION_CHAR_BUDGET + 10_000

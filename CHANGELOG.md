@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.38] - 2026-12-15
+
+### Fixed
+- Team routing runs again for orgs with a few weeks of incidents. The input
+  safety check refused any text over about 13,400 characters (16,000 with its
+  own instructions), and the Incident Index routing reads is up to 40,000, so
+  every routing run ended without posting. The check now takes about 57,000
+  (60,000 with its instructions). Chat messages over the old limit were
+  refused the same way and now go through.
+
 ## [1.5.37] - 2026-12-15
 
 ### Changed
