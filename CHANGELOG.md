@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- incident.io: when an incident has its own Slack channel and Aurora is in it,
+  the RCA is posted there as a reply under the post incident.io opened the
+  channel with, and pinned. Aurora looks in that channel only and no longer
+  gives up three minutes after the webhook. Inviting Aurora to the channel
+  later posts the RCA then, and so does a later incident.io webhook of the
+  incident that names its channel. Pinning needs the new `pins:write` bot scope: add
+  it to your Slack app and reinstall it, otherwise the RCA is posted without a
+  pin.
+
 ### Added
 - Dynamic alerting: a line in the Slack memory can set the level for every
   public channel whose name starts a given way, as `- #inc-*: free` under
@@ -15,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private channel is still read only if a line has its own name.
 - Dynamic alerting: Settings lists every channel Aurora is in with the level
   that applies there, and marks the private ones.
+- Slack settings: **Reply in thread** (on by default). Off: the RCA is its own
+  message in the channel instead of a thread reply.
+- Slack settings: **Announce investigations in the incident channel** (off by
+  default). On: Aurora posts in an incident.io incident's own channel when it
+  starts investigating.
+- Slack settings: **Pin the RCA in the incident channel** (on by default).
+  Off: the RCA in an incident.io incident's own channel is not pinned.
 
 ## [1.5.36] - 2026-12-11
 

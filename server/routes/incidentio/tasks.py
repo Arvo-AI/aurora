@@ -585,6 +585,9 @@ def _extract_incident_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
         "custom_fields": incident.get("custom_field_entries") or [],
         "roles": incident.get("incident_role_assignments") or [],
         "is_alert": False,
+        # The incident's own Slack channel. Often absent on the created event:
+        # incident.io opens the channel just after (see utils.notifications.incident_channel).
+        "slack_channel_id": incident.get("slack_channel_id") or "",
     }
 
 
@@ -695,6 +698,8 @@ def _build_alert_metadata(fields: Dict[str, Any], event_type: str) -> Dict[str, 
     }
     if fields.get("reference"):
         meta["reference"] = fields["reference"]
+    if fields.get("slack_channel_id"):
+        meta["slackChannelId"] = fields["slack_channel_id"]
     # Surface the alert's own priority/service/environment (and any other
     # structured attributes) so the RCA prompt sees them instead of only the
     # permalink/summary. Empty for incident events (no alert attributes).
@@ -879,8 +884,12 @@ def _store_and_process_event(user_id: str, event_type: str,
                 return
 
             if event_type not in _NEW_INCIDENT_EVENTS:
+                channel_state = _record_slack_channel(cursor, org_id, fields)
                 conn.commit()
                 logger.info("[INCIDENTIO] Stored update event (no RCA trigger)")
+                if channel_state:
+                    _incident_channel_learned(user_id, fields["slack_channel_id"],
+                                              notices=channel_state == "recorded")
                 return
 
             service = _extract_service(fields)
@@ -933,6 +942,47 @@ def _store_and_process_event(user_id: str, event_type: str,
             payload=payload, alert_metadata=alert_metadata,
             service=service, severity=normalized_severity,
         )
+
+
+def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> Optional[str]:
+    """Note the incident's own Slack channel when a later webhook of an incident
+    (an update) names it: incident.io opens the channel after the created event.
+    A later invitation to that channel is then tied to the incident without asking
+    incident.io. A channel already on record is never replaced.
+
+    "recorded" when this webhook put the channel on record, "known" when it was on
+    record already and the incident's RCA is still not in Slack, else None. Every
+    such webhook queues the RCA again, so one queueing that failed is not the last."""
+    channel = fields.get("slack_channel_id")
+    if not channel or fields.get("is_alert") or not fields.get("incident_id"):
+        return None
+    params = (org_id, str(fields["incident_id"]))
+    cursor.execute(
+        """UPDATE incidents SET slack_incident_channel = %s
+           WHERE org_id = %s AND source_type = 'incidentio'
+           AND alert_metadata->>'incidentId' = %s AND slack_incident_channel IS NULL""",
+        (channel, *params),
+    )
+    if cursor.rowcount > 0:
+        return "recorded"
+    cursor.execute(
+        """SELECT 1 FROM incidents
+           WHERE org_id = %s AND source_type = 'incidentio' AND alert_metadata->>'incidentId' = %s
+           AND slack_incident_channel = %s AND slack_source_reply_ts IS NULL LIMIT 1""",
+        (*params, channel),
+    )
+    return "known" if cursor.fetchone() else None
+
+
+def _incident_channel_learned(user_id: str, channel: str, notices: bool) -> None:
+    """Aurora may already be in the channel: post what its incident is owed there.
+    `notices` only when the channel is new on record: the notice has its own retries,
+    and one chain of them per incident is enough."""
+    try:
+        from tasks.slack_source_reply import queue_for_incident_channel
+        queue_for_incident_channel(user_id, channel, notices=notices)
+    except Exception:
+        logger.warning("[INCIDENTIO] Could not queue the Slack post for a known channel", exc_info=True)
 
 
 def _upsert_alert(cursor, conn, *, user_id, org_id, fields, payload,
