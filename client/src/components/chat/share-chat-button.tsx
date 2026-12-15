@@ -30,10 +30,13 @@ export function ShareChatButton({ sessionId, panel }: {
   // chat, after A -> B -> A) are dropped, so they can't bring back a revoked link.
   const generation = useRef(0);
 
+  // Bumped by every read and every saved change: only the latest one is applied.
+  const latest = useRef(0);
   const load = useCallback(() => {
     const gen = generation.current;
+    const seq = ++latest.current;
     fetch(url).then(res => (res.ok ? res.json() : null))
-      .then(data => { if (generation.current === gen) setShare(data); }).catch(() => {});
+      .then(data => { if (generation.current === gen && latest.current === seq) setShare(data); }).catch(() => {});
   }, [url]);
   // The chat currently shown, to re-read it if a change made on an earlier visit lands.
   const shownUrl = useRef(url);
@@ -56,7 +59,7 @@ export function ShareChatButton({ sessionId, panel }: {
       const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared }) });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      if (generation.current === gen) setShare(data);
+      if (generation.current === gen) { ++latest.current; setShare(data); }
       // Left and came back meanwhile: what's shown was read before this landed.
       else if (shownUrl.current === url) load();
     } catch {

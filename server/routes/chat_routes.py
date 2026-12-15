@@ -546,6 +546,7 @@ def share_chat(user_id, session_id):
         return jsonify({'error': '`shared` must be a boolean'}), 400
     if not org_id:
         return jsonify({'error': 'Chat not found'}), 404
+    changed = False
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShare]")
@@ -566,8 +567,11 @@ def share_chat(user_id, session_id):
                     (token, session_id, org_id, user_id),
                 )
                 conn.commit()
-                record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
-                                   "chat_session", session_id, {}, request)
+                changed = True
+        # After the connection is back in the pool: the audit takes its own.
+        if changed:
+            record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
+                               "chat_session", session_id, {}, request)
         path = f"/share/{org_id}/{token}" if token else None
         return jsonify({'path': path, 'public': org_allows_public_links(org_id)}), 200
     except Exception:
