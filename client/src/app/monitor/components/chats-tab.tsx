@@ -143,7 +143,7 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
   onOpen: (chatId: string, messageIndex: number | null) => void;
 }>) {
   if (failed && !view) {
-    return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />;
+    return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Try again in a moment." />;
   }
   const capNote = view?.search_capped ? 'Search covers the 1,000 most recent matching chats; narrow the filters to reach older ones.' : '';
   if (!view || view.chats.length === 0) {

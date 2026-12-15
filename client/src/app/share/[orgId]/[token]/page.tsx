@@ -38,11 +38,13 @@ export default function SharedChatPage() {
     const signIn = `/sign-in?callbackUrl=${encodeURIComponent(`/share/${orgId}/${token}`)}`;
     return (
       <main className="mx-auto max-w-md px-6 py-24 text-center">
-        <h1 className="text-lg font-medium">This chat belongs to another organization</h1>
+        <h1 className="text-lg font-medium">
+          {blocked.code === 'other_org' ? 'This chat belongs to another organization' : 'Sign in to read this chat'}
+        </h1>
         <p className="mt-2 text-sm text-muted-foreground">
           {blocked.code === 'other_org'
-            ? "You're signed in to an organization that can't see it. "
-            : "You need to sign in with an account in its organization to read it. "}
+            ? "Your account isn't in it. "
+            : "It's shared with members of its organization. "}
           No account there? Ask the person who sent you the link to invite you.
         </p>
         {blocked.code === 'sign_in' && (

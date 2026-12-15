@@ -535,10 +535,21 @@ def delete_chat_session(user_id, session_id):
 _SHARE_PART = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-@chat_bp.route('/sessions/<session_id>/share', methods=['GET', 'PUT'])
+@chat_bp.route('/sessions/<session_id>/share', methods=['GET'])
 @require_permission("chat", "read")
 def share_chat(user_id, session_id):
-    """GET the chat's link token; PUT ``{"shared": bool}`` to turn the link on or off. Owner only."""
+    """The chat's link, if shared. Owner only."""
+    return _share(user_id, session_id)
+
+
+@chat_bp.route('/sessions/<session_id>/share', methods=['PUT'])
+@require_permission("chat", "write")
+def set_chat_share(user_id, session_id):
+    """``{"shared": bool}`` turns the link on or off. Owner only."""
+    return _share(user_id, session_id)
+
+
+def _share(user_id, session_id):
     org_id = get_org_id_from_request()
     body = request.get_json(silent=True) if request.method == 'PUT' else None
     shared = body.get("shared") if isinstance(body, dict) else None
@@ -605,7 +616,8 @@ def read_shared_chat(org_id, token):
                 return jsonify({'error': 'Chat not found'}), 404
             session_id = row[0]
             if reader_org != org_id and not org_allows_public_links(org_id, cur):
-                if not reader_org:
+                # Signed in but in no org yet (mid-signup) is "not in this org", not "sign in".
+                if not request.headers.get('X-User-ID'):
                     return jsonify({'error': 'Sign in to view this chat', 'code': 'sign_in'}), 401
                 return jsonify({'error': 'This chat belongs to another organization', 'code': 'other_org'}), 403
             # The same redacted view an auditor gets: secrets scrubbed, tool output shaped.

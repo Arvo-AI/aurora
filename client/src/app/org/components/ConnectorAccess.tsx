@@ -607,7 +607,10 @@ export default function ConnectorAccess() {
       // The History tab reads this too.
       void refreshChatAudit();
     } catch {
-      toast({ title: "Could not update chat history access", variant: "destructive" });
+      toast({
+        title: change.publicLinks !== undefined ? "Could not update public chat links" : "Could not update chat history access",
+        variant: "destructive",
+      });
       await load();
     } finally {
       setSavingAudit(false);

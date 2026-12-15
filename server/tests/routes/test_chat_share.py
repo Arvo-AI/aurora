@@ -63,25 +63,25 @@ def env(monkeypatch):
 
 
 def test_the_owner_turns_the_link_on_and_off(env):
-    body, status, cur = env["call"]("share_chat", ("owner", "sess-1"), (None,), "PUT", {"shared": True})
+    body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), (None,), "PUT", {"shared": True})
     assert status == 200 and body["path"].startswith("/share/org-1/") and len(body["path"]) >= 13 + 32
     # The row is locked before deciding, so two enables can't mint two tokens.
     assert cur.executed[0][0].rstrip().endswith("FOR UPDATE")
     # Only the owner's own row is read or written.
     assert all("user_id = %s" in sql and "owner" in params for sql, params in cur.executed)
-    body, status, _ = env["call"]("share_chat", ("owner", "sess-1"), (TOKEN,), "PUT", {"shared": False})
+    body, status, _ = env["call"]("set_chat_share", ("owner", "sess-1"), (TOKEN,), "PUT", {"shared": False})
     assert status == 200 and body["path"] is None
     assert env["audits"] == ["share_chat", "unshare_chat"]
 
 
 def test_someone_elses_chat_is_404(env):
-    _, status, cur = env["call"]("share_chat", ("other", "sess-1"), None, "PUT", {"shared": True})
+    _, status, cur = env["call"]("set_chat_share", ("other", "sess-1"), None, "PUT", {"shared": True})
     assert status == 404 and not any(sql.startswith("UPDATE") for sql, _ in cur.executed)
 
 
 @pytest.mark.parametrize("payload", [{"shared": "yes"}, ["invalid"], None])
 def test_bad_body_is_400(env, payload):
-    _, status, _ = env["call"]("share_chat", ("owner", "sess-1"), (None,), "PUT", payload)
+    _, status, _ = env["call"]("set_chat_share", ("owner", "sess-1"), (None,), "PUT", payload)
     assert status == 400
 
 
@@ -128,3 +128,19 @@ def test_another_orgs_member_reads_it_when_the_org_allows_public_links(env):
     env["reader_org"], env["public"] = "org-2", True
     _, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
     assert status == 200
+
+
+def test_signed_in_without_an_org_is_not_told_to_sign_in(env):
+    env["reader_org"] = None
+    body, status, _ = env["call"]("read_shared_chat", ("org-1", TOKEN), ROW, headers=SIGNED_IN)
+    assert status == 403 and body["code"] == "other_org"
+
+
+def test_turning_a_link_on_or_off_needs_chat_write():
+    from routes import chat_routes
+    from flask import Flask
+
+    app = Flask(__name__)
+    app.register_blueprint(chat_routes.chat_bp)
+    rules = {r.endpoint.split(".")[-1]: r.methods for r in app.url_map.iter_rules() if r.rule.endswith("/share")}
+    assert "PUT" in rules["set_chat_share"] and "PUT" not in rules["share_chat"]
