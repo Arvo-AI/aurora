@@ -8,6 +8,7 @@ used by agent tools and route handlers.
 import json
 import logging
 import requests
+from utils.web.outbound import connector_request
 from typing import Optional, Dict, Any
 
 from utils.auth.token_management import get_token_data
@@ -63,7 +64,7 @@ def gitlab_api_request(
     url = f"{base_url}/api/v4{endpoint}"
 
     try:
-        resp = requests.request(
+        resp = connector_request(
             method,
             url,
             headers=headers,

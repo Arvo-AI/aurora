@@ -8,26 +8,69 @@ are recorded and reach no one.
 import os
 
 
-def checks_enabled() -> bool:
-    """The switch for the whole feature (DETECTION_CHECKS_ENABLED=false turns it off).
+# The values of MONITORING_VERSION.
+MONITORING_ACTIONS = "actions"
+MONITORING_LEGACY = "legacy"
+MONITORING_OFF = "off"
 
-    Off means off everywhere: no check runs, the agent has no check tools and
-    is not told to save checks, nothing is replayed, and the page says so.
+
+def monitoring_version() -> str:
+    """Which Monitoring this install runs (MONITORING_VERSION).
+
+    actions, the default: a monitor is a scheduled Action (services/actions).
+        The checks and standing questions an install already has keep running
+        in the background (checks_run): an upgrade stops nothing. They are on
+        no page, nobody can change them and no new one is written.
+    legacy: the checks, standing questions and coverage scan in this package.
+    off: neither. There is no Monitoring page and nothing runs for one.
+    The code and the tables of both versions stay in place whichever is chosen,
+    so changing the value loses nothing. Anything else reads as the default.
     """
+    value = (os.getenv("MONITORING_VERSION") or "").strip().lower()
+    return value if value in (MONITORING_LEGACY, MONITORING_OFF) else MONITORING_ACTIONS
+
+
+def checks_enabled() -> bool:
+    """The switch for the whole legacy feature: MONITORING_VERSION=legacy, and
+    DETECTION_CHECKS_ENABLED not false.
+
+    Off means the legacy feature is closed: the agent has no check tools and is
+    not told to save checks, nothing new is written, and the legacy page says
+    so. Whether what is already saved still runs is checks_run().
+    """
+    return monitoring_version() == MONITORING_LEGACY and _checks_switch()
+
+
+def _checks_switch() -> bool:
     return (os.getenv("DETECTION_CHECKS_ENABLED") or "true").strip().lower() != "false"
+
+
+def checks_run() -> bool:
+    """Whether the checks and standing questions already saved are run.
+
+    On legacy, and on actions, where they run in the background so that moving
+    to the new Monitoring stops nothing an install had. DETECTION_CHECKS_ENABLED=false
+    stops them on either. Never on off.
+    """
+    return monitoring_version() != MONITORING_OFF and _checks_switch()
+
+
+def monitoring_enabled() -> bool:
+    """Whether this install has a Monitoring page, in either version."""
+    return monitoring_version() == MONITORING_ACTIONS or checks_enabled()
 
 
 def chat_intake_enabled() -> bool:
     """Whether Aurora may read chat channels at all on this install.
 
-    DETECTION_CHAT_INTAKE_ENABLED=false is the install's kill switch, and it is
-    off with the feature. On does not mean anything is read: each org starts
-    with its Dynamic alerting slider at off, and reads nothing until one of its
-    admins moves it (services/detection/chat_signals.py).
+    DETECTION_CHAT_INTAKE_ENABLED=false is the install's kill switch, and on
+    legacy Monitoring it is off with the feature. On does not mean anything is
+    read: each org starts with its Dynamic alerting slider at off, and reads
+    nothing until one of its admins moves it (services/detection/chat_signals.py).
     """
-    return checks_enabled() and (
-        (os.getenv("DETECTION_CHAT_INTAKE_ENABLED") or "true").strip().lower() != "false"
-    )
+    if monitoring_version() == MONITORING_LEGACY and not checks_enabled():
+        return False
+    return (os.getenv("DETECTION_CHAT_INTAKE_ENABLED") or "true").strip().lower() != "false"
 
 
 STATE_SILENT = "silent"

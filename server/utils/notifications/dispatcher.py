@@ -124,7 +124,8 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                            grp.occurrence_number, grp.group_size, grp.last_fired_at,
                            i.alert_metadata, i.pagerduty_note_id,
                            i.incidentio_update_id, i.source_alert_id, i.servicenow_note_id,
-                           i.rca_unfinished_reason, i.rca_continuations
+                           i.rca_unfinished_reason, i.rca_continuations,
+                           i.slack_incident_channel
                     FROM incidents i
                     LEFT JOIN incidents anchor ON anchor.id = i.recurrence_of_incident_id
                     JOIN grp ON grp.id = i.id
@@ -168,6 +169,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                         'servicenow_note_id': result[24],
                         'unfinished_reason': result[25],
                         'continuations': result[26] or 0,
+                        'slack_incident_channel': result[27],
                     }
         return None
     except Exception:
@@ -534,6 +536,20 @@ def notify_worth_a_look(org_id: str, candidate: Dict[str, Any],
 # ---------------------------------------------------------------------------
 
 
+def _queue_slack_started_notice(user_id: str, org_id: str, incident_id: str, incident_data: Dict[str, Any]) -> None:
+    """Slack hears about a start only in the channel incident.io opened for this
+    incident: the people working it see that an investigation is already running."""
+    if incident_data.get('source_type') != 'incidentio' or not _has_slack_connected(user_id):
+        return
+    if not get_org_preference(org_id, 'slack_incident_channel_announcements', default=False):
+        return  # off unless the workspace turned it on (Slack manage page)
+    try:
+        from tasks.slack_source_reply import queue_started_notice
+        queue_started_notice(user_id, incident_id)
+    except Exception:
+        logger.exception("[Dispatcher] Could not queue the Slack started notice")
+
+
 def notify_investigation_started(user_id: str, incident_id: str) -> None:
     """Send notifications for investigation started event across all enabled channels."""
     try:
@@ -551,6 +567,8 @@ def notify_investigation_started(user_id: str, incident_id: str) -> None:
         email_start = bool(get_org_preference(org_id, 'rca_email_start_notifications', default=False))
         if email_general and email_start:
             _send_emails(org_id, user_id, 'send_investigation_started_email', incident_data)
+
+        _queue_slack_started_notice(user_id, org_id, incident_id, incident_data)
 
         # --- Google Chat ---
         google_chat_enabled = bool(get_org_preference(org_id, 'google_chat_investigation_notifications', default=True))

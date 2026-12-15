@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -19,7 +20,7 @@ export async function GET() {
 
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/splunk/rca-settings`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/splunk/rca-settings`, {
         method: 'GET',
         headers: authHeaders,
         credentials: 'include',
@@ -63,7 +64,7 @@ export async function PUT(request: Request) {
 
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/splunk/rca-settings`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/splunk/rca-settings`, {
         method: 'PUT',
         headers: {
           ...authHeaders,

@@ -36,7 +36,7 @@ incidents; a report reaches the record only by becoming one.
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from services.detection import STATE_RETIRED
+from services.detection import MONITORING_LEGACY, STATE_RETIRED, monitoring_version
 from services.detection.chat_reader import KIND_PROBLEM, MAX_KNOWN_ASSETS, Report
 
 SOURCE_SLACK = "slack"
@@ -89,8 +89,29 @@ def _hold(cursor, what: str) -> None:
     cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (what,))
 
 
+def _incident_assets(cursor, org_id: str) -> List[str]:
+    """Names the model is offered where there are no checks: assets Aurora has had incidents on."""
+    cursor.execute(
+        """SELECT alert_service FROM incidents
+           WHERE org_id = %s AND alert_service IS NOT NULL
+             AND lower(alert_service) NOT IN ('', 'unknown')
+             AND created_at >= NOW() - %s * INTERVAL '1 day'
+           GROUP BY alert_service ORDER BY alert_service LIMIT %s""",
+        (org_id, KNOWN_ASSET_INCIDENT_DAYS, MAX_KNOWN_ASSETS),
+    )
+    seen, assets = set(), []
+    for (asset,) in cursor.fetchall():
+        key = (asset or "").strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            assets.append(asset.strip())
+    return assets
+
+
 def known_assets(cursor, org_id: str) -> List[str]:
     """Names the model is offered: assets Aurora watches or has had incidents on."""
+    if monitoring_version() != MONITORING_LEGACY:
+        return _incident_assets(cursor, org_id)
     cursor.execute(
         """SELECT asset FROM (
                SELECT asset, 0 AS source FROM detection_checks
@@ -150,7 +171,12 @@ _CHANNELS = """
                 ELSE COALESCE(c.level, CASE WHEN s.is_private THEN 'off' ELSE %s END) END AS level,
            c.last_ts, c.updated_at
     FROM (
-        SELECT channel_id, MAX(channel_name) AS name, BOOL_OR(COALESCE(is_private, FALSE)) AS is_private
+        -- The name the provider reported last: a row another user has not synced
+        -- since keeps an old one. Rows from before name_seen_at: the highest name.
+        SELECT channel_id,
+               (ARRAY_AGG(channel_name ORDER BY name_seen_at DESC NULLS LAST, channel_name DESC)
+                    FILTER (WHERE channel_name IS NOT NULL))[1] AS name,
+               BOOL_OR(COALESCE(is_private, FALSE)) AS is_private
         FROM slack_channels
         WHERE org_id = %s AND provider = 'slack' AND is_member AND NOT is_archived
           AND (team_id IS NULL OR team_id = %s)

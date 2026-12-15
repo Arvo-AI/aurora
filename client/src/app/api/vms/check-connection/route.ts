@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 import { env } from '@/lib/server-env'
@@ -13,7 +14,7 @@ export async function POST(request: NextRequest) {
     const { headers: authHeaders } = authResult
     const body = await request.json()
 
-    const backendResp = await fetch(`${env.BACKEND_URL}/api/vms/check-connection`, {
+    const backendResp = await fetchFromBackend(`${env.BACKEND_URL}/api/vms/check-connection`, {
       method: 'POST',
       headers: {
         ...authHeaders,

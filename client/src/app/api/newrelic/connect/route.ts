@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -10,7 +11,7 @@ export async function POST(request: NextRequest) {
     const { headers: authHeaders } = authResult;
     const payload = await request.json();
 
-    const response = await fetch(`${API_BASE_URL}/newrelic/connect`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/newrelic/connect`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

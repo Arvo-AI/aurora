@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -16,6 +18,7 @@ export async function GET(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const { searchParams } = new URL(request.url);
     const tailnet = searchParams.get('tailnet');
 
@@ -23,7 +26,7 @@ export async function GET(
       ? `${API_BASE_URL}/tailscale_api/tailscale/auth-keys/${id}?tailnet=${encodeURIComponent(tailnet)}`
       : `${API_BASE_URL}/tailscale_api/tailscale/auth-keys/${id}`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'GET',
       headers: authHeaders,
       credentials: 'include',
@@ -56,6 +59,7 @@ export async function DELETE(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
     const { searchParams } = new URL(request.url);
     const tailnet = searchParams.get('tailnet');
 
@@ -63,7 +67,7 @@ export async function DELETE(
       ? `${API_BASE_URL}/tailscale_api/tailscale/auth-keys/${id}?tailnet=${encodeURIComponent(tailnet)}`
       : `${API_BASE_URL}/tailscale_api/tailscale/auth-keys/${id}`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'DELETE',
       headers: authHeaders,
       credentials: 'include',

@@ -1,6 +1,6 @@
 import logging
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import timezone
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 from utils.auth.rbac_decorators import require_permission
@@ -8,6 +8,7 @@ from utils.auth.stateless_auth import resolve_org_id, set_rls_context
 from utils.db.db_adapters import connect_to_db_as_user
 from utils.log_sanitizer import sanitize
 from utils.web.limiter_ext import limiter
+from utils.auth.service_tokens import token_digest, token_expiry
 
 logger = logging.getLogger(__name__)
 kubectl_token_bp = Blueprint('kubectl_token', __name__)
@@ -33,9 +34,12 @@ def create_token(user_id):
         data = request.get_json() or {}
         cluster_name = data.get('cluster_name', 'Unnamed Cluster')
         notes = data.get('notes', '')
-        expires_days = data.get('expires_days')
+        try:
+            # 0 and an empty value have always meant a token with no end date here.
+            expires_at = token_expiry(data.get('expires_days') or None)
+        except ValueError:
+            return jsonify({'error': 'expires_days must be a positive integer in a valid range'}), 400
         token = generate_token()
-        expires_at = datetime.now() + timedelta(days=expires_days) if expires_days else None
         org_id = resolve_org_id(user_id)
         if not org_id:
             return jsonify({'error': 'Organization context required to create kubectl tokens'}), 400
@@ -46,8 +50,8 @@ def create_token(user_id):
             cursor.execute("""
                 INSERT INTO kubectl_agent_tokens (token, user_id, org_id, cluster_name, notes, expires_at, status)
                 VALUES (%s, %s, %s, %s, %s, %s, 'active')
-                RETURNING id, token, cluster_name, created_at, expires_at
-            """, (token, user_id, org_id, cluster_name, notes, expires_at))
+                RETURNING id, cluster_name, created_at, expires_at
+            """, (token_digest(token), user_id, org_id, cluster_name, notes, expires_at))
             result = cursor.fetchone()
             conn.commit()
             cursor.close()
@@ -56,7 +60,7 @@ def create_token(user_id):
         logger.info(f"Created kubectl token for user {sanitize(user_id)}, cluster: {sanitize(cluster_name)}")
         return jsonify({
             'success': True,
-            'token': result['token'],
+            'token': token,
             'cluster_name': result['cluster_name'],
             'created_at': _to_iso(result['created_at']),
             'expires_at': _to_iso(result['expires_at']),
@@ -79,7 +83,7 @@ def list_tokens(user_id):
                 return jsonify({'error': _ORG_CONTEXT_REQUIRED}), 400
             cursor.execute("""
                 SELECT id, cluster_name, cluster_id, created_at, last_connected_at, expires_at, status, notes,
-                       CONCAT(SUBSTRING(token, 1, 20), '...') as token_preview
+                       CONCAT('SHA-256 ', SUBSTRING(token, 8, 12)) as token_preview
                 FROM kubectl_agent_tokens WHERE org_id = %s ORDER BY created_at DESC
             """, (org_id,))
             tokens = cursor.fetchall()
@@ -113,7 +117,7 @@ def list_connections(user_id):
             query = """SELECT c.cluster_id, c.connected_at, c.last_heartbeat, c.agent_version, c.status, t.cluster_name
                        FROM active_kubectl_connections c JOIN kubectl_agent_tokens t ON c.token = t.token
                        WHERE t.org_id = %s""" + (" AND c.token = %s" if token_filter else "") + " ORDER BY c.connected_at DESC"
-            cursor.execute(query, (org_id, token_filter) if token_filter else (org_id,))
+            cursor.execute(query, (org_id, token_digest(token_filter)) if token_filter else (org_id,))
             connections = cursor.fetchall()
             cursor.close()
         finally:

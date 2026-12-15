@@ -9,7 +9,8 @@ import { sessionStart } from './hooks.js';
 import { decorate, describe } from './inventory.js';
 import { manualEntry, serverCommand } from './agents.js';
 import { SERVER_NAME, serve } from './mcp.js';
-import { render, renderUninstall, setup, uninstall } from './setup.js';
+import { answered } from './engine.js';
+import { connect, render, renderUninstall, setup, uninstall } from './setup.js';
 import { watch } from './watch.js';
 
 const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
@@ -20,6 +21,8 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
                  Find what this machine can reach, connect it to Aurora and
                  install the Claude Code plugin. Asks nothing. Safe to run again.
   aurora status [--json]   What is in scope, and whether Aurora is running.
+  aurora watch             Connect this laptop now, until stopped. Your coding agent
+                           starts it with each session; run it to connect before that.
   aurora detect [--json]   What setup would find. Sends nothing.
   aurora log [-n N]        Every command Aurora asked this laptop to run.
   aurora finding ID        The full text of one finished investigation.
@@ -30,12 +33,11 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
 
   Started by your coding agent, not by you:
   aurora mcp               The MCP server a harness starts with a session.
-  aurora watch             The same engine, for Claude Code's monitor.
   aurora hook session-start
 `;
 
 const VALUE_FLAGS = new Set(['url', 'token', 'aws-profile', 'kube-context', 'gh-owner', 'gcloud-project',
-  'az-subscription', 'without', 'name', 'n', 'agent']);
+  'az-subscription', 'without', 'name', 'n', 'agent', 'follow']);
 
 export function parse(args) {
   const options = {};
@@ -114,7 +116,7 @@ async function status(options, { env, out, deps = {} }) {
   const report = {
     set_up: true,
     url: apiUrl(config, env),
-    running: sinceMs !== null && sinceMs < 60000,
+    running: await answered(env),
     last_contact_seconds_ago: sinceMs === null ? null : Math.round(sinceMs / 1000),
     scope: config.scope,
     claimed: server?.claimed ?? null,
@@ -132,7 +134,7 @@ async function status(options, { env, out, deps = {} }) {
     `Aurora: ${report.url}`,
     report.running
       ? 'Running: this laptop answered Aurora in the last minute.'
-      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a coding-agent session is open.`,
+      : `Not running: ${report.last_contact_seconds_ago === null ? 'no contact yet' : `last contact ${report.last_contact_seconds_ago}s ago`}. It runs while a coding-agent session is open. To connect now: aurora watch (leave it running).`,
     `In scope: aws ${config.scope?.aws?.profiles?.join(', ') || (config.scope?.aws?.environment ? '(environment)' : '-')}`
       + ` | kubectl ${config.scope?.kubectl?.contexts?.join(', ') || '-'}`
       + ` | gh ${config.scope?.gh?.all_owners ? 'all' : config.scope?.gh?.owners?.join(', ') || '-'}`,
@@ -182,6 +184,7 @@ export async function main(args, { env = process.env, out = process.stdout, deps
 
   if (command === 'setup') {
     const result = await setup(options, { env });
+    result.running = await (deps.connect || connect)(env);
     print(out, options.json ? result : render(result));
     return 0;
   }
@@ -197,7 +200,7 @@ export async function main(args, { env = process.env, out = process.stdout, deps
     }
     return 0;
   }
-  if (command === 'watch') return watch({ env, out });
+  if (command === 'watch') return watch({ env, out, follow: options.follow });
   if (command === 'mcp') {
     // The tools answer with what the matching command would print.
     const run = async (words) => {

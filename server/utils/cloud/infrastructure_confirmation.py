@@ -16,7 +16,9 @@ This separation is what prevents the duplicate/stale-tail-card class of bugs:
 there is exactly one writer per slot, no reads-then-writes, no merging.
 """
 
+import asyncio
 import json
+import threading
 import logging
 import time
 import uuid
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 # Global store for pending confirmations - maps confirmation_id to result + metadata
 _pending_confirmations: Dict[str, Dict[str, Any]] = {}
+_pending_lock = threading.Lock()
 
 # We import send_websocket_message lazily to avoid circular imports
 
@@ -70,7 +73,7 @@ def _set_pending_turn(session_id: str, user_id: str, payload: Dict[str, Any]) ->
         logger.warning(f"Failed to set pending_turn for session {session_id}: {e}")
 
 
-def _clear_pending_turn(session_id: Optional[str], user_id: Optional[str]) -> None:
+def _clear_pending_turn(session_id: Optional[str], user_id: Optional[str], confirmation_id: str) -> None:
     """Clear ``chat_sessions.pending_turn``. Idempotent; safe to call twice."""
     if not session_id or not user_id:
         return
@@ -85,71 +88,50 @@ def _clear_pending_turn(session_id: Optional[str], user_id: Optional[str]) -> No
                 """
                 UPDATE chat_sessions
                 SET pending_turn = NULL, updated_at = %s
-                WHERE id = %s AND user_id = %s
+                WHERE id = %s AND user_id = %s AND pending_turn->>'confirmation_id' = %s
                 """,
-                (datetime.now(), session_id, user_id),
+                (datetime.now(), session_id, user_id, confirmation_id),
             )
             conn.commit()
     except Exception as e:
         logger.warning(f"Failed to clear pending_turn for session {session_id}: {e}")
 
 
-async def handle_websocket_confirmation_response(data: dict):
-    """Handle incoming WebSocket confirmation responses from the frontend."""
-    try:
-        confirmation_id = data.get('confirmation_id')
-        decision = data.get('decision')
-        user_id = data.get('user_id')
-        session_id = data.get('session_id')
-
-        if not confirmation_id or not decision or not user_id:
-            logger.error(f"Invalid confirmation response: {data}")
-            return
-
-        logger.debug(f"WEBSOCKET: Received confirmation response: user={user_id}, session={session_id}, confirmation_id={confirmation_id}, decision={decision}")
-
-        # CRITICAL: Update the workflow's WebSocket context with the current active connection
-        # This handles the case where the user reconnected and the workflow is still using the old connection
-        if session_id:
-            from chat.backend.agent.tools.cloud_tools import update_workflow_websocket_context
-            update_workflow_websocket_context(user_id, session_id)
-
-        # Resolve the waiter.
-        if confirmation_id in _pending_confirmations:
-            confirmation_data = _pending_confirmations[confirmation_id]
-            confirmation_data['result'] = decision
-            edited = data.get('edited_patterns')
-            if isinstance(edited, dict):
-                confirmation_data['edited_patterns'] = edited
-            logger.debug(f"WEBSOCKET: Confirmation {confirmation_id} resolved with decision: {decision}")
-            # Clear the durable live-state slot immediately on user response
-            # so a concurrent reload in another tab sees the resolved state
-            # rather than the stale prompt. The waiter's finally block also
-            # clears it, which makes this a safe no-op if it ran first.
-            # Only clear when the id actually matched a pending waiter --
-            # otherwise a stale/late response for a superseded prompt would
-            # erase the currently active slot.
-            _clear_pending_turn(session_id, user_id)
-        else:
-            logger.warning(f"WEBSOCKET: No pending confirmation found for ID: {confirmation_id}")
-
-    except Exception as e:
-        logger.error(f"Error handling WebSocket confirmation response: {e}")
+async def handle_websocket_confirmation_response(data, *, user_id, session_id, bind_sender):
+    """Reconnect and resolve only the pending operation recorded for this socket's actor."""
+    confirmation_id = data.get("confirmation_id")
+    decision = data.get("decision")
+    if not all(isinstance(value, str) and value for value in (confirmation_id, decision, user_id, session_id)):
+        return False
+    if data.get("user_id") not in (None, user_id) or data.get("session_id") != session_id:
+        return False
+    with _pending_lock:
+        pending = _pending_confirmations.get(confirmation_id)
+        if (not pending or pending["user_id"] != user_id or pending["session_id"] != session_id
+                or pending["result"] is not None or decision not in pending["options"]):
+            return False
+        sender = bind_sender()
+        workflow = pending.get("workflow")
+        agent = getattr(workflow, "agent", None)
+        if agent and hasattr(agent, "update_websocket_sender"):
+            agent.update_websocket_sender(sender, asyncio.get_running_loop())
+        if decision == "execute_always" and isinstance(data.get("edited_patterns"), dict):
+            pending["edited_patterns"] = data["edited_patterns"]
+        pending["result"] = decision
+    _clear_pending_turn(session_id, user_id, confirmation_id)
+    return True
 
 
-def cancel_pending_confirmations_for_session(session_id: str) -> int:
-    """Cancel all pending confirmations for a given session."""
-    if not session_id:
+def cancel_pending_confirmations_for_session(session_id: str, *, user_id: str) -> int:
+    if not user_id or not session_id:
         return 0
-
-    cancelled_count = 0
-    for confirmation_id, confirmation_data in list(_pending_confirmations.items()):
-        if confirmation_data.get('session_id') == session_id and confirmation_data.get('result') is None:
-            confirmation_data['result'] = 'cancel'
-            cancelled_count += 1
-            logger.info(f"Cancelled pending confirmation {confirmation_id} for session {session_id}")
-
-    return cancelled_count
+    count = 0
+    with _pending_lock:
+        for pending in _pending_confirmations.values():
+            if pending["user_id"] == user_id and pending["session_id"] == session_id and pending["result"] is None:
+                pending["result"] = "cancel"
+                count += 1
+    return count
 
 
 def wait_for_user_confirmation_ex(
@@ -214,12 +196,11 @@ def wait_for_user_confirmation_ex(
             "created_at": datetime.now().isoformat(),
         })
 
-    _pending_confirmations[confirmation_id] = {
-        'result': None,
-        'user_id': user_id,
-        'session_id': session_id,
-        'timestamp': time.time(),
-    }
+    with _pending_lock:
+        _pending_confirmations[confirmation_id] = {
+            "result": None, "user_id": user_id, "session_id": session_id,
+            "options": {option["value"] for option in options}, "workflow": workflow_instance,
+        }
     # Register the waiter before sending so a fast client response can never
     # arrive before _pending_confirmations has the entry
     # (_send_ws dispatches on a daemon thread, see cloud_tools).
@@ -243,7 +224,8 @@ def wait_for_user_confirmation_ex(
     except Exception as e:
         logger.error(f"Error waiting for confirmation_ex: {e}")
     finally:
-        _pending_confirmations.pop(confirmation_id, None)
-        _clear_pending_turn(session_id, user_id)
+        with _pending_lock:
+            _pending_confirmations.pop(confirmation_id, None)
+        _clear_pending_turn(session_id, user_id, confirmation_id)
 
     return {"decision": decision, "edited_patterns": edited}

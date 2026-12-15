@@ -23,7 +23,7 @@ azure_bp = Blueprint("azure_bp", __name__)
 @azure_bp.route("/azure/login", methods=["POST"])
 @require_permission("connectors", "write")
 def azure_login_route(user_id):
-    return azure_login()
+    return azure_login(user_id, get_org_id_from_request())
 
 
 @azure_bp.route("/azure/setup-script", methods=["GET", "OPTIONS"])

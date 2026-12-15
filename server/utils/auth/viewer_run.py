@@ -23,6 +23,7 @@ _CHAT_KEY = "viewer_can_chat"
 _MEMORY_KEY = "viewer_can_edit_memory"
 _EDITOR_MEMORY_KEY = "editor_can_edit_memory"
 _EDITOR_AUDIT_KEY = "editor_can_audit_chats"
+_PUBLIC_LINKS_KEY = "chat_public_links"
 _DEFAULT = False
 
 
@@ -48,17 +49,21 @@ def _org_flag(org_id: str, key: str, default: bool = _DEFAULT) -> bool:
             from utils.auth.stateless_auth import _set_org_rls
             # Celery has no request, so the pool never sets the org on its own.
             _set_org_rls(cur, org_id)
-            cur.execute(
-                """SELECT preference_value FROM user_preferences
-                   WHERE user_id = '__org__' AND org_id = %s AND preference_key = %s""",
-                (org_id, key),
-            )
-            row = cur.fetchone()
-        return flag_enabled(row[0] if row else None, default)
+            return _read_flag(cur, org_id, key, default)
     except Exception:
         # A failed read must not grant an edit the org may have turned off.
         logger.exception("Could not read viewer preference %s for org %s", key, sanitize(org_id))
         return False
+
+
+def _read_flag(cur, org_id: str, key: str, default: bool) -> bool:
+    cur.execute(
+        """SELECT preference_value FROM user_preferences
+           WHERE user_id = '__org__' AND org_id = %s AND preference_key = %s""",
+        (org_id, key),
+    )
+    row = cur.fetchone()
+    return flag_enabled(row[0] if row else None, default)
 
 
 def org_allows_viewers(org_id: str) -> bool:
@@ -78,6 +83,15 @@ def org_allows_editor_memory_edits(org_id: str) -> bool:
 def org_allows_editor_audit(org_id: str) -> bool:
     # Unset means admins only.
     return _org_flag(org_id, _EDITOR_AUDIT_KEY, False)
+
+
+def org_allows_public_links(org_id: str, cur=None) -> bool:
+    # Whether a shared chat's link opens for anyone, not just signed-in members
+    # of the org. Off unless an admin turns it on. Pass `cur` (with the org's RLS
+    # set) to read it on a connection already held, instead of taking another.
+    if cur is not None:
+        return _read_flag(cur, org_id, _PUBLIC_LINKS_KEY, False)
+    return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
 
 
 def may_audit_chats(user_id: str, org_id: str) -> bool:
@@ -244,12 +258,23 @@ def save_viewer_run(
         conn.commit()
 
 
+def save_public_links(org_id: str, user_id: str, allowed: bool) -> None:
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    with db_pool.get_admin_connection() as conn:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatPublicLinks]")
+            _write_flag(cur, org_id, _PUBLIC_LINKS_KEY, allowed)
+        conn.commit()
+
+
 def save_editor_audit(org_id: str, user_id: str, editors: bool) -> None:
     from utils.auth.stateless_auth import set_rls_context
     from utils.db.connection_pool import db_pool
 
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, log_prefix="[ChatAudit]")
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatAudit]")
             _write_flag(cur, org_id, _EDITOR_AUDIT_KEY, editors)
         conn.commit()

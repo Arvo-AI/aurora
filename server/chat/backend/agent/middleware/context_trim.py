@@ -38,17 +38,26 @@ class ContextSafetyMiddleware(AgentMiddleware):
 
     Args:
         model_name: Model name for context limit lookup.
+        per_model: ``(model client, model name)`` pairs for calls that are
+            served by another model than ``model_name``. A routed run switches
+            models between steps, and each one is trimmed to its own window:
+            sizing every call to the smaller model would drop the oldest
+            message of a long strong-model phase, which is the hand-off that
+            holds the alert and the evidence.
     """
 
-    def __init__(self, model_name: str):
+    def __init__(self, model_name: str, per_model=()):
         self.model_name = model_name
-        self.max_tokens = int(
-            ChatContextManager.get_context_limit(model_name) * _SAFETY_NET_RATIO
-        )
+        self.max_tokens = self._budget(model_name)
+        self._per_model = {id(client): self._budget(name) for client, name in per_model}
         logger.info(
             f"ContextSafetyMiddleware initialized: model={model_name}, "
             f"max_tokens={self.max_tokens}"
         )
+
+    @staticmethod
+    def _budget(model_name: str) -> int:
+        return int(ChatContextManager.get_context_limit(model_name) * _SAFETY_NET_RATIO)
 
     async def awrap_model_call(
         self,
@@ -69,20 +78,21 @@ class ContextSafetyMiddleware(AgentMiddleware):
                 logger.warning(f"[ContextSafety] Failed to append context update: {e}")
 
         # 2. Safety net — trim if still over budget despite upstream capping.
+        max_tokens = self._per_model.get(id(getattr(request, "model", None)), self.max_tokens)
         estimated_tokens = count_tokens_approximately(request.messages)
-        if estimated_tokens <= self.max_tokens:
+        if estimated_tokens <= max_tokens:
             return await handler(request)
 
         logger.warning(
             f"[ContextSafety] Safety net triggered: {estimated_tokens} tokens "
-            f"(limit: {self.max_tokens}) across {len(request.messages)} messages"
+            f"(limit: {max_tokens}) across {len(request.messages)} messages"
         )
 
         trimmed = trim_messages(
             request.messages,
             strategy="last",
             token_counter=count_tokens_approximately,
-            max_tokens=self.max_tokens,
+            max_tokens=max_tokens,
         )
 
         # Drop orphaned ToolMessages whose AIMessage (tool_use) was trimmed.

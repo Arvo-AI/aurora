@@ -8,6 +8,7 @@ On connect, all accessible projects are auto-discovered and saved.
 import json
 import logging
 import requests
+from utils.web.outbound import connector_request
 from typing import Optional
 from urllib.parse import urlparse
 from flask import Blueprint, request, jsonify
@@ -53,7 +54,7 @@ def _validate_gitlab_token(base_url: str, token: str) -> tuple[Optional[dict], s
     """
     headers = {"PRIVATE-TOKEN": token}
     try:
-        resp = requests.get(
+        resp = connector_request("GET",
             f"{base_url}/api/v4/personal_access_tokens/self",
             headers=headers,
             timeout=GITLAB_TIMEOUT,
@@ -61,7 +62,7 @@ def _validate_gitlab_token(base_url: str, token: str) -> tuple[Optional[dict], s
         if resp.status_code == 200:
             return resp.json(), "token_api"
 
-        resp = requests.get(
+        resp = connector_request("GET",
             f"{base_url}/api/v4/user",
             headers=headers,
             timeout=GITLAB_TIMEOUT,
@@ -96,7 +97,7 @@ def _fetch_all_accessible_projects(base_url: str, token: str) -> tuple[list[dict
 
     while url:
         try:
-            resp = requests.get(url, headers=headers, params=params, timeout=GITLAB_TIMEOUT)
+            resp = connector_request("GET", url, headers=headers, params=params, timeout=GITLAB_TIMEOUT)
             params = None  # Only use params on the first request; subsequent use Link URL
 
             if resp.status_code != 200:

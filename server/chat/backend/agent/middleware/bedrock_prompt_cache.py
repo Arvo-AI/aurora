@@ -19,7 +19,18 @@ from chat.backend.agent.utils.cache_control import (
 
 
 class BedrockPromptCacheMiddleware(AgentMiddleware):
-    """Mark tool definitions and conversation history as cacheable on every Bedrock turn."""
+    """Mark tool definitions and conversation history as cacheable on every Bedrock turn.
+
+    ``only_for`` limits the points to calls served by those model clients. A
+    routed run can pair a Bedrock Claude model with one that rejects cache points.
+    """
+
+    def __init__(self, only_for=None):
+        super().__init__()
+        self._only_for = None if only_for is None else {id(m) for m in only_for}
+
+    def _applies(self, request: ModelRequest) -> bool:
+        return self._only_for is None or id(getattr(request, "model", None)) in self._only_for
 
     @staticmethod
     def _patch(request: ModelRequest) -> ModelRequest:
@@ -33,7 +44,7 @@ class BedrockPromptCacheMiddleware(AgentMiddleware):
         return request
 
     def wrap_model_call(self, request, handler):
-        return handler(self._patch(request))
+        return handler(self._patch(request) if self._applies(request) else request)
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self._patch(request))
+        return await handler(self._patch(request) if self._applies(request) else request)

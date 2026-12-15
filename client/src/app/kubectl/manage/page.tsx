@@ -42,6 +42,14 @@ type ConnectedCluster = {
   server_url?: string;
 };
 
+// Kubeconfig upload is off unless the operator turned it on. The backend then has no such route.
+async function kubeconfigFetcher(key: string, signal: AbortSignal): Promise<{ clusters: KubeconfigCluster[] }> {
+  const res = await fetch(key, { signal });
+  if (res.status === 404) return { clusters: [] };
+  if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+  return res.json();
+}
+
 export default function ManageKubectlClustersPage() {
   const router = useRouter();
   const { toast } = useToast();
@@ -60,7 +68,7 @@ export default function ManageKubectlClustersPage() {
 
   const { data: kubeconfigData, isLoading: kcLoading, mutate: reloadKubeconfigs } = useQuery<{ clusters: KubeconfigCluster[] }>(
     '/api/kubeconfig/clusters',
-    jsonFetcher,
+    kubeconfigFetcher,
     { staleTime: 10_000, retryCount: 2, revalidateOnFocus: true },
   );
 
@@ -87,7 +95,7 @@ export default function ManageKubectlClustersPage() {
     })),
   ];
 
-  const reload = () => { reloadAgents(); reloadKubeconfigs(); };
+  const reload = () => { void reloadAgents(); void reloadKubeconfigs(); };
 
   const handleDisconnect = (cluster: ConnectedCluster) => {
     setClusterToDelete(cluster);

@@ -9,6 +9,7 @@ import asyncio
 import hmac
 import json
 import os
+import secrets
 import sys
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,6 +19,7 @@ _server_dir = os.path.join(os.path.dirname(__file__), os.pardir, os.pardir)
 if os.path.abspath(_server_dir) not in sys.path:
     sys.path.insert(0, os.path.abspath(_server_dir))
 
+from utils.auth import internal_key as _key_module
 from utils.internal import api_handler as _api_handler_module
 from utils.internal.api_handler import _handle_kubectl_execute  # noqa: E402
 
@@ -26,7 +28,7 @@ from utils.internal.api_handler import _handle_kubectl_execute  # noqa: E402
 # Helpers
 # ---------------------------------------------------------------------------
 
-_REAL_SECRET = "s3cr3t-internal-token"
+_REAL_SECRET = secrets.token_urlsafe(36)
 
 
 def _writer_spy():
@@ -192,7 +194,7 @@ class TestConstantTimeComparison:
         so the runtime does not leak the secret length or prefix via timing.
         """
         compare_spy = MagicMock(wraps=hmac.compare_digest)
-        monkeypatch.setattr(_api_handler_module.hmac, "compare_digest", compare_spy)
+        monkeypatch.setattr(_key_module.hmac, "compare_digest", compare_spy)
 
         writer = _writer_spy()
         asyncio.run(
@@ -206,80 +208,6 @@ class TestConstantTimeComparison:
         assert compare_spy.called, (
             "Secret comparison must go through hmac.compare_digest "
             "to guarantee constant-time behaviour."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Tests: INTERNAL_API_SECRET unset → gate is open (local dev bypass)
-# ---------------------------------------------------------------------------
-
-# Expected error emitted by the handler body when no agent websocket is
-# registered — used as the positive "gate was passed" signal below.
-_NO_AGENT_ERROR_PREFIX = "No active agent or kubeconfig for cluster"
-
-
-class TestSecretUnsetBypass:
-    """When ``INTERNAL_API_SECRET`` is unset the gate is open (local dev convenience).
-
-    None of these tests request the ``_set_env_secret`` fixture, so the env var
-    is absent for the entire class.  Each test calls ``monkeypatch.delenv``
-    defensively in case the var leaks in from the CI environment.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _bypass_env_and_stubs(self, monkeypatch):
-        """Unset the secret and wire a minimal ws-handler stub for every test
-        in this class.  Shared here to avoid copy-paste drift if the stub
-        interface changes.
-        """
-        monkeypatch.delenv("INTERNAL_API_SECRET", raising=False)
-        _stub_ws_handler(monkeypatch)
-
-    def test_unset_secret_allows_any_request_through(self):
-        """No ``INTERNAL_API_SECRET`` env var → handler proceeds regardless of
-        what the caller sends for ``X-Internal-Secret``.
-        """
-        writer = _writer_spy()
-        asyncio.run(
-            _handle_kubectl_execute(
-                headers={},
-                body=_valid_body(),
-                writer=writer,
-            )
-        )
-
-        response = _last_json(writer)
-        assert response.get("error") != "Unauthorized", (
-            "When INTERNAL_API_SECRET is unset the gate must be open "
-            f"(local dev bypass). Got: {response!r}"
-        )
-        assert _NO_AGENT_ERROR_PREFIX in (response.get("error") or ""), (
-            "Handler body must have been reached — expected a 'no agent' error, "
-            f"not an auth rejection. Got: {response!r}"
-        )
-
-    def test_unset_secret_allows_wrong_header_through(self):
-        """Even a blatantly wrong header value must not be refused when the
-        secret is unconfigured — the guard condition checks the *server-side*
-        secret first.
-        """
-        writer = _writer_spy()
-        asyncio.run(
-            _handle_kubectl_execute(
-                headers={"x-internal-secret": "totally-wrong"},
-                body=_valid_body(),
-                writer=writer,
-            )
-        )
-
-        response = _last_json(writer)
-        assert response.get("error") != "Unauthorized", (
-            "Wrong header with unset INTERNAL_API_SECRET must still pass "
-            f"(bypass active). Got: {response!r}"
-        )
-        assert _NO_AGENT_ERROR_PREFIX in (response.get("error") or ""), (
-            "Handler body must have been reached — expected a 'no agent' error, "
-            f"not an auth rejection. Got: {response!r}"
         )
 
 

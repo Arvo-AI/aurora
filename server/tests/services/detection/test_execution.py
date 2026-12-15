@@ -281,3 +281,45 @@ def test_a_run_that_was_put_off_leaves_no_record_and_gives_its_claim_back(monkey
 
     assert calls == [("put_off", "check-1", "claim-1")]
     assert conn.commits == 1
+
+
+def _released_pods(monkeypatch):
+    import utils.tools.tool_executor as tool_executor
+
+    released = []
+
+    class Executor:
+        def release_pod(self, user_id, session_id):
+            released.append((user_id, session_id))
+
+    monkeypatch.setattr(tool_executor, "get_tool_executor", lambda: Executor())
+    return released
+
+
+def test_a_run_gives_its_terminal_pod_back_even_when_the_command_blows_up(monkeypatch):
+    # A check's session is its own. A pod left behind is one pod per check, held
+    # for as long as the check keeps running more often than the idle timeout.
+    import chat.backend.agent.tools.cloud_exec_tool as cloud_exec_tool
+
+    monkeypatch.setenv("ENABLE_POD_ISOLATION", "true")
+    released = _released_pods(monkeypatch)
+    _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+
+    runner.judge(_CHECK, "user-1", "check-1")
+    assert released == [("user-1", "detection-check-check-1")]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("cloud call failed")
+
+    monkeypatch.setattr(cloud_exec_tool, "cloud_exec", boom)
+    runner.judge(_CHECK, "user-1", "check-2")
+    assert released[-1] == ("user-1", "detection-check-check-2")
+
+
+def test_no_pod_is_looked_for_when_commands_do_not_run_in_pods(monkeypatch):
+    monkeypatch.setenv("ENABLE_POD_ISOLATION", "false")
+    released = _released_pods(monkeypatch)
+    _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+
+    runner.judge(_CHECK, "user-1", "check-1")
+    assert released == []

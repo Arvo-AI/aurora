@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -23,7 +24,7 @@ export async function DELETE(request: NextRequest) {
       ? `${API_BASE_URL}/datadog/disconnect?account=${encodeURIComponent(account)}`
       : `${API_BASE_URL}/datadog/disconnect`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'DELETE',
       headers: authHeaders,
       credentials: 'include',

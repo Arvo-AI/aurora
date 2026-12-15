@@ -140,6 +140,33 @@ make nuke
 make dev
 ```
 
+### "INTERNAL_API_SECRET is not set"
+
+The server, chatbot, MCP server and frontend stop at startup with this message when the shared secret is missing and `AURORA_ENV` is not `dev`.
+
+```bash
+# Docker Compose: writes it to .env along with the other generated secrets
+make init
+
+# Or set it by hand, the same value for every service
+openssl rand -base64 32
+```
+
+With Helm, set `secrets.app.INTERNAL_API_SECRET`, or add the key to the secret named in `secrets.app.existingSecret`.
+
+### "Commands run in isolated terminal pods ... cannot reach a Kubernetes API"
+
+Agent commands fail with this message when `ENABLE_POD_ISOLATION` is on and Aurora is not running on Kubernetes. The Helm chart turns it on by default; Docker Compose keeps it off, but the setting counts as on for any value other than `false`, including when it is left out of a hand-written environment.
+
+- **Docker Compose:** set `ENABLE_POD_ISOLATION=false` in `.env` and restart. Commands then run inside the Aurora containers. Use this only when one team uses the install.
+- **Kubernetes:** set `config.ENABLE_POD_ISOLATION: "true"` in your Helm values and upgrade, so the chart creates the service-account access and the terminal namespace.
+
+### Agent commands on Kubernetes cannot resolve host names
+
+With pod isolation on, terminal pods may send DNS queries only to the cluster's DNS pods: the pods labelled `k8s-app: kube-dns` in `kube-system`. On a cluster whose DNS is something else (OpenShift, or a node-local DNS cache on a link-local address), commands fail with errors such as "Could not resolve host".
+
+Set `terminalNetworkPolicy.allowDnsToAnyAddress: true` in your Helm values and upgrade. Terminal pods can then reach port 53 on any address.
+
 ## Database Issues
 
 ### "Connection refused" to PostgreSQL

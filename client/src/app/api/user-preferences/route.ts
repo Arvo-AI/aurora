@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -14,7 +15,7 @@ export async function GET(request: NextRequest) {
     const key = searchParams.get('key');
     if (!key) return NextResponse.json({ error: 'Missing key parameter' }, { status: 400 });
 
-    const response = await fetch(`${API_BASE_URL}/api/user-preferences?key=${encodeURIComponent(key)}`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/user-preferences?key=${encodeURIComponent(key)}`, {
       method: 'GET',
       headers: authResult.headers,
       credentials: 'include',
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     if (!body.key) return NextResponse.json({ error: 'Missing key in request body' }, { status: 400 });
 
-    const response = await fetch(`${API_BASE_URL}/api/user-preferences`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/user-preferences`, {
       method: 'POST',
       headers: { ...authResult.headers, 'Content-Type': 'application/json' },
       credentials: 'include',

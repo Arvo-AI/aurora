@@ -20,7 +20,7 @@
 # Windows: use npm, as the README says.
 set -eu
 
-CLI_VERSION="0.1.0"
+CLI_VERSION="0.1.1"
 # The sha256 of aurora-sre-$CLI_VERSION.tgz as published. Checked when set.
 CLI_SHA256=""
 

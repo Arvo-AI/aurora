@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardRequest } from '@/lib/backend-proxy';
 
@@ -8,6 +9,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
   if (!UUID_RE.test(id)) {
     return NextResponse.json({ error: 'Invalid incident id' }, { status: 400 });
   }

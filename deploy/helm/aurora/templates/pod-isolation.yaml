@@ -4,7 +4,7 @@
 # Created when ENABLE_POD_ISOLATION is true
 # Provides namespace, RBAC, and network isolation for terminal pods
 # ------------------------------------------------------------------------------
-{{- if eq .Values.config.ENABLE_POD_ISOLATION "true" }}
+{{- if eq (include "aurora.podIsolationEnabled" .) "true" }}
 
 # Terminal namespace for isolated pods
 apiVersion: v1
@@ -25,9 +25,15 @@ metadata:
 # operations (AWS, GCP, Azure, etc.).
 #
 # Security model:
-#   - DENY: All traffic to private IP ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
-#   - ALLOW: DNS resolution (UDP 53) for external hostnames
+#   - DENY: All traffic to private IP ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16),
+#     link-local addresses (169.254.0.0/16, the instance metadata address included)
+#     and the shared range (100.64.0.0/10)
+#   - ALLOW: DNS resolution (port 53) to the cluster's DNS pods only
 #   - ALLOW: External internet (public IPs) for cloud API calls
+#
+# Where the cluster's DNS is not kube-dns pods in kube-system (OpenShift, or a
+# node-local DNS cache on a link-local address), terminal pods cannot resolve
+# names until terminalNetworkPolicy.allowDnsToAnyAddress is set to true.
 #
 # Note: Requires a CNI plugin that supports NetworkPolicies (Calico, Cilium, etc.)
 # ------------------------------------------------------------------------------
@@ -43,12 +49,31 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # Allow DNS resolution (required for external hostnames)
+    # DNS, to the cluster's own DNS pods by name. A port-only rule is not enough
+    # on EKS with the VPC CNI policy engine: the cluster DNS address sits inside
+    # the private ranges excluded further down, the exclusion wins, and nothing
+    # in the pod resolves a hostname.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- if (.Values.terminalNetworkPolicy | default dict).allowDnsToAnyAddress }}
+    # Port 53 to any address, private ones included. Off by default: only for a
+    # cluster whose DNS the rule above does not match.
     - ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
+    {{- end }}
     # Allow external internet access, but block all private/cluster IPs
     - to:
         - ipBlock:
@@ -57,6 +82,8 @@ spec:
               - 10.0.0.0/8       # Private class A (includes most cluster networks)
               - 172.16.0.0/12    # Private class B (includes Docker default)
               - 192.168.0.0/16   # Private class C
+              - 169.254.0.0/16   # Link-local (instance metadata)
+              - 100.64.0.0/10    # Shared range (some cluster and overlay networks)
 ---
 # Role granting terminal pod management permissions
 apiVersion: rbac.authorization.k8s.io/v1
@@ -67,12 +94,17 @@ metadata:
   labels:
     {{- include "aurora.labels" . | nindent 4 }}
 rules:
+  # patch: each command stamps last-activity-at on its pod, which the idle
+  # cleanup reads. Without it every pod looks idle from the moment it starts.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["create", "get", "list", "watch", "delete"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  # get: the Python client opens exec as a WebSocket GET, which the API server
+  # authorizes as "get". create: kubectl's POST, and what newer API servers
+  # also require for a WebSocket exec.
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["create"]
+    verbs: ["create", "get"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -105,6 +137,24 @@ metadata:
 subjects:
   - kind: ServiceAccount
     name: {{ include "aurora.fullname" . }}-chatbot
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "aurora.fullname" . }}-terminal-manager
+---
+# Bind the role to celery-worker ServiceAccount (background investigations run
+# their commands from the worker, and so does the idle-pod cleanup task)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "aurora.fullname" . }}-celery-worker-terminal
+  namespace: {{ .Values.config.TERMINAL_NAMESPACE }}
+  labels:
+    {{- include "aurora.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "aurora.fullname" . }}-celery-worker
     namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io

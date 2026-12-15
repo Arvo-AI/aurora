@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -22,7 +23,7 @@ export async function GET() {
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
     try {
-      const response = await fetch(`${backendUrl}/api/connected-accounts/${userId}`, {
+      const response = await fetchFromBackend(`${backendUrl}/api/connected-accounts/${userId}`, {
         method: 'GET',
         headers: authHeaders,
         signal: controller.signal,

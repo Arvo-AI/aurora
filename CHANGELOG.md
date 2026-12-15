@@ -7,6 +7,197 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.38] - 2026-12-15
+
+### Fixed
+- Team routing runs again for orgs with a few weeks of incidents. The input
+  safety check refused any text over about 13,400 characters (16,000 with its
+  own instructions), and the Incident Index routing reads is up to 40,000, so
+  every routing run ended without posting. The check now takes about 57,000
+  (60,000 with its instructions). Chat messages over the old limit were
+  refused the same way and now go through.
+
+## [1.5.37] - 2026-12-15
+
+### Changed
+- incident.io: when an incident has its own Slack channel and Aurora is in it,
+  the RCA is posted there as a reply under the post incident.io opened the
+  channel with, and pinned. Aurora looks in that channel only and no longer
+  gives up three minutes after the webhook. Inviting Aurora to the channel
+  later posts the RCA then, and so does a later incident.io webhook of the
+  incident that names its channel. Pinning needs the new `pins:write` bot scope: add
+  it to your Slack app and reinstall it, otherwise the RCA is posted without a
+  pin.
+
+- Activity → History is open to every member. Those who may audit the org's
+  chats (admins, and editors when the org allows) still see every chat;
+  everyone else sees only their own.
+- The chat server refuses a message when it can't check whose chat it is,
+  instead of letting it through.
+
+### Added
+- Share a chat by link. The chat's owner turns on **Share by link** in the
+  chat header, or in the Sharing panel when opening the chat in Activity →
+  History. The link opens a read-only copy with recognised secrets redacted;
+  new messages show up on the next load. Signed-in members of the org can
+  open it. Turning the link off revokes it, and turning it on again makes a
+  new one.
+- **Public chat links** (Settings → Access, off by default): when an admin
+  turns it on, a shared chat's link opens for anyone, signed in or not.
+- Dynamic alerting: a line in the Slack memory can set the level for every
+  public channel whose name starts a given way, as `- #inc-*: free` under
+  `## Dynamic alerting`. Use it for channels that are created as needed, such
+  as incident channels. A line with a channel's full name still wins, and a
+  private channel is still read only if a line has its own name.
+- Dynamic alerting: Settings lists every channel Aurora is in with the level
+  that applies there, and marks the private ones.
+- Slack settings: **Reply in thread** (on by default). Off: the RCA is its own
+  message in the channel instead of a thread reply.
+- Slack settings: **Announce investigations in the incident channel** (off by
+  default). On: Aurora posts in an incident.io incident's own channel when it
+  starts investigating.
+- Slack settings: **Pin the RCA in the incident channel** (on by default).
+  Off: the RCA in an incident.io incident's own channel is not pinned.
+
+### Security
+- `dnspython` 2.9.0 → 2.9.2 (GHSA-vvf4-9x63-8xvv).
+
+## [1.5.36] - 2026-12-11
+
+### Added
+- Monitors are now scheduled Actions. On the Monitoring page, Create monitor
+  takes one sentence saying what to watch and how often to run it ("Run
+  every": 1 hour by default, 5 minutes at least). Each run is a read-only
+  agent run that ends with a verdict, OK, PROBLEM or UNSURE, and one sentence;
+  the list shows the latest. Runs use `MONITOR_MODEL` (unset: the Haiku model
+  on Anthropic, Bedrock and OpenRouter).
+- A monitor studies what it watches on its first run: what it is for, where
+  it lives, what normal looks like and what would count as broken. The study
+  is saved in memory and every later run starts from it. It runs on the main
+  model, and is done again when the monitor's instructions change.
+- A monitor's PROBLEM opens an incident and starts an investigation, the way
+  an alert does. While that incident is open, a later PROBLEM is added to it
+  instead of opening another, and an OK closes it without a person. An OK
+  leaves the incident open when an alert has been attached to it in the
+  meantime. UNSURE changes nothing. Later runs are told what the monitor
+  raised before and what each investigation found.
+
+### Changed
+- `MONITORING_VERSION` (Helm: `config.MONITORING_VERSION`) chooses which
+  Monitoring an install runs, and the default is the new one, `actions`. After
+  an upgrade the Monitoring page lists the new monitors only. Checks and
+  standing questions saved before keep running in the background: they are on
+  no page, cannot be edited, and no new one is written
+  (`DETECTION_CHECKS_ENABLED=false` stops them). The Actions page is not
+  shown; Actions already saved keep running, except the weekly Monitoring
+  Coverage Scan and Check Review, which run on `legacy` only. Set
+  `MONITORING_VERSION=legacy` to keep the Monitoring and the Actions page
+  from before. `off` removes the Monitoring page and runs no monitor of
+  either kind. The data of both versions is kept whichever is chosen. Set the
+  same value on the server and the Celery worker. A Helm upgrade run with
+  `--reuse-values` does not pick up the new chart default and needs nothing
+  set: without the value an install runs `actions`.
+
+## [1.5.35] - 2026-12-09
+
+### Changed
+- **Breaking:** kubeconfig upload is off unless you turn it on. Set
+  `KUBECONFIG_UPLOAD_ENABLED=true` (Helm: `config.KUBECONFIG_UPLOAD_ENABLED`)
+  before upgrading if clusters were added by uploading a kubeconfig; until
+  then they are not listed and cannot be reached. It needs pod isolation
+  (`ENABLE_POD_ISOLATION=true`), so it works on Kubernetes installs only: a
+  saved kubeconfig now runs in a fresh terminal pod, never in Aurora's own
+  containers. An uploaded kubeconfig must hold its credentials inline (no
+  helper program, no token file) and point at an HTTPS server.
+- Connectors that take a server address (Jenkins, Splunk, Jira, Confluence,
+  Elastic, RabbitMQ, Sentry and others) can be told to refuse private network
+  addresses with `CONNECTOR_ALLOW_PRIVATE_TARGETS=false`, for deployments
+  where people outside your organization can add a connector. Docker Compose
+  and the Helm chart ship it as `true`, so connectors that point at internal
+  hosts keep working. A Helm upgrade run with `--reuse-values` does not pick
+  up new chart defaults: set `config.CONNECTOR_ALLOW_PRIVATE_TARGETS` yourself
+  there, because without it the address is refused. Loopback and link-local
+  addresses are refused either way.
+- Helm: `config.ENABLE_POD_ISOLATION` now defaults to `"true"`, so agent
+  commands run in separate terminal pods unless you set it to `"false"`.
+  Docker Compose keeps it off, since it has no Kubernetes to start those pods
+  in. If your values file sets the key, your value still wins.
+- Helm: terminal pods can send DNS queries only to the cluster's DNS pods
+  (`k8s-app: kube-dns` in `kube-system`), and can no longer reach link-local
+  addresses (`169.254.0.0/16`) or the shared range (`100.64.0.0/10`). If your
+  cluster's DNS is something else, such as OpenShift's or a node-local DNS
+  cache, set `terminalNetworkPolicy.allowDnsToAnyAddress: true` before
+  upgrading, or agent commands cannot resolve host names.
+- Helm: the API host (`ingress.hosts.api`) now routes only a fixed list of
+  paths: health checks, setup script downloads, sign-in callbacks and
+  webhooks. Set `ingress.restrictApiPaths: false` to keep the earlier ingress,
+  where every path on the API host reaches the backend.
+- Helm: the MCP server stays reachable from outside the cluster at `/mcp`.
+  Set `ingress.publishMcp: false` to stop routing it. See
+  [Kubernetes deployment](website/docs/deployment/kubernetes.md#api-host-paths).
+- Revoking a cluster agent's token, or letting it expire, now cuts the agent
+  off: no further command is sent to it, and its open connection is closed at
+  its next heartbeat (within a minute by default).
+
+## [1.5.34] - 2026-12-07
+
+### Fixed
+- Pod isolation (`ENABLE_POD_ISOLATION=true`) can run commands on a real
+  cluster. With it on, a command runs only in a terminal pod, and these kept
+  that pod from starting, taking a command, or reaching a cloud API:
+  - The celery worker had no access to create terminal pods, so background
+    investigations and checks lost every cloud command. It now gets the same
+    access as the server and chatbot.
+  - The Role allowed `create` on `pods/exec` but not the `get` the Python
+    client uses, and no `patch` on pods.
+  - An empty `TERMINAL_IMAGE` was passed through instead of resolving to the
+    server image.
+  - The pod was sent an empty runtime class name, which the API server
+    rejects, with a `Never` pull policy.
+  - On EKS with the VPC CNI policy engine no hostname resolved inside the pod:
+    the network policy's private-range exclusion won over its port-only DNS
+    rule. The policy now also allows DNS to the cluster's DNS pods by name.
+  - `gcloud` found no account or project, which were only in a file on the
+    calling service's disk. Both now travel as environment too.
+  - Each check kept its own terminal pod for as long as it ran more often than
+    the idle timeout: one pod per check. A check's pod is now deleted when its
+    run ends.
+
+  With isolation off, nothing changes except that `gcloud` is also given its
+  account and project as environment. With it on, an upgrade restarts the
+  worker with a service-account token mounted.
+- Laptop CLI: `aurora setup` connects the laptop itself, instead of leaving it
+  offline until the next coding-agent session, and the Claude Code monitor
+  command it writes on Windows parses in PowerShell (#908). The install script
+  now asks for CLI 0.1.1.
+
+## [1.5.33] - 2026-12-07
+
+### Added
+- Slack: people can DM Aurora. A direct message is answered like an @mention:
+  it runs as the sender's own Aurora account (a member without one is refused,
+  or answered as a general viewer when the org allows unregistered Slack
+  users), and Aurora replies in a thread under the question. A new top-level
+  message within two hours of the latest chat's last activity (usually
+  Aurora's last answer) carries on that chat unless it was cancelled or
+  deleted; a reply inside a chat's thread always carries on that chat. Files and broadcast thread replies count; edits,
+  deletions and bot messages in the DM start nothing. The Slack app needs the `message.im` bot event and
+  App Home's "Allow users to send Slash commands and messages from the
+  messages tab"; without them nothing changes.
+- Model routing for alert investigations (`MODEL_ROUTING`, off by default). A
+  cheap model gathers the evidence and the strong model (`RCA_MODEL` unless
+  `MODEL_ROUTING_STRONG_MODEL` is set) reviews the draft and writes the
+  conclusion, taking over the investigation when the review finds gaps. Both
+  models stay on the install's provider, and on its defaults routing never
+  uses a model larger than `RCA_MODEL`. Aurora learns per org which kinds of
+  alerts the cheap model can conclude alone, and keeps auditing a share of
+  them. Admins can turn it on and tune it per org in Settings; the Usage tab
+  shows savings against `RCA_MODEL`, and incident cards show who concluded
+  and take feedback. Only background incident RCAs are routed.
+
+### Security
+- Bump dompurify to 3.5.0 and the npm_and_yarn dependency group.
+
 ## [1.5.32] - 2026-12-03
 
 ### Added

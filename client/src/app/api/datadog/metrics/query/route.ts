@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -20,7 +21,7 @@ export async function POST(request: NextRequest) {
       ? `${API_BASE_URL}/datadog/metrics/query?account=${encodeURIComponent(account)}`
       : `${API_BASE_URL}/datadog/metrics/query`;
 
-    const response = await fetch(url, {
+    const response = await fetchFromBackend(url, {
       method: 'POST',
       headers: {
         ...authHeaders,

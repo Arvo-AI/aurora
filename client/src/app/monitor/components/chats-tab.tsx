@@ -28,6 +28,8 @@ interface ChatRow {
 }
 
 interface ChatsResponse {
+  /** "own" when the caller only sees their own chats. */
+  scope?: 'org' | 'own';
   chats: ChatRow[];
   total: number;
   search_capped?: boolean;
@@ -115,7 +117,7 @@ function ChatHistoryView({ period, onPeriod, onOpen }: Readonly<{
           options={[{ value: '', label: 'Any' }, ...Object.entries(labels?.statuses ?? {}).map(([value, label]) => ({ value, label }))]}
         />
         <PeriodFilter value={period} onChange={onPeriod} />
-        <UserFilter value={user} onChange={setUser} users={users} />
+        {view?.scope !== 'own' && <UserFilter value={user} onChange={setUser} users={users} />}
       </FilterBar>
 
       <FilterError message={filterError} />
@@ -141,7 +143,7 @@ function ChatResults({ view, failed, isLoading, refreshing, page, onPage, onOpen
   onOpen: (chatId: string, messageIndex: number | null) => void;
 }>) {
   if (failed && !view) {
-    return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Only organization admins can view all chats." />;
+    return <EmptyState icon={AlertTriangle} message="Could not load history" hint="Try again in a moment." />;
   }
   const capNote = view?.search_capped ? 'Search covers the 1,000 most recent matching chats; narrow the filters to reach older ones.' : '';
   if (!view || view.chats.length === 0) {

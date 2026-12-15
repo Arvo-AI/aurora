@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from utils.terminal.isolation import pod_isolation_enabled
 import re
 import shlex
 import shutil
@@ -20,7 +21,7 @@ from pathlib import Path
 # The server container (Dockerfile) creates 'app' at /home/app.
 # In local dev (no pod isolation), use the actual process home so cloud CLIs
 # can write config/cache files (.kube, .azure, .config/gcloud, etc.).
-_POD_ISOLATION = os.getenv("ENABLE_POD_ISOLATION", "true") == "true"
+_POD_ISOLATION = pod_isolation_enabled()
 _ISOLATED_HOME = "/home/appuser" if _POD_ISOLATION else str(Path.home())
 
 from utils.auth.cloud_auth import generate_contextual_access_token
@@ -626,9 +627,15 @@ def setup_gcp_environment_isolated(user_id: str, selected_project_id: str | None
             "CLOUDSDK_AUTH_ACCESS_TOKEN": access_token,
             "GOOGLE_CLOUD_PROJECT": project_id,
             "CLOUDSDK_CONFIG": cloudsdk_config_dir,
+            # The properties file above is on this service's own disk. With pod
+            # isolation the command runs in another pod that never sees it, so
+            # the account and project travel as environment too.
+            "CLOUDSDK_CORE_ACCOUNT": account_identity,
             # Expose the temp dir path so callers can clean up after use.
             "_gcloud_tmpdir": cloudsdk_config_dir,
         }
+        if project_id:
+            isolated_env["CLOUDSDK_CORE_PROJECT"] = project_id
         if is_sa_mode:
             # Point gcloud at a concrete ADC source so it doesn't fall through
             # to GCE metadata-server probing when the access token hits a 403

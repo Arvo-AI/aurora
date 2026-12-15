@@ -9,6 +9,7 @@ the caller passes ``trusted=True`` for known-safe internal operations.
 
 import logging
 import os
+from utils.terminal.isolation import pod_isolation_enabled
 import re
 import shlex
 import subprocess
@@ -96,7 +97,7 @@ def _terminal_run(
     args = _apply_oauth_access_token(args, oauth_access_token)
     # Check if pod isolation is enabled (default: true for security)
     # Only explicitly set to "false" for local development
-    enable_pod_isolation = os.getenv('ENABLE_POD_ISOLATION', 'true') == 'true'
+    enable_pod_isolation = pod_isolation_enabled()
     
     if not enable_pod_isolation:
         # LOCAL DEV MODE: Use direct subprocess execution

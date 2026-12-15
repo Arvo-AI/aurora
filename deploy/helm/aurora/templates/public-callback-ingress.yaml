@@ -1,0 +1,35 @@
+{{- if and .Values.ingress.enabled (include "aurora.restrictApiPaths" .) }}
+{{- $root := . }}
+{{- $routes := .Files.Get "files/public-api-routes.yaml" | fromYaml }}
+{{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+{{- if and (eq .Values.ingress.className "nginx") (ne .Values.ingress.nginx.enabled false) }}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/proxy-body-size" (.Values.ingress.nginx.proxyBodySize | default "50m") }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "aurora.fullname" . }}-callbacks
+  labels:
+    {{- include "aurora.labels" . | nindent 4 }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.ingress.hosts.api | quote }}]
+      secretName: {{ ternary (printf "%s-tls" .Values.ingress.hosts.frontend) .Values.ingress.tls.secretName .Values.ingress.tls.certManager.enabled | quote }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.hosts.api | quote }}
+      http:
+        paths:
+          {{- range $routes.callbackExact }}
+          {{- include "aurora.publicServicePath" (dict "root" $root "path" . "kind" "Exact" "service" "server" "port" 5080) | nindent 10 }}
+          {{- end }}
+          {{- range $routes.callbackPrefix }}
+          {{- include "aurora.publicServicePath" (dict "root" $root "path" . "kind" "Prefix" "service" "server" "port" 5080) | nindent 10 }}
+          {{- end }}
+{{- end }}

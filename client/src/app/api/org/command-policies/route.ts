@@ -1,3 +1,4 @@
+import { fetchFromBackend } from "@/lib/backend-url";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-helper";
 
@@ -14,7 +15,7 @@ async function proxyRequest(req: NextRequest, method: string, path: string, body
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, {
+    const res = await fetchFromBackend(`${API_BASE_URL}${path}`, {
       method,
       headers: { ...authResult.headers, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,

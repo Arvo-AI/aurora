@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
+from utils.web.outbound import connector_request
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ class ServiceNowClient:
             if cached and cached[1] > now:
                 return cached[0]
         try:
-            resp = requests.post(
+            resp = connector_request("POST",
                 f"{self.instance_url}/oauth_token.do",
                 data={
                     "grant_type": "client_credentials",
@@ -218,7 +219,7 @@ class ServiceNowClient:
             auth = (self.username or "", self.password or "")
         url = f"{self.instance_url}{path}"
         try:
-            resp = requests.request(
+            resp = connector_request(
                 method, url, headers=headers, params=params, json=json_body,
                 auth=auth, timeout=self.timeout,
             )

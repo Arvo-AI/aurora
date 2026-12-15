@@ -24,6 +24,22 @@ from utils.security.output_redaction import redact as _redact
 
 logger = logging.getLogger(__name__)
 
+# The new ui_state (one %s), keeping the Slack DM threads already linked to
+# this chat. A Slack follow-up links its thread while an earlier run is still
+# going, and that run's save must not drop it.
+_UI_STATE_KEEPING_DM_THREADS = """(SELECT CASE
+    WHEN jsonb_typeof(new.v->'triggerMetadata') = 'object'
+     AND jsonb_typeof(chat_sessions.ui_state->'triggerMetadata'->'dm_threads') = 'array'
+    THEN jsonb_set(new.v, '{triggerMetadata,dm_threads}', (
+        SELECT COALESCE(jsonb_agg(DISTINCT t), '[]'::jsonb)
+        FROM jsonb_array_elements(
+            chat_sessions.ui_state->'triggerMetadata'->'dm_threads'
+            || CASE WHEN jsonb_typeof(new.v->'triggerMetadata'->'dm_threads') = 'array'
+                    THEN new.v->'triggerMetadata'->'dm_threads' ELSE '[]'::jsonb END
+        ) AS t))
+    ELSE new.v END
+    FROM (SELECT %s::jsonb AS v) AS new)"""
+
 # Async-safe context variable: holds the pending guardrails check task so
 # agentic_tool_flow can await it concurrently with its own setup work.
 import contextvars
@@ -1807,9 +1823,9 @@ class Workflow:
                 
                 # Update the messages field (UI format) and ui_state in the existing session
                 if ui_state is not None:
-                    cursor.execute("""
+                    cursor.execute(f"""
                         UPDATE chat_sessions 
-                        SET messages = %s, ui_state = %s, updated_at = %s
+                        SET messages = %s, ui_state = {_UI_STATE_KEEPING_DM_THREADS}, updated_at = %s
                         WHERE id = %s
                     """, (json.dumps(ui_messages), json.dumps(ui_state), datetime.now(), session_id))
                 else:
@@ -1905,9 +1921,9 @@ class Workflow:
 
                 if ui_state is not None:
                     cursor.execute(
-                        """
+                        f"""
                         UPDATE chat_sessions
-                        SET messages = %s, ui_state = %s, updated_at = %s
+                        SET messages = %s, ui_state = {_UI_STATE_KEEPING_DM_THREADS}, updated_at = %s
                         WHERE id = %s
                         """,
                         (json.dumps(merged), json.dumps(ui_state), datetime.now(), session_id),

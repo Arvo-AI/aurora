@@ -839,7 +839,7 @@ DISPATCH_ALLOWLIST: Tuple[DispatchEntry, ...] = (
         name="action_create",
         description=(
             "Create a new action (write). trigger_type one of manual/on_schedule/"
-            "on_incident; on_schedule needs trigger_config.interval_seconds >= 300."
+            "on_incident; on_schedule needs trigger_config.interval_seconds from 300 to 31536000."
         ),
         category="actions",
         method="POST",

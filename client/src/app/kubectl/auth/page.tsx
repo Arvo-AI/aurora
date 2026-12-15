@@ -75,6 +75,16 @@ export default function KubectlAuthPage() {
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Off unless the operator turned kubeconfig upload on. The backend then has no such route.
+  const [uploadAvailable, setUploadAvailable] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    fetch('/api/kubeconfig/clusters')
+      .then(res => { if (current) setUploadAvailable(res.ok); })
+      .catch(() => { if (current) setUploadAvailable(false); });
+    return () => { current = false; };
+  }, []);
 
   useEffect(() => {
     if (!generatedToken) return;
@@ -220,7 +230,7 @@ export default function KubectlAuthPage() {
           </div>
 
           <Tabs defaultValue="agent" className="w-full">
-            <TabsList className="w-full bg-zinc-900 border border-zinc-800 h-auto p-1">
+            <TabsList className={uploadAvailable ? "w-full bg-zinc-900 border border-zinc-800 h-auto p-1" : "hidden"}>
               <TabsTrigger value="agent" className="data-[state=active]:bg-zinc-800 flex-1 py-2.5">
                 Deploy Agent
                 <Badge variant="secondary" className="ml-2 text-[10px] px-1.5 py-0 bg-zinc-700 text-zinc-300">
@@ -373,6 +383,7 @@ export default function KubectlAuthPage() {
             </TabsContent>
 
             {/* === Kubeconfig Upload Tab === */}
+            {uploadAvailable && (
             <TabsContent value="kubeconfig" className="mt-6 space-y-6">
               <Card className="bg-zinc-950 border-zinc-800">
                 <CardHeader className="pb-4">
@@ -442,6 +453,7 @@ export default function KubectlAuthPage() {
                 </CardContent>
               </Card>
             </TabsContent>
+            )}
           </Tabs>
         </div>
       </div>

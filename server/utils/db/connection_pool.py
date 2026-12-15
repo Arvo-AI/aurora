@@ -234,7 +234,7 @@ class DatabaseConnectionPool:
                 return
             from flask import g
             user_id = request.headers.get('X-User-ID')
-            org_id = request.headers.get('X-Org-ID') or getattr(g, '_org_id_resolved', None) or None
+            org_id = getattr(g, '_org_id_resolved', None) or None
             if user_id or org_id:
                 with connection.cursor() as cur:  # No RLS needed — auto-setting RLS vars for Flask request
                     if user_id:
@@ -242,8 +242,9 @@ class DatabaseConnectionPool:
                     if org_id:
                         cur.execute("SET myapp.current_org_id = %s", (org_id,))
             # /cli/v1 requests carry a laptop's own token, never identity headers;
-            # the route sets the org itself once the token is resolved.
-            elif not request.path.startswith(("/health", "/cli/v1/")):
+            # the route sets the org itself once the token is resolved. A shared
+            # chat's path holds its link token, which must never reach the logs.
+            elif not request.path.startswith(("/health", "/cli/v1/", "/chat_api/shared/")):
                 logger.warning(
                     "No user_id or org_id available in request context for %s %s ",
                     request.method, request.path,

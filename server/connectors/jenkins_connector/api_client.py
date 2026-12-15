@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote as url_quote
 
 import requests
+from utils.web.outbound import connector_request
 from requests.auth import HTTPBasicAuth
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ class JenkinsClient:
         """Make an API request. Returns (success, data, error)."""
         url = f"{self.base_url}{path}"
         try:
-            response = requests.request(
+            response = connector_request(
                 method=method, url=url, auth=self.auth,
                 params=params, headers={"Accept": accept}, timeout=self.timeout,
             )

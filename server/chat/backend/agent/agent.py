@@ -512,11 +512,13 @@ class Agent:
             # Create a custom callback for tracking LLM usage
             class AgentLLMUsageCallback(BaseCallbackHandler):
                 """Tracks LLM usage using provider-reported usage_metadata."""
-                def __init__(self, user_id: str, session_id: str, model_name: str, api_provider: str):
+                def __init__(self, user_id: str, session_id: str, model_name: str, api_provider: str,
+                             routing_phase: Optional[str] = None):
                     self.user_id = user_id
                     self.session_id = session_id
                     self.model_name = model_name
                     self.api_provider = api_provider
+                    self.routing_phase = routing_phase
                     self.current_calls = {}
                     
                 def on_llm_start(self, serialized, prompts, run_id=None, **kwargs):
@@ -576,7 +578,10 @@ class Agent:
                             estimated_cost=estimated_cost,
                             response_time_ms=int((time.time() - call_info['start_time']) * 1000),
                             error_message=None,
-                            request_metadata={'agent_executor': True},
+                            request_metadata=(
+                                {'agent_executor': True, 'routing_phase': self.routing_phase}
+                                if self.routing_phase else {'agent_executor': True}
+                            ),
                             cache_read_tokens=norm.cache_read_tokens,
                             cache_write_tokens=norm.cache_write_tokens,
                         )
@@ -590,52 +595,89 @@ class Agent:
             
             # Get provider mode from LLM manager
             provider_mode = self.llm_manager.provider_mode
-            
-            # Detect the actual provider from model prefix (e.g., "google/gemini-3.1-pro" → "google")
-            detected_provider = ModelMapper.detect_provider(model_name)
-            is_direct_only = detected_provider in _DIRECT_ONLY_PROVIDERS
 
-            # Create the usage tracking callback with correct provider
-            usage_callback = AgentLLMUsageCallback(
-                user_id=state.user_id,
-                session_id=state.session_id,
-                model_name=model_name,
-                api_provider=detected_provider
-            )
+            # Model routing (background RCA only): a cheap model gathers evidence,
+            # the strong model concludes. None when routing does not apply.
+            routing_plan = None
+            routing_settings = None
+            if system_prompt_override is None:
+                try:
+                    from chat.backend.agent.routing.planner import plan_for_state
+                    routing_plan, routing_settings = plan_for_state(
+                        state, configured_model=model_name, provider_mode=provider_mode
+                    )
+                except Exception as e:
+                    logging.warning(f"[ModelRouting] planning failed, running unrouted: {e}")
+            routing_trace = None
+            routing_usage_after = 0
+            if routing_plan is not None:
+                model_name = routing_plan.strong_model
+                from chat.backend.agent.routing import store as routing_store
+                from chat.backend.agent.routing.middleware import RoutingTrace
+                routing_trace = RoutingTrace(plan=routing_plan)
+                routing_usage_after = routing_store.usage_watermark(state.user_id, state.session_id)
 
-            # Route to native SDK when provider_mode is direct, or when the model's
-            # provider requires its native SDK (e.g., Gemini thinking needs ChatGoogleGenerativeAI).
-            _use_direct = provider_mode != "openrouter" or is_direct_only
+            async def _record_routing(completed: bool):
+                """Write the routed run to the org's record. Never raises."""
+                if routing_trace is None:
+                    return
+                try:
+                    from chat.backend.agent.routing.recorder import finalize
+                    trace = routing_middleware.trace if routing_middleware is not None else routing_trace
+                    await asyncio.to_thread(
+                        finalize, state, trace,
+                        usage_after_id=routing_usage_after,
+                        provider_mode=provider_mode,
+                        completed=completed,
+                    )
+                except Exception as e:
+                    logging.warning(f"[ModelRouting] recording failed: {e}")
 
-            logging.info(f"Provider routing: model={model_name}, detected={detected_provider}, mode={provider_mode}, use_direct={_use_direct}")
-
-            effective_mode = "direct" if is_direct_only else provider_mode
-            if _use_direct:
-                streaming_llm = create_chat_model(
-                    model=model_name,
-                    temperature=self.llm_manager.main_llm.temperature,
-                    provider_mode=effective_mode,
-                    streaming=True,
-                    callbacks=[usage_callback],
+            def _build_streaming_llm(name: str, routing_phase: Optional[str] = None, **model_options):
+                """Streaming chat model for ``name`` with its own usage callback."""
+                # Detect the actual provider from model prefix (e.g., "google/gemini-3.1-pro" → "google")
+                detected = ModelMapper.detect_provider(name)
+                direct_only = detected in _DIRECT_ONLY_PROVIDERS
+                callback = AgentLLMUsageCallback(
+                    user_id=state.user_id,
+                    session_id=state.session_id,
+                    model_name=name,
+                    api_provider=detected,
+                    routing_phase=routing_phase,
                 )
-            else:
+                # Route to native SDK when provider_mode is direct, or when the model's
+                # provider requires its native SDK (e.g., Gemini thinking needs ChatGoogleGenerativeAI).
+                use_direct = provider_mode != "openrouter" or direct_only
+                logging.info(f"Provider routing: model={name}, detected={detected}, mode={provider_mode}, use_direct={use_direct}")
+                mode_for_model = "direct" if direct_only else provider_mode
+                if use_direct:
+                    llm = create_chat_model(
+                        model=name,
+                        temperature=self.llm_manager.main_llm.temperature,
+                        provider_mode=mode_for_model,
+                        streaming=True,
+                        callbacks=[callback],
+                        **model_options,
+                    )
+                    return llm, mode_for_model, use_direct
+
                 # Use OpenRouter mode
                 openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
                 if not openrouter_api_key:
                     raise ValueError("OPENROUTER_API_KEY environment variable is not set")
 
-                openrouter_model_name = ModelMapper.get_native_name(model_name, "openrouter")
+                openrouter_model_name = ModelMapper.get_native_name(name, "openrouter")
 
                 # Enable reasoning via OpenRouter's unified reasoning param
                 openrouter_model_kwargs = {}
                 is_background = getattr(state, "is_background", False)
-                if detected_provider == "openai":
+                if detected == "openai":
                     from chat.backend.agent.providers.openai_provider import OpenAIProvider
-                    native = model_name.split("/", 1)[-1] if "/" in model_name else model_name
+                    native = name.split("/", 1)[-1] if "/" in name else name
                     if OpenAIProvider._supports_reasoning(native):
                         openrouter_model_kwargs["extra_body"] = {"reasoning": {"effort": "high"}}
                         logging.info(f"Enabled reasoning effort=high for {openrouter_model_name} via OpenRouter")
-                elif detected_provider == "google":
+                elif detected == "google":
                     # OpenRouter path only. Direct Google SDK uses structured
                     # thinking blocks filtered by include_thinking=False downstream.
                     reasoning_cfg = {"effort": "high"}
@@ -644,19 +686,25 @@ class Agent:
                     openrouter_model_kwargs["extra_body"] = {"reasoning": reasoning_cfg}
                     logging.info(f"Enabled reasoning effort=high for {openrouter_model_name} via OpenRouter (exclude={not is_background})")
 
-                streaming_llm = _ReasoningChatOpenAI(
+                llm = _ReasoningChatOpenAI(
                     model=openrouter_model_name,
                     temperature=self.llm_manager.main_llm.temperature,
                     streaming=True,
                     stream_usage=True,
                     openai_api_base="https://openrouter.ai/api/v1",
                     openai_api_key=openrouter_api_key,
-                    callbacks=[usage_callback],
+                    callbacks=[callback],
                     request_timeout=120.0,
                     max_retries=3,
                     model_kwargs=openrouter_model_kwargs,
+                    **model_options,
                 )
-            
+                return llm, mode_for_model, use_direct
+
+            streaming_llm, effective_mode, _use_direct = _build_streaming_llm(
+                model_name, "conclude" if routing_plan is not None else None
+            )
+
             # Create the agent using new LangChain 1.2.6+ API
             # Tool outputs are capped/summarized upstream (utils/tool_output_cap.py).
             # ContextSafetyMiddleware is a lightweight safety net that also injects
@@ -690,10 +738,81 @@ class Agent:
                 dynamic_prompt_text,
                 provider=serving_provider,
             )
+            # Routed run: the cheap model gets its own client, usage callback and
+            # system prompt (cache markers are per model), and the routing
+            # middleware picks between the two on every step.
+            routing_middleware = None
+            cheap_cache_bedrock = False
+            if routing_plan is not None and routing_plan.routed:
+                try:
+                    from chat.backend.agent.routing.middleware import (
+                        GATHER_ADDENDUM, REVIEW_MAX_TOKENS, ModelRoutingMiddleware,
+                    )
+                    cheap_name = routing_plan.cheap_model
+                    cheap_llm, cheap_mode, cheap_direct = _build_streaming_llm(cheap_name, "gather")
+                    cheap_provider = get_registry().get_provider(
+                        get_registry().resolve_provider_name(cheap_name, cheap_mode)
+                        if cheap_direct else "openrouter"
+                    )
+                    cheap_system_prompt = build_cached_system_prompt(
+                        cheap_name,
+                        static_prompt_text,
+                        # When the cheap model concludes alone it writes the full report.
+                        dynamic_prompt_text + (GATHER_ADDENDUM if routing_plan.mode.value == "gather_then_conclude" else ""),
+                        provider=cheap_provider,
+                    )
+                    cheap_cache_bedrock = resolve_cache_style(cheap_provider, cheap_name) == CACHE_STYLE_BEDROCK
+                    review_llm = _build_streaming_llm(model_name, "review", max_tokens=REVIEW_MAX_TOKENS)[0]
+                    routing_middleware = ModelRoutingMiddleware(
+                        routing_plan,
+                        routing_settings,
+                        models={
+                            "gather": cheap_llm,
+                            "review": review_llm,
+                            "conclude": streaming_llm,
+                        },
+                        system_prompts={"gather": cheap_system_prompt, "conclude": system_prompt_for_agent},
+                    )
+                    # Each model is trimmed to its own context window.
+                    middlewares[-1] = ContextTrimMiddleware(
+                        model_name=model_name, per_model=[(cheap_llm, cheap_name)]
+                    )
+                    # Outside the context and cache middlewares: they must see the
+                    # message list the router hands them.
+                    middlewares.insert(len(middlewares) - 1, routing_middleware)
+                    logging.info(
+                        f"[ModelRouting] session={state.session_id} mode={routing_plan.mode.value} "
+                        f"cheap={cheap_name} strong={model_name} reason={routing_plan.reason}"
+                    )
+                except Exception as e:
+                    logging.warning(f"[ModelRouting] setup failed, running on {model_name} only: {e}")
+                    routing_middleware = None
+                    # No cheap call will happen: record the run as the strong
+                    # model's, not as one the cheap model took part in.
+                    from dataclasses import replace as _replace
+                    from chat.backend.agent.routing.plan import PlanMode
+                    routing_trace.plan = _replace(
+                        routing_plan,
+                        mode=PlanMode.STRONG_ONLY,
+                        cheap_model=None,
+                        audit=False,
+                        reason=f"{routing_plan.cheap_model} could not be set up, {model_name} ran it all",
+                    )
+
             # Native Bedrock also needs explicit points after the tools and the last
-            # message; appended last so it marks the final request.
-            if resolve_cache_style(serving_provider, model_name) == CACHE_STYLE_BEDROCK:
-                middlewares.append(BedrockPromptCacheMiddleware())
+            # message; appended last so it marks the final request. In a routed run
+            # only the models that take Bedrock cache points get them.
+            strong_cache_bedrock = resolve_cache_style(serving_provider, model_name) == CACHE_STYLE_BEDROCK
+            if strong_cache_bedrock or (routing_middleware is not None and cheap_cache_bedrock):
+                cache_models = None
+                if routing_middleware is not None:
+                    cache_models = [
+                        # The review prompt is cached too: a second review
+                        # after a follow-up reads the first one back.
+                        *([streaming_llm, review_llm] if strong_cache_bedrock else []),
+                        *([cheap_llm] if cheap_cache_bedrock else []),
+                    ]
+                middlewares.append(BedrockPromptCacheMiddleware(only_for=cache_models))
 
             agent_graph = create_agent(
                 model=streaming_llm,
@@ -939,6 +1058,9 @@ class Agent:
                     # Retry logic for network errors
                     for attempt in range(3):
                         try:
+                            if attempt and routing_middleware is not None:
+                                # The retry starts from the original input again.
+                                routing_middleware.restart()
                             # --- Await the guardrails task that was fired concurrently ---
                             from chat.backend.agent.workflow import _guardrail_task_var
                             _pending_rail = _guardrail_task_var.get()
@@ -1121,6 +1243,7 @@ class Agent:
                     # Create error response message
                     error_msg = AIMessage(content=f"Error: {str(e)}\n\nTry a different approach.")
                     state.messages.append(error_msg)
+                    await _record_routing(completed=False)
                     return state
                 
                 # Process result from streaming API - result contains messages from final values event
@@ -1144,7 +1267,8 @@ class Agent:
                     state.messages.append(final_ai_message)
                 else:
                     logging.warning("No final result received from agent streaming - messages may have been streamed directly")
-                
+
+                await _record_routing(completed=True)
                 return state
                 
             finally:   

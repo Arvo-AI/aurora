@@ -86,10 +86,9 @@ def _patch_auth_and_pool(monkeypatch, *, cursor):
         rbac_module, "get_org_id_from_request",
         MagicMock(return_value=ORG_A_ID),
     )
-    # RBAC enforcer: permit everything (we're testing data isolation, not authz)
-    import utils.auth.enforcer as enforcer_module
+    # The decorator holds an imported reference to the policy check.
     monkeypatch.setattr(
-        enforcer_module, "enforce_with_reload",
+        rbac_module, "enforce_with_reload",
         MagicMock(return_value=True),
     )
 

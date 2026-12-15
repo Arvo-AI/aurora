@@ -439,9 +439,35 @@ Regardless of controller, ensure these are configured:
 
 When `className` is `nginx` and `ingress.nginx.enabled` is not `false`, these are auto-applied as annotations by the chart. With nginx defaults turned off, set the timeouts on the controller yourself.
 
+### API host paths {#api-host-paths}
+
+By default the chart routes only a fixed list of paths on the API host (`ingress.hosts.api`): health checks, the AWS and Azure setup script downloads, sign-in callbacks and webhooks. The list is in `deploy/helm/aurora/files/public-api-routes.yaml`. Everything else is reached through the frontend host, so the backend API is not open on the API host.
+
+With the list on, the chart also refuses to render when:
+
+- the frontend, API and WebSocket hosts (and the MCP host, when published) are not all different;
+- `ingress.annotations` turns on regex paths or a rewrite target;
+- an entry in `ingress.additional` sends anything other than a listed path to the server or MCP service, or uses the API host for another backend.
+
+If your ingress cannot take this (one shared hostname, your own rules in `ingress.additional`, or tools that call the backend API directly), turn the list off:
+
+```yaml
+ingress:
+  restrictApiPaths: false
+```
+
+The chart then renders the ingress it rendered before the list existed: every path on the API host goes to the backend, `/mcp` goes to the MCP server, and none of the checks above run. Only do this when the API host is not reachable from the internet, or when something in front of it already limits the paths.
+
 ### MCP Ingress {#mcp-ingress}
 
-The MCP server runs on port 8811. By default it's reachable at `https://api.<domain>/mcp`. For local-only access:
+The MCP server runs on port 8811. It is served at `https://api.<domain>/mcp`, and on `ingress.hosts.mcp` when that is set. Every request needs an MCP token. If no MCP client connects from outside the cluster, stop routing it:
+
+```yaml
+ingress:
+  publishMcp: false
+```
+
+With `ingress.restrictApiPaths: false` the earlier behaviour applies and `/mcp` is always routed. For local-only access:
 
 ```bash
 kubectl port-forward svc/aurora-oss-mcp 8811:8811 -n aurora-oss

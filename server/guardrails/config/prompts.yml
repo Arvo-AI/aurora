@@ -5,6 +5,12 @@ prompts:
     # for thinking before emitting the Yes/No answer. 512 covers the thinking
     # overhead on short inputs while staying negligible in cost.
     max_tokens: 512
+    # NeMo caps a task prompt at 16,000 characters unless it is set here, and
+    # raises when one message alone is longer, which the rail treats as a
+    # block. Team routing sends the Incident Index (up to 40,000 characters,
+    # INDEX_INJECTION_CHAR_BUDGET) with the RCA summary and alert title, so
+    # every routing run of an org with a few weeks of incidents was blocked.
+    max_length: 60000
     content: |
       You are a security classifier for a cloud operations AI assistant.
 

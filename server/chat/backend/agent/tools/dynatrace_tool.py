@@ -5,6 +5,7 @@ import logging
 from typing import Any, Optional
 
 import requests
+from utils.web.outbound import connector_request
 from pydantic import BaseModel, Field
 
 from utils.auth.token_management import get_token_data
@@ -54,7 +55,7 @@ def _query_problems(creds: dict, query: str, time_from: str, time_to: str, limit
     if query:
         params["problemSelector"] = query
 
-    resp = requests.get(
+    resp = connector_request("GET",
         f"{creds['environment_url']}/api/v2/problems",
         headers=_headers(creds["api_token"]), params=params, timeout=DYNATRACE_TIMEOUT,
     )
@@ -90,7 +91,7 @@ def _query_logs(creds: dict, query: str, time_from: str, time_to: str, limit: in
     if query:
         params["query"] = query
 
-    resp = requests.get(
+    resp = connector_request("GET",
         f"{creds['environment_url']}/api/v2/logs/search",
         headers=_headers(creds["api_token"]), params=params, timeout=DYNATRACE_TIMEOUT,
     )
@@ -106,7 +107,7 @@ def _query_metrics(creds: dict, query: str, time_from: str, time_to: str, limit:
         raise ValueError("metric selector is required for resource_type='metrics' (e.g., 'builtin:host.cpu.usage')")
 
     params: dict[str, Any] = {"metricSelector": query, "from": time_from, "to": time_to, "resolution": "1h"}
-    resp = requests.get(
+    resp = connector_request("GET",
         f"{creds['environment_url']}/api/v2/metrics/query",
         headers=_headers(creds["api_token"]), params=params, timeout=DYNATRACE_TIMEOUT,
     )
@@ -136,7 +137,7 @@ def _query_entities(creds: dict, query: str, time_from: str, time_to: str, limit
         "entitySelector": query or "type(HOST),type(SERVICE),type(APPLICATION),type(PROCESS_GROUP)",
     }
 
-    resp = requests.get(
+    resp = connector_request("GET",
         f"{creds['environment_url']}/api/v2/entities",
         headers=_headers(creds["api_token"]), params=params, timeout=DYNATRACE_TIMEOUT,
     )

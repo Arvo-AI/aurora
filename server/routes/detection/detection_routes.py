@@ -17,6 +17,7 @@ import logging
 from flask import jsonify, request
 
 from services.detection import chat_intake_enabled, chat_memory, chat_signals, checks_enabled, deletions, describe
+from services.detection import monitoring_enabled, monitoring_version
 from services.detection import questions as monitor_questions
 from services.detection import requests as monitor_requests
 from services.detection.ownership import resume_check
@@ -55,8 +56,11 @@ _ERR_REQUEST = "Say what to watch in %d to %d characters" % (
 @detection_bp.route("/status", methods=["GET"])
 @require_permission("detection_checks", "read")
 def get_status(user_id):
-    """Whether the feature is on for this install. The sidebar hides the page when it is not."""
-    return jsonify({"enabled": checks_enabled()})
+    """Whether Monitoring is on for this install, and which version of it.
+
+    The sidebar hides the page when it is not; the page shows the version named here.
+    """
+    return jsonify({"enabled": monitoring_enabled(), "version": monitoring_version()})
 
 
 @detection_bp.route("/checks", methods=["GET"])
@@ -409,7 +413,7 @@ def get_reports(user_id):
                 # No Slack here: there is nothing to set and nothing to show.
                 return jsonify(off)
             company = chat_signals.company_level(org_id)
-            chat_memory.sync(cur, org_id)
+            chat_memory.sync(cur, org_id, user_id)
             conn.commit()
             reports = chat_signals.list_reports(cur, org_id)
             channels = chat_signals.list_channels(cur, org_id, _slack_team_id(user_id), company)

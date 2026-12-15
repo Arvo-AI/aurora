@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -18,7 +19,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const response = await fetch(
+    const response = await fetchFromBackend(
       `${BACKEND_URL}/api/gcp/service-account/connect`,
       {
         method: 'POST',

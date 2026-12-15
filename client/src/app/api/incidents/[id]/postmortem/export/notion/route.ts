@@ -1,3 +1,5 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -24,6 +26,7 @@ export async function POST(
 
     const { headers: authHeaders } = authResult;
     const { id } = await params;
+    if (!isSafePathSegment(id)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     if (!id) {
       return NextResponse.json({ error: 'Missing incident id' }, { status: 400 });
@@ -41,7 +44,7 @@ export async function POST(
 
     let response: Response;
     try {
-      response = await fetch(
+      response = await fetchFromBackend(
         `${API_BASE_URL}/api/incidents/${encodeURIComponent(id)}/postmortem/export/notion`,
         {
           method: 'POST',

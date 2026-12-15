@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser, makeAuthenticatedRequest } from '@/lib/auth-helper'
 
@@ -16,7 +17,7 @@ export async function GET() {
     const { userId, headers } = authResult
     const API_BASE_URL = process.env.BACKEND_URL
 
-    const response = await fetch(`${API_BASE_URL}/api/gcp/root-project`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/gcp/root-project`, {
       headers
     })
 
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Call backend with proper authentication
-    const response = await fetch(`${API_BASE_URL}/api/gcp/root-project`, {
+    const response = await fetchFromBackend(`${API_BASE_URL}/api/gcp/root-project`, {
       method: 'POST',
       headers: {
         ...headers,

@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlparse
 
 import requests
+from utils.web.outbound import connector_request
 
 QueryParams = Union[Dict[str, Any], Sequence[Tuple[str, Any]]]
 
@@ -106,7 +107,7 @@ class SentryClient:
         last_error: Optional[Exception] = None
         for attempt in range(MAX_RETRIES + 1):
             try:
-                response = requests.request(
+                response = connector_request(
                     method,
                     url,
                     headers=self.headers,

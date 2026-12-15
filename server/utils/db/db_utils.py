@@ -351,8 +351,15 @@ def initialize_tables():
                         channel_data JSONB,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        name_seen_at TIMESTAMP,
                         UNIQUE(user_id, provider, channel_id)
                     );
+
+                    -- When the provider reported channel_name (taken before the fetch,
+                    -- see registry.observed_now). updated_at is
+                    -- also moved by the description task, so it cannot tell which of
+                    -- a channel's rows (one per user) has its current name.
+                    ALTER TABLE slack_channels ADD COLUMN IF NOT EXISTS name_seen_at TIMESTAMP;
                 """,
                 "github_installations": """
                     CREATE TABLE IF NOT EXISTS github_installations (
@@ -393,6 +400,50 @@ def initialize_tables():
                         excluded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                         PRIMARY KEY (org_id, repo_full_name)
                     );
+                """,
+                # One row per alert investigation model routing looked at: the plan,
+                # what happened, whether the strong model confirmed the cheap model's
+                # draft, and what the run cost against the strong model alone.
+                "rca_routing_runs": """
+                    CREATE TABLE IF NOT EXISTS rca_routing_runs (
+                        id BIGSERIAL PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(1000),
+                        session_id VARCHAR(50),
+                        incident_id UUID,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        incident_class TEXT NOT NULL DEFAULT '',
+                        source VARCHAR(50),
+                        severity VARCHAR(20),
+                        plan_mode VARCHAR(30) NOT NULL,
+                        audit BOOLEAN NOT NULL DEFAULT FALSE,
+                        cheap_model VARCHAR(255),
+                        strong_model VARCHAR(255) NOT NULL,
+                        baseline_model VARCHAR(255),
+                        plan_reason TEXT,
+                        handoff_reason VARCHAR(40),
+                        gather_steps INTEGER NOT NULL DEFAULT 0,
+                        conclude_steps INTEGER NOT NULL DEFAULT 0,
+                        strong_tool_calls INTEGER NOT NULL DEFAULT 0,
+                        concluded_by VARCHAR(10),
+                        verdict VARCHAR(12),
+                        verdict_note TEXT,
+                        final_report TEXT,
+                        actual_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
+                        baseline_cost DECIMAL(12,6) NOT NULL DEFAULT 0,
+                        feedback VARCHAR(10),
+                        feedback_by VARCHAR(1000),
+                        feedback_at TIMESTAMPTZ
+                    );
+
+                    -- Columns added after the table first shipped.
+                    ALTER TABLE rca_routing_runs ADD COLUMN IF NOT EXISTS baseline_model VARCHAR(255),
+                        ADD COLUMN IF NOT EXISTS final_report TEXT;
+
+                    CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_org_created
+                        ON rca_routing_runs(org_id, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_rca_routing_runs_incident
+                        ON rca_routing_runs(incident_id);
                 """,
                 "webhook_deliveries": """
                     CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -850,6 +901,10 @@ def initialize_tables():
                          ADD COLUMN IF NOT EXISTS slack_source_reply_errors INTEGER NOT NULL DEFAULT 0;
                      CREATE INDEX IF NOT EXISTS idx_incidents_slack_source_due
                          ON incidents(org_id, slack_source_reply_due) WHERE slack_source_reply_due IS NOT NULL;
+                     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS slack_incident_channel VARCHAR(64),
+                         ADD COLUMN IF NOT EXISTS slack_started_ts VARCHAR(50);
+                     CREATE INDEX IF NOT EXISTS idx_incidents_slack_incident_channel
+                         ON incidents(org_id, slack_incident_channel) WHERE slack_incident_channel IS NOT NULL;
                      CREATE INDEX IF NOT EXISTS idx_incidents_user_id ON incidents(user_id, started_at DESC);
                      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                      CREATE INDEX IF NOT EXISTS idx_incidents_source ON incidents(source_type, source_alert_id);
@@ -2171,6 +2226,7 @@ def initialize_tables():
             #   DEFINER function or BYPASSRLS role before RLS can be added
             rls_tables.append("workspaces")
             rls_tables.append("github_repo_exclusions")
+            rls_tables.append("rca_routing_runs")
             rls_tables.append("aurora_deployments")
             rls_tables.append("cloud_feed_metadata")
             rls_tables.append("cloud_ingestion_state")
@@ -3083,6 +3139,19 @@ def initialize_tables():
                 logging.warning(f"Error adding pending_turn column: {e}")
                 conn.rollback()
 
+            # Migration: share_token. Set while the owner shares the chat by
+            # link (/share/<org>/<token>); NULL, the default, means not shared.
+            try:
+                cursor.execute("""
+                    ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);
+                    CREATE UNIQUE INDEX IF NOT EXISTS chat_sessions_share_token
+                        ON chat_sessions (share_token) WHERE share_token IS NOT NULL;
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding share_token column: {e}")
+                conn.rollback()
+
             # Migration: Add security_tainted column. When NeMo's input rail
             # blocks the opening user message in a foreground chat, we mark
             # the session tainted instead of hard-failing; every subsequent
@@ -3942,6 +4011,9 @@ def initialize_tables():
                 END $$;
             """)
             logging.info("Added kubectl token resolve RLS policies on kubectl_agent_tokens.")
+            from utils.auth.service_tokens import migrate_tokens
+            migrate_tokens(cursor)
+            conn.commit()
 
             # The aurora CLI polls with a Bearer token before any org context
             # exists. Same pattern as the two token tables above.

@@ -2,11 +2,18 @@
 
 import { useEffect, useState } from "react";
 
+/** Which Monitoring the install runs: the server's MONITORING_VERSION. */
+export type MonitoringVersion = "actions" | "legacy" | "off";
+const VERSIONS: readonly string[] = ["actions", "legacy", "off"];
+// The server's default: what is assumed when it does not say, or the read failed.
+const DEFAULT_VERSION: MonitoringVersion = "actions";
+
 // One request per page load, shared by every component that asks.
 let pending: Promise<boolean> | null = null;
 // The answer once it has arrived, so a component mounted later starts with it
 // and does not render the "not known yet" layout for a frame first.
 let known: boolean | undefined;
+let knownVersion: MonitoringVersion | undefined;
 
 function load(): Promise<boolean> {
   pending ??= fetch("/api/detection/status", { credentials: "include" })
@@ -17,6 +24,7 @@ function load(): Promise<boolean> {
     })
     .then((data) => {
       known = Boolean(data?.enabled);
+      knownVersion = VERSIONS.includes(data?.version) ? (data.version as MonitoringVersion) : DEFAULT_VERSION;
       return known;
     })
     .catch(() => {
@@ -45,4 +53,23 @@ export function useDetectionEnabled(): boolean | undefined {
     };
   }, []);
   return enabled;
+}
+
+/** Which Monitoring page this install shows. Undefined until known. */
+export function useMonitoringVersion(): MonitoringVersion | undefined {
+  const [version, setVersion] = useState(() => knownVersion);
+  useEffect(() => {
+    let cancelled = false;
+    load()
+      .then(() => {
+        if (!cancelled) setVersion(knownVersion ?? DEFAULT_VERSION);
+      })
+      .catch(() => {
+        // load() resolves on failure too; nothing to do if it ever rejects.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return version;
 }

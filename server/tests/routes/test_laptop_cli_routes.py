@@ -255,3 +255,13 @@ def test_status_tells_the_laptop_which_org_it_is_in_and_whose_it_is(client, rout
     monkeypatch.setattr(accounts, "claim_state", lambda org_id: accounts.ClaimState(unclaimed=True))
     body = client.get("/cli/v1/status", headers=AUTH).get_json()
     assert (body["claimed"], body["owner"]) == (False, "")
+
+
+@pytest.mark.parametrize("version, checks", [
+    ("legacy", {"watching": 2, "failing": 0}), ("actions", None), ("off", None),
+])
+def test_status_counts_checks_on_legacy_monitoring_only(client, routes, monkeypatch, version, checks):
+    monkeypatch.setenv("MONITORING_VERSION", version)
+    monkeypatch.setattr(routes, "_check_counts", lambda install: {"watching": 2, "failing": 0})
+    monkeypatch.setattr(accounts, "belongs_to", lambda install: {"org": "Acme", "owner": "ana@example.com"})
+    assert client.get("/cli/v1/status", headers=AUTH).get_json()["checks"] == checks

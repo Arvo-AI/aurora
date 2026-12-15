@@ -24,6 +24,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from connectors.mcp_connector.net import assert_allowed_target
+from utils.web.outbound_async import mcp_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ async def discover(server_url: str) -> AuthServer:
     origin = f"{parsed.scheme}://{parsed.netloc}"
     path = parsed.path.rstrip("/")
 
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=False) as client:
+    async with mcp_http_client(timeout=HTTP_TIMEOUT, follow_redirects=False) as client:
         # Resource metadata is published per-resource (…/oauth-protected-resource/mcp)
         # and also bare, depending on the server.
         issuer = origin
@@ -163,7 +164,7 @@ async def register_client(auth_server: AuthServer, redirect_uri: str) -> Dict[st
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     }
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+    async with mcp_http_client(timeout=HTTP_TIMEOUT) as client:
         response = await client.post(auth_server.registration_endpoint, json=payload)
     if response.status_code not in (200, 201):
         raise OAuthDiscoveryError(
@@ -223,7 +224,7 @@ def build_authorize_url(
 async def _token_request(token_endpoint: str, form: Dict[str, str]) -> Dict[str, Any]:
     """POST to the token endpoint and return the parsed grant."""
     assert_allowed_target(token_endpoint)
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+    async with mcp_http_client(timeout=HTTP_TIMEOUT) as client:
         response = await client.post(
             token_endpoint,
             data=form,

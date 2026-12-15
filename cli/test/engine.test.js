@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { paths } from '../src/config.js';
-import { runEngine } from '../src/engine.js';
+import { answered, runEngine } from '../src/engine.js';
 import { lead } from '../src/lead.js';
+import { watch } from '../src/watch.js';
 
 const config = { scope: {}, token: 'placeholder' };
 // Fast enough for a test, in the same proportions as the real pace.
-const PACE = { beatMs: 20, staleMs: 400, standByMs: 20 };
+const PACE = { beatMs: 20, staleMs: 400, standByMs: 20, configMs: 20 };
 
 async function withHome(work) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'aurora-test-'));
@@ -31,7 +33,7 @@ const until = async (condition, what) => {
 };
 
 // One session's engine, with a stand-in for Aurora that counts what it is asked.
-function session(env, { answer } = {}) {
+function session(env, { answer, made } = {}) {
   const controller = new AbortController();
   const seen = { polls: 0, fetchedWith: [] };
   const api = {
@@ -43,7 +45,7 @@ function session(env, { answer } = {}) {
     putInventory: async () => ({}),
   };
   const done = runEngine({
-    config,
+    config: made ? { ...config, created_at: made } : config,
     env,
     signal: controller.signal,
     collectFindings: async (args) => { seen.fetchedWith.push(args.api); return []; },
@@ -140,5 +142,65 @@ test('after an uninstall there is nothing to lead, and the folder is not brought
     await rm(env.AURORA_HOME, { recursive: true, force: true });
     assert.equal(await lead(env, PACE), null);
     await assert.rejects(readFile(paths(env).engine), { code: 'ENOENT' });
+  });
+});
+
+const onDisk = (env, made) => writeFile(paths(env).config, JSON.stringify({ version: 1, created_at: made, scope: {} }));
+
+test('an engine stops when setup has made a new config, and no longer counts as connected', async () => {
+  await withHome(async (env) => {
+    await onDisk(env, 'first');
+    const old = session(env, { made: 'first' });
+    await until(() => answered(env), 'the laptop counts as connected');
+    // Setup with another token: the config is made anew.
+    await onDisk(env, 'second');
+    assert.deepEqual(await old.done, { stopped: 'aborted' });
+    assert.equal(await answered(env), false, 'what the old engine was told says nothing about the new config');
+    const next = session(env, { made: 'second' });
+    await until(() => answered(env), 'the engine for the new config takes over');
+    next.stop();
+    await next.done;
+  });
+});
+
+test('a scope that setup narrowed reaches the engine that is already running, which keeps running', async () => {
+  await withHome(async (env) => {
+    await onDisk(env, 'first');
+    const controller = new AbortController();
+    const mine = { ...config, created_at: 'first' };
+    const done = runEngine({
+      config: mine, env, signal: controller.signal, collectFindings: async () => [], onFindings: () => {},
+      deps: { api: { poll: async () => ({ commands: [], poll_ms: 20 }), putInventory: async () => ({}) }, lead: PACE },
+    });
+    await until(() => answered(env), 'the laptop counts as connected');
+    // Setup again with the same token: the same config, with a tool left out.
+    await writeFile(paths(env).config, JSON.stringify({ version: 1, created_at: 'first', scope: { without: ['datadog'] } }));
+    await until(() => mine.scope.without?.includes('datadog'), 'commands are checked against the new scope');
+    assert.equal(await answered(env), true, 'the same engine is still the one connected');
+    controller.abort();
+    assert.deepEqual(await done, { stopped: 'aborted' });
+  });
+});
+
+test('the engine setup starts follows the nearest process still there, and stops when it is gone', async () => {
+  await withHome(async (env) => {
+    await writeFile(paths(env).config, JSON.stringify({ version: 1, token: 'placeholder', scope: {} }));
+    const stayer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    let polls = 0;
+    const api = { poll: async () => { polls += 1; return { commands: [], poll_ms: 20 }; }, putInventory: async () => ({}) };
+    const deps = { api, lead: PACE, settleMs: 40, everyMs: 20 };
+    // The shell that ran setup: gone by the time the engine looks.
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    const done = watch({ env, out: { write() {} }, deps, follow: `${gone},${stayer.pid}` });
+    try {
+      await until(() => polls > 0, 'it talks to Aurora');
+      const before = polls;
+      await until(() => polls > before + 1, 'it is still running after it has picked what to follow');
+    } finally {
+      stayer.kill();
+    }
+    assert.equal(await done, 0);
+    // Nothing above setup is left: it does not stay.
+    assert.equal(await watch({ env, out: { write() {} }, deps, follow: String(gone) }), 0);
   });
 });

@@ -438,6 +438,9 @@ function AuthPage() {
         return
       }
       setVerified(true)
+      // The signed session still says "not verified" until it is refreshed, and the
+      // page gate reads the session, so refresh it before leaving this page.
+      await update()
       const dest = claimReturnUrl(sessionStorage.getItem(AFTER_SIGNUP_KEY))
         || (sessionStorage.getItem("aurora_needs_onboarding") ? "/onboarding" : "/")
       sessionStorage.removeItem(AFTER_SIGNUP_KEY)

@@ -1,3 +1,4 @@
+import { isSafePathSegment } from '@/lib/proxy-routes';
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 import { forwardRequest } from '@/lib/backend-proxy'
@@ -70,6 +71,7 @@ export async function DELETE(
 
     const { userId } = authResult
     const { provider } = await context.params
+    if (!isSafePathSegment(provider)) return Response.json({ error: 'Invalid route parameter' }, { status: 400 });
 
     if (!VALID_PROVIDERS.has(provider)) {
       return NextResponse.json(

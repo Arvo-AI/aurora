@@ -9,7 +9,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-import requests
+from utils.web.outbound import public_request
 
 from connectors.confluence_connector.client import parse_confluence_page_id
 from connectors.confluence_connector.runbook_utils import fetch_confluence_runbook
@@ -86,7 +86,7 @@ def _fetch_public_runbook_content(url: str, timeout: int = 10) -> Optional[str]:
         return None
 
     try:
-        response = requests.get(url, timeout=timeout, allow_redirects=True)
+        response = public_request("GET", url, timeout=timeout, allow_redirects=True)
 
         if response.status_code != 200:
             logger.error(

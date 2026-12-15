@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 import { env } from '@/lib/server-env';
+import { buildBackendUrl, fetchBackend } from './backend-url';
+import { resolveProxyRoute, type ProxyBase } from './proxy-routes';
 
 const METHODS_WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-function buildUrl(backendPath: string, qs?: string): string {
-  return qs ? `${env.BACKEND_URL}${backendPath}?${qs}` : `${env.BACKEND_URL}${backendPath}`;
-}
 
 // Extract and forward the request body; multipart is streamed, everything else buffered as text.
 async function prepareBody(
@@ -107,7 +105,8 @@ async function proxyToBackend(
 
   try {
     const { searchParams } = new URL(request.url);
-    const url = buildUrl(backendPath, searchParams.toString());
+    const url = buildBackendUrl(env.BACKEND_URL, backendPath, searchParams);
+    if (!url) return NextResponse.json({ error: 'Invalid backend path' }, { status: 400 });
 
     const headers: Record<string, string> = { ...baseHeaders };
     if (env.INTERNAL_API_SECRET) {
@@ -125,7 +124,7 @@ async function proxyToBackend(
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchBackend(url, {
         method,
         headers,
         body,
@@ -143,6 +142,7 @@ async function proxyToBackend(
       throw fetchErr;
     }
 
+    if (method === 'HEAD') return new NextResponse(null, { status: response.status });
     if (!response.ok) {
       return await errorResponseFromBackend(response, errorLabel);
     }
@@ -167,6 +167,18 @@ export async function forwardRequest(
   if (authResult instanceof NextResponse) return authResult;
 
   return proxyToBackend(request, method, backendPath, errorLabel, authResult.headers, options);
+}
+
+export async function forwardScopedRequest(
+  request: NextRequest,
+  base: ProxyBase,
+  segments: readonly string[] | undefined,
+  errorLabel: string,
+  options: { timeoutMs?: number; passBody?: boolean } = {},
+): Promise<NextResponse> {
+  const path = resolveProxyRoute(base, segments);
+  if (!path) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  return forwardRequest(request, request.method, path, errorLabel, options);
 }
 
 /**

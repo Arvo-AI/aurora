@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthenticatedUser } from '@/lib/auth-helper'
 
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
       ? `${API_BASE_URL}/api/kubectl/connections?token=${encodeURIComponent(token)}`
       : `${API_BASE_URL}/api/kubectl/connections`
 
-    const backendResp = await fetch(url, {
+    const backendResp = await fetchFromBackend(url, {
       method: 'GET',
       headers: authHeaders,
     })

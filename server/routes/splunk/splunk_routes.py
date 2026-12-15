@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Optional
 
 import requests
+from utils.web.outbound import connector_request
 from flask import Blueprint, jsonify, request
 
 from routes.splunk.tasks import process_splunk_alert
@@ -84,7 +85,7 @@ class SplunkClient:
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         url = f"{self.base_url}{path}"
         try:
-            response = requests.request(
+            response = connector_request(
                 method, url, headers=self.headers, timeout=SPLUNK_TIMEOUT, verify=SPLUNK_SSL_VERIFY, **kwargs
             )
             response.raise_for_status()

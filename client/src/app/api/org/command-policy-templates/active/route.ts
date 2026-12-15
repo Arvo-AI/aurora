@@ -1,3 +1,4 @@
+import { fetchFromBackend } from "@/lib/backend-url";
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-helper";
 
@@ -7,7 +8,7 @@ export async function DELETE() {
   if (!API_BASE_URL) return NextResponse.json({ error: "BACKEND_URL not configured" }, { status: 500 });
   const authResult = await getAuthenticatedUser();
   if (authResult instanceof NextResponse) return authResult;
-  const res = await fetch(`${API_BASE_URL}/api/org/command-policy-templates/active`, {
+  const res = await fetchFromBackend(`${API_BASE_URL}/api/org/command-policy-templates/active`, {
     method: "DELETE",
     headers: authResult.headers,
   });

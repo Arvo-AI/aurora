@@ -88,15 +88,16 @@ def flask_app():
 class TestSetRlsVarsFromRequest:
     """``_set_rls_vars`` must read identity from the Flask request and SET it."""
 
-    def test_both_headers_set_both_vars(self, fresh_pool, flask_app):
-        """X-User-ID + X-Org-ID -> both SET statements run before yield."""
+    def test_verified_org_sets_both_vars(self, fresh_pool, flask_app):
+        """Only the verified organization reaches the database connection."""
         pool, factory = fresh_pool
         connection, cursor = _make_conn()
         factory.return_value.getconn.return_value = connection
 
         with flask_app.test_request_context(
-            "/api/x", headers={"X-User-ID": "u-1", "X-Org-ID": "org-7"},
+            "/api/x", headers={"X-User-ID": "u-1", "X-Org-ID": "unverified-fixture"},
         ):
+            g._org_id_resolved = "org-7"
             with pool.get_connection():
                 executes = list(cursor.execute.call_args_list)
 

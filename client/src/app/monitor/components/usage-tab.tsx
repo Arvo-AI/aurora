@@ -14,6 +14,7 @@ import {
   CHART_COLORS, type Period,
 } from './charts';
 import { getEnv } from '@/lib/env';
+import ModelRoutingPanel from './model-routing-panel';
 
 interface UsageSummary {
   total_cost: number;
@@ -419,6 +420,8 @@ export default function UsageTab({ period }: { period: Period }) {
       </div>
 
       {/* Cost over time -- lines, not stacked areas */}
+      <ModelRoutingPanel period={period} />
+
       <ChartPanel title="Estimated cost" subtitle={`${granularity === 'hour' ? 'Hourly' : granularity === 'week' ? 'Weekly' : 'Daily'} spend by model`} loading={costLoading}>
         {costLoading ? (
           <ChartSkeleton />

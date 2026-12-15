@@ -36,6 +36,7 @@ import InfrastructureVisualization from '@/components/incidents/InfrastructureVi
 import ExecutionWaterfall from './ExecutionWaterfall';
 import NextStepsConsole from './NextStepsConsole';
 import RuledOutConsole from './RuledOutConsole';
+import RoutingStrip from './RoutingStrip';
 import { ReactFlowProvider } from '@xyflow/react';
 import { connectorRegistry } from '@/components/connectors/ConnectorRegistry';
 import { useExecutionCapabilities } from '@/hooks/use-execution-capabilities';
@@ -563,6 +564,10 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
           {/* Ruled Out / Not Checked — collapsible console style */}
           {summaryTrailing && (
             <RuledOutConsole text={summaryTrailing} citations={citations} onCitationClick={setSelectedCitation} />
+          )}
+
+          {incident.auroraStatus === 'complete' && (
+            <RoutingStrip incidentId={incident.id} canWrite={canWrite} />
           )}
 
           <ContinueInvestigation

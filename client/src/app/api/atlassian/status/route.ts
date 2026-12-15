@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 
@@ -13,7 +14,7 @@ export async function GET() {
     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/atlassian/status`, {
+      response = await fetchFromBackend(`${API_BASE_URL}/atlassian/status`, {
         headers: { ...authHeaders, 'Accept': 'application/json' },
         credentials: 'include',
         cache: 'no-store',

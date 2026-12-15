@@ -122,6 +122,11 @@ def client_factory(mock_server, monkeypatch):
     """ServiceNowClient pointed at the mock: the https/domain guard is bypassed ONLY here."""
     state, base = mock_server
     monkeypatch.setattr(sn, "normalize_instance_url", lambda raw: raw.rstrip("/"))
+    from utils.web import outbound
+    def fixture_address(host, port, **_kwargs):
+        assert host == "127.0.0.1" and port in {9, int(base.rsplit(":", 1)[-1])}
+        return host
+    monkeypatch.setattr(outbound, "checked_address", fixture_address)
     sn._token_cache.clear()
     state.requests.clear()
     state.token_calls = 0
@@ -177,13 +182,13 @@ def test_add_work_note_patches_the_record(client_factory):
 
 def test_forbidden_work_note_surfaces_a_403(client_factory, monkeypatch):
     client, _ = client_factory()
-    real_request = requests.request
+    real_request = sn.connector_request
 
     def with_force(method, url, **kw):
         kw.setdefault("headers", {})["X-Force-Status"] = "403"
         return real_request(method, url, **kw)
 
-    monkeypatch.setattr(sn.requests, "request", with_force)
+    monkeypatch.setattr(sn, "connector_request", with_force)
     with pytest.raises(sn.ServiceNowAPIError) as exc:
         client.add_work_note(SYS_ID, "note")
     assert exc.value.status_code == 403

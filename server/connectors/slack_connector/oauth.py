@@ -22,6 +22,7 @@ REDIRECT_URI = f"{base_url}/slack/callback"
 SLACK_SCOPES = [
     "app_mentions:read",    # Listen for @Aurora mentions in channels
     "chat:write",           # Send messages
+    "pins:write",           # Pin the RCA in an incident's own channel
     "channels:join",        # Join public channels (activate -> conversations.join)
     "channels:manage",      # Create channels, invite users, set topics; leave public channels (deactivate -> conversations.leave)
     "channels:read",        # List public channels

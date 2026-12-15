@@ -15,34 +15,9 @@ from . import cloud_exec_tool
 cloud_exec = cloud_exec_tool.cloud_exec
 _ISOLATED_HOME = getattr(cloud_exec_tool, "_ISOLATED_HOME", os.path.expanduser("~"))
 from .iac_tool import run_iac_tool
+from utils.terminal.isolation import SAFE_ENV_KEYS as _SAFE_ENV_KEYS, terminal_environment as _build_sanitized_env
 
 logger = logging.getLogger(__name__)
-
-
-# Keys that are safe to pass through to child processes.
-# Everything else (VAULT_TOKEN, DATABASE_URL, SECRET_KEY, etc.) is stripped.
-_SAFE_ENV_KEYS = {
-    "PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
-    "TZ", "HOSTNAME", "PWD", "LOGNAME",
-    "ENABLE_POD_ISOLATION",
-    "TMPDIR", "TEMP", "TMP",
-    "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
-}
-
-
-def _build_sanitized_env() -> Dict[str, str]:
-    """Build a minimal environment dict from the current process env.
-
-    Only passes through safe, non-secret variables so that commands
-    executed via terminal_exec cannot inspect server secrets like
-    VAULT_TOKEN, DATABASE_URL, or cloud credentials.
-    """
-    sanitized = {}
-    for key in _SAFE_ENV_KEYS:
-        value = os.environ.get(key)
-        if value is not None:
-            sanitized[key] = value
-    return sanitized
 
 
 def _has_shell_metacharacters(command: str) -> bool:

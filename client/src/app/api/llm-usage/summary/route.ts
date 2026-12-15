@@ -1,3 +1,4 @@
+import { fetchFromBackend } from '@/lib/backend-url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedUser } from '@/lib/auth-helper';
 import { isAdmin } from '@/lib/roles';
@@ -13,7 +14,7 @@ export async function GET(request: NextRequest) {
     if (!isAdmin(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     const params = request.nextUrl.searchParams.toString();
     const url = `${API_BASE_URL}/api/llm-usage/summary${params ? `?${params}` : ''}`;
-    const response = await fetch(url, { method: 'GET', headers: authHeaders, credentials: 'include', cache: 'no-store' });
+    const response = await fetchFromBackend(url, { method: 'GET', headers: authHeaders, credentials: 'include', cache: 'no-store' });
     if (!response.ok) {
       const text = await response.text();
       return NextResponse.json({ error: text || 'Failed to fetch usage summary' }, { status: response.status });

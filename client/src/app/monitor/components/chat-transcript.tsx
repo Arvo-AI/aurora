@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowLeft, ExternalLink, Eye } from 'lucide-react';
 import { useQuery, jsonFetcher } from '@/lib/query';
 import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
+import { ShareChatButton } from '@/components/chat/share-chat-button';
 import { ChartPanel, EmptyState } from './charts';
 import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
 
@@ -37,7 +38,7 @@ interface TranscriptResponse {
 }
 
 /**
- * Read-only view of another user's chat, rendered with the chat's own
+ * Read-only view of a chat, rendered with the chat's own
  * MessageItem. Read-only because no socket is passed: without `sendRaw`, the
  * tool widgets' approval buttons can't send anything, and `onUpdateMessage`
  * here only changes local display state (expanding a tool call).
@@ -96,7 +97,7 @@ export default function ChatTranscript({
         <ChartPanel title={chat.title} subtitle={`${chat.message_count} messages`} className="min-w-0">
           <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-md bg-zinc-800/40 border border-zinc-700/40 text-xs text-zinc-400">
             <Eye className="h-3.5 w-3.5 shrink-0" />
-            Read-only view of another user&apos;s chat. Secrets are redacted.
+            Read-only view. Secrets are redacted.
             {chat.truncated && ` Showing the first ${messages.length} messages.`}
           </div>
           <div className="space-y-1">
@@ -161,6 +162,9 @@ export default function ChatTranscript({
               </ul>
             )}
           </ChartPanel>
+
+          {/* Renders only for the chat's owner. */}
+          <ShareChatButton sessionId={sessionId} panel={content => <ChartPanel title="Sharing">{content}</ChartPanel>} />
         </div>
       </div>
     </div>

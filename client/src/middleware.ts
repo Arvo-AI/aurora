@@ -1,6 +1,7 @@
 import { auth } from "@/auth"
 import { NextResponse } from "next/server"
 import { ROLE_ADMIN } from "@/lib/roles"
+import { hasUnsafePathname } from "@/lib/backend-path"
 
 // Public routes that don't require authentication
 const publicRoutes = [
@@ -27,6 +28,8 @@ const publicRoutes = [
   "/laptop/claim",        // A laptop's claim link: signs a signed-out visitor in to its workspace
   "/api/laptops/enter",   // The exchange behind that link (the link is the proof)
   "/api/ping",            // Connection health check
+  "/share",               // A chat shared by link (the backend decides who may read it)
+  "/api/shared-chats",    // The read behind that page
 ]
 
 // Routes that should redirect authenticated users away
@@ -48,6 +51,14 @@ function sanitizeResponse(response: NextResponse): NextResponse {
 
 export default auth((req) => {
   const { nextUrl } = req
+
+  // Route handlers put path parts into backend URLs, and a "." or ".." part
+  // (however it is encoded) would make that URL resolve to another backend route.
+  // No page or API path here legitimately contains one.
+  if (hasUnsafePathname(nextUrl.pathname)) {
+    return sanitizeResponse(NextResponse.json({ error: "Invalid path" }, { status: 400 }))
+  }
+
   const isLoggedIn = !!req.auth?.user?.id
   
   const isPublicRoute = publicRoutes.some(route =>
@@ -91,8 +102,7 @@ export default auth((req) => {
 
   // Force email verification: redirect to /sign-in?mode=verify-email if not verified
   const isVerifyEmailRoute = nextUrl.pathname.startsWith('/sign-in') && nextUrl.searchParams.get('mode') === 'verify-email'
-  const emailVerifiedCookie = req.cookies.get('aurora-email-verified')?.value === req.auth?.user?.id
-  if (isLoggedIn && req.auth?.user?.emailVerified === false && !emailVerifiedCookie
+  if (isLoggedIn && req.auth?.user?.emailVerified === false
       && !isVerifyEmailRoute && !isChangePasswordRoute && !isApiRoute) {
     return sanitizeResponse(NextResponse.redirect(new URL("/sign-in?mode=verify-email", nextUrl)))
   }

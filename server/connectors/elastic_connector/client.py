@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 import requests
+from utils.web.outbound import connector_request
 
 from utils.elastic_config import ELASTIC_SSL_VERIFY
 from utils.log_sanitizer import sanitize
@@ -452,7 +453,7 @@ class ElasticClient:
 
         for attempt in range(retries + 1):
             try:
-                response = requests.request(
+                response = connector_request(
                     method,
                     url,
                     headers=req_headers,

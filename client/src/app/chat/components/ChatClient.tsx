@@ -11,6 +11,7 @@ import dynamic from "next/dynamic";
 import { MessageList } from "@/components/chat/message-list";
 import EnhancedChatInput from "@/components/chat/enhanced-chat-input";
 import EmptyStateHeader from "@/components/chat/empty-state-header";
+import { ShareChatButton } from "@/components/chat/share-chat-button";
 
 // Dynamic imports for heavy components
 const DynamicPrompts = dynamic(() => import("@/components/DynamicPrompts"), {
@@ -551,7 +552,10 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     const showSubAgentPanel = !!(selectedSubAgent && linkedIncidentId);
     return (
       <div className="flex h-full w-full overflow-hidden">
-        <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+        <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden">
+        {currentSessionId && (
+          <div className="absolute top-2 right-4 z-20"><ShareChatButton sessionId={currentSessionId} /></div>
+        )}
 
         {/* Messages — full-width so scrollbar sits at page edge */}
         <div className="flex-1 min-h-0">

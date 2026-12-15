@@ -5,7 +5,9 @@ This module handles all MCP server connections, tool discovery, and execution.
 Extracted from cloud_tools.py to improve code organization and maintainability.
 """
 
+from contextlib import asynccontextmanager
 from typing import Any, Dict, Optional, List, Callable
+import hashlib
 import threading
 import json
 import asyncio
@@ -16,6 +18,7 @@ import os
 import time
 import shutil
 import concurrent.futures
+import contextvars
 from functools import wraps
 from datetime import datetime
 from pydantic import BaseModel, Field
@@ -99,7 +102,8 @@ def summarize_mcp_tool_action(tool_name: str, kwargs: dict) -> str:
 class RealMCPServerManager:
     """Manages connections to real MCP servers via stdio transport."""
     
-    def __init__(self):
+    def __init__(self, *, github_owner=None):
+        self.github_owner = github_owner
         self.server_processes = {}
         self.server_sessions = {}
         self.message_id = 1
@@ -147,6 +151,8 @@ class RealMCPServerManager:
             
     async def start_mcp_server(self, server_type: str, user_credentials: Dict = None) -> Optional[subprocess.Popen]:
         """Start a real MCP server process."""
+        if server_type == "github" and not self.github_owner:
+            return None
         # AWS MCP server disabled - dependency conflicts with boto3/rsa versions
         if server_type == "aws":
             logging.info("AWS MCP server is disabled")
@@ -228,7 +234,7 @@ class RealMCPServerManager:
                 github_binary = shutil.which("github-mcp-server") or "/usr/local/bin/github-mcp-server"
                 github_token = ""
                 if user_credentials and "github" in user_credentials:
-                    github_token = str(user_credentials["github"].get("access_token", ""))
+                    github_token = user_credentials["github"].get("access_token") or ""
                 
                 if not github_token:
                     logging.error(" GitHub token is required for GitHub MCP server")
@@ -303,7 +309,7 @@ output = json
                 # GitHub credentials passed as env vars to the native binary
                 elif server_type == "github":
                     if "github" in user_credentials:
-                        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = str(user_credentials["github"].get("access_token", ""))
+                        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = user_credentials["github"].get("access_token") or ""
                         env["GITHUB_TOOLSETS"] = "all"
                     # github-mcp-server reads GITHUB_HOST (not GITHUB_API_URL) to
                     # target GitHub Enterprise; unset means github.com.
@@ -317,16 +323,18 @@ output = json
             # Popen object is still used with its synchronous stdin/stdout
             # pipes in send_mcp_message, so we keep subprocess.Popen here rather
             # than switching to asyncio.create_subprocess_exec.
-            process = await asyncio.to_thread(
-                subprocess.Popen,
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-                text=True,
-                bufsize=1,
-            )
+            spawn = asyncio.create_task(asyncio.to_thread(
+                subprocess.Popen, cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env, text=True, bufsize=1,
+            ))
+            try:
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                process = await spawn
+                process.kill()
+                await asyncio.to_thread(process.wait)
+                raise
+            self.server_processes[server_type] = process
 
             # Give the process a moment to start
             startup_wait = 0.5
@@ -337,12 +345,11 @@ output = json
                 # Process has already exited
                 stdout, stderr = process.communicate()
                 logging.error(f" MCP server {server_type} failed to start. Exit code: {process.returncode}")
-                logging.error(f"Stdout: {stdout}")
-                logging.error(f"Stderr: {stderr}")
+                if server_type != "github":
+                    logging.error(f"Stdout: {stdout}")
+                    logging.error(f"Stderr: {stderr}")
                 return None
             
-            # Store the process
-            self.server_processes[server_type] = process
             
             return process
             
@@ -407,6 +414,9 @@ output = json
                 while time.time() - start_time < timeout:
                     line = proc.stdout.readline()
                     if not line:
+                        if proc.poll() is not None:
+                            logging.warning(f"MCP server {server_type} exited before replying")
+                            return None
                         continue
                     
                     try:
@@ -439,12 +449,27 @@ output = json
             logging.error(f" Error sending message to MCP server {server_type}: {str(e)}")
             return None
     
-    async def initialize_mcp_server(self, server_type: str, user_id: str = None) -> bool:
+    def process_alive(self, server_type: str) -> bool:
+        info = self.server_processes.get(server_type)
+        process = info.get("process") if isinstance(info, dict) else info
+        return bool(process) and process.poll() is None
+
+    def kill_process(self, server_type: str) -> None:
+        """End the process without waiting. A call blocked on its output then fails and returns."""
+        info = self.server_processes.get(server_type)
+        process = info.get("process") if isinstance(info, dict) else info
+        if process and process.poll() is None:
+            process.kill()
+
+    async def initialize_mcp_server(self, server_type: str, user_id: str = None, credentials: Dict = None) -> bool:
         """Initialize MCP server with handshake.
         
         Uses the same threading lock as send_mcp_message to prevent restarting
-        the server while requests are in flight.
+        the server while requests are in flight. credentials, when given, are the
+        ones the caller already resolved for user_id, so they are not read twice.
         """
+        if server_type == "github" and (not user_id or user_id != self.github_owner):
+            return False
         # AWS MCP server disabled - dependency conflicts with boto3/rsa versions
         if server_type == "aws":
             logging.info("AWS MCP server is disabled")
@@ -454,9 +479,9 @@ output = json
         server_lock = self._get_server_lock(server_type)
         
         with server_lock:
-            return await self._initialize_mcp_server_impl(server_type, user_id)
+            return await self._initialize_mcp_server_impl(server_type, user_id, credentials)
     
-    async def _initialize_mcp_server_impl(self, server_type: str, user_id: str = None) -> bool:
+    async def _initialize_mcp_server_impl(self, server_type: str, user_id: str = None, flat_credentials: Dict = None) -> bool:
         """Internal implementation of initialize_mcp_server (called with lock held)."""
         try:
             # Get server configuration
@@ -467,7 +492,8 @@ output = json
             
             # Set up credentials for the server
             if user_id:
-                flat_credentials = self.get_credentials_for_server(server_type, user_id)
+                if flat_credentials is None:
+                    flat_credentials = self.get_credentials_for_server(server_type, user_id)
                 if flat_credentials:
                     logging.info(f" {server_type.capitalize()} credentials configured for MCP server")
                     
@@ -735,7 +761,15 @@ output = json
                 return {}
             
             # Get user credentials from Aurora's database
-            credentials = get_user_cloud_credentials(user_id)
+            if server_type == "github":
+                from utils.auth.stateless_auth import get_org_id_for_user
+                from utils.auth.token_management import get_token_data
+                org = get_org_id_for_user(user_id, fresh=True)
+                if not org or user_id != self.github_owner:
+                    return {}
+                credentials = {"github": get_token_data(user_id, "github", org_id=org, raise_on_error=True) or {}}
+            else:
+                credentials = get_user_cloud_credentials(user_id)
             if not credentials:
                 # App-mode github users have no entries in user_tokens.
                 # Don't bail here — the github branch below will mint an
@@ -818,8 +852,160 @@ output = json
             logging.error(f" Error getting credentials for {server_type} MCP server: {str(e)}")
             return {}
 
-# Global MCP server manager
+# This manager is shared only for servers without GitHub credentials.
 _mcp_manager = RealMCPServerManager()
+
+
+# One GitHub MCP process per user, in this worker: started on that user's first call, reused by
+# their later calls and stopped once it has been idle. Starting one for every call cost each
+# call the process start and handshake again.
+GITHUB_MCP_IDLE_SECONDS = 180   # an unused process is stopped after this long
+GITHUB_MCP_CALL_SECONDS = 120   # a call still running after this long has its process ended
+GITHUB_MCP_WAIT_SECONDS = 60    # how long a call waits for the user's process to be free
+GITHUB_MCP_REAP_SECONDS = 15
+
+
+class _UserGitHubProcess:
+    def __init__(self, user_id):
+        self.manager = RealMCPServerManager(github_owner=user_id)
+        self.lock = threading.Lock()   # one call at a time: the process answers over one pipe
+        self.credential = None         # digest of the token the running process was started with
+        self.last_used = time.monotonic()
+        self.busy_since = None
+        self.retired = False           # access was removed: stop instead of reuse
+        self.closed = False
+
+    def stop(self):
+        self.credential = None
+        self.manager.cleanup()
+
+
+class _GitHubProcesses:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = {}
+        self._pid = None
+
+    def get(self, user_id):
+        with self._lock:
+            if self._pid != os.getpid():
+                # First use, or a forked worker: processes and the reaper thread of a parent are not ours.
+                self._pid = os.getpid()
+                self._entries = {}
+                threading.Thread(target=self._reap_forever, name="github-mcp-reaper", daemon=True).start()
+            entry = self._entries.get(user_id)
+            if entry is None or entry.closed:
+                entry = self._entries[user_id] = _UserGitHubProcess(user_id)
+            return entry
+
+    def retire(self, user_id):
+        """Stop the user's process now, or as soon as the call using it returns."""
+        with self._lock:
+            entry = self._entries.get(user_id) if self._pid == os.getpid() else None
+        if entry is not None:
+            entry.retired = True
+            self.reap()
+
+    def reap(self):
+        now = time.monotonic()
+        with self._lock:
+            entries = list(self._entries.items())
+        for user_id, entry in entries:
+            if not entry.lock.acquire(blocking=False):
+                started = entry.busy_since
+                if started is not None and now - started > GITHUB_MCP_CALL_SECONDS:
+                    entry.manager.kill_process("github")
+                continue
+            try:
+                if entry.retired or now - entry.last_used >= GITHUB_MCP_IDLE_SECONDS:
+                    entry.closed = True
+                    entry.stop()
+                    with self._lock:
+                        if self._entries.get(user_id) is entry:
+                            del self._entries[user_id]
+            finally:
+                entry.lock.release()
+
+    def _reap_forever(self):
+        while True:
+            time.sleep(GITHUB_MCP_REAP_SECONDS)
+            try:
+                self.reap()
+            except Exception:
+                logging.exception("GitHub MCP process cleanup failed")
+
+    def close_all(self):
+        with self._lock:
+            entries, self._entries = list(self._entries.values()), {}
+        for entry in entries:
+            entry.closed = True
+            entry.manager.cleanup()
+
+
+_github_processes = _GitHubProcesses()
+
+
+async def _own_github_process(user_id):
+    """Wait for the user's process to be free and return it held."""
+    deadline = time.monotonic() + GITHUB_MCP_WAIT_SECONDS
+    while True:
+        entry = _github_processes.get(user_id)
+        if entry.lock.acquire(blocking=False):
+            if entry.retired and not entry.closed:
+                entry.closed = True
+                entry.stop()
+            if not entry.closed:
+                entry.busy_since = time.monotonic()
+                return entry
+            entry.lock.release()
+        elif time.monotonic() >= deadline:
+            raise RuntimeError("GitHub MCP server is busy")
+        await asyncio.sleep(0.05)
+
+
+@asynccontextmanager
+async def user_mcp_session(server_type, user_id):
+    if server_type != "github":
+        if not await _mcp_manager.initialize_mcp_server(server_type, user_id):
+            raise RuntimeError("MCP server could not be initialized")
+        yield _mcp_manager
+        return
+    from utils.auth.connector_access import may_use
+    # Checked on every call, not once per process: access that was removed ends here.
+    if not user_id or not may_use(user_id, "github"):
+        if user_id:
+            _github_processes.retire(user_id)
+        raise PermissionError("GitHub connection is unavailable to this account")
+    entry = await _own_github_process(user_id)
+    try:
+        # The credential is read on every call too. A process is reused only while it was
+        # started with the token the user has now, so a disconnect, a reconnect as someone
+        # else or a renewed token starts a new one.
+        credentials = entry.manager.get_credentials_for_server("github", user_id) or {}
+        token = credentials.get("GITHUB_PERSONAL_ACCESS_TOKEN")
+        digest = hashlib.sha256(f"{github_mcp_host()}\0{token}".encode()).hexdigest() if token else None
+        if not digest or digest != entry.credential or not entry.manager.process_alive("github"):
+            entry.stop()
+            if not digest or not await entry.manager.initialize_mcp_server("github", user_id, credentials=credentials):
+                raise RuntimeError("MCP server could not be initialized")
+            entry.credential = digest
+        yield entry.manager
+    except BaseException:
+        # A call that failed or was abandoned can leave the process mid-reply: the next one starts clean.
+        entry.stop()
+        raise
+    finally:
+        entry.busy_since = None
+        entry.last_used = time.monotonic()
+        entry.lock.release()
+
+
+async def call_user_mcp_tool(server_type, user_id, tool_name, arguments):
+    if server_type != "github":
+        return await _mcp_manager.call_mcp_tool(server_type, tool_name, arguments)
+    async with user_mcp_session(server_type, user_id) as manager:
+        return await manager.call_mcp_tool(server_type, tool_name, arguments)
+
 
 # Cache for user credentials to avoid repeated database calls
 _user_credentials_cache = {}
@@ -999,7 +1185,7 @@ def run_async_in_thread(coro, timeout=60, raise_errors=False):
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        future = executor.submit(run_coro)
+        future = executor.submit(contextvars.copy_context().run, run_coro)
         try:
             return future.result(timeout=timeout)  # Configurable timeout
         except concurrent.futures.TimeoutError:
@@ -1145,19 +1331,11 @@ async def get_real_mcp_tools_for_user(user_id: str) -> List:
             """Initialize a single MCP server and return its tools."""
             try:
                 logging.info(f"Initializing {server_type} MCP server...")
-                success = await _mcp_manager.initialize_mcp_server(server_type, user_id)
-                if success:
-                    tools = await _mcp_manager.list_mcp_tools(server_type)
-                    if tools:
-                        # Add server_type to each tool for later identification
-                        for tool in tools:
-                            tool['server_type'] = server_type
-                        logging.info(f" Added {len(tools)} tools from {server_type} MCP server")
-                        return tools
-                    else:
-                        logging.warning(f" No tools found from {server_type} MCP server")
-                else:
-                    logging.warning(f" Failed to initialize {server_type} MCP server, continuing with native tools")
+                async with user_mcp_session(server_type, user_id) as manager:
+                    tools = await manager.list_mcp_tools(server_type)
+                    for tool in tools:
+                        tool["server_type"] = server_type
+                    return tools
             except Exception as e:
                 logging.error(f" Error with {server_type} MCP server: {str(e)}")
             return []
@@ -1186,7 +1364,7 @@ async def get_real_mcp_tools_for_user(user_id: str) -> List:
         logging.error(f" Error getting real MCP tools for user {user_id}: {str(e)}")
         return []
 
-def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_tool_start=None, send_tool_completion=None, send_tool_error=None, run_async_in_thread=None) -> List:
+def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_tool_start=None, send_tool_completion=None, send_tool_error=None, run_async_in_thread=None, *, actor_user_id=None) -> List:
     """Convert MCP tool definitions to LangChain tools."""
     tools = []
     
@@ -1430,11 +1608,12 @@ def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_too
                     
                     # Run the async call in a separate thread
                     result = run_async_in_thread(
-                        _mcp_manager.call_mcp_tool(
-                            server_type, 
+                        call_user_mcp_tool(
+                            server_type, actor_user_id,
                             original_tool_name, 
                             actual_kwargs
-                        )
+                        ),
+                        raise_errors=(server_type == "github"),
                     ) if run_async_in_thread else None
                     
                     # If AWS model is still initializing, retry with short backoff
@@ -1664,6 +1843,7 @@ def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_too
 # Register cleanup handler
 import atexit
 atexit.register(_mcp_manager.cleanup)
+atexit.register(_github_processes.close_all)
 
 # Log MCP configuration status  
 logging.info("REAL MCP INTEGRATION ACTIVE: Connected to official MCP servers using real protocol implementation")

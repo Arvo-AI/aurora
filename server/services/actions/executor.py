@@ -7,6 +7,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
+from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
+from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 
@@ -28,7 +31,7 @@ def dispatch_action(
                 raise ValueError(f"Action {action_id} not found")
             # Scope by org explicitly: RLS is a no-op when the DB role bypasses it.
             cur.execute(
-                "SELECT id, org_id, name, instructions, mode FROM actions WHERE id = %s AND org_id = %s",
+                "SELECT id, org_id, name, instructions, mode, trigger_config FROM actions WHERE id = %s AND org_id = %s",
                 (action_id, user_org_id),
             )
             row = cur.fetchone()
@@ -40,19 +43,27 @@ def dispatch_action(
                 "name": row[2],
                 "instructions": row[3],
                 "mode": row[4],
+                "trigger_config": row[5],
             }
 
     org_id = action["org_id"]
+    is_monitor = marked_monitor(action.get("trigger_config"))
+    if is_monitor and not monitors_are_actions():
+        # Kept for when MONITORING_VERSION is actions again; on any other version it does not run.
+        raise ValueError(f"Action {action_id} not found")
 
     from chat.background.task import is_background_chat_allowed
     if not is_background_chat_allowed(user_id):
-        _create_run(
-            action_id, org_id, user_id,
-            incident_id=trigger_context.get("incident_id"),
-            trigger_context=trigger_context,
-            status="error",
-            error="Rate limited - too many background chats in the last 5 minutes",
-        )
+        # A monitor that was never started leaves no run: an error row would replace
+        # its last verdict and count as its last run when the schedule is worked out.
+        if not is_monitor:
+            _create_run(
+                action_id, org_id, user_id,
+                incident_id=trigger_context.get("incident_id"),
+                trigger_context=trigger_context,
+                status="error",
+                error="Rate limited - too many background chats in the last 5 minutes",
+            )
         raise ValueError("Rate limited")
 
     if trigger_context.get("incident_id"):
@@ -60,7 +71,23 @@ def dispatch_action(
             trigger_context["incident_id"], user_id
         )
 
-    full_prompt, rail_text = build_action_prompt(action, trigger_context)
+    # A monitor's first run is the study, every later run is handed it.
+    study = None
+    trigger_context.pop("study", None)
+    if is_monitor:
+        study = saved_study(user_id, action)
+        if study is None:
+            trigger_context["study"] = True
+
+    # A monitor's PROBLEM opens an incident: every run is handed what it raised before.
+    raised = None
+    if is_monitor:
+        try:
+            raised = raised_incidents(user_id, action_id)
+        except Exception:
+            logger.exception("[Actions] Could not load the incidents of monitor %s", action_id)
+
+    full_prompt, rail_text = build_action_prompt(action, trigger_context, study, raised)
 
     run_id = _create_run(
         action_id, org_id, user_id,
@@ -79,6 +106,12 @@ def dispatch_action(
         "action_id": action_id,
         "run_id": run_id,
     }
+    # Read by the background task to pick the monitor model.
+    if (action.get("trigger_config") or {}).get("monitor") is True:
+        trigger_meta["monitor"] = True
+        # The study run uses the main model, not the monitor model.
+        if trigger_context.get("study") is True:
+            trigger_meta["monitor_study"] = True
 
     try:
         session_id = create_background_chat_session(
@@ -87,7 +120,7 @@ def dispatch_action(
             trigger_metadata=trigger_meta,
         )
     except Exception:
-        _update_run(run_id, user_id, status="error", error="Failed to create chat session")
+        _fail_start(run_id, user_id, is_monitor, "Failed to create chat session")
         raise
 
     # Stay pending until the worker starts. started_at is this insert, and the
@@ -100,13 +133,13 @@ def dispatch_action(
             session_id=session_id,
             initial_message=full_prompt,
             trigger_metadata=trigger_meta,
-            mode=action["mode"],
+            mode=MONITOR_MODE if is_monitor else action["mode"],
             rail_text=rail_text,
             send_notifications=False,
             incident_id=trigger_context.get("incident_id"),
         )
     except Exception as e:
-        _update_run(run_id, user_id, status="error", error=f"Failed to enqueue: {e}")
+        _fail_start(run_id, user_id, is_monitor, f"Failed to enqueue: {e}", session_id)
         raise
 
     logger.info("[Actions] Dispatched action as run (session created)")
@@ -182,8 +215,15 @@ def _dispatch_postmortem_via_action(user_id: str, incident_id: str) -> None:
 def build_action_prompt(
     action: Dict[str, Any],
     trigger_context: Dict[str, Any],
+    study: Optional[str] = None,
+    raised: Optional[list] = None,
 ) -> Tuple[str, str]:
-    """Build (full_prompt, rail_text) for an action run."""
+    """Build (full_prompt, rail_text) for an action run.
+
+    study is a monitor's saved study, for a run after its first.
+    trigger_context["study"] marks the run that writes it.
+    raised is the incidents the monitor's earlier runs opened, with what each investigation found.
+    """
     rail_text = action["instructions"]
 
     parts = [
@@ -197,14 +237,18 @@ def build_action_prompt(
     if ctx:
         parts += ["", "## Context", ctx]
 
-    parts += [
-        "",
-        "## Guidelines",
-        "- Use your available tools to complete the task.",
-        "- If you need to make infrastructure changes, open a PR rather than applying directly.",
-        "- When editing an existing repo file, use the provider's anchored edit operation where available (Bitbucket: the `edit_file` action); never overwrite a file you already read via a full-content upload.",
-        "- Report what you did and any issues encountered.",
-    ]
+    # A monitor changes nothing, so it is not told how to make changes: its own
+    # guidelines are the Monitor section at the end.
+    monitor = marked_monitor(action.get("trigger_config"))
+    if not monitor:
+        parts += [
+            "",
+            "## Guidelines",
+            "- Use your available tools to complete the task.",
+            "- If you need to make infrastructure changes, open a PR rather than applying directly.",
+            "- When editing an existing repo file, use the provider's anchored edit operation where available (Bitbucket: the `edit_file` action); never overwrite a file you already read via a full-content upload.",
+            "- Report what you did and any issues encountered.",
+        ]
 
     # Auto-maintain a living artifact on every action so results accumulate
     # across runs without the user having to ask for it. Always applied; if the
@@ -219,6 +263,16 @@ def build_action_prompt(
         '- Reconcile rather than regenerate: add new findings, remove anything now resolved, keep items the user edited or added, and never re-add anything the user deleted or listed under a "False positives" / "Won\'t fix" section.',
         "- If there is nothing new to record, leave the document unchanged.",
     ]
+
+    if monitor:
+        if trigger_context.get("study") is True:
+            parts += ["", "## Study", *first_run_lines(action)]
+        elif study:
+            parts += ["", "## Study", *later_run_lines(study)]
+        before = incident_later_lines(raised)
+        if before:
+            parts += ["", "## Incidents", *before]
+        parts += ["", "## Monitor", *monitor_prompt_lines()]
 
     return "\n".join(parts), rail_text
 
@@ -293,6 +347,24 @@ def _create_run(
             )
             conn.commit()
     return run_id
+
+
+def _fail_start(run_id: str, user_id: str, is_monitor: bool, error: str,
+                session_id: Optional[str] = None) -> None:
+    """A run that never started. A monitor's is dropped, so its last verdict and schedule stand.
+
+    The chat session made for it goes with it: nothing else points at that session.
+    """
+    if not is_monitor:
+        _update_run(run_id, user_id, status="error", error=error)
+        return
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, log_prefix="[Actions:fail_start]")
+            cur.execute("DELETE FROM action_runs WHERE id = %s", (run_id,))
+            if session_id:
+                cur.execute("DELETE FROM chat_sessions WHERE id = %s", (session_id,))
+            conn.commit()
 
 
 def _update_run(
