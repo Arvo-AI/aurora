@@ -22,9 +22,11 @@ def check_internal_service_secret(expected: str, *, exempt: bool):
     configured = valid_internal_secret(expected)
     if verified or (exempt and configured) or (not configured and internal_secret_optional()):
         return None
+    # A shared chat's path holds its link token: log the route, not the token.
+    path = "/chat_api/shared/<redacted>" if request.path.startswith("/chat_api/shared/") else request.path
     logger.warning(
         "Rejected request missing/invalid X-Internal-Secret: %s %s from %s",
-        request.method, request.path, request.remote_addr,
+        request.method, path, request.remote_addr,
     )
     return jsonify({"error": "Forbidden: invalid or missing X-Internal-Secret header"}), 403
 
