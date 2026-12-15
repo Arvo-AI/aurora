@@ -191,23 +191,23 @@ def _already_posted(client, target, incident_id):
     """The RCA an earlier attempt left, or None. Slack can accept a post whose response
     never arrives, so an attempt that follows one which reached the post looks first:
     in the target's thread, in the thread of an earlier target in the same channel,
-    and in the channel itself where the RCA may be a message (its own message, or a
-    reply whose parent was gone when it arrived)."""
+    and in the channel itself where the RCA may be a message (its own message, also
+    one sent before thread replies were turned back on, or a reply whose parent was
+    gone when it arrived)."""
     from utils.notifications.slack_notification_service import find_source_rca_reply
 
     if "post_attempted_at" not in target:
         return None
     since = target["post_attempted_at"] - _CLOCK_MARGIN
     delivery_id = _delivery_id(incident_id)
-    if target.get("in_channel") or target.get("own"):
+    if target.get("in_channel") or target.get("own") or target.get("channel_attempted"):
         posted = incident_channel.find_posted(client, target["channel"], incident_channel.RCA_EVENT,
                                               delivery_id, since)
         if posted:
             return posted
-    threads = [] if target.get("in_channel") else [target["ts"]]
-    if target.get("attempted_ts") not in (None, *threads):
-        threads.append(target["attempted_ts"])
-    for parent in threads:
+    # The saved post too when the RCA now goes in the channel: an earlier attempt may
+    # have replied under it before thread replies were turned off.
+    for parent in dict.fromkeys(ts for ts in (target.get("ts"), target.get("attempted_ts")) if ts):
         posted = find_source_rca_reply(client, target["channel"], parent, delivery_id, since)
         if posted:
             return posted
@@ -221,6 +221,7 @@ def _post_as_message(client, target, data, incident_id, now):
         logger.info("Slack RCA for %s was already in Slack", incident_id)
     else:
         target.setdefault("post_attempted_at", now)
+        target["channel_attempted"] = True  # a later attempt in the thread looks here too
         posted = incident_channel.send_rca(client, target["channel"], data, _delivery_id(incident_id))
     return posted["ts"]
 
@@ -257,10 +258,16 @@ def _post_rca(client, org, target, data, incident_id, now):
     """Place the RCA where the target and the workspace's thread setting say, and pin
     it when the channel is the incident's own and the workspace pins. Returns the
     RCA's ts, or None. Both settings are read before the post, so a failed read
-    retries the delivery instead of leaving a posted RCA unpinned."""
-    if not target.get("in_channel") and not get_org_preference(
-            org, incident_channel.REPLY_IN_THREAD, default=True, strict=True):
+    retries the delivery instead of leaving a posted RCA unpinned.
+
+    In a shared channel the thread setting decides on every attempt, also after a
+    send in the other mode failed; the incident's own channel is looked up again on
+    every attempt, with the setting, by _incident_channel_target."""
+    in_thread = get_org_preference(org, incident_channel.REPLY_IN_THREAD, default=True, strict=True)
+    if not in_thread:
         target["in_channel"] = True
+    elif not target.get("own"):
+        target.pop("in_channel", None)
     pin = bool(target.get("own")) and get_org_preference(org, incident_channel.PIN, default=True, strict=True)
     post = _post_as_message if target.get("in_channel") else _post_in_thread
     reply_ts = post(client, target, data, incident_id, now)
@@ -274,6 +281,9 @@ def _post_rca(client, org, target, data, incident_id, now):
 # bot_joined_channel.
 _STARTED_RETRY_DELAYS = (20, 60, 180, 600)
 _LOCK = "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))"
+# Statuses of an investigation still going on. The notice says Aurora is investigating,
+# so it is never posted once the investigation has ended, whether done or failed.
+_INVESTIGATING = ("queued", "pending", "running", "analyzing", "summarizing")
 
 
 def queue_started_notice(user_id, incident_id):
@@ -308,10 +318,11 @@ def _mark_started(user_id, incident_id, org, value):
 def _started_mark(cur, incident_id, org):
     """What is on record for the notice of an incident that may still get one: None,
     or the mark of an attempt whose send may have reached Slack. False when there is
-    nothing to do: the notice is posted, or the RCA is done or already in Slack."""
+    nothing to do: the notice is posted, the RCA is already in Slack, or the
+    investigation is not going on (done, failed, or never started)."""
     cur.execute("""SELECT slack_started_ts FROM incidents WHERE id=%s AND org_id=%s
                    AND source_type='incidentio' AND slack_source_reply_ts IS NULL
-                   AND aurora_status IS DISTINCT FROM 'complete'""", (incident_id, org))
+                   AND aurora_status IN %s""", (incident_id, org, _INVESTIGATING))
     row = cur.fetchone()
     if not row:
         return False
@@ -345,11 +356,15 @@ def _started_notice_locked(cur, conn, user_id, org, incident_id):
     data = _get_incident_data(incident_id, user_id)
     creds = get_credentials_from_db(user_id, "slack") or {}
     if not data or not creds.get("access_token"):
-        return False
+        return True  # both read None when a lookup fails as well: try again, within the retries
     client = SlackClient(creds["access_token"], retry_rate_limits=False)
     info = incident_channel.membership(user_id, client, data)
     if not info:
         return True
+    # The investigation may have ended during those lookups: ask again just before the send.
+    mark = _started_mark(cur, incident_id, org)
+    if mark is False:
+        return False
     ts = _send_started_once(client, info["id"], data, mark,
                             lambda value: _mark_started(user_id, incident_id, org, value))
     cur.execute("UPDATE incidents SET slack_started_ts=%s WHERE id=%s AND org_id=%s", (ts, incident_id, org))
@@ -360,7 +375,7 @@ def _started_notice_locked(cur, conn, user_id, org, incident_id):
 def _post_started_notice(user_id, incident_id):
     """Say in the incident's own Slack channel that Aurora is investigating.
     Returns True when it is worth trying again later (no channel yet, not invited,
-    or the attempt failed).
+    something it needs could not be read, or the attempt failed).
 
     Holds the lock the RCA delivery holds, from the check to the send, so the notice
     can never land under a finished RCA. The mark written before the send carries
@@ -369,6 +384,8 @@ def _post_started_notice(user_id, incident_id):
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             org = set_rls_context(cur, conn, user_id)
+            if not org:
+                return True  # the org lookup can fail for a moment: try again, within the retries
             if not _started_notice_wanted(org):
                 return False
             return _started_notice_locked(cur, conn, user_id, org, incident_id)
@@ -417,11 +434,11 @@ def _bot_joined_channel(user_id, channel):
     queue_for_incident_channel(user_id, channel)
 
 
-def queue_for_incident_channel(user_id, channel):
+def queue_for_incident_channel(user_id, channel, notices=True):
     """Queue what the incidents of this Slack channel are owed: the RCA if it is done,
-    else the notice. Each checks for itself that Aurora is in the channel. Called on an
-    invitation, and when incident.io names the channel of an incident that had none on
-    record (a later webhook of that incident)."""
+    else the notice (unless `notices` is False). Each checks for itself that Aurora is
+    in the channel. Called on an invitation, and when a later incident.io webhook of
+    the incident names the channel."""
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         org = set_rls_context(cur, conn, user_id)
         if not org:
@@ -434,7 +451,7 @@ def queue_for_incident_channel(user_id, channel):
     for owner, incident, done in rows:
         if done:
             queue_source_reply(owner, str(incident), again=True)
-        else:
+        elif notices:
             queue_started_notice(owner, str(incident))
 
 

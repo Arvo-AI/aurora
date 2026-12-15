@@ -884,11 +884,12 @@ def _store_and_process_event(user_id: str, event_type: str,
                 return
 
             if event_type not in _NEW_INCIDENT_EVENTS:
-                learned = _record_slack_channel(cursor, org_id, fields)
+                channel_state = _record_slack_channel(cursor, org_id, fields)
                 conn.commit()
                 logger.info("[INCIDENTIO] Stored update event (no RCA trigger)")
-                if learned:
-                    _incident_channel_learned(user_id, fields["slack_channel_id"])
+                if channel_state:
+                    _incident_channel_learned(user_id, fields["slack_channel_id"],
+                                              notices=channel_state == "recorded")
                 return
 
             service = _extract_service(fields)
@@ -943,30 +944,45 @@ def _store_and_process_event(user_id: str, event_type: str,
         )
 
 
-def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> bool:
+def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> Optional[str]:
     """Note the incident's own Slack channel when a later webhook of an incident
-    (an update) names it and none is on record: incident.io opens the channel after
-    the created event. A later invitation to that channel is then tied to the
-    incident without asking incident.io. True when a channel was recorded."""
+    (an update) names it: incident.io opens the channel after the created event.
+    A later invitation to that channel is then tied to the incident without asking
+    incident.io. A channel already on record is never replaced.
+
+    "recorded" when this webhook put the channel on record, "known" when it was on
+    record already and the incident's RCA is still not in Slack, else None. Every
+    such webhook queues the RCA again, so one queueing that failed is not the last."""
     channel = fields.get("slack_channel_id")
     if not channel or fields.get("is_alert") or not fields.get("incident_id"):
-        return False
+        return None
+    params = (org_id, str(fields["incident_id"]))
     cursor.execute(
         """UPDATE incidents SET slack_incident_channel = %s
            WHERE org_id = %s AND source_type = 'incidentio'
            AND alert_metadata->>'incidentId' = %s AND slack_incident_channel IS NULL""",
-        (channel, org_id, str(fields["incident_id"])),
+        (channel, *params),
     )
-    return cursor.rowcount > 0
+    if cursor.rowcount > 0:
+        return "recorded"
+    cursor.execute(
+        """SELECT 1 FROM incidents
+           WHERE org_id = %s AND source_type = 'incidentio' AND alert_metadata->>'incidentId' = %s
+           AND slack_incident_channel = %s AND slack_source_reply_ts IS NULL LIMIT 1""",
+        (*params, channel),
+    )
+    return "known" if cursor.fetchone() else None
 
 
-def _incident_channel_learned(user_id: str, channel: str) -> None:
-    """Aurora may already be in the channel: post what its incident is owed there."""
+def _incident_channel_learned(user_id: str, channel: str, notices: bool) -> None:
+    """Aurora may already be in the channel: post what its incident is owed there.
+    `notices` only when the channel is new on record: the notice has its own retries,
+    and one chain of them per incident is enough."""
     try:
         from tasks.slack_source_reply import queue_for_incident_channel
-        queue_for_incident_channel(user_id, channel)
+        queue_for_incident_channel(user_id, channel, notices=notices)
     except Exception:
-        logger.warning("[INCIDENTIO] Could not queue the Slack post for a newly known channel", exc_info=True)
+        logger.warning("[INCIDENTIO] Could not queue the Slack post for a known channel", exc_info=True)
 
 
 def _upsert_alert(cursor, conn, *, user_id, org_id, fields, payload,

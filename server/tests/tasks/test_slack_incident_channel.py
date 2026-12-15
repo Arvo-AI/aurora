@@ -23,6 +23,11 @@ def _answer(payload, status=200, headers=None):
     return response
 
 
+def _after(message, params):
+    """Slack leaves out what was posted at or before `oldest`."""
+    return float(message["ts"]) > float(params.get("oldest", 0))
+
+
 @pytest.fixture
 def slack(monkeypatch):
     """Slack behind the real client: one incident channel that incident.io opened with
@@ -66,7 +71,7 @@ def slack(monkeypatch):
             return _answer({"ok": True, "channels": []})
         if url.endswith("/conversations.replies"):
             return _answer({"ok": True, "messages": [{"ts": params["ts"]}] + [
-                m for m in state.kept if m.get("thread_ts") == params["ts"]]})
+                m for m in state.kept if m.get("thread_ts") == params["ts"] and _after(m, params)]})
         assert url.endswith("/conversations.history")
         if "latest" in params:  # the channel's opening minutes
             assert float(params["oldest"]) == 1000
@@ -80,7 +85,7 @@ def slack(monkeypatch):
             more = page + 1 < len(state.pages)
             return _answer({"ok": True, "messages": state.pages[page], "has_more": more,
                             "response_metadata": {"next_cursor": str(page + 1) if more else ""}})
-        return _answer({"ok": True, "messages": [m for m in state.kept if "thread_ts" not in m]})
+        return _answer({"ok": True, "messages": [m for m in state.kept if "thread_ts" not in m and _after(m, params)]})
 
     monkeypatch.setattr("connectors.slack_connector.client.requests.post", post)
     monkeypatch.setattr("connectors.slack_connector.client.requests.get", get)
@@ -107,8 +112,9 @@ def incident(monkeypatch):
     monkeypatch.setattr(worker, "get_credentials_from_db", lambda *args: {"access_token": "t", "team_id": "T"})
     monkeypatch.setattr(worker, "get_redis_client", lambda: None)
     monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: data)
-    # Long after the webhook: the three-minute search for an alert post is over.
-    monkeypatch.setattr(worker, "time", SimpleNamespace(time=lambda: 5000))
+    # Long after the webhook: the three-minute search for an alert post is over. Just
+    # before Slack stamps what Aurora posts (2000.00000n), as a real send would be.
+    monkeypatch.setattr(worker, "time", SimpleNamespace(time=lambda: 2000))
     return SimpleNamespace(data=data, cur=cur, settings=settings)
 
 
@@ -263,6 +269,51 @@ def test_lost_thread_reply_is_found_after_thread_replies_were_turned_off(inciden
     assert reply == "2000.000001"
 
 
+def test_lost_shared_channel_reply_is_found_after_thread_replies_were_turned_off(incident, slack, monkeypatch):
+    incident.data["source_type"] = "sentry"
+    monkeypatch.setattr(worker, "_find_target",
+                        lambda *args: dict(args[-1] or {}) or {"team": "T", "channel": "C0ALERTS", "ts": "1000.000100"})
+    slack.lose_response = True
+    _, target, errors, _ = _deliver(incident)
+    assert errors == 1
+    incident.settings[incident_channel.REPLY_IN_THREAD] = False
+    reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    assert len(slack.posts) == 1
+    assert reply == "2000.000001"
+
+
+SHARED_POST = {"team": "T", "channel": "C0ALERTS", "ts": "1000.000100"}
+
+
+def _shared_channel(incident, monkeypatch):
+    incident.data["source_type"] = "sentry"
+    monkeypatch.setattr(worker, "_find_target", lambda *args: dict(args[-1] or SHARED_POST))
+
+
+def test_shared_channel_retry_follows_thread_replies_turned_back_on(incident, slack, monkeypatch):
+    # A message was tried while thread replies were off, and did not reach Slack.
+    _shared_channel(incident, monkeypatch)
+    target = dict(SHARED_POST, in_channel=True, channel_attempted=True, post_attempted_at=1990)
+    reply, saved, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    [post] = slack.posts
+    assert post["thread_ts"] == SHARED_POST["ts"]
+    assert reply == "2000.000001"
+    assert "in_channel" not in saved
+
+
+def test_shared_channel_message_slack_kept_is_found_after_thread_replies_were_turned_back_on(
+        incident, slack, monkeypatch):
+    _shared_channel(incident, monkeypatch)
+    incident.settings[incident_channel.REPLY_IN_THREAD] = False
+    slack.lose_response = True
+    _, target, errors, _ = _deliver(incident)
+    assert errors == 1
+    incident.settings[incident_channel.REPLY_IN_THREAD] = True
+    reply, _, _, _ = _deliver(incident, attempts=1, errors=1, target=target)
+    assert len(slack.posts) == 1
+    assert reply == "2000.000001"
+
+
 def test_without_the_pin_scope_the_rca_is_still_delivered(incident, slack):
     slack.pin_error = "missing_scope"
     reply, _, errors, delay = _deliver(incident)
@@ -331,8 +382,11 @@ def test_reply_in_thread_off_also_holds_for_an_alert_in_a_shared_channel(inciden
 
 # --- "Aurora is investigating" ---------------------------------------------------------
 
-def _announce(incident, mark=None, row=True):
-    incident.cur.fetchone.side_effect = [(True,), (mark,) if row else None]
+def _announce(incident, mark=None, row=True, ended_before_send=False):
+    """`ended_before_send`: the investigation ended between the first eligibility
+    check and the one just before the send."""
+    first = (mark,) if row else None
+    incident.cur.fetchone.side_effect = [(True,), first, None if ended_before_send else first]
     again = worker._post_started_notice("user", incident.data["incident_id"])
     marks = [call.args[1][0] for call in incident.cur.execute.call_args_list
              if call.args[0].startswith("UPDATE incidents SET slack_started_ts")]
@@ -371,12 +425,49 @@ def test_notice_slack_kept_after_a_lost_response_is_not_posted_again(incident, s
     slack.lose_response = True
     again, marks = _announce(incident)
     assert again is True
-    assert marks == ["pending:5000.000000"]
+    assert marks == ["pending:2000.000000"]
 
-    again, marks = _announce(incident, mark="pending:5000.000000")
+    again, marks = _announce(incident, mark="pending:2000.000000")
     assert again is False
     assert len(slack.posts) == 1
     assert marks[-1] == "2000.000001"
+
+
+def test_notice_is_only_for_an_investigation_that_is_going_on(incident, slack):
+    incident.settings[incident_channel.ANNOUNCE] = True
+    _announce(incident)
+    [sql, args] = next(call.args for call in incident.cur.execute.call_args_list
+                       if "slack_started_ts FROM incidents" in call.args[0])
+    assert "aurora_status IN %s" in sql
+    assert "error" not in args[-1]
+    assert "complete" not in args[-1]
+    assert "running" in args[-1]
+
+
+@pytest.mark.parametrize("missing", ["incident", "credentials"])
+def test_notice_is_tried_again_when_what_it_needs_could_not_be_read(incident, slack, monkeypatch, missing):
+    incident.settings[incident_channel.ANNOUNCE] = True
+    if missing == "incident":
+        monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: None)
+    else:
+        monkeypatch.setattr(worker, "get_credentials_from_db", lambda *args: None)
+    assert _announce(incident)[0] is True
+    assert slack.posts == []
+
+
+def test_notice_is_tried_again_when_the_org_could_not_be_read(incident, slack, monkeypatch):
+    incident.settings[incident_channel.ANNOUNCE] = True
+    monkeypatch.setattr(worker, "set_rls_context", lambda *args, **kwargs: None)
+    assert worker._post_started_notice("user", incident.data["incident_id"]) is True
+    assert slack.posts == []
+
+
+def test_no_notice_when_the_investigation_ended_during_the_lookups(incident, slack):
+    incident.settings[incident_channel.ANNOUNCE] = True
+    again, marks = _announce(incident, ended_before_send=True)  # failed while Slack was asked
+    assert again is False
+    assert slack.posts == []
+    assert marks == []
 
 
 def test_no_notice_once_one_was_posted_or_the_rca_is_done(incident, slack):
@@ -473,22 +564,41 @@ def test_a_switch_that_could_not_be_read_is_not_shown_as_its_default(prefs, key,
 
 # --- the channel named by a later incident.io webhook ----------------------------------
 
-def test_update_webhook_that_names_the_channel_records_it_and_queues_what_is_owed(monkeypatch):
+UPDATE_FIELDS = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}
+
+
+def test_update_webhook_that_names_the_channel_records_it(monkeypatch):
     from routes.incidentio import tasks as incidentio
 
     cur = MagicMock()
     cur.rowcount = 1
-    fields = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}
-    assert incidentio._record_slack_channel(cur, "org", fields) is True
-    sql, args = cur.execute.call_args.args
-    assert "slack_incident_channel IS NULL" in sql
-    assert "alert_metadata->>'incidentId'" in sql
+    assert incidentio._record_slack_channel(cur, "org", UPDATE_FIELDS) == "recorded"
+    [(sql, args)] = [call.args for call in cur.execute.call_args_list]
+    assert sql.lstrip().startswith("UPDATE")
+    assert "slack_incident_channel IS NULL" in sql  # a channel on record is never replaced
     assert args == (CHANNEL, "org", "01INC")
 
-    queued = []
-    monkeypatch.setattr(worker, "queue_for_incident_channel", lambda user, channel: queued.append(channel))
-    incidentio._incident_channel_learned("user", CHANNEL)
-    assert queued == [CHANNEL]
+
+def test_update_webhook_for_a_known_channel_with_no_rca_yet_reads_and_does_not_rewrite():
+    from routes.incidentio import tasks as incidentio
+
+    cur = MagicMock()
+    cur.rowcount = 0
+    cur.fetchone.return_value = (1,)
+    assert incidentio._record_slack_channel(cur, "org", UPDATE_FIELDS) == "known"
+    sql, args = cur.execute.call_args.args
+    assert sql.lstrip().startswith("SELECT")
+    assert "slack_source_reply_ts IS NULL" in sql
+    assert args == ("org", "01INC", CHANNEL)
+
+
+def test_update_webhook_for_an_incident_with_nothing_owed_queues_nothing():
+    from routes.incidentio import tasks as incidentio
+
+    cur = MagicMock()
+    cur.rowcount = 0
+    cur.fetchone.return_value = None  # its RCA is in Slack, or another channel is on record
+    assert incidentio._record_slack_channel(cur, "org", UPDATE_FIELDS) is None
 
 
 @pytest.mark.parametrize("fields", [
@@ -499,17 +609,21 @@ def test_webhook_without_an_incident_channel_records_nothing(fields):
     from routes.incidentio import tasks as incidentio
 
     cur = MagicMock()
-    assert incidentio._record_slack_channel(cur, "org", fields) is False
+    assert incidentio._record_slack_channel(cur, "org", fields) is None
     cur.execute.assert_not_called()
 
 
-def test_channel_already_on_record_is_not_queued_again():
-    from routes.incidentio import tasks as incidentio
-
-    cur = MagicMock()
-    cur.rowcount = 0  # the incident had its channel: the invitation path has it
-    assert incidentio._record_slack_channel(
-        cur, "org", {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False}) is False
+@pytest.mark.parametrize("notices", [True, False])
+def test_known_channel_queues_the_rca_and_only_a_new_one_the_notice(incident, monkeypatch, notices):
+    finished, running = uuid4(), uuid4()
+    incident.cur.fetchall.return_value = [("owner", finished, True), ("owner", running, False)]
+    delivered, announced = [], []
+    monkeypatch.setattr(worker, "queue_source_reply",
+                        lambda owner, incident_id, again=False: delivered.append(incident_id))
+    monkeypatch.setattr(worker, "queue_started_notice", lambda owner, incident_id: announced.append(incident_id))
+    worker.queue_for_incident_channel("user", CHANNEL, notices=notices)
+    assert delivered == [str(finished)]
+    assert announced == ([str(running)] if notices else [])
 
 
 def test_incident_update_event_records_the_channel_then_queues_after_commit(monkeypatch):
@@ -526,7 +640,12 @@ def test_incident_update_event_records_the_channel_then_queues_after_commit(monk
     monkeypatch.setattr(incidentio, "_normalize_alert_severity", lambda *args, **kwargs: "high")
     monkeypatch.setattr(incidentio, "_upsert_alert", lambda *args, **kwargs: 7)
     monkeypatch.setattr(incidentio, "_incident_channel_learned",
-                        lambda user, channel: order.append(("queued", channel)))
-    fields = {"incident_id": "01INC", "slack_channel_id": CHANNEL, "is_alert": False, "severity": "high"}
+                        lambda user, channel, notices: order.append(("queued", channel, notices)))
+    fields = dict(UPDATE_FIELDS, severity="high")
     incidentio._store_and_process_event("user", "public_incident.incident_updated_v2", fields, {})
-    assert order == ["commit", ("queued", CHANNEL)]
+    assert order == ["commit", ("queued", CHANNEL, True)]
+
+    order.clear()
+    cur.rowcount, cur.fetchone.return_value = 0, (1,)  # the next update: channel already on record
+    incidentio._store_and_process_event("user", "public_incident.incident_updated_v2", fields, {})
+    assert order == ["commit", ("queued", CHANNEL, False)]
