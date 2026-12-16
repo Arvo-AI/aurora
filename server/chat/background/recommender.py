@@ -639,6 +639,7 @@ def _build_recommender_prompt(
     self_exec_results: str,
     resource_inventory: str = "",
     rca_summary: str = "",
+    resolved_note: str = "",
 ) -> str:
     """Build the recommendation prompt following the Three-Class Invariant."""
 
@@ -660,6 +661,7 @@ Because root cause is confirmed:
 
 INCIDENT: {alert_title}
 SERVICE: {service} | SEVERITY: {severity}
+{resolved_note}
 {summary_section}
 {trace_context}
 
@@ -1056,6 +1058,7 @@ def generate_recommendations(
     session_id: str = "",
     existing_fixes: Optional[List[dict]] = None,
     rca_summary: str = "",
+    resolved_note: str = "",
 ) -> List[Suggestion]:
     """Generate next steps from the investigation trace.
 
@@ -1119,6 +1122,7 @@ def generate_recommendations(
         self_exec_results=self_exec_context,
         resource_inventory=resource_inventory + ("\n\n" + fix_context if fix_context else ""),
         rca_summary=rca_summary,
+        resolved_note=resolved_note,
     )
 
     try:

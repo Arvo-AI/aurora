@@ -115,7 +115,7 @@ def _format_incident_response(
     that user's integration settings, so the key must include the user.
     """
     recurrence_of_incident_id = recurrence_of_title = None  # only the merge-target row carries them
-    queue_fields: tuple = ()  # trailing RCA-queue columns, when the row carries them
+    queue_fields: tuple = ()  # trailing RCA-queue and report-time columns, when the row carries them
     if include_merge_target:
         row, queue_fields = row[:26], tuple(row[26:])
         (
@@ -286,10 +286,14 @@ def _format_incident_response(
     # Not investigated yet: waiting for the org's RCA budget
     # (chat/background/rca_dispatch.py). rcaDispatchedAt is when the current
     # RCA was started, so the client's stall check does not count queue time.
-    if len(queue_fields) == 2:
-        queue_reason, rca_dispatched_at = queue_fields
+    if len(queue_fields) >= 2:
+        queue_reason, rca_dispatched_at = queue_fields[:2]
         result["queueReason"] = queue_reason
         result["rcaDispatchedAt"] = iso_utc(rca_dispatched_at)
+    # When the report was last written. With resolvedAt it tells the client
+    # whether the report predates the resolution.
+    if len(queue_fields) >= 3:
+        result["summaryAt"] = iso_utc(queue_fields[2])
 
     return result
 
@@ -304,7 +308,7 @@ _INCIDENT_COLUMNS = """
         i.alert_metadata, i.correlated_alert_count, i.affected_services,
         i.merged_into_incident_id, target.alert_title AS merged_into_title,
         i.recurrence_of_incident_id, anchor.alert_title AS recurrence_of_title,
-        i.rca_queue_reason, i.rca_dispatched_at
+        i.rca_queue_reason, i.rca_dispatched_at, i.aurora_summary_at
 """
 _INCIDENT_JOINS = """
     LEFT JOIN incidents target ON i.merged_into_incident_id = target.id
