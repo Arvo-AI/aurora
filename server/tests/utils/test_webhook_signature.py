@@ -213,3 +213,38 @@ class TestRealisticScenarios:
         signature = _sign(payload, _HMAC_KEY)
 
         assert verify_webhook_signature(payload, signature, _HMAC_KEY) is True
+
+
+class TestDigestChoice:
+    """A platform that signs its own webhooks picks the digest; Vercel uses SHA-1."""
+
+    def test_sha1_signature_verifies_with_sha1(self):
+        import hashlib
+        import hmac as _hmac
+
+        payload = b'{"type": "alerts.triggered"}'
+        signature = _hmac.new(_HMAC_KEY.encode(), payload, hashlib.sha1).hexdigest()
+
+        assert verify_webhook_signature(payload, signature, _HMAC_KEY, digest="sha1") is True
+
+    def test_sha1_signature_does_not_verify_as_sha256(self):
+        import hashlib
+        import hmac as _hmac
+
+        payload = b'{"type": "alerts.triggered"}'
+        signature = _hmac.new(_HMAC_KEY.encode(), payload, hashlib.sha1).hexdigest()
+
+        assert verify_webhook_signature(payload, signature, _HMAC_KEY) is False
+
+    def test_empty_secret_never_verifies(self):
+        """Anyone can compute an HMAC under the empty key."""
+        import hashlib
+        import hmac as _hmac
+
+        payload = b"x"
+        signature = _hmac.new(b"", payload, hashlib.sha256).hexdigest()
+
+        assert verify_webhook_signature(payload, signature, "") is False
+
+    def test_non_ascii_signature_is_refused_not_raised(self):
+        assert verify_webhook_signature(b"x", "é" * 40, _HMAC_KEY) is False

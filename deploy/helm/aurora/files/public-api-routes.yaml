@@ -52,3 +52,5 @@ callbackPrefix:
   - /cloudbees/webhook
   - /sentry/webhook
   - /servicenow/webhook
+  - /gcpmonitoring/webhook
+  - /vercel/webhook

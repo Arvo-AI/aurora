@@ -694,6 +694,19 @@ def get_incident(user_id, incident_id: str):
                             logger.debug("[INCIDENTS] Found jenkins/cloudbees payload for alert")
                     except (ValueError, TypeError):
                         logger.debug("[INCIDENTS] Skipping payload fetch for jenkins/cloudbees alert (invalid ID)")
+                elif source_type in ("gcpmonitoring", "vercel"):
+                    # Stored under the connection owner's user_id; scoped by org,
+                    # like the incident, so org-mates see the payload.
+                    try:
+                        cursor.execute(
+                            "SELECT payload FROM webhook_alert_events WHERE id = %s AND org_id = %s AND source = %s",
+                            (int(source_alert_id), org_id, source_type),
+                        )
+                        alert_row = cursor.fetchone()
+                        if alert_row and alert_row[0] is not None:
+                            raw_payload = alert_row[0]
+                    except (ValueError, TypeError):
+                        logger.debug("[INCIDENTS] Skipping payload fetch for %s alert (non-integer id)", source_type)
                 elif source_type == "dynatrace":
                     try:
                         alert_id_int = int(source_alert_id)

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Alerts straight from Google Cloud Monitoring and Vercel. Each sends its
+  alerts to a webhook; Aurora opens an incident, folds related alerts into it
+  and starts an investigation. Every request is checked before it is read: a
+  basic-auth password for Cloud Monitoring, the request signature for Vercel.
+  Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
+  open until resolved in Aurora, because Vercel sends nothing when one ends.
+  See `website/docs/integrations/platform-alerts.md`.
+
 ### Fixed
 - An alert whose title is longer than about 250 characters now gets its
   investigation. The chat session title is a 255-character column, the

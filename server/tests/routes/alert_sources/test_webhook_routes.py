@@ -1,0 +1,246 @@
+"""The webhooks through Flask's test client.
+
+These routes sit outside the RBAC decorators: the platform has no Aurora
+session, so the secret or signature is the only gate. Each must refuse a
+request before its body is parsed, and say the same thing whether the secret
+is wrong or no connection exists.
+"""
+
+import base64
+import hashlib
+import hmac
+import importlib
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+flask = pytest.importorskip("flask")
+
+USER = "11111111-2222-3333-4444-555555555555"
+OTHER_USER = "99999999-2222-3333-4444-555555555555"
+SECRET = "s3cr3t-" + "x" * 30
+
+GCP_BODY = {"version": "1.2", "incident": {"incident_id": "inc-1", "state": "open", "policy_name": "p"}}
+VERCEL_BODY = {"id": "evt_1", "type": "alerts.triggered", "payload": {"projectId": "prj_1", "alerts": []}}
+
+
+def _basic(password, user="aurora"):
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
+
+
+def _signed(body: bytes, secret=SECRET):
+    return {"x-vercel-signature": hmac.new(secret.encode(), body, hashlib.sha1).hexdigest(),
+            "Content-Type": "application/json"}
+
+
+SOURCES = {
+    "gcpmonitoring": ("routes.gcpmonitoring.gcpmonitoring_routes", "gcpmonitoring_bp", "process_gcpmonitoring_alert"),
+    "vercel": ("routes.vercel.vercel_routes", "vercel_bp", "process_vercel_event"),
+}
+
+
+@pytest.fixture
+def site(monkeypatch):
+    """A Flask app with both blueprints, one connected user, and the queue recorded."""
+    from services.alert_sources import connection
+
+    application = flask.Flask(__name__)
+    enqueued = []
+    monkeypatch.setattr(connection, "stored",
+                        lambda user_id, source: {"webhook_secret": SECRET} if user_id == USER else None)
+    for provider, (module_name, blueprint, task) in SOURCES.items():
+        # Other test modules reload Flask's globals or evict routes.*; import fresh
+        # so the view reads the request the test client sets.
+        module = (importlib.reload(sys.modules[module_name]) if module_name in sys.modules
+                  else importlib.import_module(module_name))
+        application.register_blueprint(getattr(module, blueprint), url_prefix=f"/{provider}")
+        # The route's own name for the task is replaced: under the suite's Celery
+        # stub the tasks can be one object, so patching .delay would not do.
+        monkeypatch.setattr(module, task, SimpleNamespace(
+            delay=lambda payload, user_id=None, _p=provider: enqueued.append((_p, payload, user_id))))
+    application.config["ENQUEUED"] = enqueued
+    return application
+
+
+def _enqueued(site):
+    return site.config["ENQUEUED"]
+
+
+# --- Google Cloud Monitoring: basic-auth password ---------------------------
+
+def test_gcp_accepts_the_password_and_enqueues(site):
+    resp = site.test_client().post(f"/gcpmonitoring/webhook/{USER}", json=GCP_BODY, headers=_basic(SECRET))
+
+    assert resp.status_code == 200
+    assert _enqueued(site) == [("gcpmonitoring", GCP_BODY, USER)]
+
+
+@pytest.mark.parametrize("headers", [
+    {}, _basic("wrong"), _basic(""), {"Authorization": f"Bearer {SECRET}"},
+    {"X-Aurora-Webhook-Secret": SECRET},
+])
+def test_gcp_refuses_anything_but_the_password(site, headers):
+    resp = site.test_client().post(f"/gcpmonitoring/webhook/{USER}", json=GCP_BODY, headers=headers)
+
+    assert resp.status_code == 401
+    assert _enqueued(site) == []
+
+
+def test_gcp_token_in_the_url_is_not_a_credential(site):
+    resp = site.test_client().post(f"/gcpmonitoring/webhook/{USER}?auth_token={SECRET}", json=GCP_BODY)
+    assert resp.status_code == 401
+
+
+# --- Vercel: signature over the raw body -------------------------------------
+
+def test_vercel_accepts_a_signed_body_and_enqueues(site):
+    body = json.dumps(VERCEL_BODY).encode()
+    resp = site.test_client().post(f"/vercel/webhook/{USER}", data=body, headers=_signed(body))
+
+    assert resp.status_code == 200
+    assert _enqueued(site) == [("vercel", VERCEL_BODY, USER)]
+
+
+def test_vercel_refuses_a_body_changed_after_signing(site):
+    body = json.dumps(VERCEL_BODY).encode()
+    tampered = body.replace(b"prj_1", b"prj_2")
+    resp = site.test_client().post(f"/vercel/webhook/{USER}", data=tampered, headers=_signed(body))
+
+    assert resp.status_code == 401
+    assert _enqueued(site) == []
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"x-vercel-signature": ""}, {"x-vercel-signature": "0" * 40},
+    {"Authorization": f"Bearer {SECRET}"},
+])
+def test_vercel_refuses_a_missing_or_wrong_signature(site, headers):
+    body = json.dumps(VERCEL_BODY).encode()
+    resp = site.test_client().post(f"/vercel/webhook/{USER}", data=body, headers=headers)
+    assert resp.status_code == 401
+
+
+def test_vercel_signature_under_another_secret_is_refused(site):
+    body = json.dumps(VERCEL_BODY).encode()
+    resp = site.test_client().post(f"/vercel/webhook/{USER}", data=body, headers=_signed(body, "other"))
+    assert resp.status_code == 401
+
+
+def test_vercel_signed_body_that_is_not_json_is_a_400(site):
+    body = b"not json"
+    resp = site.test_client().post(f"/vercel/webhook/{USER}", data=body, headers=_signed(body))
+    assert resp.status_code == 400
+    assert _enqueued(site) == []
+
+
+# --- Both ------------------------------------------------------------------
+
+def _valid_request(provider, body=None):
+    """(raw body, headers) for a request the source accepts."""
+    payload = {"gcpmonitoring": GCP_BODY, "vercel": VERCEL_BODY}[provider] \
+        if body is None else body
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    headers.update(_basic(SECRET) if provider == "gcpmonitoring" else _signed(raw))
+    return raw, headers
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_a_user_with_no_connection_gets_the_same_answer_as_a_wrong_secret(site, provider):
+    raw, headers = _valid_request(provider)
+    not_connected = site.test_client().post(f"/{provider}/webhook/{OTHER_USER}", data=raw, headers=headers)
+    wrong = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw,
+                                    headers={"Content-Type": "application/json"})
+
+    assert not_connected.status_code == wrong.status_code == 401
+    assert not_connected.get_json() == wrong.get_json()
+    assert _enqueued(site) == []
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_an_unverified_request_is_refused_whatever_its_body(site, provider):
+    """Verification comes first: a body that would be a 400 is still a 401."""
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=b"\x00 not json",
+                                   headers={"Content-Type": "application/json"})
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_malformed_user_id_is_refused(site, provider):
+    raw, headers = _valid_request(provider)
+    resp = site.test_client().post(f"/{provider}/webhook/not_a_valid.id", data=raw, headers=headers)
+    assert resp.status_code == 400
+    assert _enqueued(site) == []
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_oversized_body_is_refused(site, provider):
+    from services.alert_sources.connection import MAX_BODY_BYTES
+
+    raw, headers = _valid_request(provider, body=b'{"pad": "' + b"x" * MAX_BODY_BYTES + b'"}')
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert resp.status_code == 413
+    assert _enqueued(site) == []
+
+
+def test_verified_body_that_is_not_a_json_object_is_a_400(site):
+    raw, headers = _valid_request("gcpmonitoring", body=[1, 2])
+    resp = site.test_client().post(f"/gcpmonitoring/webhook/{USER}", data=raw, headers=headers)
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_queue_failure_asks_the_platform_to_retry(site, provider, monkeypatch):
+    module_name, _, task = SOURCES[provider]
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(sys.modules[module_name], task, SimpleNamespace(delay=broken))
+    raw, headers = _valid_request(provider)
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert resp.status_code == 503
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_get_is_not_allowed(site, provider):
+    assert site.test_client().get(f"/{provider}/webhook/{USER}").status_code == 405
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_an_unreadable_secret_store_asks_the_platform_to_retry(site, provider, monkeypatch):
+    """Not a 401: that tells the platform the alert was refused for good."""
+    from services.alert_sources import connection
+
+    def down(user_id, source):
+        raise connection.StoreUnavailable(source.provider)
+
+    monkeypatch.setattr(connection, "stored", down)
+    raw, headers = _valid_request(provider)
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert resp.status_code == 503
+    assert _enqueued(site) == []
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_the_body_is_read_as_json_whatever_content_type_was_sent(site, provider):
+    raw, headers = _valid_request(provider)
+    headers["Content-Type"] = "text/plain"
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert resp.status_code == 200
+    assert len(_enqueued(site)) == 1
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_a_body_no_database_would_store_is_a_400(site, provider):
+    raw, headers = _valid_request(provider, body=b'{"type": "x", "value": NaN}')
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert resp.status_code == 400
+    assert _enqueued(site) == []

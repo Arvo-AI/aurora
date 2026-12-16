@@ -61,6 +61,22 @@ def _completed_report_text(response) -> str:
     return text
 
 
+# Webhook alert sources (services/alert_sources): the alert_metadata keys worth
+# a line in the summary prompt, with their labels.
+_WEBHOOK_SOURCE_DETAILS = {
+    "gcpmonitoring": (
+        ("Alerting policy", "policyName"), ("Condition", "conditionName"), ("Summary", "summary"),
+        ("Observed value", "observedValue"), ("Threshold", "thresholdValue"),
+        ("Resource type", "resourceType"), ("Resource labels", "resourceLabels"),
+        ("Project", "gcp_project_id"), ("Incident URL", "incidentUrl"),
+    ),
+    "vercel": (
+        ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
+        ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),
+    ),
+}
+
+
 def _source_observations(source_type: str, metadata: Dict[str, Any]) -> str:
     """Keep the provider's reported symptoms available alongside tool evidence."""
     if source_type == "cloudwatch":
@@ -151,6 +167,11 @@ def _build_summary_prompt(
             key_details.append(f"Tags: {json.dumps(alert_metadata['tags'])}")
         if alert_metadata.get("viewInAppUrl"):
             key_details.append(f"View in Kibana: {alert_metadata['viewInAppUrl']}")
+
+    elif source_type in _WEBHOOK_SOURCE_DETAILS:
+        for label, key in _WEBHOOK_SOURCE_DETAILS[source_type]:
+            if alert_metadata.get(key):
+                key_details.append(f"{label}: {alert_metadata[key]}")
 
     elif source_type == "servicenow":
         if alert_metadata.get("number"):

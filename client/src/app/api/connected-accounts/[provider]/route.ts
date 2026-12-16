@@ -12,6 +12,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'datadog',
   'dynatrace',
   'elastic',
+  'gcpmonitoring',
   'grafana',
   'incidentio',
   'jenkins',
@@ -25,6 +26,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'spinnaker',
   'splunk',
   'thousandeyes',
+  'vercel',
 ])
 
 // Same path, but the backend route is POST-only.

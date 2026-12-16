@@ -1,0 +1,188 @@
+"""Connecting a webhook alert source: the secret, the URL, and the request body.
+
+A source here has no API credentials. "Connected" means a secret exists that
+every delivery is checked against: one Aurora mints and the user gives to the
+platform, or, for a platform that signs its requests, the platform's own
+signing secret that the user pastes in.
+
+The route files stay thin and explicit (each route is decorated where it is
+defined, which is what the RBAC test reads); what they do is here.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional, Tuple
+
+from utils.web.webhook_secrets import new_webhook_secret
+
+logger = logging.getLogger(__name__)
+
+# A delivery larger than this is not an alert. Checked before the body is read
+# into memory or parsed.
+MAX_BODY_BYTES = 1024 * 1024
+
+# A user id is a UUID. Anything else is refused before a lookup is made for it.
+_USER_ID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+_MAX_SECRET_LENGTH = 512
+
+Response = Tuple[Dict[str, Any], int]
+
+
+class StoreUnavailable(Exception):
+    """The stored connection could not be read. Not the same as "not connected"."""
+
+
+@dataclass(frozen=True)
+class WebhookSource:
+    provider: str
+    display_name: str
+    # True when the platform signs each request with a secret of its own, which
+    # the user copies into Aurora. False when Aurora mints the secret.
+    platform_signs: bool = False
+
+
+def valid_user_id(user_id: Optional[str]) -> bool:
+    return bool(user_id) and bool(_USER_ID_RE.fullmatch(user_id))
+
+
+def stored(user_id: str, source: WebhookSource) -> Optional[Dict[str, Any]]:
+    """The source's stored connection, or None when there is none.
+
+    Raises StoreUnavailable when the secret store cannot be read. Treating that
+    as "not connected" would refuse a real alert with an answer the platform
+    does not retry, and would let connect() replace a secret that is in use.
+    """
+    from utils.auth.token_management import get_token_data
+
+    try:
+        return get_token_data(user_id, source.provider, raise_on_error=True) or None
+    except Exception as exc:
+        logger.exception("[%s] Could not read the stored connection", source.provider)
+        raise StoreUnavailable(source.provider) from exc
+
+
+def unavailable(source: WebhookSource) -> Response:
+    """The answer when the store cannot be read: a platform retries a 503."""
+    return {"error": f"{source.display_name} is temporarily unavailable"}, 503
+
+
+def secret_of(creds: Optional[Dict[str, Any]]) -> Optional[str]:
+    return (creds or {}).get("webhook_secret") or None
+
+
+def status(user_id: str, source: WebhookSource) -> Response:
+    try:
+        creds = stored(user_id, source)
+    except StoreUnavailable:
+        return unavailable(source)
+    if not secret_of(creds):
+        return {"connected": False}, 200
+    return {"connected": True, "connectedAt": creds.get("connected_at")}, 200
+
+
+def webhook_url(base_url: str, source: WebhookSource, user_id: str) -> str:
+    return f"{base_url.rstrip('/')}/{source.provider}/webhook/{user_id}"
+
+
+def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
+    from utils.auth.token_management import store_tokens_in_db
+
+    try:
+        # Nothing to discover behind a webhook, so no prediscovery run.
+        store_tokens_in_db(user_id, creds, source.provider, schedule_prediscovery=False)
+        return True
+    except Exception:
+        logger.exception("[%s] Could not store the connection", source.provider)
+        return False
+
+
+def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> Response:
+    """Create the connection, or keep the one that exists.
+
+    Connecting again never replaces a minted secret: the platform is already
+    sending it, and a second click must not break alerts. Rotation is its own
+    action. A platform's signing secret is replaced, because pasting a new one
+    is how the user tells Aurora it changed.
+    """
+    try:
+        creds = dict(stored(user_id, source) or {})
+    except StoreUnavailable:
+        return unavailable(source)
+    if source.platform_signs:
+        secret = signing_secret.strip() if isinstance(signing_secret, str) else ""
+        if not secret or len(secret) > _MAX_SECRET_LENGTH:
+            return {"error": "signingSecret is required"}, 400
+        creds["webhook_secret"] = secret
+    elif not creds.get("webhook_secret"):
+        creds["webhook_secret"] = new_webhook_secret()
+    creds.setdefault("connected_at", datetime.now(timezone.utc).isoformat())
+    if not _save(user_id, source, creds):
+        return {"error": f"Failed to connect {source.display_name}"}, 500
+    logger.info("[%s] Connected", source.provider)
+    return {"success": True, "connected": True, "connectedAt": creds["connected_at"]}, 200
+
+
+def rotate(user_id: str, source: WebhookSource) -> Response:
+    """Issue a new minted secret; the old one stops working immediately."""
+    try:
+        creds = stored(user_id, source)
+    except StoreUnavailable:
+        return unavailable(source)
+    if not secret_of(creds):
+        return {"error": f"{source.display_name} is not connected"}, 400
+    if source.platform_signs:
+        return {"error": f"{source.display_name} issues this secret; paste the new one to replace it"}, 400
+    creds = {**creds, "webhook_secret": new_webhook_secret()}
+    if not _save(user_id, source, creds):
+        return {"error": "Failed to rotate the webhook secret"}, 500
+    logger.info("[%s] Webhook secret rotated", source.provider)
+    return {"success": True, "webhookSecret": creds["webhook_secret"]}, 200
+
+
+def disconnect(user_id: str, source: WebhookSource) -> Response:
+    from utils.secrets.secret_ref_utils import delete_user_secret
+
+    try:
+        success, _ = delete_user_secret(user_id, source.provider)
+    except Exception:
+        logger.exception("[%s] Could not delete the connection", source.provider)
+        success = False
+    if not success:
+        return {"error": f"Failed to disconnect {source.display_name}"}, 500
+    logger.info("[%s] Disconnected", source.provider)
+    return {"success": True}, 200
+
+
+def read_body(content_length: Optional[int], stream) -> Optional[bytes]:
+    """The raw request body, or None when it is larger than an alert can be.
+
+    The declared length is checked first so an oversized body is never read.
+    A body with no declared length (chunked) is read up to one byte past the
+    limit and no further, so its sender cannot make the server hold more.
+    """
+    if content_length is not None and content_length > MAX_BODY_BYTES:
+        return None
+    body = stream.read(MAX_BODY_BYTES + 1)
+    return body if len(body) <= MAX_BODY_BYTES else None
+
+
+def _no_constants(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def json_object(raw: bytes) -> Optional[Dict[str, Any]]:
+    """*raw* as a JSON object, or None. Parsed from the bytes themselves, so the
+    request's Content-Type does not matter and what was verified is what is read.
+
+    The literals NaN and Infinity are refused: they are not JSON.
+    """
+    try:
+        payload = json.loads(raw, parse_constant=_no_constants)
+    except (ValueError, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None

@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { copyFields, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
+
+const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
+
+test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
+  const fields = copyFields(gcpmonitoring, {
+    webhookUrl: 'https://api.example.test/gcpmonitoring/webhook/u1', username: 'aurora', webhookSecret: 's3cret',
+  });
+  assert.deepEqual(fields.map((f) => [f.label, f.value, f.secret]), [
+    ['Endpoint URL', 'https://api.example.test/gcpmonitoring/webhook/u1', false],
+    ['User name', 'aurora', false],
+    ['Password', 's3cret', true],
+  ]);
+});
+
+test('Vercel shows only the URL: its secret is never sent back', () => {
+  const fields = copyFields(vercel, { webhookUrl: 'https://api.example.test/vercel/webhook/u1' });
+  assert.deepEqual(fields.map((f) => f.label), ['Endpoint URL']);
+});
+
+test('every source says when its incidents are resolved', () => {
+  for (const source of Object.values(WEBHOOK_ALERT_SOURCES)) {
+    assert.ok(source.resolves.length > 0, source.id);
+    assert.ok(source.steps.length > 0, source.id);
+  }
+});

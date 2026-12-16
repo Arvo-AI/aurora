@@ -22,6 +22,7 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "dynatrace",
     "flyio",
     "gcp",
+    "gcpmonitoring",
     "github",
     "gitlab",
     "google_chat",
@@ -51,6 +52,7 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "tailscale",
     "terraform",
     "thousandeyes",
+    "vercel",
 })
 
 # Auxiliary provider keys not backed by a routes/ directory but that do appear
