@@ -83,6 +83,14 @@ def test_a_non_auditor_opens_only_their_own_transcript(call, owner, status):
     assert got == status
 
 
+@pytest.mark.parametrize("owner, is_own", [("admin-1", True), ("viewer-1", False)])
+def test_transcript_says_whether_the_caller_owns_the_chat(call, owner, is_own):
+    # Only the owner gets the "Open chat" link back into the chat.
+    body, status, _ = call("get_org_chat", "admin-1", "org-1", "/api/monitor/chats/s1", args=("s1",),
+                           result={"chat": {"user": {"id": owner}}, "messages": []})
+    assert status == 200 and body["chat"]["is_own"] is is_own
+
+
 def test_owner_filter_is_never_read_from_the_request():
     from services.monitor.chat_audit import ChatFilters, _chat_where
 

@@ -99,6 +99,8 @@ def get_org_chat(user_id, session_id):
         is_own = transcript is not None and (transcript["chat"].get("user") or {}).get("id") == user_id
         if transcript is None or not (is_own or may_audit_chats(user_id, org_id)):
             return jsonify({"error": "Chat not found"}), 404
+        # Only the owner can continue a chat, so only they get the link back to it.
+        transcript["chat"]["is_own"] = is_own
         return jsonify(transcript), 200
     except Exception:
         logger.exception("get_org_chat failed")
