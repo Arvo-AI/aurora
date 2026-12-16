@@ -426,6 +426,18 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "oci",
+      name: "Oracle Cloud",
+      description: "Connect Oracle Cloud Infrastructure with an API signing key so Aurora can inspect your tenancy's resources during investigations. Read-only.",
+      iconPath: "/oci.svg",
+      iconBgColor: "bg-muted",
+      category: "Infrastructure",
+      path: "/oci/onboarding",
+      storageKey: "isOCIConnected",
+      useCustomConnection: true,
+    });
+
+    this.register({
       id: "tailscale",
       name: "Tailscale",
       description: "Connect to Tailscale to manage your private network, access resources securely, and configure networking across your infrastructure.",

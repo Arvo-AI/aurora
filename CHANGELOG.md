@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Oracle Cloud (OCI) connector. Connect one tenancy per organization with an
+  API signing key on an IAM user you create for Aurora; paste the
+  configuration preview Oracle shows after adding the key to fill the form.
+  Aurora checks the key's fingerprint, stores the key in Vault and never
+  stores the passphrase. The agent can read OKE clusters and node pools,
+  compute, Autonomous Database state and metrics, load balancers, networking,
+  storage metadata, Monitoring, Logging search and Audit events, in every
+  subscribed region. It is read-only in every mode: Aurora refuses `oci`
+  commands that create, change or delete anything, return credentials, or
+  switch identity or endpoint, whatever the IAM policy allows. Connecting adds
+  a read-only `oci` allow rule to Settings → Security. Pods on OKE are reached
+  through the kubectl agent. The setup guide gives a narrow IAM policy, a
+  broad one, and a compartment-scoped variant.
+
+### Fixed
+- A `grep` pattern after a pipe in a kubectl agent command is refused when its
+  repeat counts (`{n}`) would take gigabytes of memory to compile.
+
 ## [1.5.38] - 2026-12-15
 
 ### Fixed

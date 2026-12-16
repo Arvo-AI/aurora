@@ -61,6 +61,7 @@ _NAMES = {
     "ovh": "OVH",
     "scaleway": "Scaleway",
     "flyio": "Fly.io",
+    "oci": "Oracle Cloud",
     "bigpanda": "BigPanda",
     "sharepoint": "SharePoint",
     "cloudwatch": "CloudWatch",

@@ -29,6 +29,12 @@ MAX_INPUT_CHARS = 30_000_000
 # The whole filter step, so one pattern that backtracks badly cannot hold a worker.
 TIME_BUDGET_SECONDS = 10.0
 MAX_PATTERN_CHARS = 1000
+# A count such as `{500}` is compiled by repetition and nested counts multiply,
+# so `((a{999}){999}){999}` is twenty characters and gigabytes to compile, with
+# no time limit to stop it. Compiling costs about the pattern's length times
+# the product of its counts, and that is held to this (a UUID pattern is 400,000).
+MAX_COMPILE_COST = 1_000_000
+_COUNT = regex.compile(r"\{(\d*),?(\d*)\}")
 
 # Outside quotes these mean something to a shell, and no shell runs here.
 _NEVER = {";": "';'", "&": "'&'", "<": "'<'", ">": "'>'", "`": "a backtick", "\n": "a new line",
@@ -172,7 +178,7 @@ def _parse_grep(argv: List[str]) -> Filter:
             raise FilterError("grep needs a pattern")
         f.patterns.append(words.pop(0))
     if words:
-        raise FilterError("grep reads what kubectl printed: it takes no file names (%s)" % " ".join(words))
+        raise FilterError("grep reads the command's output: it takes no file names (%s)" % " ".join(words))
     if sum(len(p) for p in f.patterns) > MAX_PATTERN_CHARS:
         raise FilterError("the grep pattern is longer than %d characters" % MAX_PATTERN_CHARS)
     f.compiled = _compile(f)
@@ -218,6 +224,11 @@ def _compile(f: Filter):
         body = r"(?<![\w])(?:%s)(?![\w])" % body
     if f.line:
         body = r"^(?:%s)$" % body
+    cost = len(body)
+    for low, high in _COUNT.findall("" if f.fixed else body):
+        cost *= max(1, int(low or 0), int(high or 0))
+    if cost > MAX_COMPILE_COST:
+        raise FilterError("the grep pattern repeats too much: use smaller {n} counts")
     try:
         return regex.compile(body, regex.IGNORECASE if f.ignore_case else 0)
     except regex.error as bad:
@@ -388,7 +399,7 @@ def apply(filters: List[Filter], output: str) -> str:
     if not filters:
         return output
     if len(output) > MAX_INPUT_CHARS:
-        raise FilterError("kubectl printed more than %d MB; narrow it first with --since, --tail or -l"
+        raise FilterError("the output is larger than %d MB; narrow the command first (a time range, a limit, a selector)"
                           % (MAX_INPUT_CHARS // 1_000_000))
     deadline = time.monotonic() + TIME_BUDGET_SECONDS
     lines = _lines(output)

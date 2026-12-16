@@ -216,6 +216,23 @@ RUN curl -fsSL --proto '=https' --proto-redir '=https' https://tailscale.com/ins
 ARG FLYCTL_VERSION=0.4.57
 RUN set -o pipefail && curl -fsSL --proto '=https' --proto-redir '=https' "https://fly.io/install.sh" | FLYCTL_INSTALL="/usr/local" FLYCTL_VERSION=${FLYCTL_VERSION} sh
 
+# Oracle Cloud CLI (oci), in its own venv: it needs a click that conflicts with
+# requirements.txt's pin. Bytecode is compiled here, the stdlib's too, because
+# the runtime user cannot write .pyc files and pays ~0.5s per `oci` call
+# without them. Keep OCI_CLI_VERSION in step with Dockerfile-user-terminal
+# (tests/architectural/test_oci_cli_pin.py checks).
+ARG OCI_CLI_VERSION=3.99.0
+RUN uv venv --no-cache --python /usr/local/bin/python3 /opt/oci-cli && \
+    uv pip install --python /opt/oci-cli/bin/python --no-cache --compile-bytecode \
+        "oci-cli==${OCI_CLI_VERSION}" && \
+    python3 -m compileall -q -j 0 -x '/site-packages/' /usr/local/lib/python3.12
+# A wrapper, not a symlink: oci-cli ships a top-level `services` package, which
+# PYTHONPATH=/app would shadow with Aurora's own. `-I` ignores PYTHON* variables.
+RUN printf '%s\n' '#!/bin/sh' 'exec /opt/oci-cli/bin/python -I /opt/oci-cli/bin/oci "$@"' \
+        > /usr/local/bin/oci && \
+    chmod 0755 /usr/local/bin/oci && \
+    oci --version
+
 # Install Node.js for MCP servers
 RUN curl -fsSL --proto '=https' --proto-redir '=https' https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \

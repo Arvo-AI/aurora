@@ -12,6 +12,7 @@ from typing import Optional, Tuple, Dict
 from kubernetes import client, config
 from kubernetes import stream as k8s_stream
 from kubernetes.client.rest import ApiException
+from utils.terminal.stdin_env import stdin_payload, wrapped_argv
 from utils.terminal.terminal_pod_manager import TerminalPodManager
 
 logger = logging.getLogger(__name__)
@@ -44,7 +45,8 @@ class ToolExecutor:
         command: str,
         timeout: int = 300,
         working_dir: Optional[str] = None,
-        env_vars: Optional[Dict[str, str]] = None
+        env_vars: Optional[Dict[str, str]] = None,
+        stdin_env: Optional[Dict[str, str]] = None
     ) -> Tuple[int, str, str]:
         """
         Execute a command in the user's terminal pod (untrusted namespace).
@@ -58,6 +60,10 @@ class ToolExecutor:
             timeout: Command timeout in seconds
             working_dir: Working directory (default: /home/appuser)
             env_vars: Additional environment variables
+            stdin_env: Variables to hand to the command over stdin, so their
+                values never appear in the exec request (see
+                utils/terminal/stdin_env.py). The command then runs with stdin
+                closed and its time limit enforced inside the pod.
         
         Returns:
             Tuple of (returncode, stdout, stderr)
@@ -101,6 +107,10 @@ class ToolExecutor:
             logger.info(f"Executing in terminal pod {pod_name}: {command[:100]}...")
             
             exec_command = ["/bin/bash", "-c", full_command]
+            stdin_text = None
+            if stdin_env:
+                exec_command = wrapped_argv(full_command, timeout)
+                stdin_text = stdin_payload(stdin_env)
             
             # Use _preload_content=False to get WSClient for proper stdout/stderr separation and exit code
             self.pod_manager.read_owned_pod(pod_name, user_id, session_id, uid=uid)
@@ -111,12 +121,14 @@ class ToolExecutor:
                 container="terminal",  # Terminal pod container name
                 command=exec_command,
                 stderr=True,
-                stdin=False,
+                stdin=stdin_text is not None,
                 stdout=True,
                 tty=False,
                 _preload_content=False,
                 _request_timeout=timeout
             )
+            if stdin_text is not None:
+                resp.write_stdin(stdin_text)
             
             # Read stdout and stderr from separate channels
             stdout_data = []

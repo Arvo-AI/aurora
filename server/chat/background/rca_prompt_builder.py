@@ -43,7 +43,7 @@ def build_alert_rail_text(alert_details: Dict[str, Any]) -> str:
 def get_user_providers(user_id: str) -> List[str]:
     """Return verified providers for a user.
 
-    Single source of truth: cloud providers (aws/gcp/azure/ovh/scaleway)
+    Single source of truth: cloud providers (aws/gcp/azure/ovh/scaleway/oci)
     come from user_connections (role-based auth, always valid).
     Integration providers come from SkillRegistry connection checks
     (credential-validated). The agent never sees providers it can't use.
@@ -51,7 +51,7 @@ def get_user_providers(user_id: str) -> List[str]:
     if not user_id:
         return []
 
-    _cloud_providers = {'aws', 'gcp', 'azure', 'ovh', 'scaleway'}
+    _cloud_providers = {'aws', 'gcp', 'azure', 'ovh', 'scaleway', 'oci'}
     verified = []
 
     try:

@@ -72,6 +72,7 @@ const sidebars: SidebarsConfig = {
         'integrations/custom-mcp-servers',
         'integrations/spinnaker',
         'integrations/servicenow',
+        'integrations/oracle-cloud',
         'integrations/llm-providers',
       ],
     },

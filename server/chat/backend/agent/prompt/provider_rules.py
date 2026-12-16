@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 # Providers that support CLI execution via cloud_exec.
 # Providers not in this set (e.g. grafana) are observation-only and should
 # never be passed as the provider argument to cloud_exec.
 CLOUD_EXEC_PROVIDERS = frozenset({
-    "gcp", "aws", "azure", "ovh", "scaleway", "tailscale", "flyio",
+    "gcp", "aws", "azure", "ovh", "scaleway", "tailscale", "flyio", "oci",
 })
+
+# How many compartments the Oracle Cloud context lists by name.
+OCI_CONTEXT_MAX_COMPARTMENTS = 30
 
 
 def _normalize_providers(provider_preference: Optional[Any]) -> List[str]:
@@ -113,10 +119,64 @@ def build_provider_context_segment(
                     "  4. NEVER keep querying all subscriptions after you've identified the relevant one -- it wastes time and adds noise.\n"
                     "- Fetch the Azure subscription before writing Terraform: cloud_exec('azure', \"account show --query 'id' -o tsv\", account_id='<SUBSCRIPTION_ID>'). Use the concrete subscription ID in code.\n"
                 )
+    if "oci" in normalized:
+        # The agent sets the user context before the prompt is built, in chat and
+        # in background RCA alike.
+        from utils.cloud.cloud_utils import get_user_context
+        parts.append(build_oci_context_block(get_user_context().get("user_id")))
+
     # Provider-specific reference guides are now in skill files.
     # The agent loads them on-demand via load_skill().
 
     return "".join(parts)
+
+
+def build_oci_context_block(user_id: Optional[str]) -> str:
+    """Oracle Cloud tenancy facts for the prompt: the "Oracle Cloud context" the OCI skills refer to.
+
+    get_token_data resolves the org's shared row, so a background RCA run as any
+    org member sees the tenancy another member connected, unless the org has not
+    granted that member the connector. Only named fields are rendered: the
+    private key never reaches the prompt.
+    """
+    def clean(value: Any) -> str:  # one line of provider-supplied text
+        return "".join(ch for ch in str(value or "") if ch.isprintable())[:200].strip()
+
+    header = (
+        "- ORACLE CLOUD (provider='oci') is connected READ-ONLY: only list/get/summarize/search "
+        "commands run, in every mode. Never attempt create, update, delete, action or Terraform; "
+        "give a human the exact command instead.\n"
+    )
+    list_compartments = (
+        "list them with cloud_exec('oci', 'iam compartment list --compartment-id <TENANCY_OCID> "
+        "--compartment-id-in-subtree true --all').\n"
+    )
+    blob = {}
+    if user_id:
+        try:
+            from utils.auth.connector_access import may_use
+            from utils.auth.token_management import get_token_data
+            if may_use(user_id, "oci"):
+                blob = get_token_data(user_id, "oci") or {}
+        except Exception as e:
+            logger.warning("Could not load the Oracle Cloud context: %s", type(e).__name__)
+    if not blob.get("tenancy_ocid"):
+        return header
+    compartments = [c for c in blob.get("compartments") or [] if isinstance(c, dict)]
+    shown = compartments[:OCI_CONTEXT_MAX_COMPARTMENTS]
+    lines = [
+        header,
+        "  Your Oracle Cloud context (use these literal values; do not invent OCIDs):\n",
+        f"  - Tenancy OCID: {clean(blob['tenancy_ocid'])}\n",
+        f"  - Default region (commands run here unless you pass --region): {clean(blob.get('region'))}\n",
+        f"  - Subscribed regions: {', '.join(clean(r) for r in blob.get('subscribed_regions') or [])}\n",
+        f"  - Default compartment OCID: {clean(blob.get('default_compartment_ocid'))}\n",
+        "  - Compartments (name: OCID):\n" if shown else "  - Compartments: none recorded; " + list_compartments,
+        *(f"    - {clean(c.get('name')) or '(unnamed)'}: {clean(c.get('id'))}\n" for c in shown),
+    ]
+    if len(compartments) > len(shown):
+        lines.append(f"    - ...and {len(compartments) - len(shown)} more not shown; " + list_compartments)
+    return "".join(lines)
 
 
 def build_prerequisite_segment(provider_preference: Optional[Any], selected_project_id: Optional[str]) -> str:

@@ -105,6 +105,24 @@ def test_a_pattern_that_backtracks_forever_is_stopped(monkeypatch):
     assert time.monotonic() - started < 2
 
 
+@pytest.mark.parametrize("pattern", [
+    "-E 'a{999999999}'",
+    "-E '(((((a{50}){50}){50}){50}){50})'",
+    "'a\\{999999999\\}'",
+    "-E 'x{100000}{100000}'",
+])
+def test_a_pattern_that_would_take_gigabytes_to_compile_is_refused_before_it_is_compiled(pattern):
+    with pytest.raises(tf.FilterError, match="repeats too much"):
+        tf.parse("logs api | grep " + pattern)
+
+
+def test_ordinary_counts_and_fixed_strings_are_not_mistaken_for_one():
+    uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    _, filters = tf.parse("logs api | grep -E '%s' | grep -F 'a{999999999}'" % uuid)
+    assert tf.apply(filters, "id 123e4567-e89b-12d3-a456-426614174000 a{999999999}\nother\n") \
+        == "id 123e4567-e89b-12d3-a456-426614174000 a{999999999}"
+
+
 def test_output_too_large_to_filter_is_refused_not_cut(monkeypatch):
     monkeypatch.setattr(tf, "MAX_INPUT_CHARS", 10)
     with pytest.raises(tf.FilterError):

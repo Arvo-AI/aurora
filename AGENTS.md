@@ -142,8 +142,76 @@ Six rules keep the gate fail-closed:
 6. **Boolean switches don't swallow the verb** — `kubectl
    --insecure-skip-tls-verify get pods` stays read-only.
 
+### Oracle Cloud (`oci`) has its own grammar
+
+The verb scan above cannot judge `oci`: the action comes last (`oci compute
+instance terminate`), 44 command groups are spelled like read verbs (`logging
+log`, `dns view`, `nosql query`), a root option the scan did not know swallowed
+the word after it (`oci logging log-group --no-retry delete …` classified as a
+read), and the main metrics read has no generic read verb (`monitoring
+metric-data summarize-metrics-data`).
+
+So `oci_cli_grammar.py` judges a command whose first word is `oci`. Root options
+are removed using the CLI's own table of which take a value (a test compares it
+with the installed CLI). `oci` commands take no positional operands, so the
+leading run of plain words is the command path and its last word is the action.
+An action is a read when it leads with `list`, `get`, `summarize`, `search` or
+`head`, or is exactly `structured-search`, `free-text-search` or
+`request-summarized-usages`. Everything else is refused, and so are:
+
+- **Credential reads**: a credential word in the path (`secret-bundle`,
+  `auth-token`, `get-windows-initial-creds`, …), certificate bundles, Terraform
+  state and trace logs, VPN device configuration, wallets.
+- **Reads that take or return stored data**: `queue … get-messages`,
+  `streaming … message get`, `nosql row get`, DevOps repository diffs and file
+  lines, and any read that streams a body through `--file` (`os object get`,
+  model artifacts, reports). Five diagnostic streams are named and allowed with `--file -`
+  (`STREAMED_READS`).
+- **Local files**: any option that names one (`--file`, anything ending in
+  `-file`, `-file-path`, `-dir` or `-directory`) with a value other than `-`,
+  `--from-json`, and a `file://` parameter value. A test walks every command of
+  the installed CLI for file options these miss.
+
+```
+oci logging log-group --no-retry delete --log-group-id x    → 'delete' is not a read-only oci operation
+oci compute image export to-object --image-id x             → 'to-object' is not a read-only oci operation
+oci secrets secret-bundle get --secret-id x                 → it returns a credential, key, secret or token
+oci os object get -bn b --name k --file -                   → it downloads the contents of a stored object
+```
+
+**The OCI connector is read-only in every mode**, and it holds a long-lived
+signing key, so `cloud_exec` adds three things for provider `oci`
+(`connectors/oci_connector/exec_env.py`):
+
+- **No shell.** The words before the first pipe are judged and then executed as
+  exactly that argument list, so `$`, globs, `;` and redirects mean nothing, and
+  what was judged is what runs (in a terminal pod each word travels
+  shell-quoted, so bash passes it on unchanged). After a pipe only `grep`, `head`, `tail`,
+  `sort`, `uniq` and `wc` are accepted, and Aurora applies them itself in Python
+  (`utils/kubectl/text_filters.py`), so no second program runs with the key.
+- **No switch of identity or endpoint** (`oci_connector_rejection`): `--auth`,
+  `--profile`, `--config-file`, `--endpoint`, `--proxy`, `--debug` and their
+  relatives are refused, and so is a `--region` not shaped like a region (the
+  CLI puts it straight into the hostname). `oci compute instance list --auth
+  instance_principal` would act as the host Aurora runs on. The check runs
+  before a credential is loaded.
+- **The key never appears on a command line.** The CLI is configured from
+  environment variables only, with a `HOME` that does not exist, and the key
+  reaches a terminal pod over stdin whoever calls `terminal_run`
+  (`STDIN_ONLY` in `utils/terminal/stdin_env.py`). That keeps it out of
+  requests, logs and process listings. It is still in the running command's
+  environment, which another process of the same user in that pod can read, and
+  in Agent mode the terminal tool is one: the tenancy's IAM policy, not this
+  connector, bounds what the key can do.
+
+The connector runs only `oci`. `kubectl` against an OKE cluster goes through the
+kubectl agent, like any other cluster.
+
 Implementation: `server/utils/security/read_only_classifier.py`.
 Tests: `server/tests/security/test_read_only_classifier.py`.
+
+Oracle Cloud grammar: `server/utils/security/oci_cli_grammar.py`, tests in
+`server/tests/security/test_oci_cli_grammar.py`.
 
 ### Relationship to the Security settings guardrails
 
@@ -218,7 +286,7 @@ Every new connector (or connector route file) **must** satisfy all of the follow
 
 ### Skills Integration
 - [ ] `SKILL.md` created at `server/chat/backend/agent/skills/integrations/<name>/SKILL.md`
-- [ ] Skill registered in `server/chat/backend/agent/skills/registry.py` with `check_connection` callable
+- [ ] `connection_check` declared in the `SKILL.md` frontmatter (`server/chat/backend/agent/skills/registry.py` discovers every `SKILL.md`; there is no per-skill registration)
 - [ ] `rca_priority` set appropriately (lower = loaded earlier in RCA prompt)
 - [ ] RCA workflow section is **read-only** — agent searches but never writes during RCA
 
@@ -228,7 +296,7 @@ Every new connector (or connector route file) **must** satisfy all of the follow
 - [ ] `run_<name>_tool()` pattern with `_do(client)` callback for auth + error handling
 
 ### Frontend
-- [ ] Provider added to `ConnectorRegistry.ts` with proper `stateEvent` name
+- [ ] Provider added to `ConnectorRegistry.ts` (`id`, `path`, `storageKey`)
 - [ ] Status query uses `revalidateOnEvents` with the provider's state event
 - [ ] Disconnect triggers `window.dispatchEvent(new Event('<name>StateChanged'))`
 - [ ] Event-triggered revalidation uses `queryClient.invalidate()` (not `.fetch()`)
@@ -240,7 +308,7 @@ Every new connector (or connector route file) **must** satisfy all of the follow
 
 ### Blueprint Registration
 - [ ] Blueprint registered in `server/main_compute.py` with appropriate `url_prefix`
-- [ ] Connector directory added to `CONNECTOR_DIRS` in `server/tests/architectural/test_connector_rbac.py`
+- [ ] Connector directory added to `CONNECTOR_DIRS` in `server/utils/providers.py` (the RBAC test skips a directory that is not listed)
 
 ## Security Invariants
 

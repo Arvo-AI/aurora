@@ -37,7 +37,7 @@ ALERT_PROVIDERS = {
 }
 ROOT_CAUSE_PROVIDERS = {
     "aws", "gcp", "azure", "kubectl", "onprem", "github", "gitlab",
-    "bitbucket", "cloudflare", "flyio", "ovh", "scaleway",
+    "bitbucket", "cloudflare", "flyio", "ovh", "scaleway", "oci",
 }
 
 _DEMO_REQUEST_RE = re.compile(
@@ -201,6 +201,7 @@ _PROVIDER_LABELS = {
     "aws": "AWS", "gcp": "Google Cloud", "azure": "Azure", "kubectl": "Kubernetes",
     "onprem": "On-prem", "github": "GitHub", "gitlab": "GitLab", "bitbucket": "Bitbucket",
     "cloudflare": "Cloudflare", "flyio": "Fly.io", "ovh": "OVH", "scaleway": "Scaleway",
+    "oci": "Oracle Cloud",
 }
 
 

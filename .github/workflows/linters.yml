@@ -40,6 +40,19 @@ jobs:
       - name: Install test dependencies
         run: pip install pytest==9.0.3 regex==2026.11.9 Flask==3.1.3 psycopg2-binary==2.9.12 python-dotenv==1.2.2 pyyaml==6.0.1 pydantic==2.13.3 langchain-core==1.2.31 PyJWT==2.13.0 bcrypt==4.3.0 itsdangerous==2.2.0 python3-saml==1.16.0 dnspython==2.9.0 cryptography==46.0.7 beautifulsoup4==4.15.0
 
+      # The Oracle Cloud CLI as the images install it. Without it the tests that
+      # hold the connector's rules to the real CLI are skipped, not run.
+      - name: Install the Oracle Cloud CLI
+        run: |
+          version=$(sed -n 's/^ARG OCI_CLI_VERSION=//p' server/Dockerfile)
+          sudo install -d -o "$(id -u)" /opt/oci-cli
+          python -m venv /opt/oci-cli
+          /opt/oci-cli/bin/pip install --disable-pip-version-check "oci-cli==${version}"
+          printf '%s\n' '#!/bin/sh' 'exec /opt/oci-cli/bin/python -I /opt/oci-cli/bin/oci "$@"' \
+            | sudo tee /usr/local/bin/oci > /dev/null
+          sudo chmod 0755 /usr/local/bin/oci
+          oci --version
+
       - name: Run all tests
         working-directory: server
         run: python -m pytest tests/ -v

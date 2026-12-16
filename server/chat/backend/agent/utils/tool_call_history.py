@@ -30,9 +30,10 @@ TERMINAL_STATUSES = frozenset(
 PROVIDER_CLI = {
     "aws": "aws", "gcp": "gcloud", "gcloud": "gcloud", "azure": "az", "az": "az",
     "ovh": "ovhcloud", "ovhcloud": "ovhcloud", "scaleway": "scw", "scw": "scw",
+    "oci": "oci",
 }
 RECOGNIZED_CLI_PREFIXES = (
-    "aws ", "gcloud ", "gsutil ", "bq ", "az ", "ovhcloud ", "scw ",
+    "aws ", "gcloud ", "gsutil ", "bq ", "az ", "ovhcloud ", "scw ", "oci ",
     "kubectl ", "helm ", "docker ",
 )
 

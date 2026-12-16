@@ -5,6 +5,7 @@ cloud_exec(provider, 'COMMAND') gives you COMPLETE access to cloud platforms:
 - AWS: cloud_exec('aws', 'ANY_AWS_COMMAND') - Full Amazon Web Services access
 - OVH: cloud_exec('ovh', 'ANY_OVHCLOUD_COMMAND') - Full OVHcloud access
 - Scaleway: cloud_exec('scaleway', 'ANY_SCW_COMMAND') - Full Scaleway access
+- Oracle Cloud: cloud_exec('oci', 'ANY_OCI_COMMAND') - Read-only Oracle Cloud (OCI) access
 - Authentication and project/subscription setup handled automatically
 - NEVER give manual console instructions when a CLI command exists
 

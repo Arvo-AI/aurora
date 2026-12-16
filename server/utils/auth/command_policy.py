@@ -858,6 +858,26 @@ def get_seed_rules() -> Dict[str, list]:
     return {"allow": tpl["allow"], "deny": tpl["deny"]}
 
 
+# Oracle Cloud read rule, the same in every template. An `oci` command is
+# `oci <service> <resource...> <action> [options]`, and a loose rule like the
+# ones below, `^oci\s+.+\b(list|get)\b`, would match `oci compute instance
+# terminate --display-name get`. This one anchors the action to the end of the
+# command path; only `--region <id>` may come before the path. Credential reads
+# and identity switches are refused by the connector itself, before this policy
+# is asked (utils/security/oci_cli_grammar.py).
+OCI_READ_RULE = {
+    "priority": 148,
+    "pattern": (
+        r"^oci(?:\s+--region(?:\s+|=)[a-z0-9-]+)?"
+        r"(?:\s+[a-z0-9][a-z0-9-]*){1,8}?\s+"
+        r"(?:(?:list|get|summarize|search|head)(?:-[a-z0-9-]+)?"
+        r"|structured-search|free-text-search|request-summarized-usages)"
+        r"(?:\s+-.*)?$"
+    ),
+    "description": "Oracle Cloud read-only operations (list, get, summarize, search)",
+}
+
+
 # ---------------------------------------------------------------------------
 # Deny rules shared across ALL templates (dangerous regardless of access level)
 #
@@ -979,6 +999,7 @@ def get_policy_templates() -> List[dict]:
                  "description": "OVH read-only operations"},
                 {"priority": 149, "pattern": r"^scw\s+.+\b(list|get|describe|inspect)\b",
                  "description": "Scaleway read-only operations"},
+                dict(OCI_READ_RULE),
                 # Tailscale
                 {"priority": 140, "pattern": r"^tailscale\s+(status|device\s+(list|get)|dns|acl\s+(get|show)|routes|settings|auth-key\s+list)\b",
                  "description": "Tailscale read-only operations"},
@@ -1065,6 +1086,7 @@ def get_policy_templates() -> List[dict]:
                  "description": "OVH read-only operations"},
                 {"priority": 149, "pattern": r"^scw\s+.+\b(list|get|describe|inspect)\b",
                  "description": "Scaleway read-only operations"},
+                dict(OCI_READ_RULE),
                 # Tailscale
                 {"priority": 140, "pattern": r"^tailscale\s+(status|device\s+(list|get)|dns|acl\s+(get|show)|routes|settings|auth-key\s+list)\b",
                  "description": "Tailscale read-only operations"},
@@ -1134,6 +1156,8 @@ def get_policy_templates() -> List[dict]:
                 # OVH / Scaleway -- broad
                 {"priority": 150, "pattern": r"^(ovhcloud|scw)\s+\w",
                  "description": "All OVH and Scaleway CLI operations"},
+                # Oracle Cloud -- the connector is read-only, so reads only here too
+                dict(OCI_READ_RULE),
                 # Tailscale
                 {"priority": 140, "pattern": r"^tailscale\s+\w",
                  "description": "All Tailscale operations"},
@@ -1176,6 +1200,51 @@ def get_policy_templates() -> List[dict]:
 
 def invalidate_cache(org_id: str) -> None:
     _cache.pop(org_id, None)
+
+
+def ensure_oci_read_rule(user_id: str) -> bool:
+    """Add the read-only Oracle Cloud allow rule to the caller's org policy; True when added.
+
+    A template is copied into an org once and never refreshed, so an org seeded
+    before this connector existed would get "policy denied" for every `oci`
+    read. Called when Oracle Cloud is connected.
+
+    An org with no allow rules is left alone: turning its allowlist on later
+    seeds a template, which carries the rule, and a row added here would stop
+    that seed. A rule the org already has, enabled or not and whoever wrote
+    it, is left as it is; a deleted one comes back on the next connect, so an
+    org that does not want the rule disables it.
+    """
+    from utils.db.connection_pool import db_pool
+    from utils.auth.stateless_auth import resolve_org_id
+
+    org_id = resolve_org_id(user_id)
+    if not org_id:
+        return False
+    rule = OCI_READ_RULE
+    with db_pool.get_admin_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET myapp.current_org_id = %s", (org_id,))
+            cur.execute(
+                "INSERT INTO org_command_policies "
+                "(org_id, mode, pattern, description, priority, updated_by, source) "
+                "SELECT %(org)s, 'allow', %(pattern)s, %(description)s, %(priority)s, %(user)s, 'template' "
+                "WHERE EXISTS (SELECT 1 FROM org_command_policies "
+                "WHERE org_id = %(org)s AND mode = 'allow') "
+                "AND NOT EXISTS (SELECT 1 FROM org_command_policies "
+                "WHERE org_id = %(org)s AND mode = 'allow' AND pattern = %(pattern)s) "
+                "ON CONFLICT (org_id, mode, pattern, source) DO NOTHING",
+                {**rule, "org": org_id, "user": user_id},
+            )
+            added = bool(cur.rowcount)
+        conn.commit()
+    if added:
+        invalidate_cache(org_id)
+        from flask import has_request_context, request
+        from routes.audit_routes import record_audit_event
+        record_audit_event(org_id, user_id, "add_command_policy_rule", "command_policy", "oci",
+                           {"rule": rule["description"]}, request if has_request_context() else None)
+    return added
 
 
 def seed_default_command_policy(org_id: str, created_by: str) -> None:
