@@ -36,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
   See `website/docs/integrations/platform-alerts.md`.
+- `github_code`: investigations search and read the code of every connected
+  GitHub repository themselves, in place of GitHub's hosted code search, which
+  can return nothing for code that exists. Each repository is read with the
+  credential that can see it, so repositories under different App
+  installations are all covered, and fan-out RCA sub-agents can read code too.
+  Every answer says what was searched; "could not search" is never reported
+  as "not found". Files are returned verbatim in pages, never summarised.
+  Each answer carries a link pattern to the exact line on GitHub, for the
+  report to cite. The default branch is read unless the agent passes the
+  commit that is running, which it is told to do when the alert or a
+  deployment names one. A repository too large to fetch (over 150 MB
+  compressed) is answered by GitHub's hosted search and labelled as such.
+- When the failing code calls another service, an investigation now looks for
+  the connected repository that implements it and reads that code before
+  concluding.
+
+### Changed
+- A GitHub "not found" from the MCP tools no longer suggests the repository is
+  missing: it says the credential may not see it, and points to `github_code`.
 
 ### Fixed
 - Investigations: a command whose whole output was a bare number or string

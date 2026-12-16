@@ -23,6 +23,7 @@ from .github_commit_tool import github_commit, GitHubCommitArgs
 from .github_rca_tool import github_rca, GitHubRCAArgs
 from .github_fix_tool import github_fix, GitHubFixArgs
 from .github_repos_tool import get_connected_repos, GetConnectedReposArgs
+from .github_code_tool import github_code, GitHubCodeArgs, DESCRIPTION as GITHUB_CODE_DESCRIPTION
 from .list_clusters_tool import get_connected_clusters, GetConnectedClustersArgs
 from .laptop_tool import (
     GetLaptopToolsArgs, LaptopExecArgs, get_laptop_tools, is_laptop_connected, laptop_exec,
@@ -1444,8 +1445,11 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     if _safe_connected(is_github_connected, "GitHub") and _open("github"):
         if not is_pr_review:
             tool_functions.append((github_commit, "github_commit"))
-        tool_functions.append((get_connected_repos, "get_connected_repos"))
-        tool_functions.append((github_rca, "github_rca"))
+        tool_functions.extend([
+            (get_connected_repos, "get_connected_repos"),
+            (github_rca, "github_rca"),
+            (github_code, "github_code"),
+        ])
         # github_fix saves suggestions for user review in the incident card UI.
         # Only include during background RCA (real incident investigation) where
         # the user will see the incident card. Exclude from actions (autonomous,
@@ -1679,6 +1683,13 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "The incident time is set automatically — do not pass it."
                 ),
                 args_schema=GitHubRCAArgs
+            )
+        elif name == 'github_code':
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=GITHUB_CODE_DESCRIPTION,
+                args_schema=GitHubCodeArgs
             )
         elif name == 'github_fix':
             tool = StructuredTool.from_function(

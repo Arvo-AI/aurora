@@ -712,6 +712,18 @@ Things that differ from github.com:
   old host never signs anyone in, and PRs opened on the old host are not
   closed from Aurora.
 
+#### Code search during investigations
+
+An investigation searches and reads the code of every connected repository with its own tool, `github_code`, and not with GitHub's hosted code search. The hosted search answers from an index that covers default branches only, leaves out large files and forks, and can return nothing for a repository it has not indexed, so "0 results" from it does not mean the code is absent.
+
+- **Search** downloads the repository at one commit as the archive GitHub serves and reads it as a stream. The archive is never unpacked. It is kept for the length of the investigation, readable by that investigation only, and deleted when it ends. Anything a crashed investigation leaves is removed after 3 hours.
+- Each repository is read with the credential that can see it, so repositories under different GitHub App installations are all covered.
+- Every answer says what was searched: `no matches in N files of owner/repo@sha`, or `search unavailable: <reason>` when a repository could not be fetched (larger than 150 MB compressed, rate limit, download failure), or `search incomplete` when the time limit was reached. Only the first is treated as evidence that the code is not there.
+- Dependency directories (`node_modules`, `vendor`, `.venv`, ...), binary files and files over 1 MB are not searched. Each answer says how many files that left out.
+- Fan-out sub-agents share the investigation's snapshot and its pinned commit.
+
+When the failing code calls another service, the investigation is told to find the connected repository that implements that service and read it before concluding.
+
 #### Troubleshooting
 
 | Error | Solution |

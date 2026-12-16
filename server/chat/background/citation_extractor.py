@@ -33,6 +33,7 @@ _TOOL_NAME_MAPPING: Dict[str, str] = {
     "iac_tool": "Terraform",
     "github_commit": "GitHub",
     "github_rca": "GitHub RCA",
+    "github_code": "GitHub Code",
     "github_fix": "GitHub Fix",
     "github_apply_fix": "GitHub Apply Fix",
     "get_connected_repos": "GitHub Repos",
