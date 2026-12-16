@@ -12,16 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reader to acknowledge or resolve it. The report writer and the
   next-step recommender are now told the incident is resolved and when, and
   write follow-ups (the durable fix, prevention, checks that the fix held)
-  in place of steps to restore service. This is the text that goes out in
-  the PagerDuty note and the incident.io update.
+  in place of steps to restore service. The next steps are also what goes
+  out in the PagerDuty note.
 - PagerDuty: a resolve now records when the incident was resolved, so it
   counts towards MTTR; a repeated resolve keeps the first time. An
   acknowledge, note or reassignment no longer puts an analyzed incident
   back to "investigating", and a late one no longer reopens a resolved
-  incident. Only a re-trigger or a reopen does, and it clears the resolved
-  time.
-- The incident page shows "Resolved <time>" beside the report, and says so
-  when the incident was resolved after the report was written. The report
+  incident. Only a re-trigger does, and it clears the resolved time.
+- The incident page shows "Resolved <time>" beside the report when the
+  incident has a resolved time, and says so when the incident was resolved
+  after the report was written. The report
   text itself is not rewritten. Reports written before this release carry
   no report time and get the resolved time only.
 

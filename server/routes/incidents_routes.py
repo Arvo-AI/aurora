@@ -1268,6 +1268,7 @@ def update_incident(user_id, incident_id: str):
 
                 if "summary" in data:
                     update_fields.append("aurora_summary = %s")
+                    update_fields.append("aurora_summary_at = CURRENT_TIMESTAMP")
                     values.append(data["summary"])
 
                 if "activeTab" in data:

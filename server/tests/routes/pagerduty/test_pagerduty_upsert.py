@@ -32,7 +32,7 @@ def _upsert(cursor, status="investigating", event_type="incident.triggered", at=
         "service": "checkout",
         "severity": "high",
         "event_status": status,
-        "reopens": event_type in tasks._REOPENING_EVENTS,
+        "reopens": event_type == tasks._TRIGGERED,
         "event_at": at,
         "received_at": at,
         "alert_metadata": {"incidentId": "PABC123"},
@@ -63,19 +63,6 @@ def test_no_returned_row_is_not_an_incident():
     cursor.fetchone.return_value = None
 
     assert _upsert(cursor) == tasks.UpsertedIncident(None, False, None, None)
-
-
-@pytest.mark.parametrize("event_type, reopens", [
-    ("incident.triggered", True),
-    ("incident.reopened", True),
-    ("incident.acknowledged", False),
-    ("incident.unacknowledged", False),
-    ("incident.annotated", False),
-    ("incident.reassigned", False),
-    ("incident.resolved", False),
-])
-def test_only_a_trigger_or_a_reopen_reopens(event_type, reopens):
-    assert (event_type in tasks._REOPENING_EVENTS) is reopens
 
 
 def test_the_event_time_is_pagerdutys_when_it_gives_one():
@@ -197,13 +184,24 @@ def test_a_late_acknowledge_leaves_a_resolved_incident_resolved(cursor):
     assert _row(cursor) == ("resolved", resolved.replace(tzinfo=None), T0.replace(tzinfo=None))
 
 
-@pytest.mark.parametrize("event_type", ["incident.triggered", "incident.reopened"])
-def test_retrigger_clears_resolved_at(cursor, event_type):
+def test_a_resolve_after_a_reopen_elsewhere_takes_its_own_time(cursor):
+    # Reopened through the incident API, which changes the status and leaves the time.
+    _upsert(cursor)
+    _upsert(cursor, status="resolved", event_type="incident.resolved", at=T0 + timedelta(minutes=42))
+    _set_status(cursor, "investigating")
+    second = T0 + timedelta(hours=5)
+
+    _upsert(cursor, status="resolved", event_type="incident.resolved", at=second)
+
+    assert _row(cursor)[:2] == ("resolved", second.replace(tzinfo=None))
+
+
+def test_retrigger_clears_resolved_at(cursor):
     _upsert(cursor)
     _upsert(cursor, status="resolved", event_type="incident.resolved", at=T0 + timedelta(minutes=42))
     again = T0 + timedelta(hours=3)
 
-    upserted = _upsert(cursor, event_type=event_type, at=again)
+    upserted = _upsert(cursor, event_type="incident.triggered", at=again)
 
     assert (upserted.previous_status, upserted.status) == ("resolved", "investigating")
     assert _row(cursor) == ("investigating", None, again.replace(tzinfo=None))

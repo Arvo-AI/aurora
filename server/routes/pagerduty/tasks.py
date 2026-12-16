@@ -57,11 +57,10 @@ def _normalize_incident_status(pagerduty_status: str) -> str:
     return "resolved" if pagerduty_status.lower() == "resolved" else "investigating"
 
 
-# The events that put a resolved incident back to open. Every other event
+# The event that puts a resolved incident back to open. Every other event
 # about a resolved incident (a late acknowledge, a note, a reassignment)
-# leaves it resolved.
+# leaves it resolved. The webhook route does not accept incident.reopened.
 _TRIGGERED = "incident.triggered"
-_REOPENING_EVENTS = frozenset({_TRIGGERED, "incident.reopened"})
 
 
 class UpsertedIncident(NamedTuple):
@@ -103,7 +102,11 @@ _UPSERT_INCIDENT_SQL = """
             ELSE incidents.status
         END,
         resolved_at = CASE
-            WHEN EXCLUDED.status = 'resolved' THEN COALESCE(incidents.resolved_at, EXCLUDED.resolved_at)
+            -- A repeated resolve keeps the first time. A resolve of an incident
+            -- that is open takes this event's, whatever an earlier cycle left.
+            WHEN EXCLUDED.status = 'resolved' AND incidents.status = 'resolved'
+            THEN COALESCE(incidents.resolved_at, EXCLUDED.resolved_at)
+            WHEN EXCLUDED.status = 'resolved' THEN EXCLUDED.resolved_at
             WHEN incidents.status = 'resolved' AND %(reopens)s THEN NULL
             ELSE incidents.resolved_at
         END,
@@ -142,7 +145,7 @@ def _upsert_incident(
 
     - a resolve sets 'resolved' and stamps ``resolved_at`` with the event's
       time, once (a repeated resolve keeps the first time);
-    - a re-trigger or reopen of a resolved incident sets 'investigating',
+    - a re-trigger of a resolved incident sets 'investigating',
       clears ``resolved_at`` and restarts ``started_at``.
 
     Anything else keeps the status the incident has. An acknowledge used to
@@ -736,7 +739,7 @@ def process_pagerduty_event(
                     service=service_name,
                     severity=severity,
                     event_status=aurora_status,
-                    reopens=event_type in _REOPENING_EVENTS,
+                    reopens=event_type == _TRIGGERED,
                     event_at=_event_time(event_data, received_at),
                     received_at=received_at,
                     alert_metadata=alert_metadata,

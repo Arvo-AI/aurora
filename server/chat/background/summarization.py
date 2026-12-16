@@ -515,7 +515,7 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                 cursor.execute(
                     """
                     SELECT source_type, alert_title, severity, alert_service, started_at, correlated_alert_count,
-                           alert_metadata, status, resolved_at
+                           alert_metadata, status, resolved_at, LOCALTIMESTAMP
                     FROM incidents
                     WHERE id = %s
                     """,
@@ -526,7 +526,7 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                     return None
 
                 (source_type, alert_title, severity, alert_service, started_at, correlated_alert_count,
-                 metadata, incident_status, resolved_at) = row
+                 metadata, incident_status, resolved_at, read_at) = row
                 triggered_at = None
                 try:
                     triggered_at = started_at.isoformat() if started_at else None
@@ -543,6 +543,9 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                     "source_observations": _source_observations(source_type, metadata or {}),
                     "resolved": incident_status == "resolved",
                     "resolved_at": iso_utc(resolved_at) if incident_status == "resolved" else None,
+                    # The report describes the incident as it was now. A resolve
+                    # that lands while the report is being written is after it.
+                    "read_at": read_at,
                 }
     except Exception as e:
         logger.error(
@@ -1088,6 +1091,7 @@ def generate_incident_summary_from_chat(
         summary_written = _update_incident_summary(
             incident_id, summary, user_id=user_id,
             clear_unfinished=finishes_rca and not unfinished_reason,
+            state_read_at=basics.get("read_at"),
         ) is not False
         if not summary_written:
             raise RuntimeError("The incident summary could not be saved")
@@ -1382,6 +1386,7 @@ def _notify_unwritten_partial_report(user_id: str, incident_id: str, unfinished_
 def _update_incident_summary(
     incident_id: str, summary: str, status: Optional[str] = "complete",
     user_id: Optional[str] = None, clear_unfinished: bool = False,
+    state_read_at: Optional[datetime] = None,
 ) -> bool:
     """Update the aurora_summary field for an incident.
 
@@ -1413,19 +1418,19 @@ def _update_incident_summary(
                         """
                         UPDATE incidents
                         SET aurora_summary = %s,
-                            aurora_summary_at = CURRENT_TIMESTAMP,
+                            aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP),
                             updated_at = %s
                         WHERE id = %s AND analyzed_at IS NULL
                           AND aurora_status IS DISTINCT FROM 'complete'
                         """,
-                        (summary, datetime.now(), incident_id),
+                        (summary, state_read_at, datetime.now(), incident_id),
                     )
                 else:
                     cursor.execute(
                         """
                         UPDATE incidents
                         SET aurora_summary = %s,
-                            aurora_summary_at = CURRENT_TIMESTAMP,
+                            aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP),
                             aurora_status = %s,
                             status = CASE WHEN status = 'investigating' AND %s = 'complete' THEN 'analyzed' ELSE status END,
                             analyzed_at = CASE WHEN analyzed_at IS NULL THEN %s ELSE analyzed_at END,
@@ -1433,7 +1438,7 @@ def _update_incident_summary(
                             updated_at = %s
                         WHERE id = %s
                         """,
-                        (summary, status, status, datetime.now(), clear_unfinished, datetime.now(), incident_id),
+                        (summary, state_read_at, status, status, datetime.now(), clear_unfinished, datetime.now(), incident_id),
                     )
 
                 rows_updated = cursor.rowcount

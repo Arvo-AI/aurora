@@ -70,11 +70,14 @@ def test_a_resolved_incident_with_no_recorded_time_is_still_resolved():
     assert NO_RESOLVE_STEPS in prompt
 
 
+READ_AT = datetime(2026, 12, 15, 10, 50)
+
+
 def _basics_for(monkeypatch, status, resolved_at):
     cursor = MagicMock()
     cursor.fetchone.return_value = (
         "pagerduty", "Checkout latency", "high", "checkout", datetime(2026, 12, 15, 10, 0), 0, {},
-        status, resolved_at,
+        status, resolved_at, READ_AT,
     )
     conn = MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
@@ -91,6 +94,9 @@ def test_the_report_writer_reads_the_resolved_state(monkeypatch):
     assert "status, resolved_at" in cursor.execute.call_args[0][0]
     assert basics["resolved"] is True
     assert basics["resolved_at"] == RESOLVED_AT
+    # Stored as the report's time: a resolve that lands while the report is
+    # being written is then after it, and the page says so.
+    assert basics["read_at"] == READ_AT
 
 
 @pytest.mark.parametrize("status", ["investigating", "analyzed", "merged"])
@@ -130,6 +136,34 @@ def test_open_incident_recommender_prompt_is_unchanged():
     assert "RESOLVED" not in _recommender_prompt()
 
 
+def test_a_confirmed_root_cause_asks_for_restoration_only_while_the_incident_is_open():
+    note = summarization.resolved_incident_note(RESOLVED_AT)
+
+    while_open = _recommender_prompt(rca_summary="The pool was exhausted.")
+    resolved = _recommender_prompt(rca_summary="The pool was exhausted.", resolved_note=note)
+
+    assert "restore service RIGHT NOW" in while_open
+    assert "closer to resolution" in while_open
+    assert "RIGHT NOW" not in resolved
+    assert "closer to resolution" not in resolved
+    assert "Service is already restored" in resolved
+
+
+def test_a_fix_validated_while_open_is_not_passed_through_once_resolved(monkeypatch):
+    extract = MagicMock(return_value=[])
+    monkeypatch.setattr(recommender, "_extract_validated_fixes", extract)
+    monkeypatch.setattr(recommender, "_extract_hypotheses", MagicMock(side_effect=RuntimeError("stop here")))
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        recommender.generate_recommendations(
+            incident_id=INCIDENT, citations=[], agent_reasoning="notes", service="checkout",
+            alert_title="Checkout 5xx",
+            resolved_note=summarization.resolved_incident_note(RESOLVED_AT),
+        )
+
+    extract.assert_not_called()
+
+
 @pytest.mark.parametrize("status", ["complete", None])
 def test_writing_the_report_records_when(monkeypatch, status):
     """`analyzed_at` is set once. A report rewritten later needs its own time,
@@ -147,4 +181,5 @@ def test_writing_the_report_records_when(monkeypatch, status):
 
     sql = cursor.execute.call_args_list[0][0][0]
     assert "aurora_summary = %s" in sql
-    assert "aurora_summary_at = CURRENT_TIMESTAMP" in sql
+    # The time the incident's state was read when the caller has it, else now.
+    assert "aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP)" in sql
