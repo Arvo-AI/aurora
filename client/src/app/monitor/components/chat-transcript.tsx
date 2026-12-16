@@ -31,7 +31,7 @@ interface TranscriptResponse {
     incident_id: string | null;
     message_count: number;
     truncated: boolean;
-    is_own?: boolean;
+    can_open?: boolean;
   };
   messages: Message[];
   issues: TranscriptIssue[];
@@ -129,7 +129,7 @@ export default function ChatTranscript({
               <dt className="text-zinc-500">Updated</dt>
               <dd className="text-zinc-400">{formatTimestamp(chat.updated_at)}</dd>
             </dl>
-            {chat.is_own && (
+            {chat.can_open && (
               <Link href={`/chat?sessionId=${encodeURIComponent(sessionId)}`} className="inline-flex items-center gap-1.5 mt-3 mr-4 text-xs text-zinc-300 hover:text-zinc-100">
                 Open chat <ExternalLink className="h-3 w-3" />
               </Link>

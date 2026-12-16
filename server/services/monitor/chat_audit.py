@@ -1044,7 +1044,7 @@ def get_transcript(cur, org_id: str, session_id: str, *, tail: bool = False) -> 
     validate_session_id(session_id)
     first = (f"GREATEST({_MESSAGE_COUNT} - {MAX_TRANSCRIPT_MESSAGES}, 0)" if tail else "0")
     cur.execute(
-        f"""SELECT {_CHAT_COLUMNS}, {first} AS first_index,
+        f"""SELECT {_CHAT_COLUMNS}, {first} AS first_index, cs.status = 'cancelled' AS cancelled,
                    COALESCE((SELECT jsonb_agg(e.m ORDER BY e.idx)
                              FROM jsonb_array_elements({_MESSAGES_ARRAY}) WITH ORDINALITY AS e(m, idx)
                              WHERE e.idx > {first} AND e.idx <= {first} + {MAX_TRANSCRIPT_MESSAGES}),
@@ -1095,7 +1095,9 @@ def get_transcript(cur, org_id: str, session_id: str, *, tail: bool = False) -> 
                            "tool_name": fail["tool_name"], "summary": fail["reason"] or fail["input"]})
 
     return {
-        "chat": {**_chat_summary(row), "truncated": (row.get("message_count") or 0) > MAX_TRANSCRIPT_MESSAGES},
+        "chat": {**_chat_summary(row), "truncated": (row.get("message_count") or 0) > MAX_TRANSCRIPT_MESSAGES,
+                 # The chat page won't load a cancelled chat (STATUS_SQL shows it as completed).
+                 "cancelled": bool(row.get("cancelled"))},
         "messages": messages,
         "issues": issues,
         "labels": {"sources": SOURCE_LABELS, "issues": CATEGORY_LABELS, "statuses": STATUS_LABELS},
