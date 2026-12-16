@@ -102,13 +102,30 @@ def test_creating_a_chat_cuts_a_title_longer_than_the_column(chat_routes, monkey
     monkeypatch.setattr(viewer_run, "viewer_may_run", lambda *a: True)
 
     with Flask(__name__).test_request_context("/sessions", method="POST", json={"title": "Why " + "x" * 400}):
-        _unwrapped(chat_routes.create_chat_session)("uid-self")
+        response, status = _unwrapped(chat_routes.create_chat_session)("uid-self")
 
+    assert status == 201
+    assert len(response.get_json()["title"]) == 255
     assert len(_stored_title(chat_routes.cursor, "INSERT INTO chat_sessions")) == 255
 
 
 def test_renaming_a_chat_cuts_a_title_longer_than_the_column(chat_routes):
+    # The handler reads the session's status, then the updated session.
+    chat_routes.cursor.fetchone.side_effect = [
+        ("sess-1", "active"),
+        ("sess-1", "Why it broke", [], None, None, {}, "active"),
+    ]
     with Flask(__name__).test_request_context("/sessions/sess-1", method="PUT", json={"title": "Why " + "x" * 400}):
-        _unwrapped(chat_routes.update_chat_session)("uid-self", "sess-1")
+        response, status = _unwrapped(chat_routes.update_chat_session)("uid-self", "sess-1")
 
+    assert status == 200
+    assert response.get_json()["title"] == "Why it broke"
     assert len(_stored_title(chat_routes.cursor, "UPDATE chat_sessions")) == 255
+
+
+def test_a_title_that_fits_is_stored_as_the_user_wrote_it(chat_routes):
+    # Its spacing included: "New Chat" is the default the server may replace,
+    # and "New  Chat" is a name somebody chose.
+    assert chat_routes._fit_user_title("New  Chat") == "New  Chat"
+    spaced = "a  " * 60  # longer than an auto-generated title, shorter than the column
+    assert chat_routes._fit_user_title(spaced) == spaced
