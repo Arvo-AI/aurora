@@ -795,6 +795,88 @@ def test_the_real_session_helper_refuses_an_owner_now_in_another_org(monkeypatch
     assert store.incidents["moved"]["reason"] == rd.REASON_DISPATCH_FAILED
 
 
+@pytest.fixture
+def session_inserts(monkeypatch):
+    """The real session helper against a database that records each session it writes."""
+    import importlib
+
+    task_mod = importlib.import_module("chat.background.task")
+    inserted = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            if "INSERT INTO chat_sessions" in sql:
+                columns = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+                inserted.append(dict(zip(columns, params)))
+
+        def fetchone(self):
+            return (ORG,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    conn = MagicMock()
+    conn.cursor.return_value = _Cursor()
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(task_mod, "db_pool", pool)
+    monkeypatch.setattr(task_mod, "set_rls_context", lambda *a, **k: ORG)
+    monkeypatch.setattr(
+        task_mod, "run_background_chat",
+        SimpleNamespace(delay=lambda **kw: SimpleNamespace(id="task-1")),
+    )
+    return inserted
+
+
+def _queue_with_title(store, incident_id, title):
+    for n in range(rd.MAX_PER_WINDOW):
+        _alert(store, f"inc-{n}")
+    store.add(incident_id)
+    request = rd.RcaRequest(
+        source="pagerduty", prompt="Investigate", rail_text=title,
+        session_title=title, trigger_metadata={"source": "pagerduty"},
+    )
+    assert rd.dispatch_with_store(store, USER, incident_id, request) == rd.QUEUED_OUTCOME
+    _finish_old_rcas(store, minutes=0)
+    store.clock = T0 + timedelta(minutes=10)
+
+
+def _session_of(inserts, incident_id):
+    # The alerts that filled the window started sessions of their own.
+    [session] = [s for s in inserts if s["incident_id"] == incident_id]
+    return session
+
+
+def test_an_alert_with_a_long_title_starts_instead_of_being_requeued(store, session_inserts):
+    # The title column holds 255 characters. A longer one failed the insert on
+    # every attempt, and after three the incident was abandoned.
+    _queue_with_title(store, "long", "RCA: " + "disk pressure on node " * 20)
+
+    assert rd.drain_with_store(store)["dispatched"] == 1
+    session = _session_of(session_inserts, "long")
+    assert len(session["title"]) == 255
+    assert session["title"].startswith("RCA: disk pressure on node disk")
+    assert session["title"].endswith("…")
+    assert session["incident_id"] == "long"
+
+
+def test_a_title_that_fits_is_stored_as_given(store, session_inserts):
+    _queue_with_title(store, "short", "RCA: disk pressure on node-7")
+
+    assert rd.drain_with_store(store)["dispatched"] == 1
+    assert _session_of(session_inserts, "short")["title"] == "RCA: disk pressure on node-7"
+
+
+def test_line_breaks_in_an_alert_title_do_not_reach_the_chat_list(store, session_inserts):
+    _queue_with_title(store, "multiline", "RCA: disk pressure\non node-7\n")
+
+    rd.drain_with_store(store)
+    assert _session_of(session_inserts, "multiline")["title"] == "RCA: disk pressure on node-7"
+
+
 def test_a_healthy_incident_starts_even_when_more_than_a_pass_of_failures_sit_ahead(monkeypatch, store, started):
     _fill_window_then_queue(store)
     many = rd._MAX_FAILED_PER_PASS + 5

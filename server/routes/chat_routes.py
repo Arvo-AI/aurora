@@ -10,6 +10,7 @@ from utils.web.cors_utils import create_cors_response
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.web.limiter_ext import limiter
+from utils.text.text_utils import fit_title
 from utils.db.connection_pool import db_pool
 from routes.audit_routes import record_audit_event
 from utils.auth.viewer_run import (
@@ -169,6 +170,7 @@ def create_chat_session(user_id):
         # Generate title from messages if not provided
         if not title:
             title = generate_chat_title(messages)
+        title = fit_title(title)
 
         session_id = str(uuid.uuid4())
         now = datetime.now()
@@ -398,7 +400,7 @@ def update_chat_session(user_id, session_id):
         
         if title is not None:
             update_fields.append("title = %s")
-            update_values.append(title)
+            update_values.append(fit_title(title))
         
         if messages is not None:
             update_fields.append("messages = %s")
