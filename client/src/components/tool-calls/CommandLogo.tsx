@@ -581,7 +581,7 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
   if (cmd.startsWith('az ') || cmd.includes('azure')) {
     return 'azure'
   }
-  if (cmd.startsWith('gcloud ') || cmd.startsWith('gsutil ') || cmd.startsWith('bq ')) {
+  if (tool === 'gcp_config_changes' || cmd.startsWith('gcloud ') || cmd.startsWith('gsutil ') || cmd.startsWith('bq ')) {
     return 'gcp'
   }
   if (cmd.startsWith('aws ')) {

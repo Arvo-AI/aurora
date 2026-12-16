@@ -25,6 +25,7 @@ from chat.background.citation_extractor import (
     CitationExtractor,
     save_incident_citations,
 )
+from chat.background.gcp_change_audit import TOOL_NAME as GCP_CONFIG_CHANGES_TOOL
 from chat.background.recommender import generate_recommendations
 from chat.background.suggestion_extractor import save_incident_suggestions
 
@@ -476,6 +477,10 @@ def resolved_incident_note(resolved_at: Optional[str]) -> str:
         "or close the incident, and do NOT propose a step whose only purpose is to restore a "
         "service that has already recovered."
     )
+
+
+# Steps written by Aurora before the agent's first turn, not by a tool call.
+FIXED_STEP_TOOLS = frozenset({GCP_CONFIG_CHANGES_TOOL})
 
 
 def _fetch_fix_suggestions(incident_id: str, _retries: int = 2) -> List[Dict[str, Any]]:
@@ -972,6 +977,13 @@ def generate_incident_summary_from_chat(
             # the tool calls recorded as they ran.
             all_citations = extractor.merge_citations(
                 all_citations, extractor.extract_citations_from_steps(incident_id, user_id),
+            )
+        else:
+            # Steps Aurora ran itself before the first turn are evidence the
+            # agent reasoned from, and no tool message in the chat holds them.
+            all_citations = extractor.merge_citations(
+                all_citations,
+                extractor.extract_citations_from_steps(incident_id, user_id, tool_names=FIXED_STEP_TOOLS),
             )
 
         logger.info(

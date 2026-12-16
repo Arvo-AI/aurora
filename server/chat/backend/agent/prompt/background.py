@@ -102,6 +102,12 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         leading_blank=True,
     )
 
+    # Read by Aurora before the first turn. Placed here, not in a skill, so it
+    # is in the prompt whichever skills the alert loads.
+    config_changes = getattr(state, 'config_changes_section', None)
+    if config_changes:
+        parts.extend(["", config_changes])
+
     # Load integration-specific RCA guidance from skill files
     user_id = rca_context.get('user_id', '')
     if user_id:

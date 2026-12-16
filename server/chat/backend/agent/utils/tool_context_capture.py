@@ -161,6 +161,24 @@ class ToolContextCapture:
             logger.exception("Failed to record execution_step start")
             return None
 
+    def record_completed_step(self, tool_name: str, tool_input: Any, output: str, *,
+                              is_error: bool = False, started_at: Optional[datetime] = None) -> bool:
+        """Record a step Aurora ran itself, outside the agent's tool loop.
+
+        The step is written finished, in one go, and never enters
+        ``current_tool_calls``: there is no tool call for a later result to be
+        matched to. Returns whether the row was written.
+        """
+        if not self._persist_steps:
+            return False
+        step_id = self._insert_step(
+            tool_name, None, _capped_input_json(tool_input), started_at or datetime.now(timezone.utc),
+        )
+        if step_id is None:
+            return False
+        self._update_step(step_id, output, is_error, datetime.now(timezone.utc))
+        return True
+
     @staticmethod
     def _output_indicates_error(output: str) -> bool:
         """Check if tool output content contains error indicators regardless of whether

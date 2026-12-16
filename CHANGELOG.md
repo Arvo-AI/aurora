@@ -36,6 +36,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
   See `website/docs/integrations/platform-alerts.md`.
+- GCP: every investigation of an alert now starts with the most recent
+  configuration changes. Before the agent's first turn Aurora reads the Admin
+  Activity and System Event audit logs of every project the connection can
+  see, newest first up to the time of the alert, with the read-only identity,
+  and puts the changes in the prompt: when, what made the change, which
+  method, which resource and, where the entry carries it, what was set (a
+  Cloud Run ingress or image, the fields of an update, an IAM binding). There
+  is no fixed window and no limit on projects: each project gives its newest
+  changes, however old, and the agent looks further back, or at one resource,
+  with the new `gcp_config_changes` tool. The report has to name each change
+  that touches the affected service as a candidate cause or rule it out. The
+  read is the first row of the investigation's chat, and is recorded as a
+  `gcp_config_changes` step, so the report can cite it; a continuation reuses
+  it. A read that stops early says how far back it got. An alert that carries a GCP project
+  is answered from that project. A person who made a change is not named,
+  only their domain, since reports go out to chat and paging tools; service
+  accounts are named. A project that could not be read is reported as unread,
+  never as "no changes". Reading needs `roles/logging.viewer`.
 
 ### Fixed
 - Investigations: a command whose whole output was a bare number or string
