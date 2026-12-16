@@ -125,13 +125,13 @@ def finish_oci_result(filters: list, returncode: int, stdout: str, stderr: str) 
     """
     stdout, stderr = stdout or "", stderr or ""
     if returncode == 0:
-        if not stdout.strip():
-            return 0, NO_RESULTS, stderr
         try:
             filtered = apply(filters, stdout) if filters else stdout
         except FilterError as refused:
             return 1, "", "Aurora could not apply the output filter: %s" % refused
-        return 0, filtered if filtered.strip() else NO_MATCHES, stderr
+        if filtered.strip():  # `wc -l` and `grep -c` answer 0 for no output
+            return 0, filtered, stderr
+        return 0, NO_MATCHES if stdout.strip() else NO_RESULTS, stderr
     # terminal_run reports a timeout as exit 124.
     hint = _TIMEOUT if returncode == 124 else next(
         (advice for marker, advice in _HINTS if marker in stderr or marker in stdout), None)

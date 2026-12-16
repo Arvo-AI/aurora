@@ -5,6 +5,7 @@ shell would have run and this must refuse.
 """
 
 import json
+import shlex
 import time
 from unittest.mock import MagicMock
 
@@ -110,10 +111,25 @@ def test_a_pattern_that_backtracks_forever_is_stopped(monkeypatch):
     "-E '(((((a{50}){50}){50}){50}){50})'",
     "'a\\{999999999\\}'",
     "-E 'x{100000}{100000}'",
+    "-E '[0-9a-f]{200000}'",
 ])
 def test_a_pattern_that_would_take_gigabytes_to_compile_is_refused_before_it_is_compiled(pattern):
     with pytest.raises(tf.FilterError, match="repeats too much"):
         tf.parse("logs api | grep " + pattern)
+
+
+@pytest.mark.parametrize("pattern", ["(?x:((a{800, 800}){800, 800}))", "(?ix)a{9 # nine\n}", "(?V1x) a"])
+def test_the_verbose_flag_which_would_hide_a_count_from_that_check_is_refused(pattern):
+    command = "logs api | grep -E " + shlex.quote(pattern)
+    with pytest.raises(tf.FilterError, match="flag"):
+        tf.parse(command)
+
+
+def test_counts_on_separate_items_add_up_instead_of_multiplying():
+    ipv6 = ":".join(["[0-9a-f]{4}"] * 8)
+    _, filters = tf.parse("logs api | grep -E '%s'" % ipv6)
+    assert tf.apply(filters, "from 2001:0db8:85a3:0000:0000:8a2e:0370:7334\nfrom 10.0.0.1\n") \
+        == "from 2001:0db8:85a3:0000:0000:8a2e:0370:7334"
 
 
 def test_ordinary_counts_and_fixed_strings_are_not_mistaken_for_one():

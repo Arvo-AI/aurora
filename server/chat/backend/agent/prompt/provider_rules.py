@@ -119,16 +119,21 @@ def build_provider_context_segment(
                     "  4. NEVER keep querying all subscriptions after you've identified the relevant one -- it wastes time and adds noise.\n"
                     "- Fetch the Azure subscription before writing Terraform: cloud_exec('azure', \"account show --query 'id' -o tsv\", account_id='<SUBSCRIPTION_ID>'). Use the concrete subscription ID in code.\n"
                 )
-    if "oci" in normalized:
-        # The agent sets the user context before the prompt is built, in chat and
-        # in background RCA alike.
-        from utils.cloud.cloud_utils import get_user_context
-        parts.append(build_oci_context_block(get_user_context().get("user_id")))
+    parts.append(_oci_context(normalized))
 
     # Provider-specific reference guides are now in skill files.
     # The agent loads them on-demand via load_skill().
 
     return "".join(parts)
+
+
+def _oci_context(providers: List[str]) -> str:
+    if "oci" not in providers:
+        return ""
+    # The agent sets the user context before the prompt is built, in chat and
+    # in background RCA alike.
+    from utils.cloud.cloud_utils import get_user_context
+    return build_oci_context_block(get_user_context().get("user_id"))
 
 
 def build_oci_context_block(user_id: Optional[str]) -> str:

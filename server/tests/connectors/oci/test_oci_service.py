@@ -50,7 +50,8 @@ def test_a_proven_key_is_stored_unencrypted_and_never_answered(caplog):
     with caplog.at_level(logging.DEBUG):
         status, payload, blob = _connect(_transport())
     assert status == 200
-    assert serialization.load_pem_private_key(blob.pop("private_key").encode(), password=None)
+    stored_key = blob.pop("private_key")
+    assert serialization.load_pem_private_key(stored_key.encode(), password=None)
     assert blob == {
         "tenancy_ocid": TENANCY, "user_ocid": USER, "fingerprint": FINGERPRINT, "region": "us-ashburn-1",
         "default_compartment_ocid": TENANCY, "subscribed_regions": ["us-ashburn-1", "eu-frankfurt-1"],

@@ -134,6 +134,8 @@ def _filters(pipeline):
     ("", '{"data": []}\n', '{"data": []}\n'),
     ("", "  \n", NO_RESULTS),               # the CLI prints nothing at all for an empty list
     (" | grep zzz", "", NO_RESULTS),         # nothing to filter is not "no match"
+    (" | wc -l", "", "0"),                   # but a count of nothing is still a count
+    (" | grep -c b", "", "0"),
     (" | grep -c b", "a\nb\nb\n", "2"),
     (" | grep b | tail -1", "a\nb1\nb2", "b2"),
     (" | grep zzz", "a\nb\n", NO_MATCHES),

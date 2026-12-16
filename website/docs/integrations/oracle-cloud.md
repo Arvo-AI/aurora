@@ -230,7 +230,7 @@ Each Aurora organization connects to one tenancy.
 
 After reading the connection from Vault, Aurora keeps it, key included, in its internal cache (Redis) for up to five minutes; disconnecting clears that copy.
 
-**Not done:** the key is never shown again in the UI or returned by Aurora's API, never written to an OCI CLI configuration file (`~/.oci/config`), and never logged. When the agent runs an `oci` command, the key is passed to the sandbox that runs the command through its standard input, not on the command line or in a file. While that command runs, the key is in its environment inside the sandbox.
+**Not done:** the key is never shown again in the UI or returned by Aurora's API, never written to an OCI CLI configuration file (`~/.oci/config`), and never logged. When the agent runs an `oci` command, the key is passed to the sandbox that runs the command through its standard input, not on the command line or in a file. While that command runs, the key is in its environment inside the sandbox. A self-hosted Docker Compose installation has no separate sandbox: there the command runs, with the key in its environment, inside Aurora's own container.
 
 **To revoke access**, do both:
 
@@ -243,7 +243,8 @@ For an immediate stop at Oracle alone, deleting the API key is enough; deleting 
 
 1. Add a new API key to `aurora-investigator` in Oracle (step 5).
 2. In Aurora, open **Connectors → Oracle Cloud** and connect again with the new private key. This replaces the stored key; there is no need to disconnect first.
-3. Delete the old key in Oracle.
+3. Wait five minutes. A command that was running during step 2 can leave the old key in Aurora's short-lived cache for that long.
+4. Delete the old key in Oracle.
 
 A user can hold at most three API keys, so delete old ones as you go.
 

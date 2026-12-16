@@ -200,9 +200,10 @@ signing key, so `cloud_exec` adds three things for provider `oci`
   reaches a terminal pod over stdin whoever calls `terminal_run`
   (`STDIN_ONLY` in `utils/terminal/stdin_env.py`). That keeps it out of
   requests, logs and process listings. It is still in the running command's
-  environment, which another process of the same user in that pod can read, and
-  in Agent mode the terminal tool is one: the tenancy's IAM policy, not this
-  connector, bounds what the key can do.
+  environment, which another process of the same user can read: in that pod,
+  or, without pod isolation (Docker Compose), in the Aurora container that runs
+  the command. In Agent mode the terminal tool is such a process: the tenancy's
+  IAM policy, not this connector, bounds what the key can do.
 
 The connector runs only `oci`. `kubectl` against an OKE cluster goes through the
 kubectl agent, like any other cluster.

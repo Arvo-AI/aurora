@@ -11,8 +11,8 @@ COMPARTMENT = "ocid1.compartment.oc1..aaaaaaaacompartmentuniqueid000000000000000
 
 
 @functools.lru_cache(maxsize=None)
-def rsa_key(bits: int = 2048):
-    return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+def rsa_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 def pem(key, fmt=serialization.PrivateFormat.PKCS8, encryption=None) -> str:

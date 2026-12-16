@@ -31,12 +31,13 @@ MIN_RSA_BITS = 2048
 MAX_KDF_ROUNDS = 1_000_000
 _SCRYPT = bytes.fromhex("2b06010401da47040b")
 
-_PEM_BLOCK_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]{1,40})-----(.*?)-----END \1-----", re.DOTALL)
+_PEM_BEGIN = "-----BEGIN "
+_PEM_LABEL_RE = re.compile(r"[A-Z0-9 ]{1,40}")
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{32}|([0-9a-f]{2}:){15}[0-9a-f]{2}")
 # Control characters other than tab/newline/carriage return, and the Unicode
 # replacement character a lossy byte decode leaves behind.
 _BINARY_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
-_SSH_PUBLIC_RE = re.compile(r"(ssh-(rsa|ed25519|dss)|ecdsa-sha2-\S+) AAAA")
+_SSH_KEY_TYPES = ("ssh-rsa", "ssh-ed25519", "ssh-dss", "ecdsa-sha2-")
 _PUBLIC_LABELS = {"PUBLIC KEY", "RSA PUBLIC KEY"}
 _CERT_LABELS = {"CERTIFICATE", "TRUSTED CERTIFICATE", "X509 CERTIFICATE"}
 
@@ -85,9 +86,28 @@ def _rewrap_body(raw_body: str) -> str:
     return "\n".join(headers) + "\n\n" + wrapped if headers else wrapped
 
 
+def _pem_blocks(text: str) -> list:
+    """The (label, raw body) of each PEM block in ``text``.
+
+    Found with ``str.find``, not one regular expression over the whole upload:
+    a pattern that can match the body is slow on input written to make it backtrack.
+    """
+    blocks, at = [], 0
+    while (begin := text.find(_PEM_BEGIN, at)) != -1:
+        at = begin + len(_PEM_BEGIN)
+        label_end = text.find("-----", at)
+        label, body_start = text[at:label_end], label_end + 5
+        footer = f"-----END {label}-----"
+        end = text.find(footer, body_start)
+        if label_end != -1 and end != -1 and _PEM_LABEL_RE.fullmatch(label):
+            blocks.append((label.strip(), text[body_start:end]))
+            at = end + len(footer)
+    return blocks
+
+
 def _private_block(text: str) -> tuple:
     """The (label, raw body) of the one private key in ``text``, or the reason there is none."""
-    blocks = [(label.strip(), body) for label, body in _PEM_BLOCK_RE.findall(text)]
+    blocks = _pem_blocks(text)
     private = [block for block in blocks if block[0].endswith("PRIVATE KEY")]
     if len(private) > 1:
         raise OciInputError("multiple_private_keys")
@@ -105,7 +125,8 @@ def _private_block(text: str) -> tuple:
             raise OciInputError("putty_format")
         if _BINARY_RE.search(text):
             raise OciInputError("binary_or_pkcs12")
-        if _SSH_PUBLIC_RE.match(text):
+        key_type, _, rest = text.partition(" ")
+        if key_type.startswith(_SSH_KEY_TYPES) and rest.startswith("AAAA"):
             raise OciInputError("public_key")
     raise OciInputError("not_pem")
 
@@ -132,7 +153,7 @@ def _check_kdf_cost(base64_body: str) -> None:
     """Refuse an encrypted PKCS#8 key whose parameters ask for more work than MAX_KDF_ROUNDS."""
     try:
         (_, key_info), = _der_elements(base64.b64decode(base64_body, validate=True))
-        (_, algorithm), _encrypted = _der_elements(key_info)
+        (_, algorithm), _ = _der_elements(key_info)
         pending, costly = [algorithm], False
         while pending:
             for tag, content in _der_elements(pending.pop()):
@@ -161,7 +182,9 @@ def load_private_key(text: str, passphrase: str | None = None) -> LoadedKey:
     if encrypted and password is None:
         raise OciInputError("encrypted_no_passphrase")
     if label == "ENCRYPTED PRIVATE KEY":
-        _check_kdf_cost("".join(body.split("\n\n")[-1].split()))
+        # Header lines included: they are not base64, so a key that hides its
+        # parameters under a legacy layer of encryption is refused as unreadable.
+        _check_kdf_cost("".join(body.split()))
     try:
         key = serialization.load_pem_private_key(
             f"-----BEGIN {label}-----\n{body}-----END {label}-----\n".encode("ascii"),

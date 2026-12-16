@@ -64,13 +64,12 @@ def oci_connect(user_id):
         # The Vault secret name embeds the member who owns the stored row, and the
         # (org, provider) upsert keeps that row's user. Storing under the owner
         # overwrites that one secret in place, so a reconnect by another member
-        # replaces the key instead of adding a second one (the owner lookup falls
-        # back to the caller if it fails), and a failed store leaves the old
-        # connection working. The org is the one this request was authorized
-        # for: left to the store, it comes from a cache that can lag a move
-        # between orgs.
-        store_tokens_in_db(get_token_owner_id(user_id, PROVIDER), blob, PROVIDER,
-                           org_id=resolve_org_id(user_id), schedule_prediscovery=False)
+        # replaces the key instead of adding a second one. A lookup that fails
+        # stops the connect: a guess at the owner would strand the old key. The
+        # org is the one this request was authorized for: left to the store, it
+        # comes from a cache that can lag a move between orgs.
+        owner = get_token_owner_id(user_id, PROVIDER, strict=True)
+        store_tokens_in_db(owner, blob, PROVIDER, org_id=resolve_org_id(user_id), schedule_prediscovery=False)
         payload["notes"] += _policy_note(user_id)
         logger.info("[OCI] connected for user %s, region %s", user_id, blob["region"])
         return jsonify(payload), 200

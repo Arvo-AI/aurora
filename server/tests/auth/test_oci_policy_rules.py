@@ -99,10 +99,10 @@ def test_rule_leaves_unusual_spellings_of_a_read_unmatched(command):
 @pytest.mark.parametrize("command", [
     "oci iam region-subscription list --region us-ashburn-1",
     f"oci compute instance list {C} --region us-ashburn-1 --all",
-    f"oci monitoring metric-data summarize-metrics-data {C} --namespace oci_lbaas "
-    "--query-text 'HttpResponses[1m].sum()' --start-time 2026-12-16T09:00:00Z",
-    "oci logging-search search-logs --time-start a --time-end b --search-query "
-    "\"search \\\"ocid1.compartment.oc1..a\\\" | sort by datetime desc\"",
+    (f"oci monitoring metric-data summarize-metrics-data {C} --namespace oci_lbaas "
+     "--query-text 'HttpResponses[1m].sum()' --start-time 2026-12-16T09:00:00Z"),
+    ("oci logging-search search-logs --time-start a --time-end b --search-query "
+     "\"search \\\"ocid1.compartment.oc1..a\\\" | sort by datetime desc\""),
     f"oci network ip-sec-connection list {C}",
     "oci certificates certificate get --certificate-id x",
     "oci lb load-balancer-health get --load-balancer-id x --output table",

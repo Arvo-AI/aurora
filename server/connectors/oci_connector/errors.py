@@ -1,6 +1,8 @@
 """What the OCI connect form is told when an input cannot be used.
 
-No message interpolates key material or a passphrase.
+No message interpolates key material or a passphrase. A response is built from
+``OciInputError.message``, not ``str(error)``: code scanning reads any text
+taken from a caught exception as a leaked stack trace.
 """
 
 _PEM_HEADERS = "-----BEGIN PRIVATE KEY----- (or BEGIN RSA PRIVATE KEY)"
@@ -67,8 +69,9 @@ MESSAGES = {
 
 
 class OciInputError(ValueError):
-    """A connect input that cannot be used. Its text is safe to show to the user."""
+    """A connect input that cannot be used. ``message`` is safe to show to the user."""
 
     def __init__(self, code: str, **values):
-        super().__init__(MESSAGES[code].format(**values))
         self.code = code
+        self.message = MESSAGES[code].format(**values)
+        super().__init__(self.message)

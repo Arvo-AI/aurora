@@ -7,11 +7,12 @@ import time
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
 
 from _oci_helpers import pem, public_pem, rsa_key
+from connectors.oci_connector import keys
 from connectors.oci_connector.errors import OciInputError
 from connectors.oci_connector.keys import (
     MAX_KDF_ROUNDS, MAX_KEY_BYTES, fingerprint_of_public_key, load_private_key, normalize_fingerprint,
@@ -147,15 +148,17 @@ def test_tolerated_variants_load_as_unencrypted_pkcs8(text, passphrase):
     pytest.param("binary_or_pkcs12", DER.decode("utf-8", "replace"), None, id="der_read_as_lossy_utf8"),
     pytest.param("binary_or_pkcs12", PKCS12.decode("utf-8", "replace"), None, id="pkcs12"),
     pytest.param("not_pem", "this is not a key", None, id="no_pem_at_all"),
+    pytest.param("not_pem", "-----BEGIN A-----" * 900, None, id="headers_without_a_footer"),
     pytest.param("encrypted_no_passphrase", ENCRYPTED, None, id="encrypted_pkcs8_without_passphrase"),
     pytest.param("encrypted_no_passphrase", LEGACY_ENCRYPTED, None, id="legacy_encrypted_without_passphrase"),
     pytest.param("wrong_passphrase", ENCRYPTED, "wrong-pass", id="wrong_passphrase_pkcs8"),
     pytest.param("wrong_passphrase", ENCRYPTED, "\ud800", id="passphrase_that_cannot_be_encoded"),
     pytest.param("unsupported_key_type", pem(EC_KEY), None, id="ec"),
     pytest.param("unsupported_key_type", pem(ed25519.Ed25519PrivateKey.generate()), None, id="ed25519"),
-    pytest.param("key_too_small", pem(rsa_key(1024)), None, id="rsa_1024"),
     pytest.param("unparseable", _corrupted(PEM), None, id="corrupt_body"),
-    pytest.param("multiple_private_keys", PEM + pem(rsa_key(1024)), None, id="two_private_keys"),
+    pytest.param("multiple_private_keys",
+                 PEM + pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)), None,
+                 id="two_private_keys"),
 ])
 def test_refused_keys_get_their_code_and_a_message_without_the_input(code, text, passphrase):
     with pytest.raises(OciInputError) as info:
@@ -165,6 +168,15 @@ def test_refused_keys_get_their_code_and_a_message_without_the_input(code, text,
     assert PASSPHRASE not in message
     assert (passphrase or PASSPHRASE) not in message
     assert not any(line in message for line in text.splitlines() if len(line) > 40)
+
+
+def test_a_key_shorter_than_the_minimum_is_refused(monkeypatch):
+    # The minimum is raised instead of a weak key being generated: the comparison is what is tested.
+    assert keys.MIN_RSA_BITS == 2048
+    monkeypatch.setattr(keys, "MIN_RSA_BITS", 2049)
+    with pytest.raises(OciInputError) as info:
+        load_private_key(PEM)
+    assert info.value.code == "key_too_small"
 
 
 # An encrypted key chooses how much work unlocking it takes, and that work comes
@@ -207,6 +219,14 @@ def test_a_key_that_asks_for_unbounded_work_is_refused_before_the_work_is_done(k
         load_private_key(key, "any passphrase")
     assert info.value.code == "kdf_too_costly"
     assert time.monotonic() - started < 1
+
+
+def test_a_legacy_encryption_header_cannot_wrap_the_cost_out_of_sight():
+    # The library would undo the legacy layer first and then pay whatever cost is inside it.
+    key = ENCRYPTED.replace("-----\n", "-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC," + "0" * 32 + "\n\n", 1)
+    with pytest.raises(OciInputError) as info:
+        load_private_key(key, PASSPHRASE)
+    assert info.value.code == "unparseable"
 
 
 def test_an_ordinary_cost_goes_on_to_the_passphrase_check():

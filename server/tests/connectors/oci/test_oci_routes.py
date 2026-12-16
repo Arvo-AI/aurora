@@ -23,7 +23,7 @@ def routes(monkeypatch):
     from routes.oci import oci_routes
 
     oci_routes.stored, oci_routes.deleted = [], []
-    monkeypatch.setattr(oci_routes, "get_token_owner_id", lambda user_id, provider: OWNER)
+    monkeypatch.setattr(oci_routes, "get_token_owner_id", lambda user_id, provider, strict: OWNER)
     monkeypatch.setattr(oci_routes, "resolve_org_id", lambda user_id: "org-of-this-request")
     monkeypatch.setattr(oci_routes, "store_tokens_in_db",
                         lambda user_id, blob, provider, **kw: oci_routes.stored.append((user_id, blob, kw)))
@@ -74,12 +74,19 @@ def test_a_refused_connect_is_passed_through_and_stores_nothing(routes, monkeypa
     assert routes.stored == []
 
 
-def test_a_failed_store_keeps_the_previous_connection_and_says_nothing_of_the_cause(routes, monkeypatch, caplog):
+def test_a_failed_store_fails_the_connect_and_says_nothing_of_the_cause(routes, monkeypatch, caplog):
     monkeypatch.setattr(routes, "store_tokens_in_db", _raises(RuntimeError("vault down: -----BEGIN PRIVATE KEY-----")))
     status, payload = _call(routes.oci_connect, json={})
     assert status == 500
     assert "PRIVATE KEY" not in str(payload) + caplog.text
     assert routes.deleted == []
+
+
+def test_nothing_is_stored_when_the_owner_of_the_connection_cannot_be_looked_up(routes, monkeypatch):
+    # Storing under the caller's name instead would strand the key the owner's secret holds.
+    monkeypatch.setattr(routes, "get_token_owner_id", _raises(RuntimeError("database unavailable")))
+    status, _payload = _call(routes.oci_connect, json={})
+    assert (status, routes.stored) == (500, [])
 
 
 @pytest.mark.parametrize("request_args", [

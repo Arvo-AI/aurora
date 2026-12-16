@@ -87,7 +87,7 @@ def connect(body: dict, *, transport=None, now=None) -> tuple:
                                    transport=transport, now=now)
     except OciInputError as refused:
         logger.info("[OCI] connect input refused: %s", refused.code)
-        return 400, {"error": str(refused)}, None
+        return 400, {"error": refused.message}, None
 
     try:
         response = client.probe()

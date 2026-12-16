@@ -34,11 +34,11 @@ READS = [
     f"oci monitoring alarm-status list-alarms-status {C}",
     "oci search resource structured-search --query-text 'query all resources'",
     "oci search resource free-text-search --text web",
-    "oci logging-search search-logs --search-query 'search \"ocid1.compartment.oc1..a\" | where level = 5' "
-    "--time-start 2026-12-16T00:00:00Z --time-end 2026-12-16T01:00:00Z",
+    ("oci logging-search search-logs --search-query 'search \"ocid1.compartment.oc1..a\" | where level = 5' "
+     "--time-start 2026-12-16T00:00:00Z --time-end 2026-12-16T01:00:00Z"),
     # The main metrics read and the usage read: neither leads with a generic read verb.
-    f"oci monitoring metric-data summarize-metrics-data {C} --namespace oci_lbaas "
-    "--query-text 'HttpRequests[1m]{resourceId = \"ocid1.loadbalancer.oc1..a\"}.sum()'",
+    (f"oci monitoring metric-data summarize-metrics-data {C} --namespace oci_lbaas "
+     "--query-text 'HttpRequests[1m]{resourceId = \"ocid1.loadbalancer.oc1..a\"}.sum()'"),
     "oci usage-api usage-summary request-summarized-usages --tenant-id t --granularity DAILY",
     # Root options anywhere on the line, with or without a value.
     f"oci --region sa-saopaulo-1 compute instance list {C}",

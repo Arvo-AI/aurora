@@ -66,6 +66,9 @@ function Connection({ status }: Readonly<{ status: OciStatus }>) {
     if (!response?.ok) {
       const description = await errorText(response, "Failed to disconnect Oracle Cloud.");
       toast({ title: "Error", description, variant: "destructive" });
+      // The connection can be gone all the same: its record is deleted before its key.
+      const now = await fetch(STATUS_KEY, { credentials: "include" }).then((r) => r.json()).catch(() => null);
+      if (now?.connected === false) announce(false);
       return;
     }
     announce(false);
