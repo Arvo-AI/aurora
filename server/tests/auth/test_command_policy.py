@@ -1027,3 +1027,176 @@ class TestDenyBeatsAllow:
         assert ask_mode_overlap_note("uid", "ssh admin@198.51.100.1 my-healthcheck") == ""
 
 
+
+
+# ---------------------------------------------------------------------------
+# `gcloud storage` reads in the templates, and their copy into existing orgs
+# ---------------------------------------------------------------------------
+
+def _templates_with_gsutil_reads():
+    return [
+        tpl for tpl in command_policy.get_policy_templates()
+        if any(rule["pattern"] == command_policy._GSUTIL_READS_PATTERN for rule in tpl["allow"])
+    ]
+
+
+class TestGcloudStorageReadsRule:
+    def test_every_template_with_gsutil_reads_has_the_gcloud_storage_reads(self):
+        templates = _templates_with_gsutil_reads()
+        assert {tpl["id"] for tpl in templates} >= {"observability_only"}
+        for tpl in templates:
+            assert command_policy._GCLOUD_STORAGE_READS in tpl["allow"], tpl["id"]
+
+    @pytest.mark.parametrize("command,allowed", [
+        ("gcloud storage ls gs://bucket", True),
+        ("gcloud storage cat gs://bucket/app.log", True),
+        ("gcloud storage du gs://bucket", True),
+        ("gcloud storage rm gs://bucket/o", False),
+        ("gcloud storage cp gs://bucket/o .", False),
+        ("gcloud storage catalog", False),
+        ("echo gcloud storage cat gs://bucket/o", False),
+    ])
+    def test_the_rule_matches_reads_only(self, command, allowed):
+        pattern = re.compile(command_policy._GCLOUD_STORAGE_READS["pattern"])
+        assert bool(pattern.search(command)) is allowed, command
+
+
+class _BackfillCursor:
+    """A cursor over two in-memory tables, enough for the backfill's SQL.
+
+    ``rules`` is {org_id: {pattern: (enabled, scope)}} of template allow rules,
+    ``done`` the (org_id, preference_key) pairs already recorded.
+    """
+
+    def __init__(self, rules, done=()):
+        self.rules = rules
+        self.done = set(done)
+        self.current_org = None
+        self.rowcount = 0
+        self._rows = []
+        self.statements = []
+
+    def execute(self, sql, params=()):
+        self.statements.append(sql)
+        self.rowcount = 0
+        self._rows = []
+        if sql.startswith("SELECT id FROM organizations"):
+            self._rows = [(org_id,) for org_id in self.rules]
+        elif sql.startswith("SET myapp.current_org_id"):
+            self.current_org = params[0]
+        elif sql.startswith("RESET myapp.current_org_id"):
+            self.current_org = None
+        elif sql.startswith("SELECT 1 FROM user_preferences"):
+            org_id, _pseudo_user, key = params
+            self._rows = [(1,)] if (org_id, key) in self.done else []
+        elif sql.startswith("INSERT INTO org_command_policies"):
+            pattern, _description, _priority, org_id, beside = params
+            assert org_id == self.current_org, "insert outside the org's RLS setting"
+            held = self.rules[org_id]
+            if beside in held and pattern not in held:
+                held[pattern] = held[beside]
+                self.rowcount = 1
+        elif sql.startswith("INSERT INTO user_preferences"):
+            _pseudo_user, org_id, key, _value = params
+            assert org_id == self.current_org, "marker outside the org's RLS setting"
+            self.done.add((org_id, key))
+        else:
+            raise AssertionError(f"unexpected statement: {sql}")
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class TestTemplateRuleBackfill:
+    GSUTIL = command_policy._GSUTIL_READS_PATTERN
+    NEW = command_policy._GCLOUD_STORAGE_READS["pattern"]
+    KEY = "command_policy_backfill_gcloud_storage_reads"
+
+    def test_an_org_holding_the_template_gets_the_rule(self):
+        cursor = _BackfillCursor({"org-a": {self.GSUTIL: (True, "agent")}})
+        conn = MagicMock()
+
+        assert command_policy.backfill_template_rules(cursor, conn) == 1
+
+        assert cursor.rules["org-a"][self.NEW] == (True, "agent")
+        assert ("org-a", self.KEY) in cursor.done
+        assert cursor.current_org is None  # the admin connection is left with no org set
+
+    def test_the_rule_inherits_the_state_of_the_rule_it_extends(self):
+        cursor = _BackfillCursor({"org-a": {self.GSUTIL: (False, "read_only")}})
+
+        command_policy.backfill_template_rules(cursor, MagicMock())
+
+        assert cursor.rules["org-a"][self.NEW] == (False, "read_only")
+
+    def test_an_org_without_the_template_rule_gets_nothing(self):
+        cursor = _BackfillCursor({"org-custom": {r"^my-tool\b": (True, "agent")}})
+
+        assert command_policy.backfill_template_rules(cursor, MagicMock()) == 0
+
+        assert self.NEW not in cursor.rules["org-custom"]
+        assert ("org-custom", self.KEY) in cursor.done
+
+    def test_backfill_is_idempotent_and_respects_deletion(self):
+        cursor = _BackfillCursor({"org-a": {self.GSUTIL: (True, "agent")}})
+        command_policy.backfill_template_rules(cursor, MagicMock())
+
+        del cursor.rules["org-a"][self.NEW]  # an admin removes the rule
+        assert command_policy.backfill_template_rules(cursor, MagicMock()) == 0
+
+        assert self.NEW not in cursor.rules["org-a"]
+
+    def test_each_org_is_committed_on_its_own(self):
+        cursor = _BackfillCursor({
+            "org-a": {self.GSUTIL: (True, "agent")},
+            "org-b": {self.GSUTIL: (True, "agent")},
+        })
+        conn = MagicMock()
+
+        assert command_policy.backfill_template_rules(cursor, conn) == 2
+        assert conn.commit.call_count == 2
+
+    def test_the_changed_orgs_cached_policy_is_dropped(self, monkeypatch):
+        dropped = []
+        monkeypatch.setattr(command_policy, "invalidate_cache", dropped.append)
+        cursor = _BackfillCursor({
+            "org-a": {self.GSUTIL: (True, "agent")},
+            "org-custom": {},
+        })
+
+        command_policy.backfill_template_rules(cursor, MagicMock())
+
+        assert dropped == ["org-a"]
+
+    def test_a_failure_rolls_back_before_the_org_setting_is_reset(self):
+        cursor = _BackfillCursor({"org-a": {self.GSUTIL: (True, "agent")}})
+        conn = MagicMock()
+        order = []
+        conn.rollback.side_effect = lambda: order.append("rollback")
+        real_execute = cursor.execute
+
+        def execute(sql, params=()):
+            if sql.startswith("INSERT INTO org_command_policies"):
+                raise RuntimeError("lock timeout")
+            if sql.startswith("RESET"):
+                order.append("reset")
+            real_execute(sql, params)
+
+        cursor.execute = execute
+
+        with pytest.raises(RuntimeError):
+            command_policy.backfill_template_rules(cursor, conn)
+
+        assert order == ["rollback", "reset"]
+
+    def test_an_org_given_a_whole_template_is_marked_done(self):
+        cursor = _BackfillCursor({"org-new": {self.GSUTIL: (True, "agent"), self.NEW: (True, "agent")}})
+        cursor.current_org = "org-new"
+        command_policy.mark_template_backfills_done("org-new", cursor)
+
+        del cursor.rules["org-new"][self.NEW]  # removed before the next start
+        assert command_policy.backfill_template_rules(cursor, MagicMock()) == 0
+        assert self.NEW not in cursor.rules["org-new"]

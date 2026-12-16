@@ -201,6 +201,16 @@ def test_a_laptop_command_is_gated_exactly_as_written():
     assert runner.read_only_rejection("laptop", "kubectl get pods | grep -c x") != ""
 
 
+def test_gcp_run_read_is_accepted_for_a_check():
+    """A check's command is stored without its CLI name. Judged that way,
+    `run services list` leads with the verb `run` and no Cloud Run read could
+    ever be saved as a check."""
+    assert runner.read_only_rejection("gcp", "run services list --region us-central1") == ""
+    assert runner.read_only_rejection("gcp", "gcloud run services describe svc") == ""
+    assert runner.read_only_rejection("gcp", "run deploy svc --image i") != ""
+    assert runner.read_only_rejection("gcp", "compute instances delete vm") != ""
+
+
 def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatch):
     import chat.backend.agent.tools.laptop_tool as laptop_tool
 

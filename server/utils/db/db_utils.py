@@ -4919,6 +4919,18 @@ def initialize_tables():
 
             conn.commit()
 
+            # Rules added to a command policy template after orgs had copied it.
+            # Last, so it runs against the final schema and RLS policies.
+            try:
+                from utils.auth.command_policy import backfill_template_rules
+                added_rules = backfill_template_rules(cursor, conn)
+                conn.commit()
+                if added_rules:
+                    logging.info(f"Added {added_rules} template rule(s) to existing org command policies.")
+            except Exception as e:
+                conn.rollback()
+                logging.warning(f"Backfill of template command policy rules: {e}")
+
             # Enqueue migration AFTER commit so the worker sees the final schema
             if _should_trigger_migration:
                 from services.memory.migration_task import migrate_kb_to_memory

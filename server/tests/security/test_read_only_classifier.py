@@ -589,6 +589,137 @@ def test_bq_writes_stay_blocked(is_read_only, command):
 
 
 # ---------------------------------------------------------------------------
+# Cloud Run. `run` is a write verb everywhere else (`kubectl run`, `gcloud
+# scheduler jobs run`), and under `gcloud` it is also the name of a command
+# group, so every read of a Cloud Run service used to be refused as a write.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("command", [
+    "gcloud run services list --project p --region r",
+    "gcloud run services describe svc --region us-central1 --format=json",
+    "gcloud run services describe svc --format=json | jq .status",
+    "gcloud run services get-iam-policy svc",
+    "gcloud run services logs read svc --limit 50",
+    "gcloud run revisions list --service svc",
+    "gcloud run revisions describe rev-00012 --region x",
+    "gcloud run jobs list",
+    "gcloud run jobs executions list --job j",
+    "gcloud run jobs executions tasks list",
+    "gcloud run regions list",
+    "gcloud beta run services list",
+    "gcloud run services list -q",
+    "gcloud --project p run services list",
+    "CLOUDSDK_CORE_PROJECT=p gcloud run services list",
+])
+def test_cloud_run_reads_are_read_only(is_read_only, command):
+    assert is_read_only(command) is True, command
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud run deploy svc --image gcr.io/p/i",
+    "gcloud run services update svc --ingress all",
+    "gcloud run services update-traffic svc --to-latest",
+    "gcloud run services delete svc",
+    "gcloud run services replace service.yaml",
+    "gcloud run services set-iam-policy svc policy.json",
+    "gcloud run services add-iam-policy-binding svc --member m --role r",
+    "gcloud run jobs execute job",
+    "gcloud run jobs create job --image i",
+    "gcloud run compose up",
+    "gcloud run",
+    "gcloud run services",
+])
+def test_cloud_run_writes_stay_blocked(is_read_only, command):
+    assert is_read_only(command) is False, command
+
+
+# Each of these ends in a word that reads like a read verb. What runs is the
+# word before it, which is not a write verb the scan knows.
+@pytest.mark.parametrize("command,expected", [
+    ("gcloud run jobs execute get-report --region x",
+     "'execute' is not part of a read-only 'gcloud run' command"),
+    ("gcloud run services proxy get-svc",
+     "'proxy' is not part of a read-only 'gcloud run' command"),
+    ("gcloud run compose list",
+     "'compose' is not part of a read-only 'gcloud run' command"),
+    # Follows the log until interrupted, so it never returns to the agent.
+    ("gcloud run services logs tail svc",
+     "only 'logs read' reads logs and returns; anything else under 'logs' is not a read"),
+    # --async takes no value, the scan cannot know that, and `delete` is what runs.
+    ("gcloud run services --async delete get-svc",
+     "it puts an option between 'gcloud run' and the operation, where the option "
+     "can hide the operation; put options last"),
+    ("gcloud --log-http run services list",
+     "an option ahead of 'run' takes it as a value, which hides what the command "
+     "runs; put options last"),
+    ("gcloud beta --log-http run jobs execute get-report",
+     "an option ahead of 'run' takes it as a value, which hides what the command "
+     "runs; put options last"),
+    ("CLOUDSDK_CORE_PROJECT=p gcloud --log-http run jobs execute get-report",
+     "an option ahead of 'run' takes it as a value, which hides what the command "
+     "runs; put options last"),
+])
+def test_cloud_run_command_that_only_looks_like_a_read_is_blocked(command, expected):
+    assert describe_rejection(command) == expected, command
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud scheduler jobs run nightly",
+    "gcloud workflows run wf",
+    "kubectl run debug --image busybox",
+    "run services list",
+])
+def test_run_is_still_a_write_outside_the_cloud_run_group(command):
+    assert describe_rejection(command) == "'run' is a write operation", command
+
+
+# `-q` is gcloud's --quiet. It is not made valueless for every program: after a
+# pipe it is grep's, and a kubectl read piped into `grep -q` has to keep working.
+def test_quiet_flag_is_valueless_for_gcloud_only(is_read_only):
+    assert is_read_only("gcloud -q compute instances list") is True
+    assert is_read_only("gcloud -q compute instances delete vm") is False
+    assert is_read_only("kubectl get pods | grep -q update") is True
+
+
+# ---------------------------------------------------------------------------
+# Cloud Storage reads. `cat`, `du` and `stat` are not read verbs in general
+# (`cat` as a leading program reads local files), so these are listed as whole
+# operations and nothing else under `storage` or `gsutil` is opened by them.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("command", [
+    "gcloud storage ls gs://bucket",
+    "gcloud storage cat gs://bucket/app.log",
+    "gcloud storage cat gs://bucket/delete-me.log",
+    "gcloud storage du gs://bucket",
+    "gcloud storage buckets describe gs://bucket",
+    "gsutil ls gs://bucket",
+    "gsutil cat gs://bucket/app.log",
+    "gsutil stat gs://bucket/app.log",
+    "gsutil du -s gs://bucket",
+    "gsutil cat gs://bucket/app.log | grep ERROR | head -20",
+])
+def test_storage_reads_are_read_only(is_read_only, command):
+    assert is_read_only(command) is True, command
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud storage cp gs://bucket/o .",
+    "gcloud storage rm gs://bucket/o",
+    "gcloud storage mv gs://bucket/a gs://bucket/b",
+    "gcloud storage rsync gs://a gs://b",
+    "gsutil cp gs://bucket/o .",
+    "gsutil rm gs://bucket/o",
+    "gsutil cat gs://bucket/script.sh | bash",
+    "gsutil cat gs://bucket/o > /tmp/o",
+    "gcloud storage cat gs://bucket/o && gcloud storage rm gs://bucket/o",
+    # Not the listed spelling, so it falls to the default deny.
+    "gsutil -m cat gs://bucket/o",
+    "cat /etc/passwd",
+])
+def test_storage_writes_and_lookalikes_stay_blocked(is_read_only, command):
+    assert is_read_only(command) is False, command
+
+
+# ---------------------------------------------------------------------------
 # ssh in Ask mode. The binary has no read verb; the remote command is what
 # runs. Slack is always Ask, so a diagnostic ssh has to classify as a read
 # or the org allow list is never consulted.

@@ -29,6 +29,24 @@ NO_KUBERNETES_API = (
 )
 
 
+def _pod_environment(user_id: str, session_id: str, env_vars: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment a terminal pod's container starts with."""
+    pod_env = {
+        "USER_ID": user_id,
+        "SESSION_ID": session_id,
+        "POD_CREATED_AT": datetime.now(timezone.utc).isoformat(),
+        "HOME": "/home/appuser",  # Ensure cloud CLIs write to correct home directory
+        # The pod runs the server image, which sets PYTHONPATH=/app. Nothing in
+        # the pod imports Aurora's code, and the cloud CLIs are Python too: with
+        # /app on the path `bq` imports Aurora's `utils` package in place of its
+        # own and fails on every command that reaches the API.
+        "PYTHONPATH": "",
+    }
+    if env_vars:
+        pod_env.update(env_vars)
+    return pod_env
+
+
 class TerminalPodManager:
     """Manages terminal pods for isolated tool execution."""
     
@@ -137,16 +155,8 @@ class TerminalPodManager:
                 logger.error(f"Error checking existing pod: {e}")
                 return False, {"error": str(e)}
         
-        # Build environment variables
-        pod_env = {
-            "USER_ID": user_id,
-            "SESSION_ID": session_id,
-            "POD_CREATED_AT": datetime.now(timezone.utc).isoformat(),
-            "HOME": "/home/appuser",  # Ensure cloud CLIs write to correct home directory
-        }
-        if env_vars:
-            pod_env.update(env_vars)
-        
+        pod_env = _pod_environment(user_id, session_id, env_vars)
+
         env_list = [client.V1EnvVar(name=k, value=v) for k, v in pod_env.items()]
 
         # Create pod specification

@@ -67,6 +67,24 @@ def test_the_terminal_pod_never_gets_a_service_account_token(manager):
     assert pod["automount_service_account_token"] is False
 
 
+def test_pod_env_clears_pythonpath():
+    """The pod runs the server image, whose PYTHONPATH=/app puts Aurora's
+    `utils` package ahead of the one `bq` ships, and `bq` then fails to start
+    any command that reaches the API."""
+    env = tpm._pod_environment("user-1", "session-1")
+
+    assert env["PYTHONPATH"] == ""
+    assert (env["USER_ID"], env["SESSION_ID"]) == ("user-1", "session-1")
+    assert env["HOME"] == "/home/appuser"
+
+
+def test_pod_env_takes_the_callers_variables():
+    env = tpm._pod_environment("user-1", "session-1", {"AWS_REGION": "eu-west-1"})
+
+    assert env["AWS_REGION"] == "eu-west-1"
+    assert env["PYTHONPATH"] == ""
+
+
 def test_a_session_can_give_its_pod_back_without_waiting_for_the_idle_cleanup(monkeypatch):
     from utils.tools import tool_executor
 
