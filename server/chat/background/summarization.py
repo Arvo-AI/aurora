@@ -76,6 +76,10 @@ _WEBHOOK_SOURCE_DETAILS = {
         ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
         ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),
     ),
+    "railway": (
+        ("Event", "eventType"), ("Project", "projectName"), ("Environment", "environment"),
+        ("Deployment", "deploymentId"),
+    ),
 }
 
 

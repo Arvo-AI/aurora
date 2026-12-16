@@ -3,7 +3,7 @@
 // has passed that check; with a secret and no delivery yet it is "waiting".
 // One setup page serves all of them; what differs is in this table.
 
-export type WebhookAlertSourceId = 'gcpmonitoring' | 'vercel';
+export type WebhookAlertSourceId = 'gcpmonitoring' | 'vercel' | 'railway';
 
 export interface WebhookAlertSource {
   id: WebhookAlertSourceId;
@@ -113,6 +113,34 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
         'Without a token, alerts still open incidents: Aurora investigates with the alert and your other connected tools, and the report says that Vercel itself was not checked.',
     },
   },
+  railway: {
+    id: 'railway',
+    name: 'Railway',
+    iconPath: '/railway.svg',
+    tagline: 'Investigate crashed deployments and resource alerts',
+    storageKey: 'isRailwayConnected',
+    stateEvent: 'railwayStateChanged',
+    secret: 'minted',
+    secretLabel: 'Header value',
+    steps: [
+      'In Railway, open a project’s Settings, then Webhooks.',
+      'Paste in the endpoint URL shown below.',
+      'Add a custom header with the name and value below. Railway does not sign webhooks, so Aurora refuses a request without it.',
+      'Select the deployment, monitor and volume events.',
+      'Choose Test Webhook, then Save Webhook.',
+      'Repeat for each project Aurora should watch: a Railway webhook belongs to one project, and the same URL and header work for all of them.',
+    ],
+    waitingTitle: 'Waiting for a test request',
+    firstRequest:
+      'Finish the steps below, then choose Test Webhook in Railway’s webhook form.',
+    afterNewSecret:
+      'Alerts are refused until you update the header value in Railway’s webhook form. Then choose Test Webhook.',
+    rejected: 'its header value did not match. Check the custom header entered in Railway.',
+    connectedNote: 'Only projects that have this webhook send alerts.',
+    resolves:
+      'A crashed deployment is resolved by the next successful deployment of the same service. Monitor and volume alerts stay open until someone resolves them in Aurora.',
+    docsUrl: 'https://docs.railway.com/guides/webhooks',
+  },
 };
 
 export type InvestigatedSource = WebhookAlertSource & {
@@ -127,6 +155,8 @@ export interface WebhookDetails {
   webhookUrl: string;
   webhookSecret?: string;
   username?: string;
+  headerName?: string;
+  headerValue?: string;
 }
 
 export interface CopyField {
@@ -139,7 +169,12 @@ export interface CopyField {
 export function copyFields(source: WebhookAlertSource, details: WebhookDetails): CopyField[] {
   const fields: CopyField[] = [{ label: 'Endpoint URL', value: details.webhookUrl, secret: false }];
   if (details.username) fields.push({ label: 'User name', value: details.username, secret: false });
-  if (details.webhookSecret) fields.push({ label: source.secretLabel, value: details.webhookSecret, secret: true });
+  if (details.headerName) fields.push({ label: 'Header name', value: details.headerName, secret: false });
+  if (details.headerValue) {
+    fields.push({ label: 'Header value', value: details.headerValue, secret: true });
+  } else if (details.webhookSecret) {
+    fields.push({ label: source.secretLabel, value: details.webhookSecret, secret: true });
+  }
   return fields;
 }
 

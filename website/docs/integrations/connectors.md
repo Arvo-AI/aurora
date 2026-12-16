@@ -1388,9 +1388,9 @@ See the [ServiceNow integration guide](./servicenow.md) for the Business Rule sc
 
 ---
 
-### Google Cloud Monitoring and Vercel
+### Google Cloud Monitoring, Vercel and Railway
 
-Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring is checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes; Vercel alerts stay open until resolved in Aurora.
+Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring is checked by a basic-auth password, Vercel by its request signature, and Railway by a secret header. Google Cloud Monitoring incidents resolve when the alert closes; a Railway deployment crash resolves on the next successful deployment; Vercel alerts and Railway monitor alerts stay open until resolved in Aurora.
 
 See the [platform alerts guide](./platform-alerts.md) for setup on each platform.
 

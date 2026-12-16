@@ -54,3 +54,4 @@ callbackPrefix:
   - /servicenow/webhook
   - /gcpmonitoring/webhook
   - /vercel/webhook
+  - /railway/webhook

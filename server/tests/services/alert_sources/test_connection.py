@@ -196,7 +196,10 @@ def test_a_delivery_is_accepted_when_the_mark_cannot_be_saved(store, monkeypatch
     assert connection.status(USER, MINTED)[1] == 503
 
 
-@pytest.mark.parametrize("source", [MINTED, SIGNED])
+RAILWAY = connection.WebhookSource(provider="railway", display_name="Railway")
+
+
+@pytest.mark.parametrize("source", [MINTED, SIGNED, RAILWAY])
 def test_the_connectors_list_follows_the_same_rule(store, source):
     from routes.connector_status import PROVIDER_CHECKERS
 

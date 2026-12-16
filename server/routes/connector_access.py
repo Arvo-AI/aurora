@@ -36,6 +36,7 @@ _NAMES = {
     "dynatrace": "Dynatrace",
     "gcpmonitoring": "Google Cloud Monitoring",
     "vercel": "Vercel",
+    "railway": "Railway",
     "newrelic": "New Relic",
     "sentry": "Sentry",
     "pagerduty": "PagerDuty",

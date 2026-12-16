@@ -76,6 +76,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "servicenow",  # ServiceNow connector tokens
     "gcpmonitoring",  # Google Cloud Monitoring webhook secret
     "vercel",    # Vercel webhook signing secret
+    "railway",   # Railway webhook secret
     "flyio",    # Fly.io connector tokens
     "kubeconfig", # Kubernetes kubeconfig uploads
     "mcp",      # Customer-registered MCP servers (list of servers in one blob)

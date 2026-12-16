@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
-const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
+const { gcpmonitoring, vercel, railway } = WEBHOOK_ALERT_SOURCES;
 
 test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
   const fields = copyFields(gcpmonitoring, {
@@ -12,6 +12,18 @@ test('Google Cloud Monitoring shows the basic-auth user name and password', () =
     ['Endpoint URL', 'https://api.example.test/gcpmonitoring/webhook/u1', false],
     ['User name', 'aurora', false],
     ['Password', 's3cret', true],
+  ]);
+});
+
+test('Railway shows the header to add, and the secret only inside its value', () => {
+  const fields = copyFields(railway, {
+    webhookUrl: 'https://api.example.test/railway/webhook/u1',
+    headerName: 'Authorization', headerValue: 'Bearer s3cret', webhookSecret: 's3cret',
+  });
+  assert.deepEqual(fields.map((f) => [f.label, f.value, f.secret]), [
+    ['Endpoint URL', 'https://api.example.test/railway/webhook/u1', false],
+    ['Header name', 'Authorization', false],
+    ['Header value', 'Bearer s3cret', true],
   ]);
 });
 

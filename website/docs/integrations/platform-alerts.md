@@ -2,9 +2,9 @@
 sidebar_position: 7
 ---
 
-# Platform Alerts: Google Cloud Monitoring, Vercel
+# Platform Alerts: Google Cloud Monitoring, Vercel, Railway
 
-Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
+Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these three platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
 
 Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, and with an optional access token for Vercel. In both cases Aurora only reads.
 
@@ -14,12 +14,13 @@ Receiving an alert and being able to look into it are two things, and each conne
 |---|---|---|---|
 | **Google Cloud Monitoring** | An alerting-policy incident opens | | Cloud Monitoring closes the incident. Aurora records the time Cloud Monitoring reports |
 | **Vercel** | An alert triggers (`alerts.triggered`) | A deployment fails (`deployment.error`) | Someone resolves it in Aurora |
+| **Railway** | A deployment crashes or is killed for running out of memory; a monitor or volume alert triggers | A deployment fails to build or start; any event in a pull-request environment | A crashed deployment: the next successful deployment of the same service in the same environment. Monitor and volume alerts: someone resolves it in Aurora |
 
-Aurora resolves an incident only when the platform sends something that means the problem is over. Vercel sends no such event, so its incidents stay open until you resolve them in Aurora. Guessing would close incidents that are still happening.
+Aurora resolves an incident only when the platform sends something that means the problem is over. Vercel sends no such event, and Railway documents none for its monitor and volume alerts, so those incidents stay open until you resolve them in Aurora. Guessing would close incidents that are still happening.
 
 An incident can hold several alerts: related ones are folded into it. It resolves when the last of its alerts from these platforms closes, so a folded alert that never closes keeps it open.
 
-A failed Vercel build opens no incident: nothing was shipped, so what was running still is. The event is stored, and an investigation of a later alert can read it.
+A failed build opens no incident on either platform: nothing was shipped, so what was running still is. The event is stored, and an investigation of a later alert can read it.
 
 ## How Requests Are Checked
 
@@ -29,6 +30,7 @@ A webhook URL alone is not a credential. Every request is checked before its bod
 |---|---|
 | **Google Cloud Monitoring** | HTTP basic auth. The password is a secret Aurora creates when you connect. The channel's "token in the URL" option is not used, because URLs end up in access logs |
 | **Vercel** | The `x-vercel-signature` header: an HMAC-SHA1 of the request body under the secret Vercel shows when you create the webhook. You paste that secret into Aurora |
+| **Railway** | Railway does not sign webhooks, so you add a custom header, `Authorization: Bearer <secret>`, with a secret Aurora creates when you connect |
 
 Secrets are stored in Vault. A delivery that is sent twice is acted on once. Bodies over 1 MiB are refused.
 
@@ -37,6 +39,7 @@ Secrets are stored in Vault. A delivery that is sent twice is acted on once. Bod
 - An Aurora instance reachable from the internet (or a tunnel such as `cloudflared` for local development)
 - A role in Aurora that can edit connectors
 - **Vercel**: alerts need a Pro or Enterprise team, and most monitors need Observability Plus
+- **Railway**: monitors need the Pro plan
 
 ## Waiting and connected
 
@@ -96,13 +99,23 @@ Every other command is refused before the token is read, as is any command that 
 
 **Command policy.** If your organization uses a command allow list that was set up before this release, it has no rule for the Vercel commands, and the page says **blocked by the command policy**. An admin can choose **Allow Vercel read commands** there, or apply a policy template again in **Settings > Security**. New organizations and all three templates include the rule.
 
+## Railway
+
+1. In Aurora, open **Connectors > Railway** and choose **Connect**. Aurora shows an endpoint URL and a header name and value, and the page says **Waiting for the first alert**.
+2. In Railway, open a project's **Settings > Webhooks**.
+3. Paste the endpoint URL and add the custom header.
+4. Select the deployment, monitor and volume events.
+5. Choose **Test Webhook**, then **Save Webhook**. Within a few seconds the page in Aurora changes to **Connected**. Railway does not document what its sample contains; if it describes a crashed deployment, Aurora opens an incident for it, which you can resolve in Aurora.
+
+Railway webhooks belong to one project. Repeat steps 2 to 5 for each project Aurora should watch; the same URL and header work for all of them.
+
 ## Replies in Slack
 
-If the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
+For Google Cloud Monitoring and Vercel: if the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
 
 ## Rotating a Secret
 
-For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.
+For Google Cloud Monitoring and Railway, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.
 
 ## Disconnecting
 
@@ -118,4 +131,6 @@ For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The
 | A Google Cloud test notification opens no incident | Expected: a test is not an incident |
 | Vercel: "Vercel did not accept this token" | The token is wrong or expired, or it is limited to a team and the team field is empty or names another team |
 | A Vercel report says Vercel could not be checked | No access token is saved, or the command policy blocks the Vercel commands. The Vercel page says which |
-| A Vercel incident never resolves | Expected: Vercel sends nothing when the alert ends. Resolve it in Aurora |
+| A Vercel or Railway monitor incident never resolves | Expected: Vercel sends nothing when an alert ends, and Railway documents no such event. Resolve it in Aurora |
+| Railway stopped sending after a secret was rotated | Railway pauses a webhook for 24 hours after repeated failures. Update the header in Railway; deliveries resume when the pause ends |
+| A Railway build failure opens no incident | Expected: only a crash of a running deployment does |
