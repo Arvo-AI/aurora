@@ -451,7 +451,7 @@ def get_user_token_data(
     return secret_manager.get_user_token_data(user_id, provider, raise_on_error=raise_on_error)
 
 
-def get_token_owner_id(user_id: str, provider: str, *, strict: bool = False) -> str:
+def get_token_owner_id(user_id: str, provider: str, *, org_id: Optional[str] = None) -> str:
     """Return the user_id of the row that owns the provider token visible to user_id.
 
     When credentials are shared within an org the stored row belongs to the
@@ -461,18 +461,22 @@ def get_token_owner_id(user_id: str, provider: str, *, strict: bool = False) -> 
     using the owner's user_id, not the requester's.
 
     Falls back to the requesting user_id if no row is found or the lookup fails.
-    With ``strict`` a failed lookup raises instead: a caller about to store a
-    secret under the owner's name must not take "unknown" for "nobody".
+
+    A caller about to store a secret under the owner's name passes ``org_id``,
+    the org its request was authorized for. The lookup then runs in that org
+    (the cached one can lag a move between orgs) and a failure raises instead:
+    such a caller must not take "unknown" for "nobody".
     """
     provider_base = provider.lower().split('_')[0]
-    org_id = resolve_org(user_id)
+    pinned_org = org_id
+    org_id = pinned_org or resolve_org(user_id)
     predicate, pred_params = org_read_predicate(user_id, org_id)
     conn = None
     cursor = None
     try:
         conn = connect_to_db_as_admin()
         cursor = conn.cursor()
-        set_rls_context(cursor, conn, user_id, log_prefix="[SecretRef:tokenOwner]")
+        set_rls_context(cursor, conn, user_id, org_id=pinned_org, log_prefix="[SecretRef:tokenOwner]")
         cursor.execute(
             f"""SELECT user_id FROM user_tokens
                WHERE {predicate}
@@ -487,7 +491,7 @@ def get_token_owner_id(user_id: str, provider: str, *, strict: bool = False) -> 
         return row[0] if row else user_id
     except Exception as e:
         logger.debug("get_token_owner_id lookup failed for provider %s: %s", safe_provider(provider), e)
-        if strict:
+        if pinned_org:
             raise
         return user_id
     finally:

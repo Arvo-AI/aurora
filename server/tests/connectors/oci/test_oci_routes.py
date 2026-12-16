@@ -11,6 +11,7 @@ pytest.importorskip("flask")
 
 USER = "11111111-2222-3333-4444-555555555555"
 OWNER = "99999999-2222-3333-4444-555555555555"
+OWNER_IN = {"org-of-this-request": OWNER}  # the owner is looked up in the org the request was authorized for
 BLOB = {"tenancy_ocid": "ocid1.tenancy.oc1..t", "region": "us-ashburn-1", "private_key": "-----BEGIN PRIVATE KEY-----"}
 
 
@@ -23,8 +24,8 @@ def routes(monkeypatch):
     from routes.oci import oci_routes
 
     oci_routes.stored, oci_routes.deleted = [], []
-    monkeypatch.setattr(oci_routes, "get_token_owner_id", lambda user_id, provider, strict: OWNER)
     monkeypatch.setattr(oci_routes, "resolve_org_id", lambda user_id: "org-of-this-request")
+    monkeypatch.setattr(oci_routes, "get_token_owner_id", lambda user_id, provider, org_id: OWNER_IN[org_id])
     monkeypatch.setattr(oci_routes, "store_tokens_in_db",
                         lambda user_id, blob, provider, **kw: oci_routes.stored.append((user_id, blob, kw)))
     monkeypatch.setattr(oci_routes, "delete_user_secret",

@@ -66,10 +66,11 @@ def oci_connect(user_id):
         # overwrites that one secret in place, so a reconnect by another member
         # replaces the key instead of adding a second one. A lookup that fails
         # stops the connect: a guess at the owner would strand the old key. The
-        # org is the one this request was authorized for: left to the store, it
-        # comes from a cache that can lag a move between orgs.
-        owner = get_token_owner_id(user_id, PROVIDER, strict=True)
-        store_tokens_in_db(owner, blob, PROVIDER, org_id=resolve_org_id(user_id), schedule_prediscovery=False)
+        # org is the one this request was authorized for: left to the lookup or
+        # the store, it comes from a cache that can lag a move between orgs.
+        org_id = resolve_org_id(user_id)
+        owner = get_token_owner_id(user_id, PROVIDER, org_id=org_id)
+        store_tokens_in_db(owner, blob, PROVIDER, org_id=org_id, schedule_prediscovery=False)
         payload["notes"] += _policy_note(user_id)
         logger.info("[OCI] connected for user %s, region %s", user_id, blob["region"])
         return jsonify(payload), 200

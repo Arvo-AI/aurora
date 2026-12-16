@@ -368,3 +368,42 @@ class TestStoreSecretCacheInvalidation:
         assert ref == "vault:kv/data/aurora/users/x"
         backend.store_secret.assert_called_once_with(secret_name="x", secret_value="new-value")
         assert cleared == ["vault:kv/data/aurora/users/x"]
+
+
+# ---------------------------------------------------------------------------
+# get_token_owner_id
+# ---------------------------------------------------------------------------
+
+
+class TestTokenOwnerLookup:
+    """Who owns the org's stored row: a reader may fall back to the caller, a writer may not."""
+
+    _OWNER = "00000000-0000-0000-0000-000000000002"
+
+    @pytest.fixture
+    def lookup(self, monkeypatch):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (self._OWNER,)
+        rls = MagicMock()
+        monkeypatch.setattr(sru, "connect_to_db_as_admin", lambda: MagicMock(cursor=lambda: cursor))
+        monkeypatch.setattr(sru, "set_rls_context", rls)
+        monkeypatch.setattr(sru, "resolve_org", lambda user_id: "00000000-0000-0000-0000-00000000000a")
+        return cursor, rls
+
+    def test_a_writer_looks_in_the_org_its_request_was_authorized_for(self, lookup):
+        cursor, rls = lookup
+        assert sru.get_token_owner_id(_UID, "oci", org_id=_OID) == self._OWNER
+        assert rls.call_args.kwargs["org_id"] == _OID
+        assert cursor.execute.call_args.args[1] == (_UID, _OID, "oci")
+
+    def test_a_writer_is_told_when_the_lookup_fails(self, lookup):
+        lookup[0].execute.side_effect = RuntimeError("database unavailable")
+        with pytest.raises(RuntimeError):
+            sru.get_token_owner_id(_UID, "oci", org_id=_OID)
+
+    def test_a_reader_keeps_its_own_org_and_falls_back_to_itself(self, lookup):
+        cursor, rls = lookup
+        assert sru.get_token_owner_id(_UID, "oci") == self._OWNER
+        assert rls.call_args.kwargs["org_id"] is None
+        cursor.execute.side_effect = RuntimeError("database unavailable")
+        assert sru.get_token_owner_id(_UID, "oci") == _UID

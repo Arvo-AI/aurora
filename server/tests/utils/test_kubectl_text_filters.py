@@ -118,11 +118,17 @@ def test_a_pattern_that_would_take_gigabytes_to_compile_is_refused_before_it_is_
         tf.parse("logs api | grep " + pattern)
 
 
-@pytest.mark.parametrize("pattern", ["(?x:((a{800, 800}){800, 800}))", "(?ix)a{9 # nine\n}", "(?V1x) a"])
+@pytest.mark.parametrize("pattern", ["(?x:((a{800, 800}){800, 800}))", "(?ix)a{9 # nine\n}", "(?V1x) a",
+                                     "(?x-i)a{ 9}", "(?xi-m:a{ 9})"])
 def test_the_verbose_flag_which_would_hide_a_count_from_that_check_is_refused(pattern):
     command = "logs api | grep -E " + shlex.quote(pattern)
     with pytest.raises(tf.FilterError, match="flag"):
         tf.parse(command)
+
+
+def test_the_letters_of_that_flag_in_a_character_class_are_only_letters():
+    _, filters = tf.parse("logs api | grep -cE '[(?x]'")
+    assert tf.apply(filters, "f(1)\nplain\nwhy?\n") == "2"
 
 
 def test_counts_on_separate_items_add_up_instead_of_multiplying():

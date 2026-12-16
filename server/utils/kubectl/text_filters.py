@@ -34,8 +34,9 @@ MAX_PATTERN_CHARS = 1000
 # no time limit to stop it. _compile_cost bounds that work and it is held to this.
 MAX_COMPILE_COST = 1_000_000
 _COUNT = regex.compile(r"(\)?)\{(\d*),?(\d*)\}")
-# Under the verbose flag a count may hold spaces and comments, which _COUNT does not read.
-_VERBOSE_FLAG = regex.compile(r"\(\?[A-Za-z0-9]*x")
+# Under the verbose flag a count may hold spaces and comments, which _COUNT does not
+# read. Every way of turning it on has this shape: `(?x)`, `(?ix:`, `(?x-i)`.
+_VERBOSE_FLAG = regex.compile(r"\(\?[A-Za-z0-9]*x[A-Za-z0-9]*(?:-[A-Za-z0-9]*)?[):]")
 
 # Outside quotes these mean something to a shell, and no shell runs here.
 _NEVER = {";": "';'", "&": "'&'", "<": "'<'", ">": "'>'", "`": "a backtick", "\n": "a new line",
