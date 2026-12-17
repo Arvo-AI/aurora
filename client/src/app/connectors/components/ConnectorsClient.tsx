@@ -10,17 +10,24 @@ import { useQuery, type Fetcher } from "@/lib/query";
 import { useToast } from "@/hooks/use-toast";
 
 interface StatusPayload {
-  connectors: Record<string, { connected?: boolean }>;
+  connectors: Record<string, { connected?: boolean; pending?: boolean }>;
 }
 
-const statusFetcher: Fetcher<Record<string, boolean>> = async (_key, signal) => {
+interface ConnectorStatuses {
+  connected: Record<string, boolean>;
+  // Set up but not proven yet: a webhook alert source whose first request has not arrived.
+  pending: Record<string, boolean>;
+}
+
+const statusFetcher: Fetcher<ConnectorStatuses> = async (_key, signal) => {
   const res = await fetch("/api/connectors/status", { credentials: "include", signal });
   if (!res.ok) throw new Error(`connectors/status ${res.status}`);
   const data: StatusPayload = await res.json();
   const connectors = data.connectors || {};
-  const result: Record<string, boolean> = {};
+  const result: ConnectorStatuses = { connected: {}, pending: {} };
   for (const [id, info] of Object.entries(connectors)) {
-    result[id] = info.connected === true;
+    result.connected[id] = info.connected === true;
+    result.pending[id] = info.connected !== true && info.pending === true;
   }
   return result;
 };
@@ -57,7 +64,7 @@ export default function ConnectorsClient() {
 
   const allConnectors = useMemo(() => connectorRegistry.getAll(), []);
 
-  const { data: connectedStatus, isLoading } = useQuery<Record<string, boolean>>(
+  const { data: fetchedStatus, isLoading } = useQuery<ConnectorStatuses>(
     "/api/connectors/status",
     statusFetcher,
     {
@@ -69,7 +76,9 @@ export default function ConnectorsClient() {
     },
   );
 
+  const connectedStatus = fetchedStatus?.connected;
   const statuses = connectedStatus ?? {};
+  const pendingSetup = fetchedStatus?.pending ?? {};
 
   useEffect(() => {
     if (!connectedStatus) return;
@@ -111,17 +120,14 @@ export default function ConnectorsClient() {
     return filtered;
   }, [allConnectors, searchQuery, selectedCategories]);
 
-  const { installedConnectors, availableConnectors } = useMemo(() => {
-    const cmp = (a: typeof filteredConnectors[number], b: typeof filteredConnectors[number]) =>
-      a.name.localeCompare(b.name);
-    const installed = filteredConnectors.filter((connector) => statuses[connector.id]).sort(cmp);
-    const available = filteredConnectors.filter((connector) => !statuses[connector.id]).sort(cmp);
-    
+  const { installedConnectors, pendingConnectors, availableConnectors } = useMemo(() => {
+    const sorted = [...filteredConnectors].sort((a, b) => a.name.localeCompare(b.name));
     return {
-      installedConnectors: installed,
-      availableConnectors: available,
+      installedConnectors: sorted.filter((connector) => statuses[connector.id]),
+      pendingConnectors: sorted.filter((connector) => !statuses[connector.id] && pendingSetup[connector.id]),
+      availableConnectors: sorted.filter((connector) => !statuses[connector.id] && !pendingSetup[connector.id]),
     };
-  }, [filteredConnectors, statuses]);
+  }, [filteredConnectors, statuses, pendingSetup]);
 
   const handleCategoryToggle = (category: string) => {
     setSelectedCategories((prev) =>
@@ -161,6 +167,18 @@ export default function ConnectorsClient() {
               </div>
             )}
             
+            {pendingConnectors.length > 0 && (
+              <div className="mb-8">
+                <div className="border-b border-amber-500 pb-4 mb-6">
+                  <h2 className="text-xl font-semibold flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                    <span>Finish setup</span>
+                  </h2>
+                </div>
+                <ConnectorGrid connectors={pendingConnectors} connectedStatus={statuses} pendingSetup={pendingSetup} />
+              </div>
+            )}
+
             {availableConnectors.length > 0 && (
               <div>
                 <h2 className="text-xl font-semibold mb-4">Available</h2>
@@ -168,7 +186,7 @@ export default function ConnectorsClient() {
               </div>
             )}
             
-            {installedConnectors.length === 0 && availableConnectors.length === 0 && (
+            {installedConnectors.length === 0 && pendingConnectors.length === 0 && availableConnectors.length === 0 && (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <p className="text-muted-foreground text-lg mb-2">No connectors found</p>
                 <p className="text-muted-foreground text-sm">Try adjusting your search or filters</p>

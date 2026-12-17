@@ -92,7 +92,11 @@ def webhook(user_id: str):
     # not tell a caller whether a connection exists.
     if not basic_auth_matches(secret, request.headers.get("Authorization")):
         logger.warning("[GCPMONITORING] Webhook rejected: bad or missing credentials")
+        connection.note_rejected(user_id, SOURCE)
         return jsonify({"error": "Invalid webhook credentials"}), 401
+    # Here, not in the task: the channel's "Test connection" request is dropped
+    # there, and it is the request that shows the channel is set up.
+    connection.mark_verified(user_id, SOURCE, secret)
 
     raw = connection.read_body(request.content_length, request.stream)
     if raw is None:

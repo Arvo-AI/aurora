@@ -77,7 +77,9 @@ def webhook(user_id: str):
         raw, request.headers.get(SIGNATURE_HEADER, ""), secret, digest="sha1",
     ):
         logger.warning("[VERCEL] Webhook rejected: bad or missing signature")
+        connection.note_rejected(user_id, SOURCE)
         return jsonify({"error": "Invalid webhook signature"}), 401
+    connection.mark_verified(user_id, SOURCE, secret)
 
     # The bytes that were verified are the bytes that are parsed.
     payload = connection.json_object(raw)

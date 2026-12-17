@@ -3,6 +3,12 @@ import type { WebhookAlertSourceId, WebhookDetails } from '@/lib/webhook-alert-s
 
 export interface WebhookAlertSourceStatus {
   connected: boolean;
+  // A secret is stored, and no request has passed the check against it yet.
+  pending?: boolean;
+  // While pending: when a request last failed the secret check.
+  rejectedAt?: string;
+  // When connected: when the first request passed the check against this secret.
+  verifiedAt?: string;
   connectedAt?: string;
 }
 
@@ -24,7 +30,7 @@ export function webhookAlertSourceService(id: WebhookAlertSourceId) {
         body: JSON.stringify(signingSecret ? { signingSecret } : {}),
         cache: 'no-store',
       });
-      return { connected: Boolean(raw?.connected), connectedAt: raw?.connectedAt };
+      return { connected: Boolean(raw?.connected), pending: Boolean(raw?.pending), connectedAt: raw?.connectedAt };
     },
 
     async getWebhookDetails(): Promise<WebhookDetails | null> {

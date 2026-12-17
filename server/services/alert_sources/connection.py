@@ -1,9 +1,21 @@
 """Connecting a webhook alert source: the secret, the URL, and the request body.
 
-A source here has no API credentials. "Connected" means a secret exists that
-every delivery is checked against: one Aurora mints and the user gives to the
-platform, or, for a platform that signs its requests, the platform's own
-signing secret that the user pastes in.
+A source here has no API credentials. Every delivery is checked against a
+secret: one Aurora mints and the user gives to the platform, or, for a
+platform that signs its requests, the platform's own signing secret that the
+user pastes in.
+
+A stored secret alone is not "connected": nothing shows yet that the platform
+was set up, or that the pasted secret is the right one. The connection is
+waiting until the first request that passes the secret check, and that moment
+is recorded in ``user_tokens.verified_at``. It is kept apart from the stored
+credentials on purpose: a delivery arriving during a rotation must not be able
+to write the old secret back. A new secret has proved nothing, so rotating or
+replacing it puts the connection back to waiting.
+
+While waiting, the time of the last request that failed the check is kept too
+(``rejected_at``), so the setup page can say "a request came and its secret was
+wrong" where it would otherwise wait in silence.
 
 The route files stay thin and explicit (each route is decorated where it is
 defined, which is what the RBAC test reads); what they do is here.
@@ -75,34 +87,128 @@ def secret_of(creds: Optional[Dict[str, Any]]) -> Optional[str]:
     return (creds or {}).get("webhook_secret") or None
 
 
+def _verification(user_id: str, provider: str, statement: str):
+    """Run one statement on the provider's connection row; (rows changed, first row)."""
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        org_id = set_rls_context(cursor, conn, user_id, log_prefix=f"[{provider}]")
+        if not org_id:
+            return 0, None
+        cursor.execute(statement, (org_id, provider))
+        row = cursor.fetchone() if cursor.description else None
+        changed = cursor.rowcount
+        conn.commit()
+        return changed, row
+
+
+_ROW = "WHERE org_id = %s AND provider = %s"
+_WAITING = _ROW + " AND verified_at IS NULL"
+_READ_VERIFIED = "SELECT verified_at, rejected_at FROM user_tokens " + _ROW
+# Only the first verified delivery writes; every later one changes no row.
+_SET_VERIFIED = "UPDATE user_tokens SET verified_at = CURRENT_TIMESTAMP, rejected_at = NULL " + _WAITING
+_CLEAR_VERIFIED = "UPDATE user_tokens SET verified_at = NULL, rejected_at = NULL " + _ROW
+# Only while waiting, and at most one write a minute: the caller is not
+# authenticated, so what it can make the database do has to be bounded.
+_SET_REJECTED = (
+    "UPDATE user_tokens SET rejected_at = CURRENT_TIMESTAMP " + _WAITING
+    + " AND (rejected_at IS NULL OR rejected_at < CURRENT_TIMESTAMP - INTERVAL '1 minute')"
+)
+
+
+def is_verified(user_id: str, provider: str) -> bool:
+    """Whether a request has passed the check against the secret now stored. Raises on a database failure."""
+    _, row = _verification(user_id, provider, _READ_VERIFIED)
+    return bool(row and row[0])
+
+
+def mark_verified(user_id: str, source: WebhookSource, secret: str) -> None:
+    """Record that a request passed the check against *secret*. Never raises:
+    the delivery was genuine and is accepted whether or not this is saved."""
+    try:
+        changed, _ = _verification(user_id, source.provider, _SET_VERIFIED)
+        # A request checked against the old secret can finish after a rotation
+        # cleared the mark, and would then vouch for a secret nothing has used.
+        # Only the delivery that wrote the mark pays for this second read.
+        if changed and not _still_stored(user_id, source, secret):
+            _verification(user_id, source.provider, _CLEAR_VERIFIED)
+    except Exception:
+        logger.warning("[%s] Could not record the first verified delivery", source.provider, exc_info=True)
+
+
+def _still_stored(user_id: str, source: WebhookSource, secret: str) -> bool:
+    """Whether *secret* is the one stored now. An unreadable store counts as no:
+    waiting until the next delivery is the safe side of not knowing."""
+    try:
+        return secret_of(stored(user_id, source)) == secret
+    except StoreUnavailable:
+        return False
+
+
+def note_rejected(user_id: str, source: WebhookSource) -> None:
+    """Record that a request failed the secret check, for the setup page to
+    show while it waits. Never raises, and says nothing to the caller."""
+    try:
+        _verification(user_id, source.provider, _SET_REJECTED)
+    except Exception:
+        logger.warning("[%s] Could not record a rejected delivery", source.provider, exc_info=True)
+
+
+def _state(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> Dict[str, Any]:
+    _, row = _verification(user_id, source.provider, _READ_VERIFIED)
+    verified_at, rejected_at = row or (None, None)
+    state = {"connected": bool(verified_at), "pending": not verified_at, "connectedAt": creds.get("connected_at")}
+    if verified_at:
+        state["verifiedAt"] = verified_at.isoformat()
+    elif rejected_at:
+        state["rejectedAt"] = rejected_at.isoformat()
+    return state
+
+
 def status(user_id: str, source: WebhookSource) -> Response:
     try:
         creds = stored(user_id, source)
+        if not secret_of(creds):
+            return {"connected": False, "pending": False}, 200
+        return _state(user_id, source, creds), 200
     except StoreUnavailable:
         return unavailable(source)
-    if not secret_of(creds):
-        return {"connected": False}, 200
-    return {"connected": True, "connectedAt": creds.get("connected_at")}, 200
+    except Exception:
+        logger.exception("[%s] Could not read whether the connection is verified", source.provider)
+        return unavailable(source)
 
 
 def webhook_url(base_url: str, source: WebhookSource, user_id: str) -> str:
     return f"{base_url.rstrip('/')}/{source.provider}/webhook/{user_id}"
 
 
-def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
+def _store(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> None:
     from utils.auth.token_management import store_tokens_in_db
 
+    # Nothing to discover behind a webhook, so no prediscovery run.
+    store_tokens_in_db(user_id, creds, source.provider, schedule_prediscovery=False)
+
+
+def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
+    """Store a connection whose secret is new. Nothing has been checked against
+    it yet, so the connection is waiting again."""
     try:
-        # Nothing to discover behind a webhook, so no prediscovery run.
-        store_tokens_in_db(user_id, creds, source.provider, schedule_prediscovery=False)
-        return True
+        _store(user_id, source, creds)
     except Exception:
         logger.exception("[%s] Could not store the connection", source.provider)
         return False
+    try:
+        _verification(user_id, source.provider, _CLEAR_VERIFIED)
+    except Exception:
+        # The secret is stored and the user needs it either way.
+        logger.exception("[%s] Could not reset the connection to waiting", source.provider)
+    return True
 
 
 def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> Response:
-    """Create the connection, or keep the one that exists.
+    """Store the secret, or keep the one that exists. The connection is then
+    waiting: it is connected once a request has passed the check against it.
 
     Connecting again never replaces a minted secret: the platform is already
     sending it, and a second click must not break alerts. Rotation is its own
@@ -113,22 +219,28 @@ def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> 
         creds = dict(stored(user_id, source) or {})
     except StoreUnavailable:
         return unavailable(source)
+    unchanged = bool(creds.get("webhook_secret"))
     if source.platform_signs:
         secret = signing_secret.strip() if isinstance(signing_secret, str) else ""
         if not secret or len(secret) > _MAX_SECRET_LENGTH:
             return {"error": "signingSecret is required"}, 400
+        unchanged = creds.get("webhook_secret") == secret
         creds["webhook_secret"] = secret
-    elif creds.get("webhook_secret"):
+    elif not unchanged:
+        creds["webhook_secret"] = new_webhook_secret()
+    if unchanged:
         # Nothing to change, so nothing is written: a write here could land
         # after a rotation and put the old secret back.
-        return {"success": True, "connected": True, "connectedAt": creds.get("connected_at")}, 200
-    else:
-        creds["webhook_secret"] = new_webhook_secret()
+        try:
+            return {"success": True, **_state(user_id, source, creds)}, 200
+        except Exception:
+            logger.exception("[%s] Could not read whether the connection is verified", source.provider)
+            return unavailable(source)
     creds.setdefault("connected_at", datetime.now(timezone.utc).isoformat())
     if not _save(user_id, source, creds):
         return {"error": f"Failed to connect {source.display_name}"}, 500
-    logger.info("[%s] Connected", source.provider)
-    return {"success": True, "connected": True, "connectedAt": creds["connected_at"]}, 200
+    logger.info("[%s] Secret stored; waiting for the first delivery", source.provider)
+    return {"success": True, "connected": False, "pending": True, "connectedAt": creds["connected_at"]}, 200
 
 
 def rotate(user_id: str, source: WebhookSource) -> Response:

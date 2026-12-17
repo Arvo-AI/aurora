@@ -38,12 +38,18 @@ Secrets are stored in Vault. A delivery that is sent twice is acted on once. Bod
 - A role in Aurora that can edit connectors
 - **Vercel**: alerts need a Pro or Enterprise team, and most monitors need Observability Plus
 
+## Waiting and connected
+
+A platform is **Connected**, on its page and in the Connectors list, once Aurora has received a request from it that passed the secret check. Until then it is waiting, and the Connectors list shows it under **Finish setup**: the secret is stored, but nothing shows yet that the platform was set up or that the secret is the right one. Alerts are accepted while waiting. A new secret has proved nothing, so rotating or replacing it puts the platform back to waiting until the next request.
+
+If a request arrives while waiting and its secret is wrong, the page says so and gives the time. Check the value entered on the platform. **Cancel setup** deletes the secret.
+
 ## Google Cloud Monitoring
 
-1. In Aurora, open **Connectors > Google Cloud Monitoring** and choose **Connect**. Aurora shows an endpoint URL, a user name and a password.
+1. In Aurora, open **Connectors > Google Cloud Monitoring** and choose **Create webhook URL and secret**. Aurora shows an endpoint URL, a user name and a password, and the page says **Waiting for a test request**.
 2. In the Google Cloud console, open **Monitoring > Alerting > Edit notification channels**.
 3. Under **Webhooks**, choose **Add new**. Paste the endpoint URL, tick **Use HTTP Basic Auth**, and enter the user name and password.
-4. Choose **Test connection**, then **Save**. Aurora accepts the test and opens no incident for it.
+4. Choose **Test connection**, then **Save**. Aurora accepts the test and opens no incident for it. Within a few seconds the page in Aurora changes to **Connected**.
 5. Add the channel to each alerting policy that should open an incident in Aurora.
 
 The alert names its project. If GCP is also connected, the investigation reads that project's resources, and the audit-log step searches that project instead of every accessible one.
@@ -54,9 +60,9 @@ The alert names its project. If GCP is also connected, the investigation reads t
 2. In Vercel, open your team's **Settings > Webhooks** and choose **Create Webhook**.
 3. Select **Alerts Triggered**. **Deployment Error** is optional.
 4. Choose the projects to watch, paste the endpoint URL, and create the webhook.
-5. Vercel shows the webhook's secret once. Paste it into Aurora and choose **Connect**.
+5. Vercel shows the webhook's secret once. Paste it into Aurora and choose **Save signing secret**. The page says **Waiting for the first alert**: Vercel has no test request, so it changes to **Connected** when the first alert arrives. That alert opens an incident as usual.
 
-If you recreate the webhook in Vercel, paste the new secret and choose **Save secret**.
+If you recreate the webhook in Vercel, choose **Replace signing secret** and paste the new one.
 
 ## Replies in Slack
 

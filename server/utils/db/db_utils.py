@@ -3355,6 +3355,20 @@ def initialize_tables():
                 logging.warning(f"Error adding email column to user_tokens: {e}")
                 conn.rollback()
 
+            # When the first request passed a webhook alert source's secret
+            # check. Until then the connection is waiting, not connected, and
+            # rejected_at is when a request last failed that check.
+            try:
+                cursor.execute(
+                    "ALTER TABLE user_tokens "
+                    "ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ, "
+                    "ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMPTZ;"
+                )
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding verified_at and rejected_at columns to user_tokens: {e}")
+                conn.rollback()
+
             # Add alert_metadata column to incidents table for provider-specific fields
             try:
                 cursor.execute(

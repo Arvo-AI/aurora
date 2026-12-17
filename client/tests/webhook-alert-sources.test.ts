@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyFields, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
+import { connectionPhase, copyFields, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
 const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
 
@@ -24,5 +24,17 @@ test('every source says when its incidents are resolved', () => {
   for (const source of Object.values(WEBHOOK_ALERT_SOURCES)) {
     assert.ok(source.resolves.length > 0, source.id);
     assert.ok(source.steps.length > 0, source.id);
+    for (const text of [source.firstRequest, source.afterNewSecret, source.rejected, source.connectedNote]) {
+      assert.ok(text.length > 0, source.id);
+    }
+    assert.ok(source.waitingTitle.startsWith('Waiting for'), source.id);
   }
+});
+
+test('a stored secret is waiting until a request has passed the check against it', () => {
+  assert.equal(connectionPhase(null), 'none');
+  assert.equal(connectionPhase({ connected: false }), 'none');
+  assert.equal(connectionPhase({ connected: false, pending: false }), 'none');
+  assert.equal(connectionPhase({ connected: false, pending: true }), 'waiting');
+  assert.equal(connectionPhase({ connected: true, pending: false }), 'connected');
 });

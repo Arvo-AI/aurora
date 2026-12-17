@@ -1,5 +1,6 @@
-// Alert sources that only send Aurora a webhook: no API credentials, so
-// "connected" means a secret exists that every delivery is checked against.
+// Alert sources that only send Aurora a webhook: no API credentials. Every
+// delivery is checked against a secret, and a source is "connected" once one
+// has passed that check; with a secret and no delivery yet it is "waiting".
 // One setup page serves all of them; what differs is in this table.
 
 export type WebhookAlertSourceId = 'gcpmonitoring' | 'vercel';
@@ -16,6 +17,16 @@ export interface WebhookAlertSource {
   secret: 'minted' | 'pasted';
   secretLabel: string;
   steps: string[];
+  // While a secret is stored and no request has passed the check against it:
+  // what the page is waiting for, and how to make the platform send it.
+  waitingTitle: string;
+  firstRequest: string;
+  // The same, once a secret that was in use has been rotated or replaced.
+  afterNewSecret: string;
+  // What a request with the wrong secret means, and where to put it right.
+  rejected: string;
+  // What "Connected" does not cover: the part of the setup the first request cannot prove.
+  connectedNote: string;
   // When an incident opened by this source is resolved, and by whom.
   resolves: string;
   docsUrl: string;
@@ -38,6 +49,13 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
       'Choose Test connection, then Save.',
       'Add the channel to each alerting policy that should open an incident in Aurora.',
     ],
+    waitingTitle: 'Waiting for a test request',
+    firstRequest:
+      'Finish the steps below, then choose Test connection on the notification channel in Google Cloud.',
+    afterNewSecret:
+      'Alerts are refused until you update the password on the notification channel in Google Cloud. Then choose Test connection.',
+    rejected: 'its password did not match. Check the password entered on the notification channel.',
+    connectedNote: 'Only alerting policies that use this notification channel open incidents.',
     resolves:
       'Aurora resolves the incident when Cloud Monitoring closes it, at the time Cloud Monitoring reports.',
     docsUrl: 'https://cloud.google.com/monitoring/support/notification-options#webhooks',
@@ -55,8 +73,16 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
       'In Vercel, open your team’s Settings, then Webhooks, and choose Create Webhook.',
       'Select the event Alerts Triggered. Deployment Error is optional: Aurora keeps it as evidence and opens no incident for it.',
       'Choose the projects to watch and paste the endpoint URL below.',
-      'Create the webhook. Vercel shows its secret once: paste it here and choose Connect.',
+      'Create the webhook. Vercel shows its secret once: copy it.',
+      'Paste it into Signing secret below and choose Save signing secret.',
     ],
+    waitingTitle: 'Waiting for the first alert',
+    firstRequest:
+      'Vercel has no test request, so Aurora connects when the first alert arrives, and opens an incident for it as usual. You can leave this page: Aurora keeps listening.',
+    afterNewSecret: 'Aurora connects again when the next alert arrives.',
+    rejected:
+      'its signature did not match the signing secret saved here, so if it was an alert, it opened no incident. Paste the secret from Vercel again.',
+    connectedNote: 'Only the projects selected on the Vercel webhook send alerts.',
     resolves:
       'Vercel sends nothing when an alert ends, so the incident stays open until someone resolves it in Aurora.',
     docsUrl: 'https://vercel.com/docs/webhooks',
@@ -81,4 +107,13 @@ export function copyFields(source: WebhookAlertSource, details: WebhookDetails):
   if (details.username) fields.push({ label: 'User name', value: details.username, secret: false });
   if (details.webhookSecret) fields.push({ label: source.secretLabel, value: details.webhookSecret, secret: true });
   return fields;
+}
+
+// 'waiting': a secret is stored and no request has passed the check against it
+// yet, so nothing shows that the platform is set up or that the secret is right.
+export type ConnectionPhase = 'none' | 'waiting' | 'connected';
+
+export function connectionPhase(status: { connected?: boolean; pending?: boolean } | null): ConnectionPhase {
+  if (status?.connected) return 'connected';
+  return status?.pending ? 'waiting' : 'none';
 }

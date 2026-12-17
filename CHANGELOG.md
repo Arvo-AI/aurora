@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alerts to a webhook; Aurora opens an incident, folds related alerts into it
   and starts an investigation. Every request is checked before it is read: a
   basic-auth password for Cloud Monitoring, the request signature for Vercel.
+  A platform shows as connected only after its first request has passed that
+  check; until then its page says it is waiting and the Connectors list shows
+  it under "Finish setup". A request with the wrong secret is reported on the
+  page while it waits, and a rotated or replaced secret waits again.
   Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
   open until resolved in Aurora, because Vercel sends nothing when one ends.
   When the platform's own Slack app posts the alert in a channel Aurora is
@@ -21,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed
+- Investigations: a command whose whole output was a bare number or string
+  (for example `0`) ended the investigation with an error while its messages
+  were being consolidated.
 - Alert correlation (every alert source, with recurrence detection `off` or
   `shadow`): an alert is no longer attached to an incident that was resolved
   or merged between being matched and being attached. It was left on a

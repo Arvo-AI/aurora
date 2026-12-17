@@ -60,7 +60,15 @@ def site(monkeypatch):
         # stub the tasks can be one object, so patching .delay would not do.
         monkeypatch.setattr(module, task, SimpleNamespace(
             delay=lambda payload, user_id=None, _p=provider: enqueued.append((_p, payload, user_id))))
+    marked = []
+    application.config["MARK_VERIFIED"] = connection.mark_verified
+    monkeypatch.setattr(connection, "mark_verified",
+                        lambda user_id, source, secret: marked.append((source.provider, user_id, secret)))
+    rejected = []
+    monkeypatch.setattr(connection, "note_rejected", lambda user_id, source: rejected.append((source.provider, user_id)))
+    application.config["REJECTED"] = rejected
     application.config["ENQUEUED"] = enqueued
+    application.config["MARKED"] = marked
     return application
 
 
@@ -165,6 +173,62 @@ def test_an_unverified_request_is_refused_whatever_its_body(site, provider):
     resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=b"\x00 not json",
                                    headers={"Content-Type": "application/json"})
     assert resp.status_code == 401
+
+
+# --- the first request that passes the check is what connects the source -----
+
+# What the notification channel's "Test connection" button sends. The task
+# drops it, so the route is where it counts.
+GCP_TEST_NOTIFICATION = {"version": "test", "incident": {
+    "incident_id": "12345", "state": "open", "policy_name": "projects/12345/alertPolicies/12345",
+    "condition_name": "Test condition", "summary": "Test Incident",
+}}
+
+
+@pytest.mark.parametrize("provider, body", [
+    ("gcpmonitoring", None), ("gcpmonitoring", GCP_TEST_NOTIFICATION), ("vercel", None),
+    # Marked before the body is looked at: the platform proved it holds the secret.
+    ("gcpmonitoring", b"not json"), ("vercel", b"not json"),
+])
+def test_a_request_with_the_right_secret_marks_the_source_verified(site, provider, body):
+    raw, headers = _valid_request(provider, body)
+    site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert site.config["MARKED"] == [(provider, USER, SECRET)]
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_a_request_with_the_wrong_secret_marks_nothing(site, provider):
+    raw, _ = _valid_request(provider)
+    wrong = _basic("wrong") if provider == "gcpmonitoring" else _signed(raw, secret="wrong")
+    for user, headers in ((USER, wrong), (USER, {}), (OTHER_USER, _valid_request(provider)[1])):
+        resp = site.test_client().post(f"/{provider}/webhook/{user}", data=raw, headers=headers)
+        assert resp.status_code == 401
+
+    assert site.config["MARKED"] == []
+    # Noted for the setup page, which says so while it waits.
+    assert site.config["REJECTED"] == [(provider, USER), (provider, USER), (provider, OTHER_USER)]
+
+
+@pytest.mark.parametrize("provider", SOURCES)
+def test_an_alert_that_arrives_while_waiting_is_still_processed(site, provider, monkeypatch):
+    """The first real alert is the one that connects Vercel; it must not be lost,
+    and neither may any alert when the mark cannot be saved."""
+    from services.alert_sources import connection
+
+    attempts = []
+
+    def down(*args):
+        attempts.append(args)
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(connection, "mark_verified", site.config["MARK_VERIFIED"])
+    monkeypatch.setattr(connection, "_verification", down)
+    raw, headers = _valid_request(provider)
+
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
+
+    assert (resp.status_code, len(_enqueued(site)), len(attempts)) == (200, 1, 1)
 
 
 @pytest.mark.parametrize("provider", SOURCES)
