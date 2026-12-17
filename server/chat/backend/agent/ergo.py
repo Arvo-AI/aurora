@@ -24,6 +24,16 @@ def ergo_catalog_id(model: str) -> str:
     return f"bedrock/{model}" if model in ERGO_PROFILES else model
 
 
+class ErgoImageInputError(ValueError):
+    # Safe to show in chat: no prompt, image URL, or provider error in this message.
+    user_message = "Amazon Ergo accepts text only. Select a vision-capable model for this conversation, or start a text-only chat."
+
+
+def validate_image_model(model: str) -> None:
+    if model == ERGO_OPENROUTER_ID or model.removeprefix("bedrock/") in ERGO_PROFILES:
+        raise ErgoImageInputError(ErgoImageInputError.user_message)
+
+
 def ergo_profile_for_region(region: str | None, client_region: str | None) -> str | None:
     """Offer Global only when the operator explicitly selects global routing."""
     if (region or "").lower() == "global" and client_region in _GLOBAL_SOURCES:

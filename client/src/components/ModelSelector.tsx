@@ -133,28 +133,27 @@ interface PickerConfig {
   extra_model_ids?: string[];
 }
 
-export function modelsForPrefixes(prefixes: string[] | null, extraIds: string[] = []): ModelOption[] {
-  const out: ModelOption[] = [];
-  for (const model of modelOptions) {
-    const prefix = model.id.split('/')[0];
-    if (prefix === 'amazon' || prefix === 'bedrock') {
-      if (extraIds.includes(model.id)) out.push(model);
-    } else if (!prefixes) {
-      if (prefix !== 'vertex') out.push(model);
-    } else if (prefix === 'openai' && prefixes.includes('openai')) {
-      out.push(model);
-    } else if (prefix === 'anthropic' && (prefixes.includes('anthropic') || prefixes.includes('bedrock'))) {
-      out.push(model);
-    } else if (prefix === 'google') {
-      if (prefixes.includes('google')) out.push(model);
-      if (prefixes.includes('vertex')) {
-        out.push({ ...model, id: `vertex/${model.name}` });
-      }
-    } else if (prefix === 'vertex' && prefixes.includes('vertex')) {
-      out.push(model);
-    }
+function routesForModel(model: ModelOption, prefixes: string[] | null, extraIds: string[]): ModelOption[] {
+  const prefix = model.id.split('/')[0];
+  if (prefix === 'amazon' || prefix === 'bedrock') return extraIds.includes(model.id) ? [model] : [];
+  if (!prefixes) return prefix === 'vertex' ? [] : [model];
+
+  const enabled = prefixes.includes(prefix) || (prefix === 'anthropic' && prefixes.includes('bedrock'));
+  const routes = enabled ? [model] : [];
+  if (prefix === 'google' && prefixes.includes('vertex')) {
+    routes.push({ ...model, id: `vertex/${model.name}` });
   }
-  return out;
+  return routes;
+}
+
+export function modelsForPrefixes(prefixes: string[] | null, extraIds: string[] = []): ModelOption[] {
+  return modelOptions.flatMap(model => routesForModel(model, prefixes, extraIds));
+}
+
+export function pickerOptions(picker: PickerConfig | undefined, error: Error | null): ModelOption[] {
+  // A failed revalidation leaves the last successful config in the query cache.
+  if (picker) return modelsForPrefixes(picker.prefixes, picker.extra_model_ids);
+  return error ? modelsForPrefixes(null) : [];
 }
 
 export default function ModelSelector({ 
@@ -169,18 +168,14 @@ export default function ModelSelector({
     jsonFetcher,
     { staleTime: 60_000 },
   );
-  const visibleModels = useMemo(() => {
-    if (pickerError) return modelsForPrefixes(null);
-    if (!picker) return [];
-    return modelsForPrefixes(picker.prefixes, picker.extra_model_ids);
-  }, [picker, pickerError]);
+  const visibleModels = useMemo(() => pickerOptions(picker, pickerError), [picker, pickerError]);
 
   // Load saved model from localStorage on mount, then drop anything this
   // deployment cannot actually serve (e.g. GPT under Vertex). Only reconcile
   // once the picker config is known: the error fallback catalog is display-only,
   // so persisting against it would discard a valid saved choice (e.g. Vertex).
   useEffect(() => {
-    if (!picker) return;
+    if (!picker || pickerError) return;
 
     const catalog = visibleModels;
     if (catalog.length === 0) return;
@@ -200,7 +195,7 @@ export default function ModelSelector({
     } else if (candidate !== savedModel) {
       localStorage.setItem('selectedModel', candidate);
     }
-  }, [picker, visibleModels]);
+  }, [picker, pickerError, visibleModels]);
 
   const handleModelSelect = (modelId: string) => {
     onModelChange(modelId);

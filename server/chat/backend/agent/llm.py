@@ -7,10 +7,11 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel
 
+from chat.backend.agent.ergo import validate_image_model
 from chat.backend.agent.model_mapper import ModelMapper
 from chat.backend.agent.providers import create_chat_model
 from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker
-from chat.backend.agent.utils.message_content import extract_text_from_content
+from chat.backend.agent.utils.message_content import extract_text_from_content, has_image_content
 from chat.backend.agent.utils.usage_normalizer import normalize_usage
 
 logger = logging.getLogger(__name__)
@@ -203,33 +204,6 @@ class LLMManager:
 
         return model_instance
 
-    def _has_image_content(self, prompt: LanguageModelInput) -> bool:
-        """Check if the prompt contains image content."""
-        try:
-            # Check if it's a list of messages
-            if isinstance(prompt, list):
-                for message in prompt:
-                    if hasattr(message, "content") and isinstance(
-                        message.content, list
-                    ):
-                        for content_part in message.content:
-                            if (
-                                isinstance(content_part, dict)
-                                and content_part.get("type") == "image_url"
-                            ):
-                                return True
-            # Check if it's a single message with multimodal content
-            elif hasattr(prompt, "content") and isinstance(prompt.content, list):
-                for content_part in prompt.content:
-                    if (
-                        isinstance(content_part, dict)
-                        and content_part.get("type") == "image_url"
-                    ):
-                        return True
-        except Exception as e:
-            logger.debug(f"Error checking for image content: {e}")
-        return False
-
     def _log_multimodal_content(self, prompt: LanguageModelInput):
         """Debug logging for multimodal content."""
         try:
@@ -284,31 +258,15 @@ class LLMManager:
         # Start timing for response time calculation
         start_time = time.time()
 
-        # Debug logging for multimodal content
-        has_images = self._has_image_content(prompt)
+        has_images = has_image_content(prompt)
         if has_images:
-            logger.info("Detected multimodal content")
+            validate_image_model(selected_model or _model_label(self.vision_llm))
             self._log_multimodal_content(prompt)
 
-        # Determine which model to use
-        if has_images:
-            # For images, use vision model or selected model if it supports vision
-            if selected_model:
-                # Use selected model for images if provided
-                logger.info(f"Using selected model for vision: {selected_model}")
-                model = self._get_or_create_model(selected_model)
-            else:
-                logger.info(
-                    f"Using default vision model: {_model_label(self.vision_llm)}"
-                )
-                model = self.vision_llm
-        elif selected_model:
-            # Use the model selected from frontend
-            logger.info(f"Using selected model: {selected_model}")
+        if selected_model:
             model = self._get_or_create_model(selected_model)
         else:
-            logger.info(f"Using default main model: {_model_label(self.main_llm)}")
-            model = self.main_llm
+            model = self.vision_llm if has_images else self.main_llm
 
         # Log the actual prompt being sent
         model_label = _model_label(model)

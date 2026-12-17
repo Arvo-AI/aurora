@@ -40,6 +40,7 @@ import websockets
 import logging
 
 from chat.backend.agent.agent import Agent
+from chat.backend.agent.ergo import ErgoImageInputError
 from chat.backend.agent.db import PostgreSQLClient
 from chat.backend.agent.utils.state import State
 from chat.backend.agent.workflow import Workflow
@@ -836,7 +837,8 @@ async def process_workflow_async(wf, state, websocket, user_id, incident_id=None
         if websocket_connected:
             error_msg = {
                 "type": "error",
-                "data": {"text": "A workflow error occurred. Please try again."},
+                "data": {"text": ErgoImageInputError.user_message if isinstance(e, ErgoImageInputError)
+                         else "A workflow error occurred. Please try again."},
             }
             if hasattr(state, 'session_id') and state.session_id:
                 error_msg["session_id"] = state.session_id

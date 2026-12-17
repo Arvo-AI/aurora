@@ -288,8 +288,11 @@ It offers the Global profile only with `BEDROCK_REGION=global` and a supported
 source region. There is no EU or single-region profile: deployments requiring
 EU residency should use another model. A gateway must accept the chosen profile
 ID. For OpenRouter, use `LLM_PROVIDER_MODE=openrouter` and `amazon/ergo-1.0`
-instead. Ergo takes text only; keep a vision-capable `VISION_MODEL` for images
-if you set Ergo as `MAIN_MODEL`. See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html)
+instead. Ergo accepts text only. If the conversation includes an image, select a
+vision-capable model in chat. Aurora does not send the image to Ergo or silently
+switch an explicit selection to `VISION_MODEL`. When no model is selected, image
+turns use `VISION_MODEL`; set it to a vision-capable model if `MAIN_MODEL` is Ergo.
+See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html)
 for supported regions and pricing, or the [OpenRouter catalog](https://openrouter.ai/amazon/ergo-1.0)
 for that route.
 
