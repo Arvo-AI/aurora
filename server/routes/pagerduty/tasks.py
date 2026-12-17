@@ -777,9 +777,11 @@ def process_pagerduty_event(
                 written_status = upserted.status
                 conn.commit()
 
-                if previous_status == "resolved" and written_status == "resolved" and aurora_status != "resolved":
+                if written_status == "resolved" and aurora_status != "resolved":
                     # Resolved between the check above and the upsert, which
-                    # then left it resolved: the same late event.
+                    # then left it resolved: the same late event. Judged on
+                    # the status written, since the status read before it can
+                    # predate a resolve committed in between.
                     return
 
                 if event_type == _TRIGGERED:
