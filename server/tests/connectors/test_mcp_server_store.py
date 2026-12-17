@@ -3,6 +3,7 @@ over the real list after a failed read."""
 
 from __future__ import annotations
 
+import importlib
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -129,3 +130,41 @@ def test_an_upsert_replaces_a_server_with_the_same_label(org):
 
     assert org.saved == [["docs", "wiki"]]
     assert org.servers[0]["url"] == "https://moved.example.test/mcp"
+
+
+def test_a_new_server_past_the_cap_is_refused(org, monkeypatch):
+    monkeypatch.setattr(store, "MAX_SERVERS", 2)
+
+    assert store.upsert_server(USER, _server("new")) == (
+        False, "At most 2 MCP servers can be registered", 400,
+    )
+    assert org.saved == []
+
+
+def test_a_raised_cap_lets_a_new_server_in(org, monkeypatch):
+    monkeypatch.setattr(store, "MAX_SERVERS", 3)
+
+    assert store.upsert_server(USER, _server("new")) == (True, "", 200)
+    assert org.saved == [["docs", "wiki", "new"]]
+
+
+def test_replacing_a_server_at_the_cap_is_still_allowed(org, monkeypatch):
+    monkeypatch.setattr(store, "MAX_SERVERS", 2)
+
+    assert store.upsert_server(USER, _server("docs")) == (True, "", 200)
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [(None, 10), ("", 10), ("25", 25), ("0", 1), ("-3", 1), ("many", 10)],
+)
+def test_the_cap_is_read_from_mcp_max_servers(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("MCP_MAX_SERVERS", raising=False)
+    else:
+        monkeypatch.setenv("MCP_MAX_SERVERS", raw)
+    try:
+        assert importlib.reload(store).MAX_SERVERS == expected
+    finally:
+        monkeypatch.undo()
+        importlib.reload(store)
