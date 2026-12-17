@@ -82,6 +82,7 @@ First, ensure you have generated an API token in PagerDuty (see [Authentication]
    - `incident.triggered`
    - `incident.acknowledged`
    - `incident.resolved`
+   - `incident.reopened`
    - `incident.custom_field_values.updated`
 7. Click **Add Webhook** and send a test notification to verify
 

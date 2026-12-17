@@ -155,7 +155,7 @@ export function PagerDutyWebhookStep() {
           <ol className="list-decimal list-inside space-y-2 text-muted-foreground">
             <li>Go to <strong>PagerDuty → Integrations → Generic Webhooks (v3) → New Webhook</strong></li>
             <li>Paste the webhook URL above and set scope to <strong>Account</strong> or specific services</li>
-            <li>Subscribe to events: <code className="bg-muted px-1 rounded">incident.triggered</code>, <code className="bg-muted px-1 rounded">incident.acknowledged</code>, <code className="bg-muted px-1 rounded">incident.resolved</code>, <code className="bg-muted px-1 rounded">incident.custom_field_values.updated</code></li>
+            <li>Subscribe to events: <code className="bg-muted px-1 rounded">incident.triggered</code>, <code className="bg-muted px-1 rounded">incident.acknowledged</code>, <code className="bg-muted px-1 rounded">incident.resolved</code>, <code className="bg-muted px-1 rounded">incident.reopened</code>, <code className="bg-muted px-1 rounded">incident.custom_field_values.updated</code></li>
             <li>Click <strong>Add Webhook</strong> and <strong>send a test notification</strong> to verify the connection</li>
           </ol>
           <a

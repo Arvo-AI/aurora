@@ -262,6 +262,7 @@ export interface Incident {
   startedAt: string;
   analyzedAt?: string;
   resolvedAt?: string;
+  summaryAt?: string; // When the report was last written
   alertFiredAt?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -328,6 +329,7 @@ export const incidentsService = {
         startedAt: inc.startedAt,
         analyzedAt: inc.analyzedAt,
         resolvedAt: inc.resolvedAt,
+        summaryAt: inc.summaryAt ?? undefined,
         alertFiredAt: inc.alertFiredAt,
         createdAt: inc.createdAt,
         updatedAt: inc.updatedAt,
@@ -424,6 +426,7 @@ export const incidentsService = {
         startedAt: inc.startedAt,
         analyzedAt: inc.analyzedAt,
         resolvedAt: inc.resolvedAt,
+        summaryAt: inc.summaryAt ?? undefined,
         alertFiredAt: inc.alertFiredAt,
         createdAt: inc.createdAt,
         updatedAt: inc.updatedAt,
