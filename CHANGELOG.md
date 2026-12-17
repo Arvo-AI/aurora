@@ -14,9 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   basic-auth password for Cloud Monitoring, the request signature for Vercel.
   Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
   open until resolved in Aurora, because Vercel sends nothing when one ends.
+  When the platform's own Slack app posts the alert in a channel Aurora is
+  in, the finished RCA is posted as a reply under it; each connector page has
+  a switch for this. A Cloud Monitoring close runs the org's "on incident
+  resolved" actions.
   See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed
+- Alert correlation (every alert source, with recurrence detection `off` or
+  `shadow`): an alert is no longer attached to an incident that was resolved
+  or merged between being matched and being attached. It was left on a
+  closed incident with no investigation; it now opens its own.
 - An alert whose title is longer than about 250 characters now gets its
   investigation. The chat session title is a 255-character column, the
   title was written to it uncut, and the insert failed on every attempt, so
