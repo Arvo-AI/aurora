@@ -54,13 +54,15 @@ def _alert_event(delivery_id: str, body: Dict[str, Any], payload: Dict[str, Any]
         title = f"{title} (+{len(alerts) - 1} more)"
     if project != "unknown":
         title = f"{title} on {project}"
+    group, alert_id, started = (_text(body.get("groupId"), 255), _text(first.get("alertId"), 100),
+                                _text(body.get("startedAt"), 20))
     # Vercel groups related alerts; without a group the first alert names the problem.
-    external_id = (
-        _text(body.get("groupId"), 255)
-        or ":".join(filter(None, (_text(body.get("projectId"), 100), _text(first.get("alertId"), 100),
-                                  _text(body.get("startedAt"), 20))))
-        or delivery_id
-    )
+    external_id = group or ":".join(filter(None, (_text(body.get("projectId"), 100), alert_id, started))) or delivery_id
+    # Vercel delivers an alert when it fires and again, under a new delivery
+    # id, when its own investigation of it finishes. The group, the alert and
+    # its start are the same on both, so they are what make a delivery a
+    # repeat; the delivery id would open a second incident.
+    occurrence = ":".join(filter(None, (group, alert_id, started)))
     links = body.get("links") if isinstance(body.get("links"), dict) else {}
     metadata = {
         "projectId": _text(body.get("projectId"), 255) or None,
@@ -72,7 +74,8 @@ def _alert_event(delivery_id: str, body: Dict[str, Any], payload: Dict[str, Any]
     }
     severity = _text(body.get("severity"), 20).lower()
     return AlertEvent(
-        source=PROVIDER, external_id=external_id, dedupe_key=delivery_id or external_id, state=STATE_OPEN,
+        source=PROVIDER, external_id=external_id, dedupe_key=f"alert:{occurrence}" if occurrence else delivery_id or external_id,
+        state=STATE_OPEN,
         title=title, service=project, severity=severity if severity in _SEVERITIES else "unknown",
         fired_at=_millis(body.get("startedAt")),
         metadata={key: value for key, value in metadata.items() if value}, payload=payload,

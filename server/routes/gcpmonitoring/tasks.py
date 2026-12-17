@@ -25,7 +25,8 @@ PROVIDER = "gcpmonitoring"
 _SEVERITY = {"critical": "critical", "error": "high", "warning": "medium"}
 _MAX_LABELS = 20
 # Resource labels that name the thing a person would call "the service".
-_SERVICE_LABELS = ("service_name", "container_name", "function_name", "job_name", "database_id", "instance_id")
+_SERVICE_LABELS = ("service_name", "service", "container_name", "function_name", "job_name", "database_id",
+                   "instance_id")
 
 
 def _epoch(value: Any) -> Optional[datetime]:
@@ -54,14 +55,15 @@ def _service(incident: Dict[str, Any]) -> str:
 
 
 def _title(incident: Dict[str, Any]) -> str:
-    documentation = incident.get("documentation") if isinstance(incident.get("documentation"), dict) else {}
-    subject = _text(documentation.get("subject"))
-    if subject:
-        return subject
+    """The policy and its condition, which a person wrote. ``documentation.subject``
+    comes after them: Cloud Monitoring fills it in when the policy sets none,
+    with the severity, the project and the resource's raw labels."""
     policy, condition = _text(incident.get("policy_name")), _text(incident.get("condition_name"))
     if policy and condition and condition != policy:
         return f"{policy}: {condition}"
-    return policy or condition or _text(incident.get("summary")) or "Google Cloud Monitoring alert"
+    documentation = incident.get("documentation") if isinstance(incident.get("documentation"), dict) else {}
+    return (policy or condition or _text(documentation.get("subject")) or _text(incident.get("summary"))
+            or "Google Cloud Monitoring alert")
 
 
 def parse_event(payload: Any) -> Optional[AlertEvent]:

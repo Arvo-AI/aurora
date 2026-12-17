@@ -68,8 +68,26 @@ def test_gcp_retried_delivery_has_the_same_key():
     assert first.dedupe_key == retried.dedupe_key
 
 
-def test_gcp_documentation_subject_is_the_title_when_set():
-    assert gcp.parse_event(_gcp(documentation={"subject": "Checkout is failing"})).title == "Checkout is failing"
+def test_gcp_title_is_the_policy_and_condition_not_the_generated_subject():
+    # Cloud Monitoring writes a subject itself when the policy sets none.
+    generated = ("[ALERT - Critical] 4xx responses per minute > 5 on my-project Consumed API "
+                 "labels {project_id=my-project, service=monitoring.googleapis.com}")
+    assert gcp.parse_event(_gcp(documentation={"subject": generated})).title == "Checkout 5xx: 5xx ratio above 5%"
+
+
+def test_gcp_subject_is_the_title_when_the_policy_has_no_name():
+    event = gcp.parse_event(_gcp(policy_name="", condition_name="", documentation={"subject": "Checkout is failing"}))
+    assert event.title == "Checkout is failing"
+
+
+def test_gcp_service_label_names_the_service():
+    # A Consumed API resource: no service_name, and its resource_name is the raw label list.
+    event = gcp.parse_event(_gcp(
+        resource={"type": "consumed_api", "labels": {"project_id": "my-project", "service": "monitoring.googleapis.com"}},
+        resource_display_name="",
+        resource_name="my-project Consumed API labels {project_id=my-project, service=monitoring.googleapis.com}",
+    ))
+    assert event.service == "monitoring.googleapis.com"
 
 
 def test_gcp_service_falls_back_to_the_resource_name():
@@ -116,7 +134,7 @@ def test_vercel_alert_opens():
     assert event.title == "Error rate anomaly on storefront"
     assert event.service == "storefront"
     assert event.severity == "high"
-    assert event.dedupe_key == "evt_1"
+    assert event.dedupe_key == "alert:al_1:1765800000000"
     assert event.fired_at == datetime.fromtimestamp(1765800000, tz=timezone.utc)
     assert event.metadata["incidentUrl"].startswith("https://vercel.com/")
     assert event.metadata["metrics"] == ["function_error_rate"]
@@ -125,6 +143,24 @@ def test_vercel_alert_opens():
 def test_vercel_group_id_names_the_problem_when_present():
     assert vercel.parse_event(_vercel_alert(groupId="grp_9")).external_id == "grp_9"
     assert vercel.parse_event(_vercel_alert()).external_id == "prj_1:al_1:1765800000000"
+
+
+def test_vercel_second_delivery_of_an_alert_is_the_same_delivery():
+    # Sent again, under a new delivery id, when Vercel's own investigation finishes.
+    fired = _vercel_alert(groupId="grp_9")
+    investigated = {**_vercel_alert(groupId="grp_9"), "id": "evt_2", "createdAt": 1765800300000}
+
+    assert vercel.parse_event(fired).dedupe_key == vercel.parse_event(investigated).dedupe_key == "alert:grp_9:al_1:1765800000000"
+
+
+def test_vercel_a_later_alert_in_the_same_group_is_a_new_delivery():
+    later = vercel.parse_event(_vercel_alert(groupId="grp_9", startedAt=1765803600000))
+    assert later.dedupe_key != vercel.parse_event(_vercel_alert(groupId="grp_9")).dedupe_key
+
+
+def test_vercel_alert_that_names_nothing_falls_back_to_the_delivery():
+    event = vercel.parse_event(_vercel_alert(startedAt=None, alerts=[]))
+    assert event.dedupe_key == "evt_1"
 
 
 def test_vercel_several_alerts_in_one_event():
