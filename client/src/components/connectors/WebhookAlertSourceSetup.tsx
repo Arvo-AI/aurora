@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
@@ -74,9 +74,16 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
       disconnectPath: `/api/connected-accounts/${source.id}`,
     });
 
+  // Only the newest load may set the details: an earlier one that answers
+  // late would put back a secret that was rotated, or details of a
+  // connection that is gone.
+  const latestLoad = useRef(0);
   const loadDetails = useCallback(async () => {
+    const load = ++latestLoad.current;
     setDetailsLoading(true);
-    setDetails(await service.getWebhookDetails());
+    const loaded = await service.getWebhookDetails();
+    if (load !== latestLoad.current) return;
+    setDetails(loaded);
     setDetailsLoading(false);
   }, [service]);
 
@@ -115,14 +122,17 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
 
   const handleDisconnect = () =>
     run(async () => {
+      latestLoad.current += 1;
       await disconnect();
       setDetails(null);
+      setDetailsLoading(false);
       announce();
       toast({ title: "Disconnected", description: `Aurora no longer accepts ${source.name} alerts.` });
     }, `Failed to disconnect ${source.name}`);
 
   const handleRotate = () =>
     run(async () => {
+      latestLoad.current += 1;
       await service.rotateSecret();
       await loadDetails();
       toast({ title: "Secret rotated", description: `Update it in ${source.name}: the old one no longer works.` });
@@ -147,7 +157,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
     );
   } else if (showDetails && !details) {
     detailsBody = <p className="text-sm text-muted-foreground">Unable to load webhook details. Please try refreshing.</p>;
-  } else if (details) {
+  } else if (showDetails && details) {
     detailsBody = (
       <div className="space-y-4">
         {copyFields(source, details).map((field) => (

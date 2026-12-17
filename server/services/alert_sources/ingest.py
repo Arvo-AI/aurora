@@ -332,6 +332,23 @@ def _notify(user_id: str, org_id: str, incident_id: Any, source: str) -> None:
         logger.debug("[AlertIngest:%s] Could not notify open pages: %s", source, exc)
 
 
+def _run_resolved_actions(user_id: str, org_id: str, incident_ids: list, prefix: str) -> None:
+    """Run the org's "on incident resolved" actions, as resolving in Aurora does.
+
+    Only for incidents this delivery resolved, so a repeated close runs nothing.
+    A failure is logged and goes no further: the incident is resolved either way.
+    """
+    try:
+        from services.actions.executor import dispatch_on_incident_actions
+        from services.actions.system_actions import seed_system_actions
+
+        seed_system_actions(org_id, user_id)
+        for incident_id in incident_ids:
+            dispatch_on_incident_actions(user_id, str(incident_id), timing="resolved")
+    except Exception:
+        logger.warning("%s on-resolved actions failed", prefix, exc_info=True)
+
+
 def _start_investigation(user_id: str, incident_id: Any, event: AlertEvent, metadata: Dict[str, Any]) -> None:
     """Queue the incident's summary and its RCA. Safe to call again for the same incident.
 
@@ -384,6 +401,12 @@ def _apply(cursor, user_id: str, org_id: str, event: AlertEvent, metadata: Dict[
         unstarted = _unstarted_incident(cursor, org_id, event) if event.state == STATE_OPEN else None
         return DUPLICATE, [unstarted] if unstarted else []
     if event.state == STATE_CLOSED:
+        # An incident can hold alerts with different external ids. Two closes
+        # applied at once would each still see the other's alert as open and
+        # leave the incident open for good, so closes of one source run one at
+        # a time; the statement below then sees every close committed before it.
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                       (f"{org_id}:{event.source}:closing",))
         resolved = _resolve_incidents(cursor, user_id, org_id, event, event_id)
         return (RESOLVED if resolved else NOTHING_TO_RESOLVE), resolved
     if event.state != STATE_OPEN:
@@ -443,6 +466,8 @@ def ingest(user_id: str, event: AlertEvent, received_at: Optional[datetime] = No
         return outcome
     for incident_id in touched:
         _notify(user_id, org_id, incident_id, event.source)
+    if outcome == RESOLVED:
+        _run_resolved_actions(user_id, org_id, touched, prefix)
     if outcome == OPENED:
         _start_investigation(user_id, touched[0], event, metadata)
     return outcome

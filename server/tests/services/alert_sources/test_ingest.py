@@ -57,6 +57,7 @@ def flow(monkeypatch):
     monkeypatch.setattr(pipeline, "_resolve_incidents", calls.resolve)
     monkeypatch.setattr(pipeline, "_notify", calls.notify)
     monkeypatch.setattr(pipeline, "_start_investigation", calls.investigate)
+    monkeypatch.setattr(pipeline, "_run_resolved_actions", calls.resolved_actions)
     return calls
 
 
@@ -95,6 +96,9 @@ def test_closing_event_resolves_and_starts_nothing(flow):
     flow.open.assert_not_called()
     flow.investigate.assert_not_called()
     flow.notify.assert_called_once()
+    # After the commit, like a resolve in Aurora.
+    assert flow.resolved_actions.call_args[0][:3] == (USER, ORG, ["incident-1"])
+    flow.conn.commit.assert_called_once()
 
 
 def test_closing_event_with_no_open_incident(flow):
@@ -102,6 +106,33 @@ def test_closing_event_with_no_open_incident(flow):
 
     assert pipeline.ingest(USER, _event(pipeline.STATE_CLOSED)) == pipeline.NOTHING_TO_RESOLVE
     flow.notify.assert_not_called()
+    flow.resolved_actions.assert_not_called()
+
+
+def test_closes_of_one_source_are_applied_one_at_a_time(flow):
+    # Two alerts in one incident, closed at once, would each see the other open.
+    pipeline.ingest(USER, _event(pipeline.STATE_CLOSED))
+
+    cursor = flow.conn.cursor.return_value.__enter__.return_value
+    locks = [call.args[1][0] for call in cursor.execute.call_args_list if "pg_advisory_xact_lock" in call.args[0]]
+    assert locks == [f"{ORG}:gcpmonitoring:inc-1", f"{ORG}:gcpmonitoring:closing"]
+
+
+def test_resolved_actions_run_for_each_incident_and_a_failure_stops_nothing(monkeypatch):
+    import sys
+    import types
+
+    ran, seeded = [], []
+    executor = types.SimpleNamespace(dispatch_on_incident_actions=lambda user, incident, timing: ran.append((incident, timing)))
+    system = types.SimpleNamespace(seed_system_actions=lambda org, user: seeded.append(org))
+    monkeypatch.setitem(sys.modules, "services.actions.executor", executor)
+    monkeypatch.setitem(sys.modules, "services.actions.system_actions", system)
+
+    pipeline._run_resolved_actions(USER, ORG, ["a", "b"], "[test]")
+    assert (ran, seeded) == ([("a", "resolved"), ("b", "resolved")], [ORG])
+
+    executor.dispatch_on_incident_actions = MagicMock(side_effect=RuntimeError("queue down"))
+    pipeline._run_resolved_actions(USER, ORG, ["a"], "[test]")
 
 
 def test_info_event_is_only_stored(flow):

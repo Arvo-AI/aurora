@@ -35,6 +35,18 @@ def test_connecting_again_keeps_the_secret_the_platform_already_sends(store):
     assert store["gcpmonitoring"] == first
 
 
+def test_connecting_again_writes_nothing(store, monkeypatch):
+    # A write that started before a rotation would put the old secret back after it.
+    connection.connect(USER, MINTED)
+    saves = []
+    monkeypatch.setattr(connection, "_save", lambda *args: saves.append(args) or True)
+
+    body, code = connection.connect(USER, MINTED)
+
+    assert (code, body["connected"], saves) == (200, True, [])
+    assert body["connectedAt"] == store["gcpmonitoring"]["connected_at"]
+
+
 def test_rotate_replaces_the_secret(store):
     connection.connect(USER, MINTED)
     old = store["gcpmonitoring"]["webhook_secret"]

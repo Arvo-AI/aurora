@@ -118,7 +118,11 @@ def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> 
         if not secret or len(secret) > _MAX_SECRET_LENGTH:
             return {"error": "signingSecret is required"}, 400
         creds["webhook_secret"] = secret
-    elif not creds.get("webhook_secret"):
+    elif creds.get("webhook_secret"):
+        # Nothing to change, so nothing is written: a write here could land
+        # after a rotation and put the old secret back.
+        return {"success": True, "connected": True, "connectedAt": creds.get("connected_at")}, 200
+    else:
         creds["webhook_secret"] = new_webhook_secret()
     creds.setdefault("connected_at", datetime.now(timezone.utc).isoformat())
     if not _save(user_id, source, creds):

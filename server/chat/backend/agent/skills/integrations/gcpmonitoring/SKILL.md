@@ -38,7 +38,8 @@ tools of its own.
 
 During RCA the agent may:
 - Read the alert's fields with `get_alert_field`
-- Read the metric the policy watches: `gcloud monitoring time-series list` in the alert's project
+- Read what the policy measured from the alert itself: `incident.observed_value`,
+  `incident.threshold_value` and `incident.metric` (`gcloud` has no command that reads time series)
 - Describe the monitored resource and read its logs around the time the alert fired
 - List alerting policies: `gcloud alpha monitoring policies list`
 

@@ -39,8 +39,9 @@ def status(user_id):
 @require_permission("connectors", "write")
 def connect(user_id):
     """Store the signing secret Vercel showed when the webhook was created."""
-    data = request.get_json(silent=True) or {}
-    body, code = connection.connect(user_id, SOURCE, signing_secret=data.get("signingSecret"))
+    data = request.get_json(silent=True)
+    signing_secret = data.get("signingSecret") if isinstance(data, dict) else None
+    body, code = connection.connect(user_id, SOURCE, signing_secret=signing_secret)
     return jsonify(body), code
 
 
