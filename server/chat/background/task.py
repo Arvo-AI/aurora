@@ -18,6 +18,7 @@ from celery_config import celery_app
 from langchain_core.messages import HumanMessage
 from utils.cache.redis_client import get_redis_client
 from utils.log_sanitizer import sanitize
+from utils.text.text_utils import fit_title
 from utils.auth.stateless_auth import set_rls_context, get_org_id_for_user
 from connectors.google_chat_connector.client import get_chat_app_client
 from connectors.slack_connector.client import get_slack_client_for_user
@@ -2888,7 +2889,7 @@ def create_background_chat_session(
     
     Args:
         user_id: The user ID
-        title: Title for the chat session
+        title: Title for the chat session; cut to fit the column when it is longer
         trigger_metadata: Optional metadata about the trigger source
         incident_id: Optional incident ID to link this chat session to
         org_id: The org this session is for. When given and the user is no longer
@@ -2898,6 +2899,9 @@ def create_background_chat_session(
         The created session ID
     """
     session_id = str(uuid.uuid4())
+    # Here and not at the callers: every alert source builds its title from the
+    # alert's own, and a queued start is retried with the title it was queued with.
+    title = fit_title(title)
     
     try:
         with db_pool.get_admin_connection() as conn:

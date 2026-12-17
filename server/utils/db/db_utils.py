@@ -774,7 +774,7 @@ def initialize_tables():
                         id SERIAL PRIMARY KEY,
                         user_id VARCHAR(255) NOT NULL,
                         org_id VARCHAR(255),
-                        alert_name VARCHAR(255),
+                        alert_name TEXT,
                         alert_status VARCHAR(50),
                         alert_class VARCHAR(100),
                         alert_family VARCHAR(255),
@@ -2584,6 +2584,29 @@ def initialize_tables():
                 conn.commit()
             except Exception as e:
                 logging.warning(f"Error ensuring team_id on org_connector_access: {e}")
+                conn.rollback()
+
+            # Migration: netdata_alerts.alert_name was VARCHAR(255), and an alert
+            # with a longer name failed its insert and was lost. Guarded on the
+            # current type so a converted table is not locked again on every boot.
+            try:
+                cursor.execute("""
+                    DO $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                             WHERE table_schema = current_schema()
+                               AND table_name = 'netdata_alerts'
+                               AND column_name = 'alert_name'
+                               AND data_type = 'character varying'
+                        ) THEN
+                            ALTER TABLE netdata_alerts ALTER COLUMN alert_name TYPE TEXT;
+                        END IF;
+                    END $$;
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error widening netdata_alerts.alert_name to TEXT: {e}")
                 conn.rollback()
 
             # Migration: hpa_vpa_recommendations timestamp migration. The table

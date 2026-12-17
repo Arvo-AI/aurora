@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- An alert whose title is longer than about 250 characters now gets its
+  investigation. The chat session title is a 255-character column, the
+  title was written to it uncut, and the insert failed on every attempt, so
+  the alert was retried and then dropped. The session title is now cut to
+  fit and ends in "…"; the incident keeps the full title. Chat titles set
+  through the API are cut the same way, and Netdata alert names of any
+  length are stored.
 - A report written for an incident that is already resolved no longer tells
   the reader to acknowledge or resolve it. The report writer and the
   next-step recommender are now told the incident is resolved and when, and
