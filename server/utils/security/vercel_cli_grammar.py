@@ -17,6 +17,7 @@ read another configuration (``--token``, ``--cwd``, ``--global-config``,
 
 from __future__ import annotations
 
+import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 EXECUTABLES = ("vercel", "vc")
@@ -83,7 +84,7 @@ def rejection(tokens: List[str]) -> str:
 
     *tokens* is the command as an argument list, starting with ``vercel``.
     """
-    if not tokens or tokens[0].lower() not in EXECUTABLES:
+    if not tokens or tokens[0] not in EXECUTABLES:
         return "it is not a vercel command"
     arguments = tokens[1:]
     if not arguments:
@@ -126,6 +127,9 @@ def _parse(arguments: List[str]) -> Tuple[List[str], List[str], str]:
         reason = ""
         if takes_value and value is None:
             reason = _separate_value_rejection(name, next(rest, None))
+        elif takes_value and value == "":
+            # `--scope=` would count as naming a team and name none.
+            reason = "option '%s' needs a value" % name
         elif not takes_value and value is not None:
             reason = "option '%s' takes no value" % name
         if reason:
@@ -145,6 +149,12 @@ def _separate_value_rejection(name: str, value: Optional[str]) -> str:
     return "the value of '%s' starts with '-'" % name
 
 
+# `inspect` and `list` put their argument into the request path as written, so
+# '../' or '?' in it would ask the API for something else.
+_NAMED_IN_URL = ("inspect", "list", "ls")
+_NAME_RE = re.compile(r"(https?://)?[A-Za-z0-9][A-Za-z0-9._-]*(:\d+)?/?")
+
+
 def _operands_rejection(path: Tuple[str, ...], read: _Read, operands: List[str]) -> str:
     low, high = read.positionals
     if not low <= len(operands) <= high:
@@ -153,6 +163,10 @@ def _operands_rejection(path: Tuple[str, ...], read: _Read, operands: List[str])
         return "'vercel %s' takes %s here, not %d" % (" ".join(path), _count(low, high), len(operands))
     if read.choices and operands and operands[0] not in read.choices:
         return "'%s' is not a log source; use one of %s" % (operands[0], ", ".join(read.choices))
+    if path[0] in _NAMED_IN_URL:
+        for operand in operands:
+            if not _NAME_RE.fullmatch(operand):
+                return "'%s' is not a project name, deployment ID or deployment URL" % operand
     return ""
 
 

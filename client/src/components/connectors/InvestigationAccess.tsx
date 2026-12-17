@@ -65,8 +65,7 @@ function ConnectorAccess({ source, state }: Readonly<{ source: InvestigatedSourc
         <span className="font-medium">Google Cloud is not connected.</span> {source.investigation.without}
       </NotReady>
       <p className="text-sm">
-        Connect the <span className="font-medium">Google Cloud</span> connector (a different connector from this
-        one) with access to the project named in the alerts.
+        Google Cloud is a separate connector. Connect it with access to the project named in the alerts.
       </p>
       <Link href="/gcp/auth" className={buttonVariants()}>
         Connect Google Cloud
@@ -88,6 +87,12 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
   const [team, setTeam] = useState(savedTeam);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // An answer about what was typed before says nothing about what is typed now.
+  const edit = (set: (value: string) => void, value: string) => {
+    set(value);
+    setError(null);
+  };
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -135,36 +140,41 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
           id={`${source.id}-access-token`}
           type="password"
           autoComplete="off"
+          placeholder="Paste the token Vercel showed"
           value={token}
-          disabled={busy}
-          onChange={(e) => setToken(e.target.value)}
+          readOnly={busy}
+          aria-busy={busy}
+          className={busy ? "opacity-60" : undefined}
+          onChange={(e) => edit(setToken, e.target.value)}
         />
       </div>
       <div className="space-y-2">
-        <Label htmlFor={`${source.id}-team`}>Team slug or ID (needed for a token limited to a team or project)</Label>
+        <Label htmlFor={`${source.id}-team`}>Team slug or ID</Label>
         <Input
           id={`${source.id}-team`}
           autoComplete="off"
           placeholder="my-team"
           value={team}
-          disabled={busy}
-          onChange={(e) => setTeam(e.target.value)}
+          readOnly={busy}
+          aria-busy={busy}
+          className={busy ? "opacity-60" : undefined}
+          onChange={(e) => edit(setTeam, e.target.value)}
         />
         <p className="text-xs text-muted-foreground">
           The slug is the last part of the team&apos;s URL, vercel.com/<span className="font-medium">my-team</span>;
-          the ID starts with team_ and is in the team&apos;s Settings, under General. Leave it empty only for a
-          Full Account token.
+          the ID starts with team_ and is in the team&apos;s Settings, under General. Pasting the team&apos;s URL
+          works too. Needed unless the token is Full Account, which is not recommended.
         </p>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Aurora checks the token with Vercel before saving it, stores it encrypted and never shows it again.
+        {replacing && " The saved token stays in use until a new one is accepted."}
+      </p>
       {error && (
         <p role="alert" className="rounded-md border border-red-500/50 bg-red-500/10 p-3 text-sm">
           {error} Nothing was saved.
         </p>
       )}
-      <p className="text-xs text-muted-foreground">
-        Aurora checks the token with Vercel before saving it, stores it encrypted and never shows it again.
-        {replacing && " The saved token stays in use until a new one is accepted."}
-      </p>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !token.trim()}>
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -240,7 +250,10 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
         </Ready>
       ) : (
         <NotReady>
-          <span className="font-medium">The token is saved. One more step:</span> your organization lets Aurora
+          <span className="font-medium">
+            The token is saved{state.team ? ` for the team ${state.team}` : ""}. One more step:
+          </span>{" "}
+          your organization lets Aurora
           run only the commands on its allow list, and the {source.name} read commands (logs, metrics, list,
           inspect, alerts) are not on it yet. Adding them puts one rule on the allow list for the whole
           organization, and needs an admin. It can be removed in{" "}
@@ -301,7 +314,16 @@ function SummaryRow({ tone, label, value, href }: Readonly<{
       <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[tone]}`} aria-hidden />
       <dt className="font-medium">{label}</dt>
       <dd className="text-muted-foreground">
-        {href ? <a href={href} className="hover:underline">{value}</a> : value}
+        {href ? (
+          <a
+            href={href}
+            className="underline underline-offset-2 hover:text-foreground"
+            // The next Tab should start in the card, not back at the top of the page.
+            onClick={() => document.getElementById(href.slice(1))?.focus({ preventScroll: true })}
+          >
+            {value}
+          </a>
+        ) : value}
       </dd>
     </div>
   );
@@ -337,10 +359,15 @@ export function AccessSummary({ source, phase, state }: Readonly<{
         tone={tone}
         label={`Can investigate ${source.investigation.where}:`}
         value={value}
-        href={phase === "none" ? undefined : `#${CARD_ID}`}
+        href={showsAccessCard(source, phase) ? `#${CARD_ID}` : undefined}
       />
     </dl>
   );
+}
+
+// A token belongs to alerts that are set up. Another connector can be connected at any time.
+export function showsAccessCard(source: InvestigatedSource, phase: ConnectionPhase): boolean {
+  return phase !== "none" || source.investigation.access === "connector";
 }
 
 // Before the alerts are set up: that there is a second part, so it is no surprise later.
@@ -348,8 +375,7 @@ export function InvestigationNote({ source }: Readonly<{ source: InvestigatedSou
   return (
     <p className="text-sm text-muted-foreground">
       Next, once alerts are set up: let Aurora look {source.investigation.where}, so an investigation can read{" "}
-      {source.investigation.reads}
-      {source.investigation.access === "token" ? ". This is optional." : "."}
+      {source.investigation.reads}. This is optional.
     </p>
   );
 }
@@ -363,7 +389,7 @@ export function InvestigationAccess({ source, state, service, onChange }: Readon
 }>) {
   const byToken = source.investigation.access === "token";
   return (
-    <Card id={CARD_ID}>
+    <Card id={CARD_ID} tabIndex={-1} className="outline-none">
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
           Let Aurora look {source.investigation.where}

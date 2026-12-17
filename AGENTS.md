@@ -155,7 +155,9 @@ option, and the number of positional arguments are each on a list (`logs`,
 The subcommand must come first: given an option first, the CLI deploys
 (`vercel --json logs` deploys a directory named `logs`). A value written apart
 from its option may not start with `-`, since the CLI would read it as an
-option. Anything else is refused before the org policy is consulted and before the
+option. The argument of `inspect` and `list` must look like a name, an ID or a
+URL's host, since the CLI puts it into the request path as written (`../` or
+`?` would ask the API for something else). Anything else is refused before the org policy is consulted and before the
 token is loaded, in Agent mode too. That covers `vercel env`, `vercel api`,
 `deploy`, `alerts mute`, and the options that move the token or the
 configuration (`--token`, `--api`, `--cwd`, `--global-config`,
@@ -163,15 +165,23 @@ configuration (`--token`, `--api`, `--cwd`, `--global-config`,
 a new CLI version cannot widen what runs; the CLI is pinned in
 `server/Dockerfile` for the same reason.
 
-`is_read_only_command()` hands a command whose first word is `vercel` to the
+`is_read_only_command()` hands any command that starts the Vercel CLI to the
 same grammar (the verb scan would pass `vercel logs --token x` and refuse
 `vercel metrics`), and there it must also be a single command: no pipe, chain,
-or `$`.
+or `$`, and it must start with plain `vercel` (`FOO=1 vercel …` and
+`/usr/local/bin/vercel …` are refused, not handed to the verb scan).
 
 The command runs as an argument list, and the CLI gets the token from
 `VERCEL_TOKEN`, not from `--token`. With pod isolation the environment reaches
 the terminal pod as every provider's does: as `export` lines ahead of the
 command.
+
+Each call gets a home directory and a working directory that nothing else has
+written to (`_vercel_private_dirs`). The CLI takes its API host from a settings
+file under `HOME` and its team and project from files in the working
+directory, so a file left in either by an earlier command would send the token
+or the read somewhere else.
+
 The token is optional: the alert webhook works without it, and `cloud_exec`
 then answers that Vercel could not be checked.
 

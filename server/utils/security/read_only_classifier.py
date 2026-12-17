@@ -911,6 +911,16 @@ def _ssh_remote_rejection(tokens: list[str], depth: int) -> str:
     return _ssh_invocation_rejection(tokens, depth, jump_forward=False)
 
 
+def _runs_vercel(segment: list[str]) -> bool:
+    """Whether *segment* starts the Vercel CLI, however it is spelled: behind
+    `NAME=value` words, by path, or in another case."""
+    for token in segment:
+        if re.fullmatch(r'[A-Za-z_]\w*=.*', token, re.DOTALL):
+            continue
+        return token.rsplit('/', 1)[-1].lower() in vercel_cli_grammar.EXECUTABLES
+    return False
+
+
 def _vercel_rejection(segments: list[list[str]]) -> str:
     """Why a Vercel CLI command isn't a read, or '' when it is.
 
@@ -920,6 +930,8 @@ def _vercel_rejection(segments: list[list[str]]) -> str:
     """
     if len(segments) > 1:
         return 'a Vercel command must be run alone, not chained or piped'
+    if segments[0][0] not in vercel_cli_grammar.EXECUTABLES:
+        return "a Vercel command must start with plain 'vercel', with no path or variable before it"
     if any('$' in token or '`' in token for token in segments[0]):
         return "it contains '$' or a backtick, which a shell would expand"
     return vercel_cli_grammar.rejection(segments[0])
@@ -935,7 +947,7 @@ def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
     segments, parse_reason = _split_segments_or_reason(command)
     if not segments:
         return parse_reason
-    if segments[0][0].lower() in vercel_cli_grammar.EXECUTABLES:
+    if any(_runs_vercel(segment) for segment in segments):
         return _vercel_rejection(segments)
     return _segments_rejection(segments, _ssh_depth)
 

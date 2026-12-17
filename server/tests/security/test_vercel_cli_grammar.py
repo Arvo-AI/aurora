@@ -46,6 +46,15 @@ REFUSED = [
     ("vercel env rm KEY", "'env'"),
     ("vercel alerts mute ag_1", "'alerts mute' is not a read"),
     ("vercel alerts unmute ag_1", "'alerts unmute' is not a read"),
+    # The argument goes into the request path as written
+    ("vercel inspect 'dpl_x/../../../v3/user/tokens?a=1'", "is not a project name, deployment ID or deployment URL"),
+    ("vercel inspect https://web.vercel.app/path", "is not a project name"),
+    ("vercel list ..", "is not a project name"),
+    ("vercel list 'web?x=1'", "is not a project name"),
+    ("vercel list web%2F", "is not a project name"),
+    # Naming a team and naming none
+    ("vercel list --scope= --json", "option '--scope' needs a value"),
+    ("VERCEL list", "it is not a vercel command"),
     ("vercel alerts acknowledge ag_1", "'alerts acknowledge' is not a read"),
     ("vercel project rm web", "'project'"),
     ("vercel domains rm example.com", "'domains'"),
@@ -127,6 +136,12 @@ def test_everything_else_is_refused_with_the_reason(command, reason):
     ("vercel env pull", "'env' is not a Vercel command Aurora runs"),
     ("vercel alerts mute ag_1", "'alerts mute' is not a read"),
     ("vercel logs --token abc", "option '--token'"),
+    # However the CLI is spelled or reached, the same list applies
+    ("FOO=1 vercel --yes list", "must start with plain 'vercel'"),
+    ("/usr/local/bin/vercel logs --token x", "must start with plain 'vercel'"),
+    ("VERCEL list", "must start with plain 'vercel'"),
+    ("kubectl get pods && vc deploy", "must be run alone"),
+    ("kubectl get pods; FOO=1 /usr/bin/vercel list", "must be run alone"),
 ])
 def test_ask_mode_judges_a_vercel_command_by_the_same_list(command, reason):
     assert reason in describe_rejection(command)
@@ -195,6 +210,8 @@ def exec_env(monkeypatch):
 
     def run(argv, **kwargs):
         calls["ran"].append((argv, kwargs.get("env")))
+        cwd = kwargs.get("cwd")
+        calls["cwd"] = (cwd, os.listdir(cwd) if cwd and os.path.isdir(cwd) else None)
         return type("Done", (), {"returncode": 0, "stdout": '{"deployments": []}', "stderr": ""})()
 
     # cloud_exec imports the tool registry for its step capture, and the
@@ -253,8 +270,46 @@ def test_a_read_runs_with_the_token_in_the_environment_only(exec_env):
     assert argv == ["vercel", "list", "web", "--prod", "--json", "--scope", "acme"]
     assert env["VERCEL_TOKEN"] == "token-1"
     assert "token-1" not in " ".join(argv)
-    assert set(env) == {"PATH", "HOME", "USER", "VERCEL_TOKEN", "VERCEL_TELEMETRY_DISABLED", "NO_COLOR"}
+    assert set(env) == {
+        "PATH", "HOME", "USER", "VERCEL_TOKEN", "VERCEL_TELEMETRY_DISABLED", "NO_COLOR",
+        "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    }
     assert "whsec" not in json.dumps(env)
+
+
+def test_each_read_gets_a_home_and_directory_nothing_else_wrote_to(exec_env, monkeypatch):
+    # The CLI takes its API host from a settings file under HOME, and its
+    # project from the working directory: a file left there redirects the token.
+    monkeypatch.setattr(cloud_exec_tool, "_POD_ISOLATION", False)
+    exec_env["creds"] = {"api_token": "token-1"}
+
+    _exec("list web")
+    first, (_, env) = exec_env["cwd"], exec_env["ran"][-1]
+    _exec("list web")
+    second = exec_env["cwd"]
+
+    assert first[1] == []  # existed, and was empty, when the command ran
+    assert second[1] == []
+    assert first[0] != second[0]
+    assert env["HOME"] == first[0]
+    assert first[0] != str(cloud_exec_tool.Path.home())
+    assert env["XDG_DATA_HOME"].startswith(first[0])
+    assert not os.path.exists(first[0])
+    assert not os.path.exists(second[0])
+
+
+def test_in_a_terminal_pod_the_home_is_new_and_the_directory_is_not_writable(exec_env, monkeypatch):
+    monkeypatch.setattr(cloud_exec_tool, "_POD_ISOLATION", True)
+    exec_env["creds"] = {"api_token": "token-1"}
+
+    _exec("list web")
+    first = exec_env["ran"][-1][1]["HOME"]
+    _exec("list web")
+
+    assert exec_env["cwd"][0] == "/"
+    assert first.startswith(cloud_exec_tool._ISOLATED_HOME + "/.aurora-vercel-")
+    assert first != exec_env["ran"][-1][1]["HOME"]
+    assert not os.path.exists(first)  # made by the CLI inside the pod, not here
 
 
 def test_a_team_named_in_the_command_is_kept(exec_env):

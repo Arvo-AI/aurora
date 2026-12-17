@@ -6,7 +6,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
 import { AlertThreadReplyToggle } from "@/components/connectors/AlertThreadReplyToggle";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
-import { AccessSummary, InvestigationAccess, InvestigationNote } from "@/components/connectors/InvestigationAccess";
+import { AccessSummary, InvestigationAccess, InvestigationNote, showsAccessCard } from "@/components/connectors/InvestigationAccess";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -542,8 +542,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 />
               </CardContent>
             </Card>
-            {investigated && !hasSecret && <InvestigationNote source={investigated.source} />}
-            {investigated && hasSecret && (
+            {investigated && !showsAccessCard(investigated.source, phase) && (
+              <InvestigationNote source={investigated.source} />
+            )}
+            {investigated && showsAccessCard(investigated.source, phase) && (
               <InvestigationAccess
                 source={investigated.source}
                 state={investigated.state}

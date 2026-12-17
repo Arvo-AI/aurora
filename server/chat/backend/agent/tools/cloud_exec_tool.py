@@ -7,7 +7,9 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import contextlib
 import contextvars
+import secrets
 from utils.terminal.terminal_run import terminal_run
 import time
 import requests
@@ -1211,6 +1213,31 @@ def _vercel_refusal(command: str) -> Optional[str]:
     })
 
 
+@contextlib.contextmanager
+def _vercel_private_dirs(provider: str, env: Optional[dict]):
+    """A home and a working directory no earlier command wrote to, for one Vercel call.
+
+    The CLI takes its API host from a settings file under HOME ("api"), and
+    its team and project from files in the working directory, so a file left
+    in either would send the token, or the read, somewhere else. Yields the
+    working directory to run in, or None for any other provider.
+    """
+    if provider != 'vercel' or env is None:
+        yield None
+        return
+    if _POD_ISOLATION:
+        # The CLI creates its home inside the pod. '/' is not writable there.
+        home, cwd, made = f"{_ISOLATED_HOME}/.aurora-vercel-{secrets.token_hex(16)}", "/", None
+    else:
+        home = cwd = made = tempfile.mkdtemp(prefix="aurora-vercel-")
+    env.update(HOME=home, XDG_DATA_HOME=f"{home}/data", XDG_CACHE_HOME=f"{home}/cache")
+    try:
+        yield cwd
+    finally:
+        if made:
+            shutil.rmtree(made, ignore_errors=True)
+
+
 def setup_vercel_environment_isolated(user_id: str):
     """Environment for one Vercel CLI call - NO global state modification.
 
@@ -1225,8 +1252,7 @@ def setup_vercel_environment_isolated(user_id: str):
             return False, None, None, None
         isolated_env = {
             "PATH": os.environ.get("PATH", ""),
-            # The CLI keeps a settings file under HOME. With the token in the
-            # environment it writes no credential there.
+            # Replaced for each run by _vercel_private_dirs.
             "HOME": _ISOLATED_HOME,
             "USER": os.environ.get("USER", ""),
             "VERCEL_TOKEN": api_token,
@@ -2687,17 +2713,19 @@ Security & Compliance
         exec_start = time.perf_counter()
         exec_started_at = time.time()
         try:
-            result = terminal_run(
-                exec_command,  # Use chained command for Azure, direct for others
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                env=isolated_env,  # Use ISOLATED environment - NO global state!
-                # The gate already judged the user command. The token is added
-                # after that hash, and a second judge treats it as theft.
-                trusted=(cli_tool == "bq"),
-                oauth_access_token=bq_token,
-            )
+            with _vercel_private_dirs(provider.lower(), isolated_env) as run_dir:
+                result = terminal_run(
+                    exec_command,  # Use chained command for Azure, direct for others
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    cwd=run_dir,
+                    env=isolated_env,  # Use ISOLATED environment - NO global state!
+                    # The gate already judged the user command. The token is added
+                    # after that hash, and a second judge treats it as theft.
+                    trusted=(cli_tool == "bq"),
+                    oauth_access_token=bq_token,
+                )
             # A cached login can be gone (swept, expired) or predate a newly
             # connected subscription. Log in again and retry exactly once.
             if azure_login and result.returncode != 0 and azure_login.should_relogin(result.stderr):

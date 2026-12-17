@@ -474,8 +474,11 @@ def test_the_token_is_checked_by_listing_projects_in_its_team(vercel):
     vercel_access.save(USER, SIGNED, "token-1")
     assert vercel["params"] == {"limit": 1}
 
-    vercel_access.save(USER, SIGNED, "token-1", "https://vercel.com/acme/")
-    assert vercel["params"] == {"limit": 1, "slug": "acme"}
+    # Whatever team page was open when the address bar was copied.
+    for pasted in ("https://vercel.com/acme/", "vercel.com/acme", "https://vercel.com/acme/web/settings",
+                   "https://www.vercel.com/teams/acme/settings?tab=general"):
+        vercel_access.save(USER, SIGNED, "token-1", pasted)
+        assert vercel["params"] == {"limit": 1, "slug": "acme"}, pasted
 
 
 @pytest.mark.parametrize("answer,code", [(401, 400), (403, 400), (500, 503), (None, 503)])
@@ -495,7 +498,7 @@ def test_a_token_vercel_does_not_accept_is_not_stored(store, vercel, answer, cod
 @pytest.mark.parametrize("token,team", [
     ("", None), (None, None), ("two words", None), ("x" * 513, None), ("tok\u00e9n", None), ("tok\ten", None),
     ("token-1", "acme; rm -rf /"), ("token-1", "--token"), ("token-1", "a" * 101),
-    ("token-1", "https://vercel.com/acme/web/settings"), ("token-1", "https://example.com/acme"),
+    ("token-1", "https://vercel.com/acme;x/web"), ("token-1", "https://example.com/acme"),
 ])
 def test_an_unusable_token_or_team_is_refused_before_vercel_is_asked(store, vercel, token, team):
     from services.alert_sources import vercel_access

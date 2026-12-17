@@ -27,7 +27,8 @@ PROJECTS_URL = "https://api.vercel.com/v9/projects"
 _MAX_TOKEN_LENGTH = 512
 # A team slug or id (team_...). It goes on a command line as --scope.
 _TEAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
-_TEAM_URL_RE = re.compile(r"^(https?://)?(www\.)?vercel\.com/", re.IGNORECASE)
+# The address bar of any team page: the slug is the first part of the path.
+_TEAM_URL_RE = re.compile(r"^(?:https?://)?(?:www\.)?vercel\.com/(?:teams/)?([^/?#]*)", re.IGNORECASE)
 # Any command the gate lets through; asked of the org's command policy.
 _SAMPLE_READ = "vercel logs --project example --since 1h --json"
 
@@ -51,14 +52,14 @@ def _check(token: str, team: Optional[str]) -> Optional[Response]:
     if reply.status_code == 200:
         return None
     if reply.status_code in (401, 403, 404):
-        scope = (
-            f"that its scope includes the team {team}"
-            if team else "that the team is entered here if the token is limited to a team or project"
+        # No team is the likeliest cause: the page asks for a scoped token.
+        checks = (
+            f"Check that you copied the whole token, that it has not expired, and that its scope includes the team {team}."
+            if team else
+            "A token limited to a team or project needs the team entered here. "
+            "Otherwise check that you copied the whole token and that it has not expired."
         )
-        return {"error": (
-            "Vercel rejected this token. Check that you copied the whole token, "
-            f"that it has not expired, and {scope}."
-        )}, 400
+        return {"error": f"Vercel rejected this token. {checks}"}, 400
     logger.warning("[vercel] Token check answered %s", reply.status_code)
     return {"error": "Vercel could not check the token just now. Try again."}, 503
 
@@ -71,7 +72,10 @@ def save(user_id: str, source: WebhookSource, access_token: Any, team: Any = Non
     if len(token) > _MAX_TOKEN_LENGTH or not token.isascii() or not token.isprintable() or " " in token:
         return {"error": "That is not a Vercel access token: it is too long, or has spaces or other characters a token cannot have."}, 400
     # A pasted team URL is what the page's hint points at; its slug is what is meant.
-    team = _TEAM_URL_RE.sub("", team.strip()).strip("/") if isinstance(team, str) else ""
+    team = team.strip() if isinstance(team, str) else ""
+    pasted = _TEAM_URL_RE.match(team)
+    if pasted:
+        team = pasted.group(1)
     if team and not _TEAM_RE.fullmatch(team):
         return {"error": (
             "Enter only the team slug (the my-team in vercel.com/my-team) or a team ID starting with team_."
