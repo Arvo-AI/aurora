@@ -6,7 +6,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
 import { AlertThreadReplyToggle } from "@/components/connectors/AlertThreadReplyToggle";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
-import { AccessSummary, InvestigationAccess, InvestigationNote, showsAccessCard } from "@/components/connectors/InvestigationAccess";
+import { AccessSummary, InvestigationAccess, InvestigationNote, showsAccessCard, useReturnFocus } from "@/components/connectors/InvestigationAccess";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -175,15 +175,16 @@ function confirmTexts(kind: Confirm, source: WebhookAlertSource, firstSetup: boo
   };
 }
 
-function ConfirmDialog({ texts, busy, onClose, onConfirm }: Readonly<{
+function ConfirmDialog({ texts, busy, onClose, onConfirm, onClosed }: Readonly<{
   texts: ReturnType<typeof confirmTexts> | null;
   busy: boolean;
   onClose: () => void;
   onConfirm: () => void;
+  onClosed: (event: Event) => void;
 }>) {
   return (
     <AlertDialog open={texts !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onClosed}>
         <AlertDialogHeader>
           <AlertDialogTitle>{texts?.title}</AlertDialogTitle>
           <AlertDialogDescription>{texts?.body}</AlertDialogDescription>
@@ -264,6 +265,8 @@ function SecretInput({ source, replacing, value, onChange, onEnter }: Readonly<{
         autoComplete="off"
         placeholder={`Paste the secret ${source.name} showed when the webhook was created`}
         value={value}
+        // "Replace" was just chosen: the new secret is what the user came to type.
+        autoFocus={replacing}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") onEnter(); }}
       />
@@ -310,6 +313,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   const [secretChanged, setSecretChanged] = useState(false);
   const pasted = source.secret === "pasted";
   const secretName = source.secretLabel.toLowerCase();
+  const cardId = `${source.id}-setup`;
+  const focus = useReturnFocus(cardId);
+  // After the card's content is replaced, the keyboard continues from the card.
+  const focusCard = () => setTimeout(() => document.getElementById(cardId)?.focus(), 0);
 
   const { status, isCheckingStatus, updateLocalState, disconnect } =
     useConnectorAuth<WebhookAlertSourceStatus>({
@@ -404,6 +411,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
       changed({ ...result, investigation: status?.investigation });
       setSigningSecret("");
       setReplacing(false);
+      focusCard();
       announce();
       // What to do next is on the page itself, so the toast only confirms.
       if (result.connected) toast({ title: "Secret unchanged", description: `${source.name} is still connected.` });
@@ -420,6 +428,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
       setDetailsLoading(false);
       setReplacing(false);
       setSecretChanged(false);
+      // What an investigation can read outlives the connection (another
+      // connector may give it), so it is read again, not dropped with it.
+      const after = await service.getStatus();
+      if (after) updateLocalState(after);
       announce();
       toast(firstSetup
         ? { title: "Setup cancelled", description: `Aurora deleted the ${secretName}.` }
@@ -485,7 +497,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
         ) : (
           <div className="space-y-6">
             {investigated && <AccessSummary source={investigated.source} phase={phase} state={investigated.state} />}
-            <Card>
+            {investigated && !showsAccessCard(investigated.source, phase) && (
+              <InvestigationNote source={investigated.source} />
+            )}
+            <Card id={cardId} tabIndex={-1} className="outline-none">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   {connected && <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-500" />}
@@ -538,13 +553,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                   start={(!hasSecret || showSecretInput) ? { label: startLabel, ready: !pasted || Boolean(signingSecret.trim()) } : null}
                   onStart={handleConnect}
                   onToggleReplace={() => setReplacing((open) => !open)}
-                  onAsk={setConfirm}
+                  onAsk={(kind) => { focus.remember(); setConfirm(kind); }}
                 />
               </CardContent>
             </Card>
-            {investigated && !showsAccessCard(investigated.source, phase) && (
-              <InvestigationNote source={investigated.source} />
-            )}
             {investigated && showsAccessCard(investigated.source, phase) && (
               <InvestigationAccess
                 source={investigated.source}
@@ -563,6 +575,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
         busy={busy}
         onClose={() => setConfirm(null)}
         onConfirm={() => void (confirm === "disconnect" ? handleDisconnect() : handleRotate())}
+        onClosed={focus.restore}
       />
     </ConnectorAuthGuard>
   );

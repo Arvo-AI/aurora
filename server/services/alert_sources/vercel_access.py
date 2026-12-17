@@ -129,10 +129,17 @@ def _policy_blocks(user_id: str) -> bool:
     """Whether the org's command policy refuses the Vercel reads. An org whose
     allow list was set up before Vercel existed has no rule for them."""
     try:
-        from utils.auth.command_policy import evaluate_command
+        from utils.auth.command_policy import evaluate_command, invalidate_cache
         from utils.auth.stateless_auth import get_org_id_for_user
 
-        return not evaluate_command(get_org_id_for_user(user_id), _SAMPLE_READ).allowed
+        org_id = get_org_id_for_user(user_id)
+        if evaluate_command(org_id, _SAMPLE_READ).allowed:
+            return False
+        # Each server process caches the policy for a while. "Blocked" may be
+        # from before an admin added the rule on this page, in another process:
+        # read the rules again before saying so.
+        invalidate_cache(org_id)
+        return not evaluate_command(org_id, _SAMPLE_READ).allowed
     except Exception:
         logger.warning("[vercel] Could not read the command policy", exc_info=True)
         return False

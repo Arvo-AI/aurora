@@ -583,3 +583,30 @@ def test_a_delivery_between_the_clear_and_the_new_secret_does_not_stay_connected
     connection.connect(USER, SIGNED, signing_secret="whsec-2")
 
     assert _state(SIGNED) == WAITING
+
+
+def test_a_cached_block_is_checked_against_the_rules_again(monkeypatch):
+    """Another server process may have added the allow rule since this one
+    cached the policy; the page must not go back to "blocked"."""
+    from services.alert_sources import vercel_access
+    from utils.auth import command_policy, stateless_auth
+
+    answers = iter([False, True])
+    dropped = []
+    monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id: "org-1")
+    monkeypatch.setattr(command_policy, "evaluate_command", lambda org, cmd: MagicMock(allowed=next(answers)))
+    monkeypatch.setattr(command_policy, "invalidate_cache", dropped.append)
+
+    assert vercel_access._policy_blocks(USER) is False
+    assert dropped == ["org-1"]
+
+
+def test_an_allowed_read_does_not_drop_the_policy_cache(monkeypatch):
+    from services.alert_sources import vercel_access
+    from utils.auth import command_policy, stateless_auth
+
+    monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id: "org-1")
+    monkeypatch.setattr(command_policy, "evaluate_command", lambda org, cmd: MagicMock(allowed=True))
+    monkeypatch.setattr(command_policy, "invalidate_cache", lambda org: pytest.fail("cache dropped"))
+
+    assert vercel_access._policy_blocks(USER) is False

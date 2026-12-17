@@ -56,7 +56,7 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     secretLabel: 'Password',
     steps: [
       'In the Google Cloud console, open Monitoring, then Alerting, then Edit notification channels.',
-      'Under Webhooks, choose Add new and paste the endpoint URL below.',
+      'Under Webhooks, choose Add new and paste in the endpoint URL shown below.',
       'Tick Use HTTP Basic Auth, and enter the user name and password below.',
       'Choose Test connection, then Save.',
       'Add the channel to each alerting policy that should open an incident in Aurora.',
@@ -69,7 +69,7 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     rejected: 'its password did not match. Check the password entered on the notification channel.',
     connectedNote: 'Only alerting policies that use this notification channel open incidents.',
     resolves:
-      'Aurora resolves the incident when Cloud Monitoring closes it, at the time Cloud Monitoring reports.',
+      'Aurora resolves the incident when Cloud Monitoring closes it, and records the close time Cloud Monitoring reports.',
     docsUrl: 'https://cloud.google.com/monitoring/support/notification-options#webhooks',
     investigation: {
       access: 'connector',
@@ -91,16 +91,16 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     steps: [
       'In Vercel, open your team’s Settings, then Webhooks, and choose Create Webhook.',
       'Select the event Alerts Triggered. Deployment Error is optional: Aurora keeps it as evidence and opens no incident for it.',
-      'Choose the projects to watch and paste the endpoint URL below.',
+      'Choose the projects to watch and paste in the endpoint URL shown below.',
       'Create the webhook. Vercel shows its secret once: copy it.',
-      'Paste it into Signing secret below and choose Save signing secret.',
+      'Paste it below as the signing secret and save it.',
     ],
     waitingTitle: 'Waiting for the first alert',
     firstRequest:
       'Vercel has no test request, so Aurora connects when the first alert arrives, and opens an incident for it as usual. (A failed deployment connects it too, if you selected Deployment Error.) You can leave this page: Aurora keeps listening.',
     afterNewSecret: 'Aurora connects again when the next alert arrives.',
     rejected:
-      'its signature did not match the signing secret saved here, so if it was an alert, it opened no incident. Paste the secret from Vercel again.',
+      'its signature did not match the signing secret saved here, so if it was an alert, it opened no incident. Choose Replace signing secret and paste the webhook’s secret. If you no longer have it, delete the webhook in Vercel and create a new one.',
     connectedNote: 'Only the projects selected on the Vercel webhook send alerts.',
     resolves:
       'Vercel sends nothing when an alert ends, so the incident stays open until someone resolves it in Aurora.',

@@ -34,8 +34,10 @@ tools of its own.
 - If GCP is connected, investigate the named resource with `cloud_exec('gcp', ...)`
   in the alert's project.
 - If GCP is not connected, the alert is all there is from Google Cloud. Say in the
-  report that the project's logs and resources could not be read because the Google
-  Cloud connector is not connected, and carry on with the other connected tools.
+  report's summary, in plain words, that Google Cloud itself was not checked because
+  the Google Cloud connector is not connected (not only in the list of what was
+  ruled out), and carry on with the other connected tools. A cause that rests on
+  the alert alone is a hypothesis: word it as one.
 
 ## RCA Investigation Workflow (read-only)
 

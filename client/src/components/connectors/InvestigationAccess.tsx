@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import {
@@ -27,6 +27,8 @@ type Service = ReturnType<typeof webhookAlertSourceService>;
 
 const TOKENS_URL = "https://vercel.com/account/tokens";
 const CARD_ID = "investigation-access";
+// "Keep the current token" goes back to the button that opened the form.
+const REPLACE_ID = "investigation-access-replace";
 // The same rule the command policy templates carry. An organization whose
 // allow list was set up before Vercel existed does not have it.
 const READ_RULE = {
@@ -35,6 +37,22 @@ const READ_RULE = {
   description: "Vercel read-only operations",
   priority: 138,
 };
+
+// A dialog opened from state, not from a trigger, gives focus back to nobody.
+// This returns it to the control that opened the dialog, or to *fallbackId*
+// when that control is gone (the connection it belonged to was removed).
+export function useReturnFocus(fallbackId: string) {
+  const opener = useRef<HTMLElement | null>(null);
+  return {
+    remember: () => { opener.current = document.activeElement as HTMLElement | null; },
+    restore: (event?: Event) => {
+      event?.preventDefault();
+      const target = opener.current?.isConnected && !opener.current.hasAttribute("disabled")
+        ? opener.current : document.getElementById(fallbackId);
+      target?.focus();
+    },
+  };
+}
 
 function Ready({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
@@ -87,6 +105,15 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
   const [team, setTeam] = useState(savedTeam);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorBox = useRef<HTMLParagraphElement>(null);
+  // The answer can land below the fold, where nothing would seem to have happened.
+  // The button is disabled while Vercel is asked, which drops focus: put it on
+  // the field the answer is about.
+  useEffect(() => {
+    if (!error) return;
+    errorBox.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    document.getElementById(`${source.id}-access-token`)?.focus({ preventScroll: true });
+  }, [error, source.id]);
 
   // An answer about what was typed before says nothing about what is typed now.
   const edit = (set: (value: string) => void, value: string) => {
@@ -141,6 +168,10 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
           type="password"
           autoComplete="off"
           placeholder="Paste the token Vercel showed"
+          // Opened on request: the field is what was asked for.
+          autoFocus={replacing}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${source.id}-token-error` : undefined}
           value={token}
           readOnly={busy}
           aria-busy={busy}
@@ -154,16 +185,17 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
           id={`${source.id}-team`}
           autoComplete="off"
           placeholder="my-team"
+          aria-describedby={`${source.id}-team-hint`}
           value={team}
           readOnly={busy}
           aria-busy={busy}
           className={busy ? "opacity-60" : undefined}
           onChange={(e) => edit(setTeam, e.target.value)}
         />
-        <p className="text-xs text-muted-foreground">
+        <p id={`${source.id}-team-hint`} className="text-xs text-muted-foreground">
           The slug is the last part of the team&apos;s URL, vercel.com/<span className="font-medium">my-team</span>;
           the ID starts with team_ and is in the team&apos;s Settings, under General. Pasting the team&apos;s URL
-          works too. Needed unless the token is Full Account, which is not recommended.
+          works too. Leave it empty only for a Full Account token (not recommended).
         </p>
       </div>
       <p className="text-xs text-muted-foreground">
@@ -171,7 +203,7 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
         {replacing && " The saved token stays in use until a new one is accepted."}
       </p>
       {error && (
-        <p role="alert" className="rounded-md border border-red-500/50 bg-red-500/10 p-3 text-sm">
+        <p ref={errorBox} id={`${source.id}-token-error`} role="alert" className="scroll-mb-24 rounded-md border border-red-500/50 bg-red-500/10 p-3 text-sm">
           {error} Nothing was saved.
         </p>
       )}
@@ -201,6 +233,8 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const [busy, setBusy] = useState(false);
   const saved = state.ready || Boolean(state.blockedByPolicy);
+  const focus = useReturnFocus(CARD_ID);
+  const backToCard = () => setTimeout(() => document.getElementById(CARD_ID)?.focus(), 0);
 
   const run = async (action: () => Promise<void>, failure: string, hint = "") => {
     setBusy(true);
@@ -217,6 +251,8 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
     await commandPolicyService.createPolicy(READ_RULE);
     const next = await service.getStatus();
     if (next?.investigation) onChange(next.investigation);
+    // The button that was pressed is gone once the rule exists.
+    backToCard();
     toast({
       title: "Allow rule added",
       description: `"${READ_RULE.description}" is now on your organization's allow list. Remove it in Settings, Security.`,
@@ -235,8 +271,8 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
         service={service}
         savedTeam={state.team ?? ""}
         replacing={replacing}
-        onSaved={(next) => { setReplacing(false); onChange(next); }}
-        onCancel={() => setReplacing(false)}
+        onSaved={(next) => { setReplacing(false); onChange(next); backToCard(); }}
+        onCancel={() => { setReplacing(false); setTimeout(() => document.getElementById(REPLACE_ID)?.focus(), 0); }}
       />
     );
   }
@@ -257,7 +293,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
           run only the commands on its allow list, and the {source.name} read commands (logs, metrics, list,
           inspect, alerts) are not on it yet. Adding them puts one rule on the allow list for the whole
           organization, and needs an admin. It can be removed in{" "}
-          <Link href="/settings" className="font-medium text-blue-600 hover:underline">
+          <Link href="/settings?tab=security" className="font-medium text-blue-600 hover:underline">
             Settings, Security, Command Policies
           </Link>
           .
@@ -265,19 +301,19 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
       )}
       <div className="flex flex-wrap gap-2">
         {state.blockedByPolicy && (
-          <Button onClick={() => void allow()} disabled={busy}>
+          <Button onClick={() => void allow()} disabled={busy} className="h-auto min-h-9 whitespace-normal text-left">
             Add {source.name} read commands to the allow list
           </Button>
         )}
-        <Button variant="outline" onClick={() => setReplacing(true)} disabled={busy}>
+        <Button id={REPLACE_ID} variant="outline" onClick={() => setReplacing(true)} disabled={busy}>
           Replace token
         </Button>
-        <Button variant="outline" onClick={() => setConfirmingRemoval(true)} disabled={busy}>
+        <Button variant="outline" onClick={() => { focus.remember(); setConfirmingRemoval(true); }} disabled={busy}>
           Remove token
         </Button>
       </div>
       <AlertDialog open={confirmingRemoval} onOpenChange={(open) => { if (!open) setConfirmingRemoval(false); }}>
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={focus.restore}>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove the access token?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -310,8 +346,9 @@ function SummaryRow({ tone, label, value, href }: Readonly<{
   href?: string;
 }>) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2">
-      <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[tone]}`} aria-hidden />
+    <div className="flex items-baseline gap-x-2">
+      <span className={`h-2 w-2 shrink-0 -translate-y-px rounded-full ${DOT[tone]}`} aria-hidden />
+      <div className="flex min-w-0 flex-wrap gap-x-2">
       <dt className="font-medium">{label}</dt>
       <dd className="text-muted-foreground">
         {href ? (
@@ -325,6 +362,7 @@ function SummaryRow({ tone, label, value, href }: Readonly<{
           </a>
         ) : value}
       </dd>
+      </div>
     </div>
   );
 }
@@ -350,7 +388,9 @@ export function AccessSummary({ source, phase, state }: Readonly<{
   phase: ConnectionPhase;
   state: InvestigationState;
 }>) {
-  const [receivingTone, receiving] = RECEIVING[phase];
+  const [receivingTone, generic] = RECEIVING[phase];
+  // The page's own name for what it waits for ("the first alert", "a test request").
+  const receiving = phase === "waiting" ? `Not yet: ${source.waitingTitle.toLowerCase()}` : generic;
   const [tone, value] = investigating(source, state);
   return (
     <dl className="space-y-1 rounded-md border p-3 text-sm">
@@ -374,8 +414,8 @@ export function showsAccessCard(source: InvestigatedSource, phase: ConnectionPha
 export function InvestigationNote({ source }: Readonly<{ source: InvestigatedSource }>) {
   return (
     <p className="text-sm text-muted-foreground">
-      Next, once alerts are set up: let Aurora look {source.investigation.where}, so an investigation can read{" "}
-      {source.investigation.reads}. This is optional.
+      Once alerts are set up below, you can also let Aurora look {source.investigation.where}, so an
+      investigation can read {source.investigation.reads}. That part is optional.
     </p>
   );
 }
@@ -400,7 +440,8 @@ export function InvestigationAccess({ source, state, service, onChange }: Readon
         <CardDescription>
           Separate from receiving alerts. The alert says what fired; to find out why, an investigation reads{" "}
           {source.investigation.reads}
-          {byToken ? ` with an access token. ${source.investigation.without}` : " through the Google Cloud connector."}
+          {byToken ? " with an access token." : " through the Google Cloud connector."}
+          {byToken && !state.ready && !state.blockedByPolicy && ` ${source.investigation.without}`}
         </CardDescription>
       </CardHeader>
       <CardContent>
