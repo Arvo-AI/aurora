@@ -104,11 +104,19 @@ URL_SETTINGS = {
 }
 
 _PRIVATE_KEY_MARK = "PRIVATE KEY-----"
-_QUERY_SECRET = re.compile(r"key|sig|auth|token|secret|passw|pwd|credential", re.I)
+# `code` is how an Azure Functions URL carries its key, and an OAuth grant.
+_QUERY_SECRET = re.compile(r"key|sig|auth|token|secret|passw|pwd|credential|code|jwt|assertion|session|otp|hmac|nonce",
+                           re.I)
+_SQL_WORD = r"""(?:"[^"]{0,256}"|'[^']{0,256}'|[^\s;,]{1,256})"""
 
 
 def _without_secret(parameter) -> str:
     return parameter.group(1) + REMOVED if _QUERY_SECRET.search(parameter.group(2)) else parameter.group(0)
+
+
+def _without_passwords(statement) -> str:
+    new, old = statement.groups()
+    return new + REMOVED + (old + REMOVED if old else "")
 
 
 # Secrets recognised by their shape in any text: what the text must contain
@@ -121,9 +129,10 @@ _SHAPES = (
     ("/p/", re.compile(r"(/p/)[^/\s]{16,1024}(/n/)"), r"\g<1>%s\g<2>" % REMOVED),
     # `?api_key=...`: a query parameter is judged by its name.
     ("=", re.compile(r"([?&]([\w.-]{1,64})=)[^&#\s]{1,2048}"), _without_secret),
-    # SQL that sets a password, as a database records it.
-    ("", re.compile(r"(identified\s{1,8}by\s{1,8}(?:values\s{1,8})?)"
-                    r"(?:\"[^\"]{0,256}\"|'[^']{0,256}'|[^\s;,]{1,256})", re.I), r"\g<1>%s" % REMOVED),
+    # SQL that sets a password, as a database records it: the new one, and
+    # the old one Oracle asks for after REPLACE.
+    ("", re.compile(r"(identified\s{1,8}by\s{1,8}(?:values\s{1,8})?)%s(?:(\s{1,8}replace\s{1,8})%s)?"
+                    % (_SQL_WORD, _SQL_WORD), re.I), _without_passwords),
 )
 _URL_HOST = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,30}://)(?:[^/?#@\s]{0,1024}@)?([^/?#@\s]{1,512})(.*)", re.S)
 

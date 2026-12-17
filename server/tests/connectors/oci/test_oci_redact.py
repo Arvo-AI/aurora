@@ -136,6 +136,8 @@ def test_a_private_key_and_a_password_in_a_url_are_removed_from_any_text():
     ("create user 'app'@'%' identified  by 'hunter 2';", "create user 'app'@'%%' identified  by %s;" % REMOVED),
     ('alter user sys identified by values "S:ABCDEF"', "alter user sys identified by values %s" % REMOVED),
     ("SELECT name FROM users WHERE identified = 1", "SELECT name FROM users WHERE identified = 1"),
+    ("ALTER USER app IDENTIFIED BY newpw REPLACE oldpw;", "ALTER USER app IDENTIFIED BY %s REPLACE %s;" % (REMOVED, REMOVED)),
+    ("https://fn.example.net/api/ingest?code=hunter2&jwt=eyJhbGci", "https://fn.example.net/api/ingest?code=%s&jwt=%s" % (REMOVED, REMOVED)),
 ])
 def test_a_password_or_request_token_inside_an_address_is_removed(written, shown):
     assert redact({"data": {"note": written}})["data"]["note"] == shown
