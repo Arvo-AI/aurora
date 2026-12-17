@@ -207,7 +207,7 @@ def test_identity_and_endpoint_switches_are_still_reads(command):
     "oci apm-synthetics monitor get --apm-domain-id d --monitor-id m",     # request bodies and headers
     "oci identity-domains my-device get --my-device-id d",                 # a TOTP seed
     "oci data-integration connection get --workspace-id w --connection-key k",
-    "oci api-gateway deployment get --deployment-id x",                    # header and query transformations
+    "oci golden-gate connection get --connection-id x",
     "oci instance-agent command get --command-id x --compartment-id c",    # the script itself
     "oci a-service-of-a-later-cli thing list",
 ])

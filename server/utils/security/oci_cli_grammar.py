@@ -70,11 +70,11 @@ _NOT_READS = {
 # test walks the installed CLI and fails on a field nobody has looked at
 # (tests/connectors/oci/test_oci_cli_contract.py). Add a service there first.
 CONNECTOR_SERVICES = frozenset({
-    'announce', 'audit', 'autoscaling', 'bv', 'ce', 'certificates', 'compute', 'compute-management',
-    'container-instances', 'db', 'dns', 'events', 'fn', 'fs', 'health-checks', 'iam', 'kms', 'lb',
-    'limits', 'logging', 'logging-search', 'monitoring', 'mysql', 'network', 'nlb', 'nosql', 'ons',
-    'os', 'psql', 'queue', 'redis', 'resource-manager', 'search', 'streaming', 'usage-api',
-    'vn-monitoring', 'waf', 'work-requests',
+    'announce', 'api-gateway', 'audit', 'autoscaling', 'bastion', 'bv', 'ce', 'certificates', 'compute',
+    'compute-management', 'container-instances', 'database-management', 'db', 'dns', 'events', 'fn',
+    'fs', 'health-checks', 'iam', 'kms', 'lb', 'limits', 'logging', 'logging-search', 'monitoring',
+    'mysql', 'network', 'nlb', 'nosql', 'ons', 'opsi', 'os', 'psql', 'queue', 'redis',
+    'resource-manager', 'search', 'streaming', 'usage-api', 'vn-monitoring', 'waf', 'work-requests',
 })
 
 # Words that mark a command path as returning credential material: the
@@ -168,23 +168,20 @@ def parse_oci(tokens: list) -> OciCommand:
 def split_output_options(argv: list) -> tuple:
     """``(argv without the output options, {option: value})``.
 
-    Root options are read wherever they stand, as `parse_oci` reads them, so a
-    command cannot keep one by placing it after its own options.
+    They are removed wherever they stand, so a command cannot keep one by
+    placing it after its own options. The caller judges what is left: this
+    reading and `parse_oci`'s can differ (`--request-id --query x`), and only
+    what is left runs.
     """
-    kept, shaping = [argv[0]], {}
-    i = 1
-    while i < len(argv):
-        name, equals, value = argv[i].partition('=')
+    kept, shaping, words = argv[:1], {}, iter(argv[1:])
+    for word in words:
+        name, equals, value = word.partition('=')
         if name in OUTPUT_VALUE_OPTIONS:
-            if not equals:
-                i += 1
-                value = argv[i] if i < len(argv) else ''
-            shaping[name] = value
+            shaping[name] = value if equals else next(words, '')
         elif name == OUTPUT_FLAG:
             shaping[name] = True
         else:
-            kept.append(argv[i])
-        i += 1
+            kept.append(word)
     return kept, shaping
 
 
@@ -276,14 +273,12 @@ def oci_connector_rejection(argv: list) -> str:
                 and _ROOT_SHORT_LETTERS.intersection(token[1:])):
             return ("'%s' would be read as bundled one-letter options, one of them a root "
                     'option; write options separately' % token[:40])
-    for name, value in parse_oci(argv).root:
+    command = parse_oci(argv)
+    for name, value in command.root:
         if name == '--region' and not OCI_REGION.fullmatch(value):
             return 'the --region value is not an Oracle Cloud region identifier such as us-ashburn-1'
     reason = oci_read_rejection(argv)
-    if reason:
-        return reason
-    service = parse_oci(argv).path[:1]
-    if service and service[0] not in CONNECTOR_SERVICES:
-        return ("the connector does not read the '%s' service: its results have not been "
-                'checked for secrets' % service[0][:40])
-    return ''
+    if not reason and command.path and command.path[0] not in CONNECTOR_SERVICES:
+        reason = ("the connector does not read the '%s' service: its results have not been "
+                  'checked for secrets' % command.path[0][:40])
+    return reason

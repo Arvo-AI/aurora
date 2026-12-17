@@ -32,26 +32,31 @@ pytestmark = pytest.mark.skipif(
     not cli_available(), reason="the oci CLI (/opt/oci-cli) is not installed here"
 )
 
-# The root options with their arity, then every command with whether it takes a
-# positional argument and which of its options the CLI opens as a file.
-_DUMP_COMMANDS = """
-import json, click
+# The start of each script below: `leaves()` gives (path, command) for every
+# command of the CLI, or of the services named in `only`.
+_EVERY_COMMAND = """
+import importlib, inspect, json, pkgutil, re, sys, click, oci
 from oci_cli import dynamic_loader
 from oci_cli.cli_root import cli
 dynamic_loader.load_all_services()
-commands = []
-def walk(command, path):
-    if isinstance(command, click.Group):
-        context = click.Context(command)
-        for name in command.list_commands(context):
-            child = command.get_command(context, name)
-            if child is not None:
-                walk(child, path + [name])
+def leaves(command=cli, path=(), only=None):
+    if not isinstance(command, click.Group):
+        yield list(path), command
         return
-    commands.append([path, any(isinstance(p, click.Argument) for p in command.params),
-                     [o for p in command.params if isinstance(p, click.Option)
-                      and isinstance(p.type, (click.File, click.Path)) for o in p.opts]])
-walk(cli, [])
+    context = click.Context(command)
+    for name in command.list_commands(context):
+        child = command.get_command(context, name)
+        if child is not None and (path or only is None or name in only):
+            yield from leaves(child, path + (name,), only)
+"""
+
+# The root options with their arity, then every command with whether it takes a
+# positional argument and which of its options the CLI opens as a file.
+_DUMP_COMMANDS = _EVERY_COMMAND + """
+commands = [[path, any(isinstance(p, click.Argument) for p in command.params),
+             [o for p in command.params if isinstance(p, click.Option)
+              and isinstance(p.type, (click.File, click.Path)) for o in p.opts]]
+            for path, command in leaves()]
 print(json.dumps({"root": [[list(p.opts) + list(p.secondary_opts), bool(getattr(p, "is_flag", False))]
                            for p in cli.params], "commands": commands}))
 """
@@ -61,11 +66,7 @@ print(json.dumps({"root": [[list(p.opts) + list(p.secondary_opts), bool(getattr(
 # source names its client module and the operations it calls; the SDK client's
 # source names each operation's method. A command wrapped in a helper gives no
 # method and is left out.
-_DUMP_READ_METHODS = """
-import importlib, inspect, json, pkgutil, re, click, oci
-from oci_cli import dynamic_loader
-from oci_cli.cli_root import cli
-dynamic_loader.load_all_services()
+_DUMP_READ_METHODS = _EVERY_COMMAND + """
 methods = {}
 for module in pkgutil.iter_modules(oci.__path__):
     try:
@@ -79,46 +80,26 @@ for module in pkgutil.iter_modules(oci.__path__):
                 if found:
                     methods[module.name, operation] = found.group(1)
 reads = []
-def walk(command, path):
-    if isinstance(command, click.Group):
-        context = click.Context(command)
-        for name in command.list_commands(context):
-            child = command.get_command(context, name)
-            if child is not None:
-                walk(child, path + [name])
-    elif re.match(r"(list|get|summarize|search|head)\\b|structured-search|free-text-search|request-", path[-1]):
+for path, command in leaves():
+    if re.match(r"(list|get|summarize|search|head)\\b|structured-search|free-text-search|request-", path[-1]):
         source = inspect.getsource(command.callback)
         modules = re.findall(r"build_client\\('(\\w+)'", source)
         sent = {methods[m, op] for m in modules for op in re.findall(r"client\\.(\\w+)", source)
                 if (m, op) in methods}
         reads.append([path, sorted(sent)])
-walk(cli, [])
 print(json.dumps(reads))
 """
 
 # What each command of the services on stdin can return: the command's path,
 # the SDK module and operations it calls, each operation's response type, and
 # every model of those modules as {field: [type, description]} with its subclasses.
-_DUMP_FIELDS = """
-import importlib, inspect, json, re, sys, click, oci
-from oci_cli import dynamic_loader
-from oci_cli.cli_root import cli
-dynamic_loader.load_all_services()
-wanted = set(json.load(sys.stdin))
+_DUMP_FIELDS = _EVERY_COMMAND + """
 commands, modules = [], set()
-def walk(command, path):
-    if isinstance(command, click.Group):
-        context = click.Context(command)
-        for name in command.list_commands(context):
-            child = command.get_command(context, name)
-            if child is not None and (path or name in wanted):
-                walk(child, path + [name])
-        return
+for path, command in leaves(only=set(json.load(sys.stdin))):
     source = inspect.getsource(command.callback)
     used = sorted(set(re.findall(r"build_client\\('(\\w+)'", source)))
     modules.update(used)
     commands.append([path, used, sorted(set(re.findall(r"client\\.(\\w+)", source)))])
-walk(cli, [])
 responses, models = {}, {}
 for module in sorted(modules):
     package = importlib.import_module("oci." + module)
@@ -149,18 +130,24 @@ print(json.dumps({"commands": commands, "responses": responses, "models": models
 _KEPT_MAPS_EVERYWHERE = {"defined-tags", "freeform-tags", "system-tags", "security-attributes"}
 # The rest, each looked at: what an audit event or a log line recorded (their
 # keys are still searched for secret names), metric dimensions, hardware and
-# maintenance details, connection strings without passwords, search matches.
+# maintenance details, connection strings without passwords, search matches,
+# the expressions a gateway passes its authorizer, a bastion session's
+# connection hint, a database's details as Ops Insights copies them.
 KEPT_MAPS = {
+    "api-gateway": {"parameters"},
     "audit": {"additional-details", "current", "headers", "parameters", "payload", "previous"},
+    "bastion": {"ssh-metadata"},
     "compute": {"additional-data", "additional-details", "config-map", "defined-tags-filter",
                 "impacted-component-details", "lifecycle-details"},
     "compute-management": {"config-map", "defined-tags-filter"},
+    "database-management": {"additional-details", "dimensions", "metadata", "plan-stats"},
     "db": {"action-params", "additional-attributes", "all-connection-strings"},
     "fn": {"metadata"},
     "logging": {"parameters"},
     "logging-search": {"data"},
     "monitoring": {"dimensions"},
     "network": {"attributes"},
+    "opsi": {"db-additional-details", "group-by", "metadata"},
     "psql": {"metadata"},
     "search": {"additional-details", "highlights", "identity-context"},
     "vn-monitoring": {"attributes"},
@@ -170,7 +157,10 @@ KEPT_MAPS = {
 # certificates, names of keys and of headers, descriptions that only warn
 # against "confidential information", option and dimension values, engine
 # settings and their defaults, policy statements, schema definitions, proxy
-# addresses (a password in one is removed by shape). A field named `...-id`
+# and backend addresses (a password or a secret query parameter in one is
+# removed by shape), database parameter values, alert log lines, AWR reports
+# and SQL plans (SQL is shown as the database recorded it, less a password
+# after IDENTIFIED BY). A field named `...-id`
 # points at a resource and is not listed.
 _SUSPECT_TEXT = r"passw|passphrase|secret|token|credential|private key|api key|apikey|bearer|basic auth|webhook" \
                 r"|pre-?authenticated|wallet|connection string"
@@ -179,6 +169,10 @@ _SUSPECT_NAME = r"header|body|script|user-?data|payload|contents?$|^text$|values
                 r"|options?$|statement|template$|^args$|cookie"
 REVIEWED_TEXT = {
     "announce": {"description", "value"},
+    "api-gateway": {"allowed-headers", "artifact-url", "audiences", "body", "cache-key", "certificate", "description",
+                    "endpoint", "entity-uri", "exposed-headers", "intermediate-certificates", "issuers", "key", "uri",
+                    "url", "value"},
+    "bastion": {"entity-uri", "public-key-content"},
     "ce": {"description", "entity-uri", "ipv6-endpoint", "key", "open-id-connect-discovery-endpoint",
            "open-id-connect-discovery-key", "private-endpoint", "processor-description", "public-endpoint",
            "ssh-public-key", "value", "vcn-hostname-endpoint"},
@@ -187,6 +181,10 @@ REVIEWED_TEXT = {
                 "descriptor-type", "gpu-description", "local-disk-description", "processor-description",
                 "publisher-logo-url", "value", "values", "vnc-connection-string"},
     "container-instances": {"entity-uri", "image-url", "option", "options", "processor-description", "value"},
+    "database-management": {"attribute-value", "begin-value", "connection-uri", "content", "default-value",
+                            "description", "dimension-value", "display-value", "end-value", "entity-uri",
+                            "interval-value", "key", "message-content", "metadata", "options", "possible-values",
+                            "previous-value", "profile", "query-key", "script", "sql-key", "user-name", "value"},
     "db": {"a2a-url", "additional-cdb-params", "apex-url", "cdb-default", "cdb-ip-default",
            "certificate-directory-name", "connection-string", "corporate-proxy", "database-transforms-url",
            "db-version", "default-value", "description", "description-summary", "directory-name", "essbase-url",
@@ -214,6 +212,9 @@ REVIEWED_TEXT = {
     "nlb": {"entity-uri", "response-body-regex", "response-data"},
     "nosql": {"ddl-statement", "default-value", "entity-uri", "primary-key", "shard-key"},
     "ons": {"api-endpoint", "description"},
+    "opsi": {"begin-value", "content", "default-value", "description", "end-value", "enterprise-manager-console-url",
+             "entity-uri", "max-value", "min-value", "plan-content", "plan-description", "possible-values",
+             "previous-value", "sql-command", "text", "value"},
     "os": {"entity-uri", "name", "object-name"},
     "psql": {"allowed-values", "ca-certificate", "config-key", "default-config-value", "description", "entity-uri",
              "overriden-config-value"},
@@ -308,6 +309,14 @@ shown = [
     ["redis", oci.redis.models.OciCacheUser(name="app", acl_string="on >" + P + " ~* +@all")],
     ["nlb", oci.network_load_balancer.models.HealthChecker(request_data=P)],
     ["db", oci.database.models.BackupDestinationDetails(internet_proxy="http://:" + P + "@proxy.example.com:3128")],
+    # The services added after that review.
+    ["api-gateway", oci.apigateway.models.SetHeaderPolicyItem(name="X-Api-Key", values=[P])],
+    ["api-gateway", oci.apigateway.models.HTTPBackend(url="https://backend.example.com/v1?api_key=" + P)],
+    ["database-management", oci.database_management.models.JobInBind(position=1, values=[P])],
+    ["database-management", oci.database_management.models.AwrDbSqlReport(
+        content="alter user app identified by " + P)],
+    ["opsi", oci.opsi.models.TopProcessesUsage(command="mysql -p" + P)],
+    ["opsi", oci.opsi.models.AwrHub(awr_mailbox_url="https://objectstorage.example.com/p/" + P + "/n/ns/b/awr/o/")],
 ]
 print(json.dumps([[service, {"data": cli_util.to_dict(model)}] for service, model in shown]))
 """

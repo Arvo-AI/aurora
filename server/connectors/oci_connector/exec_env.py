@@ -6,7 +6,7 @@ bash passes it on unchanged), and the text filters after it are applied in
 Python (utils/kubectl/text_filters.py), so no second program runs with the
 signing key and nothing on the line is expanded.
 
-One thing is taken off the list before it runs: `--query`, `--output` and
+One thing is taken off the list before it is judged: `--query`, `--output` and
 `--raw-output`. The CLI then prints its whole JSON result, Aurora removes the
 secret values from it (redact.py) and applies the query itself. Left to the
 CLI, a query could rename a secret field or return its bare value, and nothing
@@ -124,10 +124,22 @@ def join_continued_lines(command: str) -> str:
     return "".join(out)
 
 
-def _output_plan(judged: list, filters: list) -> tuple:
-    """``(argv to run, OciOutput)`` for the judged words *judged*. Raises OciRefused."""
-    # `--output table` is dropped with the rest: the result is always JSON.
-    argv, shaping = split_output_options(judged)
+def parse_oci_command(command: str) -> tuple:
+    """``(argv to run, OciOutput)`` for a command the connector accepts. Raises OciRefused.
+
+    The output options are taken off first and the words that are left are the
+    ones judged, so no reading of `--query` can make the command that runs
+    differ from the one that was judged.
+    """
+    try:
+        head, filters = parse(join_continued_lines(command).strip())
+        # `--output table` is dropped with the rest: the result is always JSON.
+        argv, shaping = split_output_options(shlex.split(head))
+    except ValueError as refused:  # FilterError, or an unbalanced quote
+        raise OciRefused(_FILTERS % str(refused).rstrip(".")) from None
+    reason = oci_connector_rejection(argv)
+    if reason:
+        raise OciRefused(_READ_ONLY % reason)
     query = shaping.get("--query") or ""
     try:
         if query:
@@ -135,28 +147,15 @@ def _output_plan(judged: list, filters: list) -> tuple:
     except (RecursionError, TypeError, ValueError):  # JMESPathError is a ValueError
         raise OciRefused("The Oracle Cloud connector could not read the --query value as a "
                          "JMESPath expression. Correct it, or leave --query out.") from None
-    command = parse_oci(judged)
+    parsed = parse_oci(argv)
     # Help is recognised only as `oci <command path> --help`, nothing else on
     # the line: after any other option the word could be that option's value,
     # and the output a real result.
-    asks_for_help = judged[1:-1] == list(command.path) and judged[-1] in ("-h", "--help", "-?")
-    text = not command.path or command.path in STREAMED_READS or asks_for_help
+    asks_for_help = argv[1:-1] == list(parsed.path) and argv[-1] in ("-h", "--help", "-?")
+    text = not parsed.path or parsed.path in STREAMED_READS or asks_for_help
     return argv, OciOutput(filters, query, bool(shaping.get(OUTPUT_FLAG)),
-                           command.path[0] if command.path else "", text,
-                           dict(command.root).get("--region") or "")
-
-
-def parse_oci_command(command: str) -> tuple:
-    """``(argv to run, OciOutput)`` for a command the connector accepts. Raises OciRefused."""
-    try:
-        head, filters = parse(join_continued_lines(command).strip())
-        judged = shlex.split(head)
-    except ValueError as refused:  # FilterError, or an unbalanced quote
-        raise OciRefused(_FILTERS % str(refused).rstrip(".")) from None
-    reason = oci_connector_rejection(judged)
-    if reason:
-        raise OciRefused(_READ_ONLY % reason)
-    return _output_plan(judged, filters)
+                           parsed.path[0] if parsed.path else "", text,
+                           dict(parsed.root).get("--region") or "")
 
 
 def build_oci_env(token_data: Mapping | None, environ: Mapping[str, str]) -> dict:

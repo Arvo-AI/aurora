@@ -305,3 +305,22 @@ def test_a_failure_not_worth_retrying_gets_advice_before_the_cli_error(returncod
 def test_any_other_failure_is_untouched():
     stderr = "Error: Missing option(s) --compartment-id."
     assert finish_oci_result(_output(), 2, None, stderr) == (2, "", stderr)
+
+
+@pytest.mark.parametrize("command, service", [
+    # A root option that takes `--query` as its value: the judge and the code
+    # that removes `--query` once read this line differently.
+    ("oci --request-id --query compute x apm-synthetics monitor get --monitor-id m --apm-domain-id d", "apm-synthetics"),
+    # Here the CLI too would take `apm-synthetics` as the request id.
+    ("oci --request-id --output compute apm-synthetics monitor get --monitor-id m --apm-domain-id d", "monitor"),
+])
+def test_the_words_judged_are_the_words_left_after_the_output_options_are_removed(command, service):
+    with pytest.raises(OciRefused) as refused:
+        parse_oci_command(command)
+    assert "does not read the '%s' service" % service in str(refused.value)
+
+
+@pytest.mark.parametrize("command", ["oci --output json", "--query x", "oci --query"])
+def test_a_command_of_only_output_options_is_refused_and_does_not_fail(command):
+    with pytest.raises(OciRefused):
+        parse_oci_command(command)

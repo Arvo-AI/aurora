@@ -188,7 +188,8 @@ oci os object get -bn b --name k --file -                   → it downloads the
 signing key, so `cloud_exec` adds five things for provider `oci`
 (`connectors/oci_connector/exec_env.py`):
 
-- **No shell.** The words before the first pipe are judged and then executed as
+- **No shell.** The words before the first pipe, less the options that shape
+  the output (see below), are judged and then executed as
   that argument list, so `$`, globs, `;` and redirects mean nothing, and
   what was judged is what runs (in a terminal pod each word travels
   shell-quoted, so bash passes it on unchanged). After a pipe only `grep`, `head`, `tail`,
@@ -198,7 +199,7 @@ signing key, so `cloud_exec` adds five things for provider `oci`
   the guardrail sees the command: the org policy matches its rules against one
   line.
 - **Only the services whose results have been checked** (`CONNECTOR_SERVICES`
-  in the grammar, 38 of the CLI's 168 with reads). A read-named command is not
+  in the grammar, 42 of the CLI's 168 with reads). A read-named command is not
   enough: `database-migration connection get` returns a private SSH key as
   `ssh-key`, `identity-domains my-device get` a TOTP `seed`, `apm-synthetics
   monitor get` request bodies with client secrets. To add a service, run the
@@ -216,9 +217,13 @@ signing key, so `cloud_exec` adds five things for provider `oci`
   outputs, health-check headers: `USER_SETTINGS`, by service) keep their names
   and lose every value; a webhook address keeps its scheme and host
   (`URL_SETTINGS`); and in any other text a private key block, the password
-  inside a URL and the token of a pre-authenticated request path are removed.
+  inside a URL, a query parameter named as a secret, the token of a
+  pre-authenticated request path and the password after SQL's `IDENTIFIED BY`
+  are removed.
   For this to hold, **Aurora applies `--query` itself**: `--query`, `--output`
-  and `--raw-output` are taken off the command, the CLI prints its whole JSON
+  and `--raw-output` are taken off the command before it is judged (judging
+  first let `--request-id --query compute x apm-synthetics …` pass as a
+  `compute` read and run as another service), the CLI prints its whole JSON
   result, the values are removed, and only then is the query applied. Left to
   the CLI, `--query 'data[0]."chap-secret"'` returns a bare value that nothing
   downstream can recognise. The query runs in a child process with a memory,

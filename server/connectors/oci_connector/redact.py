@@ -25,8 +25,10 @@ Applied at every depth:
 - An address that can carry a token in its path (a notification
   subscription's webhook) keeps its scheme and host.
 - In any other text: a private key block is removed whole, a URL loses the
-  password written into it (`postgres://app:...@db`), and the path of a
-  pre-authenticated Object Storage request loses its token.
+  password written into it (`postgres://app:...@db`) and the value of a
+  query parameter named as a secret (`?api_key=...`), the path of a
+  pre-authenticated Object Storage request loses its token, and SQL loses
+  the password after `IDENTIFIED BY`.
 
 Numbers, booleans and nulls stay: `is-password-required: true` and
 `chap-secret: null` tell an investigator something and reveal nothing. A field
@@ -69,17 +71,23 @@ _REFERENCES = frozenset({"id", "ids", "ocid", "ocids"})
 # command. Names are written as the CLI prints them; a name inside a free-form
 # map keeps the API's own spelling (`extendedMetadata`) and is matched by its words.
 USER_SETTINGS = {
+    # The header and query values a gateway adds to what it sends a backend.
+    "api-gateway": {"values"},
     "audit": {"metadata", "extended-metadata", "environment-variables", "variables"},
     "ce": {"node-metadata", "configurations"},
     "compute": {"metadata", "extended-metadata", "ipxe-script"},
     "compute-management": {"metadata", "extended-metadata", "ipxe-script"},
     "container-instances": {"environment-variables", "command", "arguments", "headers", "configs"},
+    # The values bound into a SQL job.
+    "database-management": {"values"},
     "fn": {"config"},
     "health-checks": {"headers"},
     "iam": {"freeform-attributes"},
     "lb": {"value", "prefix", "suffix"},
     # What a TCP or UDP health check sends a backend, which can be a login.
     "nlb": {"request-data"},
+    # The command line of a process on a monitored host.
+    "opsi": {"command"},
     "logging-search": {"metadata", "extended-metadata", "environment-variables", "variables"},
     "os": {"metadata"},
     # A cache user's ACL string is written in Redis's grammar, password included.
@@ -92,14 +100,31 @@ USER_SETTINGS = {
 URL_SETTINGS = {
     "fn": {"syslog-url"},
     "ons": {"endpoint"},
+    "opsi": {"awr-mailbox-url", "source-mail-box-url"},
 }
 
 _PRIVATE_KEY_MARK = "PRIVATE KEY-----"
-# `scheme://user:password@host`, with or without the user, up to the last `@`
-# before the path. The counts keep the search linear.
-_URL_PASSWORD = re.compile(r"(://[^/\s:@]{0,256}):[^/\s?#]{1,1024}@")
-# `/p/<token>/n/<namespace>/b/<bucket>/o/<object>`: the token is the credential.
-_PAR_PATH = re.compile(r"(/p/)[^/\s]{16,1024}(/n/)")
+_QUERY_SECRET = re.compile(r"key|sig|auth|token|secret|passw|pwd|credential", re.I)
+
+
+def _without_secret(parameter) -> str:
+    return parameter.group(1) + REMOVED if _QUERY_SECRET.search(parameter.group(2)) else parameter.group(0)
+
+
+# Secrets recognised by their shape in any text: what the text must contain
+# for the search to be worth making, the pattern, what replaces a match. The
+# counts keep each search linear.
+_SHAPES = (
+    # `scheme://user:password@host`, with or without the user, up to the last `@` before the path.
+    ("://", re.compile(r"(://[^/\s:@]{0,256}):[^/\s?#]{1,1024}@"), r"\1:%s@" % REMOVED),
+    # `/p/<token>/n/<namespace>/b/<bucket>/o/<object>`: the token is the credential.
+    ("/p/", re.compile(r"(/p/)[^/\s]{16,1024}(/n/)"), r"\g<1>%s\g<2>" % REMOVED),
+    # `?api_key=...`: a query parameter is judged by its name.
+    ("=", re.compile(r"([?&]([\w.-]{1,64})=)[^&#\s]{1,2048}"), _without_secret),
+    # SQL that sets a password, as a database records it.
+    ("", re.compile(r"(identified\s{1,8}by\s{1,8}(?:values\s{1,8})?)"
+                    r"(?:\"[^\"]{0,256}\"|'[^']{0,256}'|[^\s;,]{1,256})", re.I), r"\g<1>%s" % REMOVED),
+)
 _URL_HOST = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,30}://)(?:[^/?#@\s]{0,1024}@)?([^/?#@\s]{1,512})(.*)", re.S)
 
 
@@ -147,9 +172,10 @@ def _text(value: str) -> str:
     """Ordinary text without the secrets that can be recognised by their shape."""
     if _PRIVATE_KEY_MARK in value:
         return REMOVED
-    if "://" in value:
-        value = _URL_PASSWORD.sub(r"\1:%s@" % REMOVED, value)
-    return _PAR_PATH.sub(r"\g<1>%s\g<2>" % REMOVED, value) if "/p/" in value else value
+    for mark, shape, replacement in _SHAPES:
+        if mark in value:
+            value = shape.sub(replacement, value)
+    return value
 
 
 def redact(data, service: str = ""):

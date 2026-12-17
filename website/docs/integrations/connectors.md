@@ -394,7 +394,7 @@ Read-only access to an Oracle Cloud Infrastructure tenancy with an OCI API signi
 
 - **In Oracle Cloud:** create a group and a user for Aurora, a policy granting the group `inspect` on the tenancy plus `read` on the resource types an investigation needs, and an API key (RSA, 2048 bits or more, PEM) on the user.
 - **In Aurora:** **Connectors → Oracle Cloud**, then paste the configuration preview Oracle shows after adding the key, and the private key. Aurora computes and checks the fingerprint, verifies the key with Oracle, and stores it in Vault. The passphrase of an encrypted key is not stored.
-- **Read-only in every mode:** Aurora refuses `oci` commands that create, change or delete anything, return credentials, or switch identity or endpoint, whatever the IAM policy allows. It reads a fixed list of services (the setup guide names them), and secret values that come back inside an ordinary result are removed before the agent sees them.
+- **Read-only in every mode:** Aurora refuses `oci` commands that create, change or delete anything, return credentials, or switch identity or endpoint, whatever the IAM policy allows. It reads a fixed list of services (the setup guide names them), and secret values that come back inside an ordinary result are removed before the agent sees them. That covers the fields and shapes the setup guide lists, not a secret someone typed into a description or a tag.
 - **OKE:** the connector shows clusters, node pools and node state. For pods, events and logs, use the [kubectl agent](#installing-the-kubectl-agent).
 - **Revoking:** disconnect in Aurora **and** delete the API key from the user in Oracle; disconnecting alone does not revoke the key.
 

@@ -128,6 +128,14 @@ def test_a_private_key_and_a_password_in_a_url_are_removed_from_any_text():
      "https://objectstorage.us-ashburn-1.oraclecloud.com/p/%s/n/ns/b/logs/o/a.gz" % REMOVED),
     ("GET /p/Zx9_aBcDeFgHiJkLmNoPqRsT/n/ns/b/logs/o/a.gz", "GET /p/%s/n/ns/b/logs/o/a.gz" % REMOVED),
     ("/n/ns/b/bucket/o/p/q/n/file", "/n/ns/b/bucket/o/p/q/n/file"),
+    ("https://backend.example.com/v1/orders?api_key=hunter2&page=2",
+     "https://backend.example.com/v1/orders?api_key=%s&page=2" % REMOVED),
+    ("/hook?X-Amz-Signature=abc123&sort=asc#top", "/hook?X-Amz-Signature=%s&sort=asc#top" % REMOVED),
+    ("limit=10 and page=2", "limit=10 and page=2"),
+    ("ALTER USER app IDENTIFIED BY hunter2 ACCOUNT UNLOCK", "ALTER USER app IDENTIFIED BY %s ACCOUNT UNLOCK" % REMOVED),
+    ("create user 'app'@'%' identified  by 'hunter 2';", "create user 'app'@'%%' identified  by %s;" % REMOVED),
+    ('alter user sys identified by values "S:ABCDEF"', "alter user sys identified by values %s" % REMOVED),
+    ("SELECT name FROM users WHERE identified = 1", "SELECT name FROM users WHERE identified = 1"),
 ])
 def test_a_password_or_request_token_inside_an_address_is_removed(written, shown):
     assert redact({"data": {"note": written}})["data"]["note"] == shown
@@ -149,3 +157,14 @@ def test_a_cache_users_acl_string_and_what_a_health_check_sends_are_removed():
         "request-data": REMOVED, "response-data": "K09L"}
     # The same names are ordinary fields in a service where nobody keeps a secret in them.
     assert redact({"data": {"attributes": {"state": "UP"}}}, "network")["data"] == {"attributes": {"state": "UP"}}
+
+
+def test_a_gateways_added_values_a_sql_jobs_binds_and_a_process_command_line_are_removed():
+    assert redact({"data": {"set-headers": {"items": [{"name": "X-Api-Key", "values": ["hunter2"]}]}}},
+                  "api-gateway")["data"] == {"set-headers": {"items": [{"name": "X-Api-Key", "values": [REMOVED]}]}}
+    assert redact({"data": {"in-binds": [{"position": 1, "values": ["hunter2"]}]}},
+                  "database-management")["data"] == {"in-binds": [{"position": 1, "values": [REMOVED]}]}
+    assert redact({"data": {"items": [{"pid": 7, "command": "mysql -phunter2", "cpu-usage": 91.5}]}},
+                  "opsi")["data"] == {"items": [{"pid": 7, "command": REMOVED, "cpu-usage": 91.5}]}
+    assert redact({"data": {"awr-mailbox-url": "https://objectstorage.example.com/p/x/n/ns/b/awr/o/"}},
+                  "opsi")["data"] == {"awr-mailbox-url": "https://objectstorage.example.com/" + REMOVED}

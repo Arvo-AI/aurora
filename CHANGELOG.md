@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscribed region. It is read-only in every mode: Aurora refuses `oci`
   commands that create, change or delete anything, return credentials, or
   switch identity or endpoint, whatever the IAM policy allows. It reads a
-  fixed list of 38 services, and removes secret values (a CHAP secret, a BGP
+  fixed list of 42 services, and removes secret values (a CHAP secret, a BGP
   key, function configuration, instance metadata) from the results of the
   reads it runs. When an admin connects,
   Aurora adds a read-only `oci` allow rule to Settings → Security; anyone else
