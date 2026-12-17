@@ -43,7 +43,7 @@ from connectors.mcp_connector.oauth import (
     register_client,
 )
 from connectors.mcp_connector.store import (
-    max_servers,
+    MAX_SERVERS,
     list_servers,
     find_server,
     find_server_strict,
@@ -460,7 +460,7 @@ def get_servers(user_id):
         summaries.append(summary)
     return jsonify({
         "servers": summaries,
-        "maxServers": max_servers(),
+        "maxServers": MAX_SERVERS,
     })
 
 

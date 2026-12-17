@@ -10,17 +10,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import logging
 import os
 import re
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-logger = logging.getLogger(__name__)
-
 PROVIDER = "mcp"
 
-DEFAULT_MAX_SERVERS = 10
+# How many custom MCP servers an org may register.
+MAX_SERVERS = int(os.getenv("MCP_MAX_SERVERS", "10"))
 MAX_LABEL_CHARS = 32
 
 MAX_TOOL_NAME_CHARS = 64
@@ -45,28 +43,6 @@ READ_PREFIXES = tuple(f"{verb}{sep}" for verb in READ_VERBS for sep in ("_", "-"
 # background runs where nobody can answer. Nothing stored means "derive from the
 # read/write classification", which is why there is no third mode.
 TOOL_MODES = ("allow", "confirm")
-
-
-def max_servers() -> int:
-    """How many custom MCP servers an org may register (``MCP_MAX_SERVERS``).
-
-    Read on every call so a changed env takes effect on the next request. A
-    missing, non-numeric or non-positive value falls back to the default rather
-    than locking every org out of adding a server.
-    """
-    raw = os.getenv("MCP_MAX_SERVERS", "").strip()
-    if not raw:
-        return DEFAULT_MAX_SERVERS
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    if value < 1:
-        logger.warning(
-            "MCP_MAX_SERVERS=%r is not a positive integer; using %d", raw, DEFAULT_MAX_SERVERS
-        )
-        return DEFAULT_MAX_SERVERS
-    return value
 
 
 def slugify_label(raw: Any) -> str:
@@ -280,9 +256,8 @@ def upsert_server(
         existing = next((i for i, s in enumerate(servers) if s.get("label") == label), None)
         if existing is not None and create_only:
             return False, f"A server labelled '{label}' already exists", 409
-        limit = max_servers()
-        if existing is None and len(servers) >= limit:
-            return False, f"At most {limit} MCP servers can be registered", 400
+        if existing is None and len(servers) >= MAX_SERVERS:
+            return False, f"At most {MAX_SERVERS} MCP servers can be registered", 400
         if existing is None:
             servers.append(server)
         else:
