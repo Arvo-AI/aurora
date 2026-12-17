@@ -23,16 +23,15 @@ from routes.pagerduty import tasks
 T0 = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
 
 
-def _upsert(cursor, status="investigating", event_type="incident.triggered", at=T0, **overrides):
+def _upsert(cursor, status="investigating", at=T0, **overrides):
     args = {
         "user_id": "user-1",
         "org_id": "org-1",
-        "incident_number": "4711",
+        "incident_number": 4711,
         "title": "Checkout latency",
         "service": "checkout",
         "severity": "high",
         "event_status": status,
-        "reopens": event_type == tasks._TRIGGERED,
         "event_at": at,
         "received_at": at,
         "alert_metadata": {"incidentId": "PABC123"},
@@ -50,11 +49,10 @@ def test_the_upsert_reports_what_the_row_now_holds():
     cursor = MagicMock()
     cursor.fetchone.return_value = ("incident-uuid", False, "analyzed", "analyzed")
 
-    upserted = _upsert(cursor, event_type="incident.acknowledged")
+    upserted = _upsert(cursor)
 
     assert upserted == tasks.UpsertedIncident("incident-uuid", False, "analyzed", "analyzed")
     params = cursor.execute.call_args[0][1]
-    assert params["reopens"] is False
     assert params["event_at"] == T0
 
 
@@ -81,6 +79,21 @@ def test_the_event_time_falls_back_to_when_aurora_received_it(event_data):
     assert tasks._event_time(event_data, received) == received
 
 
+def test_no_incident_yet_precedes_nothing():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = None
+
+    assert tasks._existing_incident(cursor, "user-1", 4711, T0) == ({}, False)
+
+
+@pytest.mark.parametrize("stored", ['{"customFields": {"runbook": "x"}}', {"customFields": {"runbook": "x"}}])
+def test_the_metadata_already_held_is_read_back(stored):
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (stored, False)
+
+    assert tasks._existing_incident(cursor, "user-1", 4711, T0) == ({"customFields": {"runbook": "x"}}, False)
+
+
 # ---------------------------------------------------------------------------
 # On Postgres
 # ---------------------------------------------------------------------------
@@ -96,7 +109,7 @@ def cursor(db_session):
             CREATE TEMP TABLE incidents (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 user_id VARCHAR(255), org_id VARCHAR(255),
-                source_type VARCHAR(50), source_alert_id VARCHAR(255),
+                source_type VARCHAR(50), source_alert_id INTEGER,
                 alert_title TEXT, alert_service TEXT, severity VARCHAR(20),
                 status VARCHAR(20) NOT NULL DEFAULT 'investigating',
                 started_at TIMESTAMP, alert_metadata JSONB, alert_fired_at TIMESTAMP,
@@ -132,7 +145,7 @@ def test_resolve_sets_resolved_at(cursor):
     _upsert(cursor)
     resolved = T0 + timedelta(minutes=42)
 
-    upserted = _upsert(cursor, status="resolved", event_type="incident.resolved", at=resolved)
+    upserted = _upsert(cursor, status="resolved", at=resolved)
 
     assert upserted.inserted is False
     assert (upserted.previous_status, upserted.status) == ("investigating", "resolved")
@@ -145,9 +158,9 @@ def test_resolve_sets_resolved_at(cursor):
 def test_a_repeated_resolve_keeps_the_first_time(cursor):
     _upsert(cursor)
     first = T0 + timedelta(minutes=42)
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=first)
+    _upsert(cursor, status="resolved", at=first)
 
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=first + timedelta(hours=1))
+    _upsert(cursor, status="resolved", at=first + timedelta(hours=1))
 
     assert _row(cursor)[1] == first.replace(tzinfo=None)
 
@@ -156,7 +169,7 @@ def test_a_resolve_resolves_an_analyzed_incident(cursor):
     _upsert(cursor)
     _set_status(cursor, "analyzed")
 
-    upserted = _upsert(cursor, status="resolved", event_type="incident.resolved", at=T0 + timedelta(hours=1))
+    upserted = _upsert(cursor, status="resolved", at=T0 + timedelta(hours=1))
 
     assert (upserted.previous_status, upserted.status) == ("analyzed", "resolved")
     assert _row(cursor)[1] is not None
@@ -167,44 +180,91 @@ def test_acknowledge_keeps_analyzed(cursor, held):
     _upsert(cursor)
     _set_status(cursor, held)
 
-    upserted = _upsert(cursor, event_type="incident.acknowledged", at=T0 + timedelta(minutes=3))
+    upserted = _upsert(cursor, at=T0 + timedelta(minutes=3))
 
     assert (upserted.previous_status, upserted.status) == (held, held)
     assert _row(cursor)[:2] == (held, None)
 
 
-def test_a_late_acknowledge_leaves_a_resolved_incident_resolved(cursor):
+def _resolved_incident(cursor):
     _upsert(cursor)
     resolved = T0 + timedelta(minutes=42)
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=resolved)
+    _upsert(cursor, status="resolved", at=resolved)
+    return resolved
 
-    upserted = _upsert(cursor, event_type="incident.acknowledged", at=resolved + timedelta(seconds=5))
 
-    assert upserted.status == "resolved"
+@pytest.mark.parametrize("before", [timedelta(0), timedelta(minutes=5), timedelta(minutes=42)])
+def test_an_event_from_before_the_resolve_leaves_the_incident_resolved(cursor, before):
+    # A late acknowledge, or a second copy of the trigger.
+    resolved = _resolved_incident(cursor)
+
+    upserted = _upsert(cursor, at=resolved - before)
+
+    assert (upserted.previous_status, upserted.status) == ("resolved", "resolved")
     assert _row(cursor) == ("resolved", resolved.replace(tzinfo=None), T0.replace(tzinfo=None))
+
+
+def test_the_task_is_told_which_events_are_from_before_the_resolve(cursor):
+    # The task stops on these before correlating or starting an investigation.
+    resolved = _resolved_incident(cursor)
+
+    def precedes(at):
+        return tasks._existing_incident(cursor, "user-1", 4711, at)
+
+    assert precedes(T0) == ({"incidentId": "PABC123"}, True)
+    assert precedes(resolved)[1] is True
+    assert precedes(resolved + timedelta(seconds=1))[1] is False
+    _upsert(cursor, at=resolved + timedelta(hours=1))
+    assert precedes(T0)[1] is False  # open again: nothing to precede
+
+
+def test_an_event_after_the_resolve_reopens_the_incident(cursor):
+    # incident.reopened, the acknowledge that follows it, or a new trigger.
+    resolved = _resolved_incident(cursor)
+    reopened = resolved + timedelta(hours=2)
+
+    upserted = _upsert(cursor, at=reopened)
+
+    assert (upserted.previous_status, upserted.status) == ("resolved", "investigating")
+    assert _row(cursor) == ("investigating", None, reopened.replace(tzinfo=None))
+
+
+def test_a_reopened_incident_resolved_again_has_the_second_time(cursor):
+    resolved = _resolved_incident(cursor)
+    _upsert(cursor, at=resolved + timedelta(hours=2))
+    second = resolved + timedelta(hours=3)
+
+    _upsert(cursor, status="resolved", at=second)
+
+    assert _row(cursor)[:2] == ("resolved", second.replace(tzinfo=None))
+
+
+def test_an_incident_resolved_with_no_recorded_time_reopens(cursor):
+    # Resolved before resolved_at was written: nothing to compare with.
+    _resolved_incident(cursor)
+    cursor.execute("UPDATE incidents SET resolved_at = NULL")
+
+    assert _upsert(cursor, at=T0 + timedelta(minutes=1)).status == "investigating"
+
+
+def test_the_comparison_holds_in_a_session_that_is_not_utc(cursor):
+    cursor.execute("SET TIME ZONE 'America/Toronto'")
+    resolved = _resolved_incident(cursor)
+
+    assert _upsert(cursor, at=resolved - timedelta(minutes=1)).status == "resolved"
+    assert _upsert(cursor, at=resolved + timedelta(minutes=1)).status == "investigating"
 
 
 def test_a_resolve_after_a_reopen_elsewhere_takes_its_own_time(cursor):
     # Reopened through the incident API, which changes the status and leaves the time.
     _upsert(cursor)
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=T0 + timedelta(minutes=42))
+    _upsert(cursor, status="resolved", at=T0 + timedelta(minutes=42))
     _set_status(cursor, "investigating")
     second = T0 + timedelta(hours=5)
 
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=second)
+    _upsert(cursor, status="resolved", at=second)
 
     assert _row(cursor)[:2] == ("resolved", second.replace(tzinfo=None))
-
-
-def test_retrigger_clears_resolved_at(cursor):
-    _upsert(cursor)
-    _upsert(cursor, status="resolved", event_type="incident.resolved", at=T0 + timedelta(minutes=42))
-    again = T0 + timedelta(hours=3)
-
-    upserted = _upsert(cursor, event_type="incident.triggered", at=again)
-
-    assert (upserted.previous_status, upserted.status) == ("resolved", "investigating")
-    assert _row(cursor) == ("investigating", None, again.replace(tzinfo=None))
 
 
 def test_a_repeated_trigger_does_not_restart_an_open_incident(cursor):
@@ -218,7 +278,7 @@ def test_a_repeated_trigger_does_not_restart_an_open_incident(cursor):
 
 
 def test_an_incident_that_arrives_already_resolved_has_its_time(cursor):
-    upserted = _upsert(cursor, status="resolved", event_type="incident.resolved")
+    upserted = _upsert(cursor, status="resolved")
 
     assert upserted.inserted is True
     assert _row(cursor)[:2] == ("resolved", T0.replace(tzinfo=None))

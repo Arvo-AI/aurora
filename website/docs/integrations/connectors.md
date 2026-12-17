@@ -1376,6 +1376,7 @@ To receive PagerDuty alerts in Aurora:
    - `incident.triggered`
    - `incident.acknowledged`
    - `incident.resolved`
+   - `incident.reopened`
 
 ---
 

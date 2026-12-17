@@ -23,9 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out in the PagerDuty note.
 - PagerDuty: a resolve now records when the incident was resolved, so it
   counts towards MTTR; a repeated resolve keeps the first time. An
-  acknowledge, note or reassignment no longer puts an analyzed incident
-  back to "investigating", and a late one no longer reopens a resolved
-  incident. Only a re-trigger does, and it clears the resolved time.
+  acknowledge no longer puts an analyzed incident back to "investigating".
+  A resolved incident reopens, and loses its resolved time, when PagerDuty
+  sends an event that happened after the resolve: a reopen, the acknowledge
+  after one, or a new trigger. An event from before the resolve that arrives
+  late or twice changes nothing, so a repeated trigger no longer reopens a
+  resolved incident and investigates it again. Aurora now accepts
+  `incident.reopened`; add it to the webhook's events in PagerDuty.
 - The incident page shows "Resolved <time>" beside the report when the
   incident has a resolved time, and says so when the incident was resolved
   after the report was written. The report
