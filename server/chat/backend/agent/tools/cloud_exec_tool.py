@@ -29,7 +29,7 @@ from utils.auth.cloud_auth import generate_azure_access_token
 from utils.cloud import azure_login_cache
 from utils.secrets.secret_ref_utils import get_user_token_data, get_token_owner_id
 from connectors.oci_connector.exec_env import (
-    OciRefused, build_oci_env, finish_oci_result, parse_oci_command,
+    OciRefused, build_oci_env, finish_oci_result, join_continued_lines, parse_oci_command,
 )
 from .bq_exec import bq_command_timeout, bq_query_location, bq_query_project, explain_bq_timeout, prepare_bq_exec
 from .output_sanitizer import sanitize_command_output, filter_error_messages, truncate_json_fields
@@ -2012,12 +2012,16 @@ Security & Compliance
         gated_cmd = _command_for_policy(provider, command)
         # Oracle Cloud is read-only in every mode, so it is judged here, before
         # the guardrail and before any credential is read. No shell reads its
-        # commands: these words are executed as they are, and the filters after
-        # a pipe are applied to the output in Python.
-        oci_argv, oci_filters = None, None
+        # commands: these words are executed as they are, minus the options
+        # that shape the output. Aurora removes secret values from the result,
+        # then applies that shaping and the filters after a pipe in Python.
+        oci_argv, oci_output = None, None
         if provider == 'oci':
+            # One line from here on: the guardrail's rules do not match across a
+            # backslash-newline, and would refuse a read written over two lines.
+            gated_cmd = join_continued_lines(gated_cmd)
             try:
-                oci_argv, oci_filters = parse_oci_command(gated_cmd)
+                oci_argv, oci_output = parse_oci_command(gated_cmd)
             except OciRefused as refused:
                 logger.warning("cloud_exec refused an oci command")
                 return json.dumps({"success": False, "error": str(refused), "code": "READ_ONLY_CONNECTOR",
@@ -2167,7 +2171,8 @@ Security & Compliance
                 isolated_env = build_oci_env(get_token_data(user_id, "oci"), os.environ)
             except OciRefused as refused:
                 return _credential_setup_failure(str(refused), command, requires_connection=True)
-            resource_id, auth_method = isolated_env["OCI_CLI_REGION"], "api_key"
+            # The region the request goes to: the command's own --region, when it names one.
+            resource_id, auth_method = oci_output.region or isolated_env["OCI_CLI_REGION"], "api_key"
         elif normalized_provider == 'tailscale':
             # Tailscale isolated setup - uses REST API, not CLI
             success, tailnet, auth_method, isolated_env = setup_tailscale_environment_isolated(user_id, selected_project_id)
@@ -2630,7 +2635,7 @@ Security & Compliance
             bq_project = bq_query_project(prepared.argv, bq_project)
 
         if oci_argv:
-            exec_command = oci_argv  # the words that were judged, without the filters
+            exec_command = oci_argv  # the words that were judged, without the output options and filters
 
         # The gate judged gated_cmd; the flags added since then changed the
         # string, so without this terminal_run judges the command again.
@@ -2729,7 +2734,7 @@ Security & Compliance
 
         if oci_argv:
             result.returncode, result.stdout, result.stderr = finish_oci_result(
-                oci_filters, result.returncode, result.stdout, result.stderr)
+                oci_output, result.returncode, result.stdout, result.stderr)
         
         # Add debug logging for specific commands and failed Scaleway commands
         if any(keyword in command for keyword in ["compute instances", "ec2 describe-instances", "ecs list-clusters"]):

@@ -27,22 +27,33 @@ KEY_NOT_REMOVED = (
     "Oracle Cloud was disconnected, but the stored key could not be removed from Aurora's secrets "
     "store. Delete the API key in the Oracle console now, and tell your Aurora administrator."
 )
-POLICY_RULE_FAILED = (
-    "Aurora could not add its read-only oci rule to your organization's command policy. If oci "
-    "commands are refused by policy, re-apply a template or add the rule in Settings > Security."
+POLICY_RULE_NEEDED = (
+    "Your organization's command policy has no rule that allows Oracle Cloud reads, so the agent's "
+    "oci commands will be refused. Ask an Aurora admin to add the \"Oracle Cloud read-only "
+    "operations\" rule in Settings > Security, or to connect Oracle Cloud themselves."
 )
+POLICY_RULE_FAILED = (
+    "Aurora could not check your organization's command policy for its read-only oci rule. If oci "
+    "commands are refused by policy, an admin can re-apply a template or add the rule in "
+    "Settings > Security."
+)
+_POLICY_NOTES = {"added": [POLICY_RULE_ADDED], "needed": [POLICY_RULE_NEEDED]}
 
 
-def _policy_note(user_id: str) -> list:
-    """Add the read-only oci rule to the org's command policy; what to tell the user about it.
+def _policy_note(user_id: str, org_id: str) -> list:
+    """See that the org's command policy allows oci reads; what to tell the user about it.
 
+    The rule is added only for someone who could add it in Settings: the
+    command policy is edited with "admin" access, a connector with less.
     A failure never fails the connect: the key is already stored.
     """
     try:
         from utils.auth.command_policy import ensure_oci_read_rule
-        return [POLICY_RULE_ADDED] if ensure_oci_read_rule(user_id) else []
+        from utils.auth.enforcer import enforce_with_reload
+        may_edit_policy = enforce_with_reload(user_id, org_id, "admin", "access")
+        return _POLICY_NOTES.get(ensure_oci_read_rule(user_id, org_id, may_edit_policy), [])
     except Exception as e:
-        logger.warning("[OCI] could not add the command policy rule for user %s: %s",
+        logger.warning("[OCI] could not check the command policy rule for user %s: %s",
                        user_id, type(e).__name__)
         return [POLICY_RULE_FAILED]
 
@@ -71,7 +82,7 @@ def oci_connect(user_id):
         org_id = resolve_org_id(user_id)
         owner = get_token_owner_id(user_id, PROVIDER, org_id=org_id)
         store_tokens_in_db(owner, blob, PROVIDER, org_id=org_id, schedule_prediscovery=False)
-        payload["notes"] += _policy_note(user_id)
+        payload["notes"] += _policy_note(user_id, org_id)
         logger.info("[OCI] connected for user %s, region %s", user_id, blob["region"])
         return jsonify(payload), 200
     except Exception as e:

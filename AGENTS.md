@@ -171,6 +171,11 @@ An action is a read when it leads with `list`, `get`, `summarize`, `search` or
   `-file`, `-file-path`, `-dir` or `-directory`) with a value other than `-`,
   `--from-json`, and a `file://` parameter value. A test walks every command of
   the installed CLI for file options these miss.
+- **Commands named like reads that start work** (`_NOT_READS`):
+  `generative-ai-inference … summarize-text` runs a model, `vn-monitoring
+  path-analysis get-path-analysis-adhoc` starts an analysis. A test compares
+  every read-named command with the HTTP method the CLI sends, and fails when a
+  service with a non-GET read is not one of those reviewed as queries.
 
 ```
 oci logging log-group --no-retry delete --log-group-id x    → 'delete' is not a read-only oci operation
@@ -180,21 +185,55 @@ oci os object get -bn b --name k --file -                   → it downloads the
 ```
 
 **The OCI connector is read-only in every mode**, and it holds a long-lived
-signing key, so `cloud_exec` adds three things for provider `oci`
+signing key, so `cloud_exec` adds five things for provider `oci`
 (`connectors/oci_connector/exec_env.py`):
 
 - **No shell.** The words before the first pipe are judged and then executed as
-  exactly that argument list, so `$`, globs, `;` and redirects mean nothing, and
+  that argument list, so `$`, globs, `;` and redirects mean nothing, and
   what was judged is what runs (in a terminal pod each word travels
   shell-quoted, so bash passes it on unchanged). After a pipe only `grep`, `head`, `tail`,
   `sort`, `uniq` and `wc` are accepted, and Aurora applies them itself in Python
   (`utils/kubectl/text_filters.py`), so no second program runs with the key.
+  A backslash-newline is joined first, as a shell would join it, and before
+  the guardrail sees the command: the org policy matches its rules against one
+  line.
+- **Only the services whose results have been checked** (`CONNECTOR_SERVICES`
+  in the grammar, 38 of the CLI's 168 with reads). A read-named command is not
+  enough: `database-migration connection get` returns a private SSH key as
+  `ssh-key`, `identity-domains my-device get` a TOTP `seed`, `apm-synthetics
+  monitor get` request bodies with client secrets. To add a service, run the
+  contract tests with it in the list: they walk every field its reads can
+  return in the installed CLI, and fail on each free-form map and each text
+  field named or described like a secret that `redact.py` does not remove and
+  the test does not name as looked at (`KEPT_MAPS`, `REVIEWED_TEXT`).
+- **Secret values are removed from results** (`redact.py`). Many ordinary
+  reads return a secret beside the state they report (`compute
+  volume-attachment list` has the CHAP secret, `network virtual-circuit get` the
+  BGP key), so refusing them would cost the reads an investigation starts with.
+  A field named as a secret loses its value; the free-form fields where people
+  keep secrets under their own names (function `config`, container environment
+  and arguments, instance `metadata`, Resource Manager variables and Terraform
+  outputs, health-check headers: `USER_SETTINGS`, by service) keep their names
+  and lose every value; a webhook address keeps its scheme and host
+  (`URL_SETTINGS`); and in any other text a private key block, the password
+  inside a URL and the token of a pre-authenticated request path are removed.
+  For this to hold, **Aurora applies `--query` itself**: `--query`, `--output`
+  and `--raw-output` are taken off the command, the CLI prints its whole JSON
+  result, the values are removed, and only then is the query applied. Left to
+  the CLI, `--query 'data[0]."chap-secret"'` returns a bare value that nothing
+  downstream can recognise. The query runs in a child process with a memory,
+  CPU and output limit, because a short query can ask for a result of any size
+  (`data|[@,@]|[@,@]|…`). A result that is not JSON is withheld unless it is
+  help, a version, or one of the streamed diagnostics. A secret kept in an
+  ordinary field (a description, a tag, a firewall rule's condition) is not
+  recognised: the IAM policy is what covers that.
 - **No switch of identity or endpoint** (`oci_connector_rejection`): `--auth`,
   `--profile`, `--config-file`, `--endpoint`, `--proxy`, `--debug` and their
   relatives are refused, and so is a `--region` not shaped like a region (the
   CLI puts it straight into the hostname). `oci compute instance list --auth
-  instance_principal` would act as the host Aurora runs on. The check runs
-  before a credential is loaded.
+  instance_principal` would act as the host Aurora runs on. `--latest-version`
+  and `--release-info` are refused too: they fetch a page from pypi.org or
+  github.com. The check runs before a credential is loaded.
 - **The key never appears on a command line.** The CLI is configured from
   environment variables only, with a `HOME` that does not exist, and the key
   reaches a terminal pod over stdin whoever calls `terminal_run`

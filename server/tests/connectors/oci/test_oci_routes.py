@@ -12,6 +12,7 @@ pytest.importorskip("flask")
 USER = "11111111-2222-3333-4444-555555555555"
 OWNER = "99999999-2222-3333-4444-555555555555"
 OWNER_IN = {"org-of-this-request": OWNER}  # the owner is looked up in the org the request was authorized for
+ADMIN_GRANT = ("connectors", "write")  # what this caller holds; the fixture answers "admin" from it
 BLOB = {"tenancy_ocid": "ocid1.tenancy.oc1..t", "region": "us-ashburn-1", "private_key": "-----BEGIN PRIVATE KEY-----"}
 
 
@@ -30,7 +31,11 @@ def routes(monkeypatch):
                         lambda user_id, blob, provider, **kw: oci_routes.stored.append((user_id, blob, kw)))
     monkeypatch.setattr(oci_routes, "delete_user_secret",
                         lambda user_id, provider: oci_routes.deleted.append(user_id) or (True, 1))
-    monkeypatch.setattr("utils.auth.command_policy.ensure_oci_read_rule", lambda user_id: False)
+    oci_routes.policy_calls = []
+    monkeypatch.setattr("utils.auth.command_policy.ensure_oci_read_rule",
+                        lambda *args: oci_routes.policy_calls.append(args) or "")
+    monkeypatch.setattr("utils.auth.enforcer.enforce_with_reload",
+                        lambda user_id, org_id, resource, action: (resource, action) == ADMIN_GRANT)
     monkeypatch.setattr(service, "connect", lambda body: (200, {"success": True, "notes": ["n"]}, dict(BLOB)))
     return oci_routes
 
@@ -57,7 +62,8 @@ def test_connect_overwrites_the_owners_secret_in_place(routes):
 
 
 @pytest.mark.parametrize("policy, notes", [
-    (lambda user_id: True, lambda routes: ["n", routes.POLICY_RULE_ADDED]),
+    (lambda *args: "added", lambda routes: ["n", routes.POLICY_RULE_ADDED]),
+    (lambda *args: "needed", lambda routes: ["n", routes.POLICY_RULE_NEEDED]),
     (_raises(RuntimeError("postgres://user:hunter2@db/aurora")), lambda routes: ["n", routes.POLICY_RULE_FAILED]),
 ])
 def test_the_policy_step_is_reported_and_its_failure_does_not_fail_the_connect(routes, monkeypatch, caplog,
@@ -67,6 +73,14 @@ def test_the_policy_step_is_reported_and_its_failure_does_not_fail_the_connect(r
     assert (status, payload["notes"]) == (200, notes(routes))
     assert len(routes.stored) == 1
     assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("grant, may_edit", [(("connectors", "write"), False), (("admin", "access"), True)])
+def test_only_someone_who_may_edit_the_command_policy_adds_its_rule(routes, monkeypatch, grant, may_edit):
+    # Connecting needs "connectors" write; the command policy is edited with "admin" access.
+    monkeypatch.setattr(sys.modules[__name__], "ADMIN_GRANT", grant)
+    _call(routes.oci_connect, json={})
+    assert routes.policy_calls == [(USER, "org-of-this-request", may_edit)]
 
 
 def test_a_refused_connect_is_passed_through_and_stores_nothing(routes, monkeypatch):

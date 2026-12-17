@@ -1,5 +1,7 @@
 """Running one `oci` command for cloud_exec: what is accepted, its environment, its result."""
 
+import json
+
 import pytest
 
 from _oci_helpers import TENANCY, USER, pem, rsa_key
@@ -30,18 +32,56 @@ def _refusal(command) -> str:
 
 # --- what runs -------------------------------------------------------------------
 
+PLAIN = ["oci", "compute", "instance", "list", "--compartment-id", "ocid1.compartment.oc1..aaaa"]
+
+
 def test_the_words_before_the_pipe_run_and_the_filters_are_parsed_not_run():
-    argv, filters = parse_oci_command(LIST + " --query 'data[*].\"display-name\"' | grep -i prod | head -5")
-    assert argv == ["oci", "compute", "instance", "list", "--compartment-id", "ocid1.compartment.oc1..aaaa",
-                    "--query", 'data[*]."display-name"']
-    assert [f.program for f in filters] == ["grep", "head"]
-    assert parse_oci_command("  " + LIST + "\n") == (argv[:6], [])
+    argv, output = parse_oci_command(LIST + " | grep -i prod | head -5")
+    assert argv == PLAIN
+    assert [f.program for f in output.filters] == ["grep", "head"]
+    argv, output = parse_oci_command("  " + LIST + "\n")
+    assert (argv, output.filters, output.query, output.service) == (PLAIN, [], "", "compute")
 
 
 def test_nothing_on_the_line_is_expanded():
-    argv, filters = parse_oci_command(LIST + " --display-name $OCI_CLI_KEY_CONTENT --lifecycle-state /pro*/self")
+    argv, output = parse_oci_command(LIST + " --display-name $OCI_CLI_KEY_CONTENT --lifecycle-state /pro*/self")
     assert argv[-3:] == ["$OCI_CLI_KEY_CONTENT", "--lifecycle-state", "/pro*/self"]
-    assert filters == []
+    assert output.filters == []
+
+
+@pytest.mark.parametrize("command", [
+    "oci compute instance list \\\n  --compartment-id ocid1.compartment.oc1..aaaa",
+    "oci \\\ncompute instance list \\\r\n --compartment-id ocid1.compartment.oc1..aaaa",
+    'oci compute instance list --compartment-id "ocid1.compartment\\\n.oc1..aaaa"',
+])
+def test_a_line_continued_with_a_backslash_is_joined_first(command):
+    assert parse_oci_command(command)[0] == PLAIN
+
+
+def test_a_backslash_and_newline_inside_single_quotes_are_text():
+    argv, _ = parse_oci_command(LIST + " --display-name 'a\\\nb' --all")
+    assert argv[-3:] == ["--display-name", "a\\\nb", "--all"]
+
+
+@pytest.mark.parametrize("options", [
+    " --query 'data[*].id' --output table --raw-output",
+    " --query='data[*].id' --output=table --raw-output",
+])
+def test_the_options_that_shape_output_are_taken_off_the_command(options):
+    # Wherever they stand: a root option is read anywhere on the line.
+    argv, output = parse_oci_command("oci --raw-output compute instance list" + options
+                                     + " --compartment-id ocid1.compartment.oc1..aaaa")
+    assert argv == PLAIN
+    assert (output.query, output.raw) == ("data[*].id", True)
+
+
+def test_a_query_that_is_not_jmespath_is_refused_before_anything_runs():
+    assert "could not read the --query value" in _refusal(LIST + " --query 'data[['")
+
+
+@pytest.mark.parametrize("command, region", [(LIST, ""), (LIST + " --region eu-frankfurt-1", "eu-frankfurt-1")])
+def test_the_region_a_command_names_is_reported(command, region):
+    assert parse_oci_command(command)[1].region == region
 
 
 @pytest.mark.parametrize("command, reason", [
@@ -126,22 +166,112 @@ def test_no_connection_is_refused(token_data):
 
 # --- result ----------------------------------------------------------------------
 
-def _filters(pipeline):
-    return parse_oci_command(LIST + pipeline)[1]
+def _output(suffix="", command=LIST):
+    return parse_oci_command(command + suffix)[1]
 
 
-@pytest.mark.parametrize("pipeline, stdout, expected", [
-    ("", '{"data": []}\n', '{"data": []}\n'),
+INSTANCES = {"data": [{"display-name": "prod-a", "shape": "VM.Standard3.Flex"},
+                      {"display-name": "dev-b", "shape": "VM.Standard.E4.Flex"}]}
+PRINTED = json.dumps(INSTANCES, indent=2) + "\n"
+
+
+@pytest.mark.parametrize("suffix, stdout, expected", [
+    ("", json.dumps(INSTANCES), PRINTED),
     ("", "  \n", NO_RESULTS),               # the CLI prints nothing at all for an empty list
     (" | grep zzz", "", NO_RESULTS),         # nothing to filter is not "no match"
     (" | wc -l", "", "0"),                   # but a count of nothing is still a count
-    (" | grep -c b", "", "0"),
-    (" | grep -c b", "a\nb\nb\n", "2"),
-    (" | grep b | tail -1", "a\nb1\nb2", "b2"),
-    (" | grep zzz", "a\nb\n", NO_MATCHES),
+    (" | grep -c name", "", "0"),
+    (" | grep -c name", PRINTED, "2"),
+    (" | grep name | tail -1", PRINTED, '      "display-name": "dev-b",'),
+    (" | grep zzz", PRINTED, NO_MATCHES),
+    (" --query 'data[?shape==`none`] | [0]'", PRINTED, NO_MATCHES),  # a query that selects nothing
+    (" --query 'data[*].\"display-name\"' --output table | grep prod", PRINTED, '  "prod-a",'),
+    (" --query 'data[0].\"display-name\"'", PRINTED, '"prod-a"\n'),
+    (" --query 'data[0].\"display-name\"' --raw-output", PRINTED, "prod-a\n"),
 ])
-def test_a_success_has_its_filters_applied_in_python(pipeline, stdout, expected):
-    assert finish_oci_result(_filters(pipeline), 0, stdout, "warning") == (0, expected, "warning")
+def test_a_success_is_shaped_and_filtered_in_python(suffix, stdout, expected):
+    assert finish_oci_result(_output(suffix), 0, stdout, "warning") == (0, expected, "warning")
+
+
+ATTACHMENT = json.dumps({"data": [{"chap-secret": "hunter2", "chap-username": "u",
+                                   "metadata": {"user_data": "aHVudGVyMg=="}}]})
+
+
+@pytest.mark.parametrize("suffix", [
+    "",
+    " --query 'data[0].\"chap-secret\"' --raw-output",              # the bare value
+    " --query 'data[].{name: \"chap-secret\"}'",                    # under another name
+    " --query 'data[0].metadata.user_data'",
+    " --query 'data[*].*'",
+    " --output table",
+    " | grep -i -e secret -e user_data",
+])
+def test_no_shaping_brings_a_secret_value_back(suffix):
+    # The CLI is run without the query, so the query only ever sees the redacted result.
+    returncode, stdout, _ = finish_oci_result(
+        _output(suffix, "oci compute volume-attachment list --compartment-id x"), 0, ATTACHMENT, "")
+    assert returncode == 0
+    assert "hunter2" not in stdout
+    assert "aHVudGVyMg" not in stdout
+    assert "[removed by Aurora]" in stdout
+
+
+@pytest.mark.parametrize("command", [
+    "oci compute instance list --help",
+    "oci --version",
+    "oci compute console-history get-content --instance-console-history-id x --file -",
+])
+def test_help_a_version_and_a_streamed_diagnostic_are_text(command):
+    assert finish_oci_result(_output("", command), 0, "Usage: oci ...\n", "") == (0, "Usage: oci ...\n", "")
+
+
+@pytest.mark.parametrize("command", [
+    LIST,
+    LIST + " --display-name --help",   # the CLI reads this --help as the display name
+    "oci compute instance list -h --all",
+])
+def test_any_other_result_that_is_not_json_is_withheld(command):
+    returncode, stdout, stderr = finish_oci_result(_output("", command), 0, "chap-secret: hunter2\n", "")
+    assert (returncode, stdout) == (1, "")
+    assert "not JSON" in stderr
+    assert "hunter2" not in stderr
+
+
+@pytest.mark.parametrize("query", [
+    "data" + "|[@,@]" * 40,                             # two references to one list, forty times over
+    "data" + "|[to_string(@),to_string(@)]" * 60,       # the same, as text that is really built
+    "ceil(`1e999`)",                                    # an error jmespath does not call its own
+])
+def test_a_query_runs_apart_from_the_server_and_within_limits(query, monkeypatch):
+    from connectors.oci_connector import exec_env
+    monkeypatch.setattr(exec_env, "QUERY_MEMORY_BYTES", 256 * 1024 * 1024)
+    monkeypatch.setattr(exec_env, "QUERY_CPU_SECONDS", 2)
+    returncode, stdout, stderr = finish_oci_result(_output(" --query '%s'" % query), 0, PRINTED, "")
+    assert (returncode, stdout) == (1, "")
+    assert stderr.startswith("Aurora could not apply --query: it failed.")
+
+
+def test_the_process_that_runs_a_query_is_given_nothing_of_the_servers(monkeypatch):
+    from connectors.oci_connector import exec_env
+    seen = {}
+    real = exec_env.subprocess.run
+
+    def run(argv, **kwargs):
+        seen.update(kwargs, argv=argv)
+        return real(argv, **kwargs)
+
+    monkeypatch.setenv("VAULT_TOKEN", "server-secret")
+    monkeypatch.setattr(exec_env.subprocess, "run", run)
+    assert finish_oci_result(_output(" --query 'data[0]'"), 0, ATTACHMENT, "")[0] == 0
+    assert seen["env"] == {"PATH": exec_env.os.defpath}
+    assert seen["argv"][1] == "-I"                      # no PYTHON* variable, no user site, no current directory
+    assert "hunter2" not in seen["input"].decode()      # it is handed the result without its secrets
+
+
+def test_a_query_that_fails_on_the_data_is_an_ordinary_failure():
+    result = finish_oci_result(_output(" --query 'length(data[0].shape, `1`)'"), 0, PRINTED, "")
+    assert result[:2] == (1, "")
+    assert result[2].startswith("Aurora could not apply --query: ")
 
 
 def test_a_filter_that_cannot_finish_is_an_ordinary_failure(monkeypatch):
@@ -152,7 +282,7 @@ def test_a_filter_that_cannot_finish_is_an_ordinary_failure(monkeypatch):
         raise FilterError("the output is too large to filter")
 
     monkeypatch.setattr(exec_env, "apply", too_large)
-    assert finish_oci_result(_filters(" | grep a"), 0, "a\n", "") == (
+    assert finish_oci_result(_output(" | grep a"), 0, PRINTED, "") == (
         1, "", "Aurora could not apply the output filter: the output is too large to filter")
 
 
@@ -164,8 +294,9 @@ def test_a_filter_that_cannot_finish_is_an_ordinary_failure(monkeypatch):
 ])
 def test_a_failure_not_worth_retrying_gets_advice_before_the_cli_error(returncode, code, phrases):
     stderr = 'ServiceError:\n{\n  "code": "%s",\n  "status": 400\n}\n' % code
-    result = finish_oci_result(_filters(" | grep a"), returncode, "partial", stderr)
-    assert result[:2] == (returncode, "partial")  # a failure is never filtered
+    result = finish_oci_result(_output(" | grep a"), returncode, ATTACHMENT, stderr)
+    # What a failed command had printed was never checked for secrets.
+    assert result[:2] == (returncode, "")
     for phrase in phrases:
         assert phrase in result[2].split("\n\nOriginal error:\n")[0]
     assert result[2].endswith("\n\nOriginal error:\n" + stderr.strip())
@@ -173,4 +304,4 @@ def test_a_failure_not_worth_retrying_gets_advice_before_the_cli_error(returncod
 
 def test_any_other_failure_is_untouched():
     stderr = "Error: Missing option(s) --compartment-id."
-    assert finish_oci_result([], 2, None, stderr) == (2, "", stderr)
+    assert finish_oci_result(_output(), 2, None, stderr) == (2, "", stderr)

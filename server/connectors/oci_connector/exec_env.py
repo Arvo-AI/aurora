@@ -1,10 +1,18 @@
 """Running one `oci` command for cloud_exec: what may run, its environment, its result.
 
 No shell reads the command. The words before the first pipe are judged and then
-executed as exactly that argument list (in a terminal pod each word travels
-quoted, so bash passes it on unchanged), and the text filters after it are
-applied in Python (utils/kubectl/text_filters.py), so no second program runs
-with the signing key and nothing on the line is expanded.
+executed as that argument list (in a terminal pod each word travels quoted, so
+bash passes it on unchanged), and the text filters after it are applied in
+Python (utils/kubectl/text_filters.py), so no second program runs with the
+signing key and nothing on the line is expanded.
+
+One thing is taken off the list before it runs: `--query`, `--output` and
+`--raw-output`. The CLI then prints its whole JSON result, Aurora removes the
+secret values from it (redact.py) and applies the query itself. Left to the
+CLI, a query could rename a secret field or return its bare value, and nothing
+after that could tell it was one. The query runs in a child process with a
+memory, time and output limit: a short query can ask for a result of any size
+(`data|[@,@]|[@,@]|...` doubles at every step), and this process is the server.
 
 The CLI is configured entirely from environment variables. The private key
 travels as `OCI_CLI_KEY_CONTENT`, which the terminal layer delivers over stdin
@@ -17,11 +25,20 @@ endpoint. With no home there is no `~/.oci` to plant
 Nothing in this module logs, and no value it builds may be logged.
 """
 
+import json
+import os
 import shlex
-from typing import Mapping
+import subprocess
+import sys
+from typing import Mapping, NamedTuple
 
+import jmespath
+
+from connectors.oci_connector.redact import redact
 from utils.kubectl.text_filters import FilterError, apply, parse
-from utils.security.oci_cli_grammar import oci_connector_rejection
+from utils.security.oci_cli_grammar import (
+    OUTPUT_FLAG, STREAMED_READS, oci_connector_rejection, parse_oci, split_output_options,
+)
 
 OCI_CLI_HOME = "/nonexistent"
 
@@ -32,7 +49,7 @@ _REQUIRED_FIELDS = {
 }
 
 NO_RESULTS = "(no results)"
-NO_MATCHES = "(no lines matched the filter)"
+NO_MATCHES = "(nothing matched the query or filter)"
 
 _READ_ONLY = (
     "The Oracle Cloud connector is read-only in every mode and refused this command: %s. "
@@ -71,17 +88,75 @@ class OciRefused(ValueError):
     """The connector will not run this command. Its text is for the agent."""
 
 
-def parse_oci_command(command: str) -> tuple:
-    """``(argv, filters)`` for a command the connector accepts. Raises OciRefused."""
+class OciOutput(NamedTuple):
+    """What Aurora does to a command's result before the agent sees it."""
+    filters: list          # the text filters after a pipe
+    query: str = ""        # the --query expression, applied after the secret values are gone
+    raw: bool = False      # --raw-output: a string result is printed without quotes
+    service: str = ""      # first word of the command path, for the redaction
+    text: bool = False     # the result is not JSON: a streamed diagnostic, help, a version
+    region: str = ""       # the command's --region, when it names one
+
+
+def join_continued_lines(command: str) -> str:
+    """*command* without its backslash-newline pairs, as a shell would read it.
+
+    Inside single quotes the pair is literal text and stays. cloud_exec joins
+    the command before anything judges it: the org's command policy matches
+    its rules against one line, and would refuse a continued read.
+    """
+    command = command.replace("\r\n", "\n")
+    out, quote, i = [], "", 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'":
+            pair = command[i:i + 2]
+            if pair != "\\\n":
+                out.append(pair)
+            i += 2
+            continue
+        if ch == quote:
+            quote = ""
+        elif not quote and ch in "'\"":
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _output_plan(judged: list, filters: list) -> tuple:
+    """``(argv to run, OciOutput)`` for the judged words *judged*. Raises OciRefused."""
+    # `--output table` is dropped with the rest: the result is always JSON.
+    argv, shaping = split_output_options(judged)
+    query = shaping.get("--query") or ""
     try:
-        head, filters = parse(command.strip())
-        argv = shlex.split(head)
+        if query:
+            jmespath.compile(query)
+    except (RecursionError, TypeError, ValueError):  # JMESPathError is a ValueError
+        raise OciRefused("The Oracle Cloud connector could not read the --query value as a "
+                         "JMESPath expression. Correct it, or leave --query out.") from None
+    command = parse_oci(judged)
+    # Help is recognised only as `oci <command path> --help`, nothing else on
+    # the line: after any other option the word could be that option's value,
+    # and the output a real result.
+    asks_for_help = judged[1:-1] == list(command.path) and judged[-1] in ("-h", "--help", "-?")
+    text = not command.path or command.path in STREAMED_READS or asks_for_help
+    return argv, OciOutput(filters, query, bool(shaping.get(OUTPUT_FLAG)),
+                           command.path[0] if command.path else "", text,
+                           dict(command.root).get("--region") or "")
+
+
+def parse_oci_command(command: str) -> tuple:
+    """``(argv to run, OciOutput)`` for a command the connector accepts. Raises OciRefused."""
+    try:
+        head, filters = parse(join_continued_lines(command).strip())
+        judged = shlex.split(head)
     except ValueError as refused:  # FilterError, or an unbalanced quote
         raise OciRefused(_FILTERS % str(refused).rstrip(".")) from None
-    reason = oci_connector_rejection(argv)
+    reason = oci_connector_rejection(judged)
     if reason:
         raise OciRefused(_READ_ONLY % reason)
-    return argv, filters
+    return _output_plan(judged, filters)
 
 
 def build_oci_env(token_data: Mapping | None, environ: Mapping[str, str]) -> dict:
@@ -116,23 +191,108 @@ def build_oci_env(token_data: Mapping | None, environ: Mapping[str, str]) -> dic
     }
 
 
-def finish_oci_result(filters: list, returncode: int, stdout: str, stderr: str) -> tuple:
+# The --query of a command, run by a child process: this text is its program.
+# argv: where jmespath is installed, then the limits on memory (bytes), CPU
+# (seconds) and output (characters). stdin: {"query", "raw", "data"} as JSON.
+# Exit 3 is a query the data does not fit (reason on stderr), 4 a result over
+# the output limit; killed or out of memory is anything else.
+_QUERY_PROGRAM = r"""
+import json, resource, sys
+memory, seconds, limit = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
+sys.path.append(sys.argv[1])
+import jmespath
+from jmespath.exceptions import JMESPathError
+job = json.loads(sys.stdin.buffer.read())
+try:
+    found = jmespath.search(job["query"], job["data"])
+except JMESPathError as refused:
+    sys.stderr.write(str(refused)[:300])
+    sys.exit(3)
+if found is not None:
+    text = found if job["raw"] and isinstance(found, str) else json.dumps(found, indent=2, allow_nan=False)
+    if len(text) > limit:
+        sys.exit(4)
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+"""
+QUERY_MEMORY_BYTES = 768 * 1024 * 1024
+QUERY_CPU_SECONDS = 5
+QUERY_WALL_SECONDS = 20
+# A query can repeat what it selects, so its result may be larger than the
+# CLI's output, within reason.
+QUERY_OUTPUT_FLOOR = 1_000_000
+
+
+class QueryFailed(ValueError):
+    """The --query could not be applied. Its text is for the agent."""
+
+
+def _query(expression: str, raw: bool, data) -> str:
+    """What the JMESPath *expression* selects from *data*, as the CLI would print it. Raises QueryFailed."""
+    job = json.dumps({"query": expression, "raw": raw, "data": data})
+    try:
+        child = subprocess.run(
+            [sys.executable, "-I", "-c", _QUERY_PROGRAM, os.path.dirname(os.path.dirname(jmespath.__file__)),
+             str(QUERY_MEMORY_BYTES), str(QUERY_CPU_SECONDS), str(QUERY_OUTPUT_FLOOR + 2 * len(job))],
+            input=job.encode("utf-8"), capture_output=True, timeout=QUERY_WALL_SECONDS,
+            env={"PATH": os.defpath}, cwd="/", check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise QueryFailed("it did not finish in time. Use a simpler query.") from None
+    if child.returncode == 0:
+        return child.stdout.decode("utf-8", "replace")
+    if child.returncode == 3:
+        raise QueryFailed(child.stderr.decode("utf-8", "replace")[:300])
+    raise QueryFailed("it failed. Its result is too large, or it needs too much memory or time, or "
+                      "a value in it cannot be printed. Use a simpler query.")
+
+
+def _shown(output: OciOutput, stdout: str) -> str:
+    """The CLI's JSON result without secret values, then shaped by the command's --query.
+
+    Raises ValueError for a result that should be JSON and is not: it cannot be
+    searched for secrets, so it is not shown.
+    """
+    if output.text or not stdout.strip():
+        return stdout
+    data = redact(json.loads(stdout), output.service)
+    if output.query:
+        return _query(output.query, output.raw, data)
+    return json.dumps(data, indent=2) + "\n"
+
+
+def _success(output: OciOutput, stdout: str, stderr: str) -> tuple:
+    """The result of a command that exited 0, or the failure Aurora makes of it."""
+    try:
+        shown = _shown(output, stdout)
+        filtered = apply(output.filters, shown) if output.filters else shown
+    except QueryFailed as refused:
+        return 1, "", "Aurora could not apply --query: %s" % refused
+    except FilterError as refused:
+        return 1, "", "Aurora could not apply the output filter: %s" % refused
+    except (ValueError, RecursionError):
+        return 1, "", ("The command succeeded, but its output was not JSON. Aurora could "
+                       "not check it for secrets, so it is not shown.")
+    if filtered.strip():  # `wc -l` and `grep -c` answer 0 for no output
+        return 0, filtered, stderr
+    return 0, NO_MATCHES if stdout.strip() else NO_RESULTS, stderr
+
+
+def finish_oci_result(output: OciOutput, returncode: int, stdout: str, stderr: str) -> tuple:
     """``(returncode, stdout, stderr)`` as the agent should see them.
 
-    A success has its filters applied, and says so when nothing is left: the
-    CLI prints nothing at all for an empty list. A failure the agent should not
-    retry gets advice in front of the CLI's own error.
+    A success loses its secret values, then has the query and the filters
+    applied, and says so when nothing is left: the CLI prints nothing at all
+    for an empty list. A failure the agent should not retry gets advice in
+    front of the CLI's own error.
     """
     stdout, stderr = stdout or "", stderr or ""
     if returncode == 0:
-        try:
-            filtered = apply(filters, stdout) if filters else stdout
-        except FilterError as refused:
-            return 1, "", "Aurora could not apply the output filter: %s" % refused
-        if filtered.strip():  # `wc -l` and `grep -c` answer 0 for no output
-            return 0, filtered, stderr
-        return 0, NO_MATCHES if stdout.strip() else NO_RESULTS, stderr
+        return _success(output, stdout, stderr)
     # terminal_run reports a timeout as exit 124.
     hint = _TIMEOUT if returncode == 124 else next(
         (advice for marker, advice in _HINTS if marker in stderr or marker in stdout), None)
-    return returncode, stdout, "%s\n\nOriginal error:\n%s" % (hint, stderr.strip()) if hint else stderr
+    # The CLI reports a failure on stderr. Whatever it had printed by then was
+    # not checked for secrets, so only a text result is passed on.
+    return (returncode, stdout if output.text else "",
+            "%s\n\nOriginal error:\n%s" % (hint, stderr.strip()) if hint else stderr)

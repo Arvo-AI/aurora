@@ -28,7 +28,9 @@ Pass each command below, without the `oci` prefix, as `cloud_exec('oci', 'iam re
 - **`(no results)` means an empty list.** A wrong compartment or region also returns nothing.
 - **`NotAuthorizedOrNotFound` (404)** means the resource does not exist OR Aurora's OCI user lacks permission; Oracle does not say which. Do not retry; state both and suggest a statement for that resource type only, e.g. `Allow group <aurora-group> to read <resource-type> in compartment <name>`, as in the setup guide's policy. Never suggest `all-resources`.
 - **Pagination.** Only the first page returns without `--all`; use `--limit N` for a sample.
-- **Keep output small** with `--query '<JMESPath>'`, single-quoted. Results are under `data`; fields are kebab-case, so double-quote them: `data[].{name:"display-name",state:"lifecycle-state"}`. Filter with `` data[?"lifecycle-state"==`RUNNING`] ``.
+- **Other services are refused.** A refusal naming the service is final; say it is outside this connector.
+- **`[removed by Aurora]`** marks a secret hidden on purpose (passwords, tokens, keys, function `config`, instance `metadata`, environment variables). Say it is set but hidden.
+- **Keep output small** with `--query '<JMESPath>'`, single-quoted. Output is always JSON (`--output table` is ignored). Results are under `data`; fields are kebab-case, so double-quote them: `data[].{name:"display-name",state:"lifecycle-state"}`. Filter with `` data[?"lifecycle-state"==`RUNNING`] ``.
 - **A timeout usually means throttling:** narrow the query.
 - **Times** are RFC 3339 UTC (`2026-12-16T10:00:00Z`).
 - **With other clouds connected,** always pass `'oci'` as the provider.

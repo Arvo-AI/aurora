@@ -21,10 +21,14 @@ During an investigation, or when someone asks in chat, the agent can look at:
 
 It can do this in any region your tenancy is subscribed to.
 
+Aurora reads a fixed list of Oracle Cloud services, the ones an incident investigation uses. In the `oci` CLI's names: `announce`, `audit`, `autoscaling`, `bv`, `ce`, `certificates`, `compute`, `compute-management`, `container-instances`, `db`, `dns`, `events`, `fn`, `fs`, `health-checks`, `iam`, `kms`, `lb`, `limits`, `logging`, `logging-search`, `monitoring`, `mysql`, `network`, `nlb`, `nosql`, `ons`, `os`, `psql`, `queue`, `redis`, `resource-manager`, `search`, `streaming`, `usage-api`, `vn-monitoring`, `waf` and `work-requests`. A command for any other service is refused, whatever your IAM policy allows: see [Secrets inside results](#secrets-inside-results) for why.
+
 ## What Aurora will not do
 
 - **Change anything.** Aurora refuses every Oracle Cloud (`oci`) command that creates, changes or deletes a resource, in every chat mode, whatever your IAM policy would allow. When a fix is needed, the agent writes out the command for a person to review and run.
-- **Fetch credentials.** Aurora refuses `oci` commands that return credentials: Vault secret contents, auth tokens, API keys, Autonomous Database wallets, Windows initial passwords, and Terraform state from Resource Manager.
+- **Fetch credentials.** Aurora refuses `oci` commands whose purpose is to return a credential: Vault secret contents, auth tokens, API keys, Autonomous Database wallets, Windows initial passwords, and Terraform state from Resource Manager.
+- **Show secrets that come back with other details.** Many ordinary reads return a secret beside the state they report: a volume attachment includes its CHAP secret, a FastConnect virtual circuit its BGP key, a function its configuration. Aurora removes these values before the agent sees the result, so they are not shown in the chat or saved in its history. See [Secrets inside results](#secrets-inside-results) for what is covered and what is not.
+- **Read a service it has not checked.** Aurora can only remove secrets from results whose fields it knows, so it reads the services listed above and refuses the rest, for example Identity Domains, Database Migration, Data Integration, GoldenGate and API Gateway, whose results carry credentials under names that do not say so.
 - **Switch identity or endpoint.** Aurora refuses `oci` options that would use another profile, another key, a session token, a different endpoint, or a raw API request.
 - **Run Terraform** against the tenancy.
 
@@ -42,8 +46,8 @@ These refusals are enforced by Aurora's software. They are one of three layers, 
 Three independent layers sit between Aurora and your tenancy. Each is configured and enforced separately, so a mistake in one is not a mistake in the others.
 
 1. **The IAM policy at Oracle**, which you write and control. Oracle evaluates it on every API call and refuses anything no policy allows. If your tenancy has enabled deny policies, a `deny` statement overrides the `Allow` lines below.
-2. **The connector's read-only enforcement** in Aurora. Every `oci` command the agent tries is classified before it runs; anything that is not a read, returns a credential, or switches identity or endpoint is refused. This applies in every chat mode, whatever the IAM policy allows.
-3. **Your organization's command policy** in Aurora (**Settings → Security**). If that policy already has allow rules and none of them is the **Oracle Cloud read-only operations** rule, connecting adds that one rule; otherwise it changes nothing. An Aurora admin can disable the rule there (a deleted rule is added again the next time Oracle Cloud is connected), and can stop the agent from querying a particular service by adding a deny rule for it.
+2. **The connector's read-only enforcement** in Aurora. Every `oci` command the agent tries is classified before it runs; anything that is not a read, returns a credential, belongs to a service Aurora has not checked, or switches identity or endpoint is refused, and secret values are removed from the results of the reads that do run. This applies in every chat mode, whatever the IAM policy allows.
+3. **Your organization's command policy** in Aurora (**Settings → Security**). If that policy already has allow rules and none of them is the **Oracle Cloud read-only operations** rule, the agent's `oci` commands are refused until the rule is there. When an Aurora admin connects Oracle Cloud, Aurora adds that one rule and says so. When someone who is not an admin connects, Aurora adds nothing and tells them an admin has to add the rule. An admin can disable or delete the rule in **Settings → Security** (a deleted rule comes back only when an admin connects Oracle Cloud again), and can stop the agent from querying a particular service by adding a deny rule for it.
 
 Layers 2 and 3 limit what Aurora runs. Only layer 1 limits what the key itself can do, wherever it is used, which is why the policy below grants nothing Aurora should not read.
 
@@ -138,9 +142,27 @@ What each line grants, from Oracle's [policy reference](https://docs.oracle.com/
 **What this policy still exposes, so you can judge it:**
 
 - `inspect` on IAM policies returns the policy statements themselves, and `inspect` on networking returns the full contents of security lists and route tables. Oracle documents both as exceptions to "inspect hides details". `inspect all-resources` also lists users and groups by name, and lists object names in buckets (`ListObjects` needs only `inspect objects`).
-- `read instances` returns user-provided instance metadata, which includes any cloud-init `user_data`. If your teams put secrets into instance metadata, Aurora can read them.
+- `read instances` returns user-provided instance metadata, which includes any cloud-init `user_data`. Aurora removes the values of instance metadata from what the agent sees (see below), but the key itself can still read them.
 - `read log-content` returns whatever your services write to OCI Logging.
 - `read audit-events` returns the audit trail of API calls in the tenancy, including who made them.
+
+#### Secrets inside results
+
+Aurora removes these values from the result of an `oci` command before the agent sees it:
+
+- **Fields that Oracle names as secrets**, in any command: a field whose name contains `password`, `secret`, `token`, `passphrase` or `credential`, a key that is not a public key or an identifier (`bgp-md5-auth-key`, `api-key`, `private-key`), an `Authorization` header in an audit event, a pre-authenticated request URL. The field stays in the result with its value replaced by `[removed by Aurora]`. A field that only points at a secret, such as `secret-id`, is left as it is.
+- **Free-form settings where teams keep secrets under their own names**: a function's or Functions application's `config`; a container's environment variables, command, arguments and mounted configuration files; a compute instance's and instance configuration's `metadata` (which holds `user_data`) and iPXE script; an OKE node pool's node metadata and a cluster add-on's configuration; Resource Manager stack and job variables, the values of a job's Terraform outputs, and the attributes of the resources a job manages; an OCI Cache user's ACL string; the data a network load balancer's TCP or UDP health check sends; an Object Storage bucket's user metadata; the headers a health check sends; the header values a load balancer rule adds; a SAML identity provider's extra attributes. The names stay and every value is removed, so the agent can see that `DB_HOST` is set but not what it is set to.
+- **Webhook addresses**: a notification subscription's endpoint and a Functions application's syslog URL keep their scheme and host (`https://hooks.slack.com/[removed by Aurora]`), because the rest of such an address is often a token. An email address is left as it is.
+- **In any other text**: a private key block, the password inside a URL (`postgres://app:[removed by Aurora]@db`), and the token in the path of a pre-authenticated Object Storage request.
+
+This works only for results whose fields Aurora knows. For each service on the list above, every field its read commands can return was looked at, and a test repeats that walk against the installed `oci` CLI, so a field Oracle adds later fails the test until someone has looked at it. That is why Aurora refuses services that are not on the list.
+
+What this does not cover:
+
+- **A secret kept in an ordinary field**, such as a description, a display name, a tag, or the condition of a firewall or routing rule that compares a header with a shared value. Aurora cannot tell it from any other text.
+- **Console history.** The serial console output of an instance is text, and is shown as the instance printed it.
+- **Logs.** `read log-content` returns whatever your services write to OCI Logging. A log line that prints a password is shown as it was written, except for JSON fields with one of the names above.
+- **The key.** This is what Aurora shows the agent, not what the key can read. Anyone holding the key could call Oracle directly, which is why the policy above grants as little as it does.
 
 #### Option B: broad
 

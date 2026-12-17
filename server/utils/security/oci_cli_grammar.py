@@ -52,6 +52,30 @@ _INFO_OPTIONS = frozenset({'-v', '--version', '-?', '-h', '--help'})
 READ_ACTION_LEADS = frozenset({'list', 'get', 'summarize', 'search', 'head'})
 # ...or is exactly one of these, which read but do not lead with a read word.
 READ_ACTIONS = frozenset({'structured-search', 'free-text-search', 'request-summarized-usages'})
+# Named like reads, but each starts work instead of reporting state: by the
+# first word of the path, or the first two. Found by comparing every read-named
+# command of the CLI with the HTTP method it sends.
+_NOT_READS = {
+    ('generative-ai-inference',): 'it runs an AI model',
+    ('rover',): 'it talks to a Roving Edge device, not to the tenancy',
+    ('vn-monitoring', 'path-analysis'): 'it starts a network path analysis',
+}
+
+# The services the Oracle Cloud connector reads: the first word of the command
+# path. A read-named command is not enough for the connector, because many
+# reads return a secret beside the state they report, under a field name that
+# says nothing (a connection's `ssh-key`, a monitor's request body, a user's
+# TOTP `seed`). Every field these services can return has been looked at, and
+# connectors/oci_connector/redact.py removes the ones that hold a secret; a
+# test walks the installed CLI and fails on a field nobody has looked at
+# (tests/connectors/oci/test_oci_cli_contract.py). Add a service there first.
+CONNECTOR_SERVICES = frozenset({
+    'announce', 'audit', 'autoscaling', 'bv', 'ce', 'certificates', 'compute', 'compute-management',
+    'container-instances', 'db', 'dns', 'events', 'fn', 'fs', 'health-checks', 'iam', 'kms', 'lb',
+    'limits', 'logging', 'logging-search', 'monitoring', 'mysql', 'network', 'nlb', 'nosql', 'ons',
+    'os', 'psql', 'queue', 'redis', 'resource-manager', 'search', 'streaming', 'usage-api',
+    'vn-monitoring', 'waf', 'work-requests',
+})
 
 # Words that mark a command path as returning credential material: the
 # classifier's CREDENTIAL_WORDS (a test checks that) plus spellings OCI uses
@@ -99,7 +123,13 @@ REFUSED_OPTIONS = {
                      '--proxy'), _IDENTITY_REASON),
     **dict.fromkeys(('-i', '--cli-auto-prompt'), "it passes '%s', which starts an interactive prompt"),
     **dict.fromkeys(('-d', '--debug'), "it passes '%s', whose debug output includes signed request headers"),
+    **dict.fromkeys(('--latest-version', '--release-info'),
+                    "it passes '%s', which contacts a site other than Oracle Cloud"),
 }
+# How the result is shaped. The connector takes these off the command and
+# applies them itself, after it has removed secret fields from the result.
+OUTPUT_VALUE_OPTIONS = frozenset({'--query', '--output'})
+OUTPUT_FLAG = '--raw-output'
 # The root command's one-letter options. Click reads `-dc` at the root as `-d`
 # plus a `-c` it passes on, so a bundle holding one of these sets a root option.
 _ROOT_SHORT_LETTERS = frozenset('divh?')
@@ -133,6 +163,29 @@ def parse_oci(tokens: list) -> OciCommand:
             rest.append(tokens[i - 1])
     split = next((k for k, token in enumerate(rest) if _is_option(token)), len(rest))
     return OciCommand(tuple(rest[:split]), tuple(rest[split:]), tuple(root))
+
+
+def split_output_options(argv: list) -> tuple:
+    """``(argv without the output options, {option: value})``.
+
+    Root options are read wherever they stand, as `parse_oci` reads them, so a
+    command cannot keep one by placing it after its own options.
+    """
+    kept, shaping = [argv[0]], {}
+    i = 1
+    while i < len(argv):
+        name, equals, value = argv[i].partition('=')
+        if name in OUTPUT_VALUE_OPTIONS:
+            if not equals:
+                i += 1
+                value = argv[i] if i < len(argv) else ''
+            shaping[name] = value
+        elif name == OUTPUT_FLAG:
+            shaping[name] = True
+        else:
+            kept.append(argv[i])
+        i += 1
+    return kept, shaping
 
 
 def _file_option_values(tail: tuple) -> list:
@@ -200,6 +253,9 @@ def oci_read_rejection(tokens: list) -> str:
     action = path[-1]
     if action not in READ_ACTIONS and action.split('-', 1)[0] not in READ_ACTION_LEADS:
         return "'%s' is not a read-only oci operation" % action
+    not_a_read = _NOT_READS.get(path[:1]) or _NOT_READS.get(path[:2])
+    if not_a_read:
+        return not_a_read
     return _credential_rejection(path) or _stored_data_rejection(path, _file_option_values(tail))
 
 
@@ -208,7 +264,8 @@ def oci_connector_rejection(argv: list) -> str:
 
     The connector holds the tenancy's signing key and is read-only in every
     mode, so on top of the read rule nothing may switch the identity or the
-    endpoint the key is used against.
+    endpoint the key is used against, and it reads only the services whose
+    results it knows how to clear of secrets.
     """
     for token in filter(_is_option, argv[1:]):
         name = token.partition('=')[0]
@@ -222,4 +279,11 @@ def oci_connector_rejection(argv: list) -> str:
     for name, value in parse_oci(argv).root:
         if name == '--region' and not OCI_REGION.fullmatch(value):
             return 'the --region value is not an Oracle Cloud region identifier such as us-ashburn-1'
-    return oci_read_rejection(argv)
+    reason = oci_read_rejection(argv)
+    if reason:
+        return reason
+    service = parse_oci(argv).path[:1]
+    if service and service[0] not in CONNECTOR_SERVICES:
+        return ("the connector does not read the '%s' service: its results have not been "
+                'checked for secrets' % service[0][:40])
+    return ''

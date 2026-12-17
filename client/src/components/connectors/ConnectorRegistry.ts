@@ -430,7 +430,7 @@ class ConnectorRegistry {
       name: "Oracle Cloud",
       description: "Connect Oracle Cloud Infrastructure with an API signing key so Aurora can inspect your tenancy's resources during investigations. Read-only.",
       iconPath: "/oci.svg",
-      iconBgColor: "bg-muted",
+      iconBgColor: "bg-white dark:bg-white",
       category: "Infrastructure",
       path: "/oci/onboarding",
       storageKey: "isOCIConnected",

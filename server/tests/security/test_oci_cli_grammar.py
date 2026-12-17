@@ -118,11 +118,17 @@ NOT_READS = [
      "it returns the source code of a repository"),
     ("oci data-science model get-artifact-content --model-id x --file -", _STORED),
     ("oci devops repository get-object-content --repository-id x --sha y --file=-", _STORED),
+    # Named like reads, but they start work: the CLI sends each as a POST that is not a query.
+    ("oci generative-ai-inference summarize-text-result summarize-text --input x --compartment-id y",
+     "it runs an AI model"),
+    ("oci vn-monitoring path-analysis get-path-analysis-adhoc --compartment-id x --protocol 6",
+     "it starts a network path analysis"),
+    ("oci rover node get-certificate --node-id x --output-file-path /home/appuser/.bashrc",
+     "it talks to a Roving Edge device"),
     # Local files, to write or to read.
     ("oci compute console-history get-content --instance-console-history-id x --file /tmp/out", _LOCAL_FILE),
     ("oci dns zone get-zone-content --zone-name-or-id z --file=zone.txt", _LOCAL_FILE),
     ("oci compute console-history get-content --instance-console-history-id x --file", _LOCAL_FILE),
-    ("oci rover node get-certificate --node-id x --output-file-path /home/appuser/.bashrc", _LOCAL_FILE),
     ("oci os object head -bn b --name k --encryption-key-file key.b64", _LOCAL_FILE),
     # Names a later CLI version might add are refused by their shape.
     (f"oci compute instance list {C} --export-dir=out", _LOCAL_FILE),
@@ -149,6 +155,9 @@ CONNECTOR_ONLY = [
     (f"oci compute instance list {C} --cli-auto-prompt", "which starts an interactive prompt"),
     (f"oci compute instance list {C} --debug", "whose debug output includes signed request headers"),
     (f"oci -d compute instance list {C}", "it passes '-d', whose debug output"),
+    # Both fetch a page from a site that is not Oracle Cloud's API (pypi.org, github.com).
+    (f"oci --latest-version compute instance list {C}", "it passes '--latest-version', which contacts"),
+    (f"oci compute instance list {C} --release-info", "it passes '--release-info', which contacts"),
     # Click reads `-dc` at the root as `-d` (debug) and passes `-c` on.
     ("oci compute instance list -dc ocid1.compartment.oc1..aaaa", "'-dc' would be read as bundled"),
     ("oci compute instance list -ci ocid1.compartment.oc1..aaaa", "'-ci' would be read as bundled"),
@@ -190,6 +199,28 @@ def test_identity_and_endpoint_switches_are_refused_by_the_connector(command, ph
 @pytest.mark.parametrize("command", [command for command, _ in CONNECTOR_ONLY])
 def test_identity_and_endpoint_switches_are_still_reads(command):
     assert oci_read_rejection(shlex.split(command)) == ""
+
+
+@pytest.mark.parametrize("command", [
+    # Reads, each returning a secret under a field name that does not say so.
+    "oci database-migration connection get --connection-id x",             # ssh-key
+    "oci apm-synthetics monitor get --apm-domain-id d --monitor-id m",     # request bodies and headers
+    "oci identity-domains my-device get --my-device-id d",                 # a TOTP seed
+    "oci data-integration connection get --workspace-id w --connection-key k",
+    "oci api-gateway deployment get --deployment-id x",                    # header and query transformations
+    "oci instance-agent command get --command-id x --compartment-id c",    # the script itself
+    "oci a-service-of-a-later-cli thing list",
+])
+def test_a_read_in_a_service_nobody_has_checked_is_a_read_the_connector_does_not_run(command):
+    argv = shlex.split(command)
+    assert oci_read_rejection(argv) == ""
+    assert "its results have not been checked for secrets" in oci_connector_rejection(argv)
+
+
+def test_a_write_in_such_a_service_is_refused_as_a_write():
+    # The agent is told what is wrong with the command, not which service it is in.
+    assert "not a read-only oci operation" in oci_connector_rejection(
+        shlex.split("oci data-integration workspace delete --workspace-id w"))
 
 
 def test_a_region_is_matched_whole():

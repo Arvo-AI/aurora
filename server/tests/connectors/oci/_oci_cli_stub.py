@@ -59,19 +59,21 @@ class Seen(NamedTuple):
 
 
 class StubApi:
-    """A loopback HTTP server that records each GET and answers it with an empty list."""
+    """A loopback HTTP server that records each GET and answers it with `body`, an empty list."""
 
     def __init__(self):
         self.seen = seen = []
+        self.body = b"[]"
+        stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append(Seen(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}))
                 self.send_response(200)
                 self.send_header("content-type", "application/json")
-                self.send_header("content-length", "2")
+                self.send_header("content-length", str(len(stub.body)))
                 self.end_headers()
-                self.wfile.write(b"[]")
+                self.wfile.write(stub.body)
 
             def log_message(self, *args):
                 pass

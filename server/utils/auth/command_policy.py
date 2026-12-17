@@ -1202,39 +1202,50 @@ def invalidate_cache(org_id: str) -> None:
     _cache.pop(org_id, None)
 
 
-def ensure_oci_read_rule(user_id: str) -> bool:
-    """Add the read-only Oracle Cloud allow rule to the caller's org policy; True when added.
+# True for an org whose allowlist is in use and has no rule with the Oracle Cloud pattern.
+_OCI_RULE_WANTED = (
+    "EXISTS (SELECT 1 FROM org_command_policies WHERE org_id = %(org)s AND mode = 'allow') "
+    "AND NOT EXISTS (SELECT 1 FROM org_command_policies "
+    "WHERE org_id = %(org)s AND mode = 'allow' AND pattern = %(pattern)s)"
+)
+
+
+def ensure_oci_read_rule(user_id: str, org_id: str, may_edit_policy: bool) -> str:
+    """See that the org's policy allows Oracle Cloud reads; 'added', 'needed' or ''.
 
     A template is copied into an org once and never refreshed, so an org seeded
     before this connector existed would get "policy denied" for every `oci`
     read. Called when Oracle Cloud is connected.
 
+    Only someone who may edit the command policy adds the rule, as if they had
+    added it in Settings. For anyone else the answer is 'needed' when the rule
+    is missing: an admin who deleted it does not get it back because a member
+    with connector access reconnected.
+
     An org with no allow rules is left alone: turning its allowlist on later
     seeds a template, which carries the rule, and a row added here would stop
     that seed. A rule the org already has, enabled or not and whoever wrote
-    it, is left as it is; a deleted one comes back on the next connect, so an
-    org that does not want the rule disables it.
+    it, is left as it is.
     """
     from utils.db.connection_pool import db_pool
-    from utils.auth.stateless_auth import resolve_org_id
 
-    org_id = resolve_org_id(user_id)
     if not org_id:
-        return False
-    rule = OCI_READ_RULE
+        return ""
+    params = {**OCI_READ_RULE, "org": org_id, "user": user_id}
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SET myapp.current_org_id = %s", (org_id,))
+            if not may_edit_policy:
+                cur.execute("SELECT " + _OCI_RULE_WANTED, params)
+                row = cur.fetchone()
+                return "needed" if row and row[0] else ""
             cur.execute(
                 "INSERT INTO org_command_policies "
                 "(org_id, mode, pattern, description, priority, updated_by, source) "
                 "SELECT %(org)s, 'allow', %(pattern)s, %(description)s, %(priority)s, %(user)s, 'template' "
-                "WHERE EXISTS (SELECT 1 FROM org_command_policies "
-                "WHERE org_id = %(org)s AND mode = 'allow') "
-                "AND NOT EXISTS (SELECT 1 FROM org_command_policies "
-                "WHERE org_id = %(org)s AND mode = 'allow' AND pattern = %(pattern)s) "
+                "WHERE " + _OCI_RULE_WANTED + " "
                 "ON CONFLICT (org_id, mode, pattern, source) DO NOTHING",
-                {**rule, "org": org_id, "user": user_id},
+                params,
             )
             added = bool(cur.rowcount)
         conn.commit()
@@ -1243,8 +1254,9 @@ def ensure_oci_read_rule(user_id: str) -> bool:
         from flask import has_request_context, request
         from routes.audit_routes import record_audit_event
         record_audit_event(org_id, user_id, "add_command_policy_rule", "command_policy", "oci",
-                           {"rule": rule["description"]}, request if has_request_context() else None)
-    return added
+                           {"rule": OCI_READ_RULE["description"]},
+                           request if has_request_context() else None)
+    return "added" if added else ""
 
 
 def seed_default_command_policy(org_id: str, created_by: str) -> None:

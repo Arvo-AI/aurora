@@ -20,6 +20,8 @@ _BODY = ast.get_source_segment(_SOURCE, _CLOUD_EXEC)
 
 
 @pytest.mark.parametrize("earlier,later", [
+    # The guardrail and the connector judge the same line, continuations joined.
+    ("gated_cmd = join_continued_lines(gated_cmd)", "parse_oci_command(gated_cmd)"),
     # Refused before the guardrail (which may ask a human) and before any credential is read.
     ("parse_oci_command(gated_cmd)", "gate_command("),
     ("gate_command(", 'build_oci_env(get_token_data(user_id, "oci"), os.environ)'),
@@ -29,6 +31,18 @@ _BODY = ast.get_source_segment(_SOURCE, _CLOUD_EXEC)
 ])
 def test_steps_run_in_this_order(earlier, later):
     assert -1 < _BODY.find(earlier) < _BODY.find(later)
+
+
+def test_nothing_reads_the_output_before_its_secret_values_are_removed():
+    # Not a log line, not the response, not a file: `finish_oci_result` is the first reader.
+    finished = "result.returncode, result.stdout, result.stderr = finish_oci_result("
+    ran_to_finished = _BODY[_BODY.find("exec_command = oci_argv"):_BODY.find(finished)]
+    assert "result = terminal_run(" in ran_to_finished
+    assert "result.stdout" not in ran_to_finished
+
+
+def test_the_result_is_labelled_with_the_region_the_command_named():
+    assert 'resource_id, auth_method = oci_output.region or isolated_env["OCI_CLI_REGION"], "api_key"' in _BODY
 
 
 def test_oci_has_its_own_credential_branch():

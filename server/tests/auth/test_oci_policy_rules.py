@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from connectors.oci_connector.exec_env import OciRefused, parse_oci_command
+from connectors.oci_connector.exec_env import OciRefused, join_continued_lines, parse_oci_command
 from utils.auth import command_policy
 from utils.auth.command_policy import (
     OCI_READ_RULE, _split_compound_command, ensure_oci_read_rule, get_policy_templates, validate_pattern,
@@ -136,37 +136,47 @@ def test_what_the_rule_leaves_to_the_connector_is_refused_there(command):
         parse_oci_command(command)
 
 
-def test_policy_engine_allows_an_oci_read_and_denies_a_write_with_the_template():
+def _verdict(command):
+    """What the policy engine says of *command* in an org that uses the first template."""
     template = get_policy_templates()[0]
     allow = [_rule(i, "allow", raw) for i, raw in enumerate(template["allow"])]
     deny = [_rule(100 + i, "deny", raw) for i, raw in enumerate(template["deny"])]
     states = command_policy.ListStates(allowlist_enabled=True, denylist_enabled=True)
     with patch.object(command_policy, "_get_cached", return_value=(allow, deny, states)):
-        read = command_policy.evaluate_compound_command(
-            "org-1", f"oci compute instance list {C} | grep RUNNING | head -5")
-        write = command_policy.evaluate_compound_command(
-            "org-1", "oci compute instance terminate --instance-id x --display-name get")
+        return command_policy.evaluate_compound_command("org-1", command)
+
+
+def test_policy_engine_allows_an_oci_read_and_denies_a_write_with_the_template():
+    read = _verdict(f"oci compute instance list {C} | grep RUNNING | head -5")
+    write = _verdict("oci compute instance terminate --instance-id x --display-name get")
     assert read.allowed is True
     assert write.allowed is False
     assert write.allowlist_exhausted is True
 
 
-# ensure_oci_read_rule: existing orgs get the rule on connect.
+def test_policy_engine_allows_a_read_written_over_several_lines_only_once_it_is_joined():
+    # Why cloud_exec joins the lines before the guardrail: the rule is matched against one line.
+    continued = f"oci compute instance list \\\n  {C} \\\n  --query 'data[].id'"
+    assert _verdict(continued).allowed is False
+    assert _verdict(join_continued_lines(continued)).allowed is True
+
+
+# ensure_oci_read_rule: existing orgs get the rule when an admin connects.
 @contextmanager
-def _db(rowcount, org_id="org-1"):
+def _db(rowcount=0, wanted=False):
     cursor = MagicMock(rowcount=rowcount)
+    cursor.fetchone.return_value = (wanted,)
     pool = MagicMock()
     pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = cursor
     with patch("utils.db.connection_pool.db_pool", pool), \
-         patch("utils.auth.stateless_auth.resolve_org_id", return_value=org_id), \
          patch("routes.audit_routes.record_audit_event") as audit, \
          patch.object(command_policy, "invalidate_cache") as invalidate:
         yield cursor, audit, invalidate
 
 
-def test_ensure_adds_the_rule_to_an_org_seeded_before_oci():
+def test_an_admin_adds_the_rule_to_an_org_seeded_before_oci():
     with _db(rowcount=1) as (cursor, audit, invalidate):
-        assert ensure_oci_read_rule("user-1") is True
+        assert ensure_oci_read_rule("user-1", "org-1", True) == "added"
     sql, params = cursor.execute.call_args.args
     # Only an org that has allow rules, and not one that already has this pattern.
     assert "WHERE EXISTS" in sql
@@ -177,9 +187,19 @@ def test_ensure_adds_the_rule_to_an_org_seeded_before_oci():
     assert audit.call_args.args[:5] == ("org-1", "user-1", "add_command_policy_rule", "command_policy", "oci")
 
 
+@pytest.mark.parametrize("wanted, answer", [(True, "needed"), (False, "")])
+def test_someone_who_may_not_edit_the_policy_adds_nothing(wanted, answer):
+    # An admin who deleted the rule does not get it back from a member's reconnect.
+    with _db(rowcount=1, wanted=wanted) as (cursor, audit, invalidate):
+        assert ensure_oci_read_rule("user-1", "org-1", False) == answer
+    assert not any("INSERT" in call.args[0] for call in cursor.execute.call_args_list)
+    audit.assert_not_called()
+    invalidate.assert_not_called()
+
+
 @pytest.mark.parametrize("rowcount, org_id", [(0, "org-1"), (1, None)], ids=["nothing-inserted", "no-org"])
 def test_ensure_adds_nothing(rowcount, org_id):
-    with _db(rowcount, org_id) as (_cursor, audit, invalidate):
-        assert ensure_oci_read_rule("user-1") is False
+    with _db(rowcount) as (_cursor, audit, invalidate):
+        assert ensure_oci_read_rule("user-1", org_id, True) == ""
     audit.assert_not_called()
     invalidate.assert_not_called()
