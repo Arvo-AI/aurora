@@ -940,6 +940,21 @@ def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
     return _segments_rejection(segments, _ssh_depth)
 
 
+def _ssh_segments_rejection(segments: list[list[str]], facts: list, _ssh_depth: int) -> str:
+    """Why an ssh command and what is piped from it is not a read, or ''."""
+    if _ssh_depth >= 2:
+        return 'no recognised read verb was found in it'
+    chain = _pipeline_rejection(facts)
+    if chain:
+        return chain
+    # `sort` is a text filter, and `sort -o` still writes a local file.
+    for seg in segments[1:]:
+        reason = _one_segment_rejection(seg, _ssh_depth)
+        if reason:
+            return reason
+    return _ssh_remote_rejection(segments[0], _ssh_depth)
+
+
 def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     """`describe_rejection` for a command already split into its segments."""
     facts = [analyze_segment(seg) for seg in segments]
@@ -947,17 +962,7 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     # ssh has no read verb of its own. The remote command is what runs, and the
     # destination must not be scanned (`ssh update.example` is a hostname).
     if facts[0].executable == 'ssh':
-        if _ssh_depth >= 2:
-            return 'no recognised read verb was found in it'
-        chain = _pipeline_rejection(facts)
-        if chain:
-            return chain
-        # `sort` is a text filter, and `sort -o` still writes a local file.
-        for seg in segments[1:]:
-            reason = _one_segment_rejection(seg, _ssh_depth)
-            if reason:
-                return reason
-        return _ssh_remote_rejection(segments[0], _ssh_depth)
+        return _ssh_segments_rejection(segments, facts, _ssh_depth)
 
     # Flag names gate the command (`--with-decryption`, `--dry-run`) but must
     # never provide a read-only verb, so they are collected separately.
