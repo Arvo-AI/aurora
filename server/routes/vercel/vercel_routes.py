@@ -11,7 +11,7 @@ import logging
 from flask import Blueprint, jsonify, request
 
 from routes.vercel.tasks import PROVIDER, process_vercel_event
-from services.alert_sources import connection
+from services.alert_sources import connection, vercel_access
 from utils.auth.rbac_decorators import require_permission
 from utils.web.public_url import external_backend_url
 from utils.web.webhook_signature import verify_webhook_signature
@@ -31,7 +31,7 @@ def _base_url() -> str:
 @vercel_bp.route("/status", methods=["GET"])
 @require_permission("connectors", "read")
 def status(user_id):
-    body, code = connection.status(user_id, SOURCE)
+    body, code = connection.status(user_id, SOURCE, investigation=vercel_access.investigation)
     return jsonify(body), code
 
 
@@ -42,6 +42,23 @@ def connect(user_id):
     data = request.get_json(silent=True)
     signing_secret = data.get("signingSecret") if isinstance(data, dict) else None
     body, code = connection.connect(user_id, SOURCE, signing_secret=signing_secret)
+    return jsonify(body), code
+
+
+@vercel_bp.route("/access-token", methods=["POST"])
+@require_permission("connectors", "write")
+def save_access_token(user_id):
+    """Store an access token for investigations. Alerts do not need one."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    body, code = vercel_access.save(user_id, SOURCE, data.get("accessToken"), data.get("team"))
+    return jsonify(body), code
+
+
+@vercel_bp.route("/access-token", methods=["DELETE"])
+@require_permission("connectors", "write")
+def remove_access_token(user_id):
+    body, code = vercel_access.remove(user_id, SOURCE)
     return jsonify(body), code
 
 

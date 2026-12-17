@@ -30,6 +30,18 @@ export interface WebhookAlertSource {
   // When an incident opened by this source is resolved, and by whom.
   resolves: string;
   docsUrl: string;
+  // What an investigation reads from beyond the alert itself, and how it gets
+  // access. 'token': an optional access token saved on this page. 'connector':
+  // another connector, connected on the Connectors page.
+  investigation?: {
+    access: 'token' | 'connector';
+    // Where the access reaches, as the page names it: "inside Vercel".
+    where: string;
+    // What Aurora reads once it has access.
+    reads: string;
+    // What an investigation is left with when it has none.
+    without: string;
+  };
 }
 
 export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSource> = {
@@ -59,6 +71,13 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     resolves:
       'Aurora resolves the incident when Cloud Monitoring closes it, at the time Cloud Monitoring reports.',
     docsUrl: 'https://cloud.google.com/monitoring/support/notification-options#webhooks',
+    investigation: {
+      access: 'connector',
+      where: 'inside Google Cloud',
+      reads: 'the project’s logs, metrics and resources',
+      without:
+        'Without it, alerts still open incidents, but the alert is all Aurora has from Google Cloud: it cannot read the project’s logs or resources, and the report says so.',
+    },
   },
   vercel: {
     id: 'vercel',
@@ -78,7 +97,7 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     ],
     waitingTitle: 'Waiting for the first alert',
     firstRequest:
-      'Vercel has no test request, so Aurora connects when the first alert arrives, and opens an incident for it as usual. You can leave this page: Aurora keeps listening.',
+      'Vercel has no test request, so Aurora connects when the first alert arrives, and opens an incident for it as usual. (A failed deployment connects it too, if you selected Deployment Error.) You can leave this page: Aurora keeps listening.',
     afterNewSecret: 'Aurora connects again when the next alert arrives.',
     rejected:
       'its signature did not match the signing secret saved here, so if it was an alert, it opened no incident. Paste the secret from Vercel again.',
@@ -86,8 +105,23 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     resolves:
       'Vercel sends nothing when an alert ends, so the incident stays open until someone resolves it in Aurora.',
     docsUrl: 'https://vercel.com/docs/webhooks',
+    investigation: {
+      access: 'token',
+      where: 'inside Vercel',
+      reads: 'the project’s deployments, logs and metrics',
+      without:
+        'Without a token, alerts still open incidents: Aurora investigates with the alert and your other connected tools, and the report says that Vercel itself was not checked.',
+    },
   },
 };
+
+export type InvestigatedSource = WebhookAlertSource & {
+  investigation: NonNullable<WebhookAlertSource['investigation']>;
+};
+
+export function investigates(source: WebhookAlertSource): source is InvestigatedSource {
+  return source.investigation !== undefined;
+}
 
 export interface WebhookDetails {
   webhookUrl: string;

@@ -216,9 +216,14 @@ RUN curl -fsSL --proto '=https' --proto-redir '=https' https://tailscale.com/ins
 ARG FLYCTL_VERSION=0.4.57
 RUN set -o pipefail && curl -fsSL --proto '=https' --proto-redir '=https' "https://fly.io/install.sh" | FLYCTL_INSTALL="/usr/local" FLYCTL_VERSION=${FLYCTL_VERSION} sh
 
-# Install Node.js for MCP servers
-RUN curl -fsSL --proto '=https' --proto-redir '=https' https://deb.nodesource.com/setup_20.x | bash - && \
+# Install Node.js for MCP servers and for the Vercel CLI, which needs Node 22.
+# The CLI is pinned: the commands Aurora lets it run are listed by name, with
+# their options, against this version (utils/security/vercel_cli_grammar.py).
+ARG VERCEL_CLI_VERSION=69.4.0
+RUN curl -fsSL --proto '=https' --proto-redir '=https' https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
+    npm install --global --ignore-scripts --no-fund --no-audit "vercel@${VERCEL_CLI_VERSION}" && \
+    npm cache clean --force && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Copy GitHub MCP Server binary from build stage

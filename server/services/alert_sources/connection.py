@@ -28,7 +28,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from utils.web.webhook_secrets import new_webhook_secret
 
@@ -166,12 +166,19 @@ def _state(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> Dict[s
     return state
 
 
-def status(user_id: str, source: WebhookSource) -> Response:
+def status(
+    user_id: str, source: WebhookSource,
+    investigation: Optional[Callable[[str, Optional[Dict[str, Any]]], Dict[str, Any]]] = None,
+) -> Response:
+    """Whether alerts arrive and, when the source can say, whether Aurora can
+    investigate them: receiving an alert and being able to look into it are
+    two things, and the page shows both."""
     try:
         creds = stored(user_id, source)
-        if not secret_of(creds):
-            return {"connected": False, "pending": False}, 200
-        return _state(user_id, source, creds), 200
+        state = _state(user_id, source, creds) if secret_of(creds) else {"connected": False, "pending": False}
+        if investigation:
+            state["investigation"] = investigation(user_id, creds)
+        return state, 200
     except StoreUnavailable:
         return unavailable(source)
     except Exception:
@@ -192,8 +199,16 @@ def _store(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> None:
 
 def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
     """Store a connection whose secret is new. Nothing has been checked against
-    it yet, so the connection is waiting again."""
+    it yet, so the connection is waiting again.
+
+    The mark is cleared before the secret is stored, so a failure to clear
+    changes nothing: the other order could keep "connected" beside a secret no
+    request has used. (If the store then fails, the old secret still works and
+    the next delivery sets the mark again.) It is cleared once more afterwards,
+    because a delivery checked against the old secret can set it in between.
+    """
     try:
+        _verification(user_id, source.provider, _CLEAR_VERIFIED)
         _store(user_id, source, creds)
     except Exception:
         logger.exception("[%s] Could not store the connection", source.provider)

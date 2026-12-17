@@ -6,7 +6,7 @@ sidebar_position: 7
 
 Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
 
-These connections only receive alerts. Aurora holds no API credentials for the platform and cannot change anything there.
+Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, and with an optional access token for Vercel. In both cases Aurora only reads.
 
 ## What Each Platform Does
 
@@ -52,7 +52,11 @@ If a request arrives while waiting and its secret is wrong, the page says so and
 4. Choose **Test connection**, then **Save**. Aurora accepts the test and opens no incident for it. Within a few seconds the page in Aurora changes to **Connected**.
 5. Add the channel to each alerting policy that should open an incident in Aurora.
 
-The alert names its project. If GCP is also connected, the investigation reads that project's resources, and the audit-log step searches that project instead of every accessible one.
+### Investigating a Cloud Monitoring alert
+
+The alert says what fired: the policy, the condition, the value and the resource. To find out why, Aurora needs the **Google Cloud** connector, connected for the project the alerts come from. With it, the investigation reads that project's logs, metrics and resources, and the audit-log step searches that project instead of every accessible one.
+
+Without it, alerts still open incidents, and the report says that the project's logs and resources could not be read. The Cloud Monitoring page shows **Can investigate in Google Cloud: No** and links to the Connectors page.
 
 ## Vercel
 
@@ -60,9 +64,37 @@ The alert names its project. If GCP is also connected, the investigation reads t
 2. In Vercel, open your team's **Settings > Webhooks** and choose **Create Webhook**.
 3. Select **Alerts Triggered**. **Deployment Error** is optional.
 4. Choose the projects to watch, paste the endpoint URL, and create the webhook.
-5. Vercel shows the webhook's secret once. Paste it into Aurora and choose **Save signing secret**. The page says **Waiting for the first alert**: Vercel has no test request, so it changes to **Connected** when the first alert arrives. That alert opens an incident as usual.
+5. Vercel shows the webhook's secret once. Paste it into Aurora and choose **Save signing secret**. The page says **Waiting for the first alert**: Vercel has no test request, so it changes to **Connected** when Vercel's first signed request arrives. That is the first alert, which opens an incident as usual, or the first failed deployment if you selected **Deployment Error**, which opens none.
 
 If you recreate the webhook in Vercel, choose **Replace signing secret** and paste the new one.
+
+### Letting Aurora look inside Vercel (optional)
+
+Alerts work with the signing secret alone. With a Vercel access token as well, an investigation reads the project's deployments, logs and metrics. The Vercel page shows the two apart: **Receiving alerts** and **Can investigate inside Vercel**.
+
+1. In Vercel, open [Account Settings > Tokens](https://vercel.com/account/tokens) and create a token.
+2. Under **Scope**, choose the team the alerts come from, or one project in it. Do not choose **Full Account**. Vercel has no read-only token, so the scope is what limits it.
+3. In Aurora, on the Vercel page, paste the token and the team's slug or ID, and choose **Check and save token**. Aurora checks the token by listing projects before it stores it. A token Vercel does not accept is not stored.
+
+Saving, replacing or removing the token does not touch the signing secret, and replacing the signing secret does not touch the token. **Disconnect** deletes both.
+
+**What Aurora runs.** The agent uses the Vercel CLI, and Aurora runs only these commands, in every mode, whatever the token could do:
+
+| Command | Reads |
+|---|---|
+| `vercel list` | Deployments |
+| `vercel inspect` | One deployment, or its build log with `--logs` |
+| `vercel logs` | Runtime logs, request records and function invocations |
+| `vercel metrics` | Observability metrics and their schema |
+| `vercel alerts`, `vercel alerts inspect` | Alert groups |
+
+Every other command is refused before the token is read, as is any command that does not start with one of these words, including `vercel env`, `vercel api`, `vercel deploy` and `vercel alerts mute`, and so are the options that would send the token elsewhere or read another configuration (`--token`, `--api`, `--cwd`, `--global-config`, `--local-config`). The CLI gets the token from an environment variable, not from a `--token` argument.
+
+**An investigation with a token** checks the deployments made just before the alert, then errors and logs, then the metric that fired. **Without a token** the alert still opens an incident; Aurora investigates with the alert, the repository and your other connected tools, and the report says that Vercel itself could not be checked.
+
+**Plan limits.** What Vercel keeps limits what Aurora can read. Runtime logs are kept for 1 hour on Hobby, 1 day on Pro and 3 days on Enterprise, or 30 days with Observability Plus, and most metrics need Observability Plus. When something is not available on the plan, the report says so and the investigation carries on.
+
+**Command policy.** If your organization uses a command allow list that was set up before this release, it has no rule for the Vercel commands, and the page says **blocked by the command policy**. An admin can choose **Allow Vercel read commands** there, or apply a policy template again in **Settings > Security**. New organizations and all three templates include the rule.
 
 ## Replies in Slack
 
@@ -74,7 +106,7 @@ For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The
 
 ## Disconnecting
 
-**Disconnect** deletes the stored secret. The webhook URL then refuses every request. Delete the webhook or notification channel on the platform as well, so it stops sending.
+**Disconnect** deletes the stored secret, and for Vercel the access token as well. The webhook URL then refuses every request. Delete the webhook or notification channel on the platform as well, so it stops sending.
 
 ## Troubleshooting
 
@@ -84,4 +116,6 @@ For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The
 | The platform reports `503` | Aurora could not read its secret store or its queue. The platform retries, and a retried delivery is acted on once |
 | The platform reports `413` | The body is over 1 MiB, which is not an alert |
 | A Google Cloud test notification opens no incident | Expected: a test is not an incident |
+| Vercel: "Vercel did not accept this token" | The token is wrong or expired, or it is limited to a team and the team field is empty or names another team |
+| A Vercel report says Vercel could not be checked | No access token is saved, or the command policy blocks the Vercel commands. The Vercel page says which |
 | A Vercel incident never resolves | Expected: Vercel sends nothing when the alert ends. Resolve it in Aurora |

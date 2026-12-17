@@ -925,6 +925,15 @@ _UNIVERSAL_DENY_RULES: list = [
 ]
 
 
+# The Vercel reads cloud_exec runs, in every template: cloud_exec itself refuses
+# every other vercel command, in every mode.
+_VERCEL_READS = {
+    "priority": 138,
+    "pattern": r"^(vercel|vc)\s+(logs|metrics|list|ls|inspect|alerts)\b",
+    "description": "Vercel read-only operations",
+}
+
+
 def get_policy_templates() -> List[dict]:
     """Return the library of pre-built policy templates.
 
@@ -985,6 +994,7 @@ def get_policy_templates() -> List[dict]:
                 # Fly.io
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+(apps\s+list|status|machine\s+(list|status)|logs|checks|releases|certs\s+list|ips\s+list|volumes?\s+list|scale\s+show|platform|services)\b",
                  "description": "Fly.io read-only operations"},
+                dict(_VERCEL_READS),
                 # Terraform / IaC read-only
                 {"priority": 130, "pattern": r"^(terraform|tofu)\s+(init|plan|validate|fmt|output|show|state\s+(list|show|pull)|version)\b",
                  "description": "Non-destructive Terraform operations"},
@@ -1071,6 +1081,7 @@ def get_policy_templates() -> List[dict]:
                 # Fly.io
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+(apps\s+list|status|machine\s+(list|status|restart|stop|start)|logs|checks|releases|certs\s+list|ips\s+list|volumes?\s+list|scale\s+(show|count)|platform|ssh|proxy|config\s+show|secrets\s+list|services)\b",
                  "description": "Fly.io standard operations"},
+                dict(_VERCEL_READS),
                 # SSH access
                 {"priority": 135, "pattern": r"^(ssh|scp|sftp)\s",
                  "description": "SSH, SCP, and SFTP access"},
@@ -1140,6 +1151,7 @@ def get_policy_templates() -> List[dict]:
                 # Fly.io
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+\w",
                  "description": "All Fly.io operations"},
+                dict(_VERCEL_READS),
                 # SSH
                 {"priority": 135, "pattern": r"^(ssh|scp|sftp)\s",
                  "description": "SSH, SCP, and SFTP access"},

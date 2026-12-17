@@ -6,6 +6,7 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
 import { AlertThreadReplyToggle } from "@/components/connectors/AlertThreadReplyToggle";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
+import { AccessSummary, InvestigationAccess, InvestigationNote } from "@/components/connectors/InvestigationAccess";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,6 +28,7 @@ import { copyToClipboard, getUserFriendlyError } from "@/lib/utils";
 import {
   connectionPhase,
   copyFields,
+  investigates,
   type WebhookAlertSource,
   type WebhookDetails,
 } from "@/lib/webhook-alert-sources";
@@ -166,7 +168,7 @@ function confirmTexts(kind: Confirm, source: WebhookAlertSource, firstSetup: boo
   }
   return {
     title: firstSetup ? "Cancel the setup?" : `Disconnect ${source.name}?`,
-    body: `Aurora deletes the ${secretName} and refuses every ${source.name} alert from then on. Remove the webhook in ${source.name} as well, so it stops sending.`,
+    body: `Aurora deletes the ${secretName}${source.investigation?.access === "token" ? " and any access token saved here" : ""} and refuses every ${source.name} alert from then on. Remove the webhook in ${source.name} as well, so it stops sending.`,
     keep: "Keep it",
     action: firstSetup ? "Cancel setup" : "Disconnect",
     destructive: true,
@@ -244,6 +246,55 @@ function Actions({ source, hasSecret, firstSetup, replacing, busy, start, onStar
   );
 }
 
+function SecretInput({ source, replacing, value, onChange, onEnter }: Readonly<{
+  source: WebhookAlertSource;
+  replacing: boolean;
+  value: string;
+  onChange: (value: string) => void;
+  onEnter: () => void;
+}>) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={`${source.id}-signing-secret`}>
+        {replacing ? `New ${source.secretLabel.toLowerCase()}` : source.secretLabel}
+      </Label>
+      <Input
+        id={`${source.id}-signing-secret`}
+        type="password"
+        autoComplete="off"
+        placeholder={`Paste the secret ${source.name} showed when the webhook was created`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") onEnter(); }}
+      />
+      <p className="text-xs text-muted-foreground">
+        Aurora checks every request&apos;s signature against it and never shows it again.
+      </p>
+    </div>
+  );
+}
+
+// The platform's first request arrives at the backend, not here, so ask until
+// it has. A read that began before a change on the page (counted in *changes*)
+// is dropped.
+function useWaitingPoll(
+  waiting: boolean,
+  service: ReturnType<typeof webhookAlertSourceService>,
+  changes: { current: number },
+  onStatus: (status: WebhookAlertSourceStatus) => void,
+) {
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      const asked = changes.current;
+      const next = await service.getStatus();
+      if (next && asked === changes.current) onStatus(next);
+    }, WAITING_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waiting, service, changes, onStatus]);
+}
+
 export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAlertSource }>) {
   const { toast } = useToast();
   const service = useMemo(() => webhookAlertSourceService(source.id), [source.id]);
@@ -260,7 +311,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   const pasted = source.secret === "pasted";
   const secretName = source.secretLabel.toLowerCase();
 
-  const { status, isCheckingStatus, updateLocalState, disconnect, refresh } =
+  const { status, isCheckingStatus, updateLocalState, disconnect } =
     useConnectorAuth<WebhookAlertSourceStatus>({
       cacheKey: `${source.id}_connection_status`,
       storageKey: source.storageKey,
@@ -275,6 +326,12 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   // The URL, the secret, rotation and disconnect are needed while waiting too:
   // they are how the platform gets set up.
   const hasSecret = phase !== "none";
+
+  // What an investigation can read is its own question, asked once the
+  // alerts are being set up.
+  const investigated = investigates(source) && status?.investigation
+    ? { source, state: status.investigation }
+    : null;
 
   // Only the newest load may set the details: an earlier one that answers
   // late would put back a secret that was rotated, or details of a
@@ -302,15 +359,18 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
     globalThis.dispatchEvent(new CustomEvent(source.stateEvent));
   }, [source.stateEvent]);
 
-  // The platform's first request arrives at the backend, not here, so ask
-  // until it has.
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, WAITING_POLL_MS);
-    return () => clearInterval(timer);
-  }, [waiting, refresh]);
+  // A status read that began before a change on this page describes the
+  // connection as it was. Each change moves this on, and a read that started
+  // under an older value is dropped: it would show "Connected" again after a
+  // rotation, and nothing would correct it, since the page stops asking once
+  // connected.
+  const changes = useRef(0);
+  const changed = (next: WebhookAlertSourceStatus) => {
+    changes.current += 1;
+    updateLocalState(next);
+  };
+
+  useWaitingPoll(waiting, service, changes, updateLocalState);
 
   const wasWaiting = useRef(false);
   useEffect(() => {
@@ -340,7 +400,8 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
     run(async () => {
       const result = await service.connect(pasted ? signingSecret.trim() : undefined);
       setSecretChanged(connected && !result.connected);
-      updateLocalState(result);
+      // Storing a secret changes nothing about investigating.
+      changed({ ...result, investigation: status?.investigation });
       setSigningSecret("");
       setReplacing(false);
       announce();
@@ -353,6 +414,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
     run(async () => {
       await disconnect();
       // Only once it has gone: a load still pending must finish if this failed.
+      changes.current += 1;
       latestLoad.current += 1;
       setDetails(null);
       setDetailsLoading(false);
@@ -368,8 +430,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
     run(async () => {
       await service.rotateSecret();
       setSecretChanged(connected);
-      // Nothing has been checked against the new secret, so it is waiting again.
-      await Promise.all([loadDetails(), refresh()]);
+      // Nothing has been checked against the new secret, so it is waiting
+      // again. Said here, not read back: a failed read would leave "Connected".
+      changed({ connected: false, pending: true, connectedAt: status?.connectedAt, investigation: status?.investigation });
+      await loadDetails();
       announce();
       toast({ title: `New ${secretName} created`, description: `Update it in ${source.name}: the old one no longer works.` });
     }, `Failed to rotate the ${secretName}`).finally(() => setConfirm(null));
@@ -420,6 +484,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
           </Card>
         ) : (
           <div className="space-y-6">
+            {investigated && <AccessSummary source={investigated.source} phase={phase} state={investigated.state} />}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
@@ -455,22 +520,13 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 )}
 
                 {showSecretInput && (
-                  <div className="space-y-2">
-                    <Label htmlFor={`${source.id}-signing-secret`}>
-                      {hasSecret ? `New ${source.secretLabel.toLowerCase()}` : source.secretLabel}
-                    </Label>
-                    <Input
-                      id={`${source.id}-signing-secret`}
-                      type="password"
-                      autoComplete="off"
-                      placeholder={`Paste the secret ${source.name} showed when the webhook was created`}
-                      value={signingSecret}
-                      onChange={(e) => setSigningSecret(e.target.value)}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Aurora checks every request&apos;s signature against it and never shows it again.
-                    </p>
-                  </div>
+                  <SecretInput
+                    source={source}
+                    replacing={hasSecret}
+                    value={signingSecret}
+                    onChange={setSigningSecret}
+                    onEnter={() => { if (!busy && signingSecret.trim()) void handleConnect(); }}
+                  />
                 )}
 
                 <Actions
@@ -486,6 +542,15 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 />
               </CardContent>
             </Card>
+            {investigated && !hasSecret && <InvestigationNote source={investigated.source} />}
+            {investigated && hasSecret && (
+              <InvestigationAccess
+                source={investigated.source}
+                state={investigated.state}
+                service={service}
+                onChange={(investigation) => status && changed({ ...status, investigation })}
+              />
+            )}
             {connected && <AlertThreadReplyToggle source={source.id} />}
           </div>
         )}

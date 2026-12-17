@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectionPhase, copyFields, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
+import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
 const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
 
@@ -37,4 +37,13 @@ test('a stored secret is waiting until a request has passed the check against it
   assert.equal(connectionPhase({ connected: false, pending: false }), 'none');
   assert.equal(connectionPhase({ connected: false, pending: true }), 'waiting');
   assert.equal(connectionPhase({ connected: true, pending: false }), 'connected');
+});
+
+test('each source says how an investigation gets beyond the alert, and what it is left with otherwise', () => {
+  assert.equal(vercel.investigation?.access, 'token');
+  assert.equal(gcpmonitoring.investigation?.access, 'connector');
+  for (const source of [vercel, gcpmonitoring]) {
+    assert.ok(investigates(source), source.id);
+    assert.match(source.investigation.without, /^Without (it|a token), alerts still open incidents/, source.id);
+  }
 });

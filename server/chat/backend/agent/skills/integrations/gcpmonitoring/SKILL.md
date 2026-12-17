@@ -33,6 +33,9 @@ tools of its own.
   (for example `incident.resource.labels`, `incident.condition`, `incident.metric`).
 - If GCP is connected, investigate the named resource with `cloud_exec('gcp', ...)`
   in the alert's project.
+- If GCP is not connected, the alert is all there is from Google Cloud. Say in the
+  report that the project's logs and resources could not be read because the Google
+  Cloud connector is not connected, and carry on with the other connected tools.
 
 ## RCA Investigation Workflow (read-only)
 

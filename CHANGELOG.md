@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in, the finished RCA is posted as a reply under it; each connector page has
   a switch for this. A Cloud Monitoring close runs the org's "on incident
   resolved" actions.
+  Each page also says, apart from whether alerts arrive, whether Aurora can
+  investigate them. For Vercel that is an optional access token: with one, an
+  investigation reads the project's deployments, logs and metrics through the
+  Vercel CLI (`cloud_exec` provider `vercel`). Aurora runs only `list`,
+  `inspect`, `logs`, `metrics` and `alerts` (list and inspect), in every mode,
+  and refuses every other `vercel` command before the token is read. Without a
+  token the alert still opens an incident and the report says Vercel was not
+  checked. For Cloud Monitoring the page says when the Google Cloud connector
+  is not connected, since that is what reads the project's logs.
+  The server image now ships Node.js 22 (was 20) and the Vercel CLI 69.4.0.
+  An organization whose command allow list predates this release has no rule
+  for the Vercel commands: the Vercel page says so and an admin can add the
+  rule there.
   See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed

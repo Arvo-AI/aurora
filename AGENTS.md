@@ -145,6 +145,38 @@ Six rules keep the gate fail-closed:
 Implementation: `server/utils/security/read_only_classifier.py`.
 Tests: `server/tests/security/test_read_only_classifier.py`.
 
+### Vercel (`vercel`) is read-only in every mode
+
+A saved Vercel access token is whatever the user created, and Vercel has no
+read-only token. So `cloud_exec` runs a `vercel` command only when
+`utils/security/vercel_cli_grammar.py` accepts it: the subcommand, every
+option, and the number of positional arguments are each on a list (`logs`,
+`metrics`, `metrics schema`, `list`, `inspect`, `alerts`, `alerts inspect`).
+The subcommand must come first: given an option first, the CLI deploys
+(`vercel --json logs` deploys a directory named `logs`). A value written apart
+from its option may not start with `-`, since the CLI would read it as an
+option. Anything else is refused before the org policy is consulted and before the
+token is loaded, in Agent mode too. That covers `vercel env`, `vercel api`,
+`deploy`, `alerts mute`, and the options that move the token or the
+configuration (`--token`, `--api`, `--cwd`, `--global-config`,
+`--local-config`, `--debug`). An option the list does not know is refused, so
+a new CLI version cannot widen what runs; the CLI is pinned in
+`server/Dockerfile` for the same reason.
+
+`is_read_only_command()` hands a command whose first word is `vercel` to the
+same grammar (the verb scan would pass `vercel logs --token x` and refuse
+`vercel metrics`), and there it must also be a single command: no pipe, chain,
+or `$`.
+
+The command runs as an argument list, and the CLI gets the token from
+`VERCEL_TOKEN`, not from `--token`. With pod isolation the environment reaches
+the terminal pod as every provider's does: as `export` lines ahead of the
+command.
+The token is optional: the alert webhook works without it, and `cloud_exec`
+then answers that Vercel could not be checked.
+
+Tests: `server/tests/security/test_vercel_cli_grammar.py`.
+
 ### Relationship to the Security settings guardrails
 
 These are different questions and both are needed:

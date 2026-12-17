@@ -1,6 +1,15 @@
 import { apiRequest } from '@/lib/services/api-client';
 import type { WebhookAlertSourceId, WebhookDetails } from '@/lib/webhook-alert-sources';
 
+// Receiving an alert and being able to look into it are two things. This is the
+// second: whether an investigation can read from the platform itself.
+export interface InvestigationState {
+  ready: boolean;
+  team?: string | null;
+  // A token is saved, and the organization's command policy refuses the commands that use it.
+  blockedByPolicy?: boolean;
+}
+
 export interface WebhookAlertSourceStatus {
   connected: boolean;
   // A secret is stored, and no request has passed the check against it yet.
@@ -10,6 +19,7 @@ export interface WebhookAlertSourceStatus {
   // When connected: when the first request passed the check against this secret.
   verifiedAt?: string;
   connectedAt?: string;
+  investigation?: InvestigationState;
 }
 
 export function webhookAlertSourceService(id: WebhookAlertSourceId) {
@@ -40,6 +50,24 @@ export function webhookAlertSourceService(id: WebhookAlertSourceId) {
         console.error(`[${id}] Failed to fetch webhook details:`, err);
         return null;
       }
+    },
+
+    // The access token is checked with the platform before it is stored.
+    async saveAccessToken(accessToken: string, team: string): Promise<InvestigationState> {
+      const raw = await apiRequest<{ investigation: InvestigationState }>(`${base}/access-token`, {
+        method: 'POST',
+        body: JSON.stringify({ accessToken, team: team || undefined }),
+        cache: 'no-store',
+      });
+      return raw.investigation;
+    },
+
+    async removeAccessToken(): Promise<InvestigationState> {
+      const raw = await apiRequest<{ investigation?: InvestigationState }>(`${base}/access-token`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
+      return raw.investigation ?? { ready: false };
     },
 
     async rotateSecret(): Promise<void> {

@@ -196,16 +196,6 @@ def test_a_delivery_is_accepted_when_the_mark_cannot_be_saved(store, monkeypatch
     assert connection.status(USER, MINTED)[1] == 503
 
 
-def test_a_secret_is_kept_when_the_mark_cannot_be_reset(store, monkeypatch):
-    def down(*args):
-        raise RuntimeError("database down")
-
-    monkeypatch.setattr(connection, "_verification", down)
-
-    assert connection.connect(USER, MINTED)[1] == 200
-    assert store["gcpmonitoring"]["webhook_secret"]
-
-
 @pytest.mark.parametrize("source", [MINTED, SIGNED])
 def test_the_connectors_list_follows_the_same_rule(store, source):
     from routes.connector_status import PROVIDER_CHECKERS
@@ -424,3 +414,169 @@ def test_pg_clearing_touches_one_source_of_one_org(tokens):
     tokens.execute(connection._CLEAR_VERIFIED, ("org-a", "gcpmonitoring"))
 
     assert _marks(tokens) == [("org-a", "vercel"), ("org-b", "gcpmonitoring")]
+
+
+# ---- the optional Vercel access token ----
+
+
+@pytest.fixture
+def vercel(monkeypatch, store):
+    """Vercel's answer to the token check; the last request made is kept."""
+    from services.alert_sources import vercel_access
+
+    asked = {"status": 200}
+
+    def get(url, params, headers, timeout):
+        asked.update(url=url, params=params, headers=headers)
+        if asked["status"] is None:
+            raise vercel_access.requests.ConnectionError("unreachable")
+        return MagicMock(status_code=asked["status"])
+
+    monkeypatch.setattr(vercel_access.requests, "get", get)
+    monkeypatch.setattr(vercel_access, "_policy_blocks", lambda user_id: asked.get("blocked", False))
+    return asked
+
+
+def _investigation():
+    from services.alert_sources import vercel_access
+
+    return connection.status(USER, SIGNED, investigation=vercel_access.investigation)[0]
+
+
+def test_saving_a_token_keeps_the_signing_secret_and_the_connection(store, vercel):
+    from services.alert_sources import vercel_access
+
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    _deliver(SIGNED, store)
+
+    body, code = vercel_access.save(USER, SIGNED, " token-1 ", "acme")
+
+    assert code == 200
+    assert body["investigation"] == {"ready": True, "team": "acme"}
+    assert store["vercel"]["webhook_secret"] == "whsec"
+    assert store["vercel"]["api_token"] == "token-1"
+    assert _state(SIGNED) == CONNECTED
+    assert "token-1" not in str(body)
+    assert "token-1" not in str(_investigation())
+
+
+def test_the_token_is_checked_by_listing_projects_in_its_team(vercel):
+    from services.alert_sources import vercel_access
+
+    vercel_access.save(USER, SIGNED, "token-1", "acme")
+    assert vercel["url"] == "https://api.vercel.com/v9/projects"
+    assert vercel["params"] == {"limit": 1, "slug": "acme"}
+    assert vercel["headers"] == {"Authorization": "Bearer token-1"}
+
+    vercel_access.save(USER, SIGNED, "token-1", "team_abc123")
+    assert vercel["params"] == {"limit": 1, "teamId": "team_abc123"}
+
+    vercel_access.save(USER, SIGNED, "token-1")
+    assert vercel["params"] == {"limit": 1}
+
+    vercel_access.save(USER, SIGNED, "token-1", "https://vercel.com/acme/")
+    assert vercel["params"] == {"limit": 1, "slug": "acme"}
+
+
+@pytest.mark.parametrize("answer,code", [(401, 400), (403, 400), (500, 503), (None, 503)])
+def test_a_token_vercel_does_not_accept_is_not_stored(store, vercel, answer, code):
+    from services.alert_sources import vercel_access
+
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    vercel["status"] = answer
+
+    body, got = vercel_access.save(USER, SIGNED, "token-1")
+
+    assert got == code
+    assert "error" in body
+    assert "api_token" not in store["vercel"]
+
+
+@pytest.mark.parametrize("token,team", [
+    ("", None), (None, None), ("two words", None), ("x" * 513, None), ("tok\u00e9n", None), ("tok\ten", None),
+    ("token-1", "acme; rm -rf /"), ("token-1", "--token"), ("token-1", "a" * 101),
+    ("token-1", "https://vercel.com/acme/web/settings"), ("token-1", "https://example.com/acme"),
+])
+def test_an_unusable_token_or_team_is_refused_before_vercel_is_asked(store, vercel, token, team):
+    from services.alert_sources import vercel_access
+
+    assert vercel_access.save(USER, SIGNED, token, team)[1] == 400
+    assert "url" not in vercel
+
+
+def test_a_new_signing_secret_keeps_the_token(store, vercel):
+    from services.alert_sources import vercel_access
+
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    vercel_access.save(USER, SIGNED, "token-1", "acme")
+
+    connection.connect(USER, SIGNED, signing_secret="whsec-2")
+
+    assert store["vercel"]["webhook_secret"] == "whsec-2"
+    assert store["vercel"]["api_token"] == "token-1"
+    assert store["vercel"]["team"] == "acme"
+    assert _state(SIGNED) == WAITING
+    assert _investigation()["investigation"]["ready"] is True
+
+
+def test_removing_the_token_keeps_alerts_connected(store, vercel):
+    from services.alert_sources import vercel_access
+
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    _deliver(SIGNED, store)
+    vercel_access.save(USER, SIGNED, "token-1", "acme")
+
+    body, code = vercel_access.remove(USER, SIGNED)
+
+    assert code == 200
+    assert body["investigation"] == {"ready": False}
+    assert store["vercel"] == {"webhook_secret": "whsec", "connected_at": store["vercel"]["connected_at"]}
+    assert _state(SIGNED) == CONNECTED
+
+
+def test_a_token_the_command_policy_refuses_is_not_ready(store, vercel):
+    from services.alert_sources import vercel_access
+
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    vercel_access.save(USER, SIGNED, "token-1")
+    vercel["blocked"] = True
+
+    assert _investigation()["investigation"] == {"ready": False, "team": None, "blockedByPolicy": True}
+
+
+def test_status_without_a_token_says_alerts_and_investigation_apart(store, vercel):
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    _deliver(SIGNED, store)
+
+    body = _investigation()
+
+    assert body["connected"] is True
+    assert body["investigation"] == {"ready": False}
+    assert connection.status(USER, MINTED, investigation=lambda user_id, creds: {"ready": False})[0] == {
+        "connected": False, "pending": False, "investigation": {"ready": False},
+    }
+
+
+def test_nothing_is_stored_when_the_mark_cannot_be_cleared(store, monkeypatch):
+    def down(*args):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(connection, "_verification", down)
+
+    assert connection.connect(USER, MINTED)[1] == 500
+    assert "gcpmonitoring" not in store
+
+
+def test_a_delivery_between_the_clear_and_the_new_secret_does_not_stay_connected(store, verified, monkeypatch):
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    keep = connection._store
+
+    def store_after_a_late_delivery(user_id, source, creds):
+        verified.add("vercel")  # checked against the old secret, after the first clear
+        keep(user_id, source, creds)
+
+    monkeypatch.setattr(connection, "_store", store_after_a_late_delivery)
+
+    connection.connect(USER, SIGNED, signing_secret="whsec-2")
+
+    assert _state(SIGNED) == WAITING

@@ -30,6 +30,8 @@ import re
 import shlex
 from typing import NamedTuple, Optional
 
+from utils.security import vercel_cli_grammar
+
 # Verbs that read. A hyphenated operation matches on its leading word, so
 # `describe-health-check` -> 'describe'.
 READ_ONLY_VERBS = frozenset({
@@ -909,6 +911,20 @@ def _ssh_remote_rejection(tokens: list[str], depth: int) -> str:
     return _ssh_invocation_rejection(tokens, depth, jump_forward=False)
 
 
+def _vercel_rejection(segments: list[list[str]]) -> str:
+    """Why a Vercel CLI command isn't a read, or '' when it is.
+
+    The verb scan cannot judge it: `metrics` and `inspect` are not read verbs,
+    and `vercel logs --token x` or `vercel alerts mute` would pass as reads.
+    The CLI's own grammar decides, and nothing may be chained to the command.
+    """
+    if len(segments) > 1:
+        return 'a Vercel command must be run alone, not chained or piped'
+    if any('$' in token or '`' in token for token in segments[0]):
+        return "it contains '$' or a backtick, which a shell would expand"
+    return vercel_cli_grammar.rejection(segments[0])
+
+
 def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
     """Why *command* is not read-only, as a clause, or '' when it is read-only.
 
@@ -919,7 +935,13 @@ def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
     segments, parse_reason = _split_segments_or_reason(command)
     if not segments:
         return parse_reason
+    if segments[0][0].lower() in vercel_cli_grammar.EXECUTABLES:
+        return _vercel_rejection(segments)
+    return _segments_rejection(segments, _ssh_depth)
 
+
+def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
+    """`describe_rejection` for a command already split into its segments."""
     facts = [analyze_segment(seg) for seg in segments]
 
     # ssh has no read verb of its own. The remote command is what runs, and the

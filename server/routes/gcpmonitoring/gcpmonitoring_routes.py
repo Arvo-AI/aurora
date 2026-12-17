@@ -32,8 +32,16 @@ def _base_url() -> str:
 @gcpmonitoring_bp.route("/status", methods=["GET"])
 @require_permission("connectors", "read")
 def status(user_id):
-    body, code = connection.status(user_id, SOURCE)
+    body, code = connection.status(user_id, SOURCE, investigation=_investigation)
     return jsonify(body), code
+
+
+def _investigation(user_id, _creds):
+    """The alert only says what fired. Reading the project's logs and resources
+    is done with the Google Cloud connector, which is connected separately."""
+    from utils.auth.stateless_auth import get_connected_providers
+
+    return {"ready": "gcp" in get_connected_providers(user_id)}
 
 
 @gcpmonitoring_bp.route("/connect", methods=["POST"])
