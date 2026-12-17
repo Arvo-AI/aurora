@@ -119,7 +119,7 @@ def test_a_failing_connection_check_only_drops_that_platform():
 
 def test_provider_thread_sources_can_still_route_to_slack_and_teams():
     with patch.object(tr, "_is_connected", return_value=True):
-        for source in ("cloudwatch", "sentry", "incidentio", "pagerduty"):
+        for source in ("cloudwatch", "sentry", "incidentio", "pagerduty", "gcpmonitoring", "vercel"):
             dispatched, run, _ = _dispatch(tr.trigger_team_routing_agent, source_type=source)
             assert dispatched
             kwargs = run.delay.call_args.kwargs

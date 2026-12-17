@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
+import { AlertThreadReplyToggle } from "@/components/connectors/AlertThreadReplyToggle";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
 import {
   AlertDialog,
@@ -253,6 +254,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 </div>
               </CardContent>
             </Card>
+            {isConnected && <AlertThreadReplyToggle source={source.id} />}
           </div>
         )}
       </div>

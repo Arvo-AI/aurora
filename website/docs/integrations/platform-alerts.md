@@ -58,6 +58,10 @@ The alert names its project. If GCP is also connected, the investigation reads t
 
 If you recreate the webhook in Vercel, paste the new secret and choose **Save secret**.
 
+## Replies in Slack
+
+If the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
+
 ## Rotating a Secret
 
 For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.

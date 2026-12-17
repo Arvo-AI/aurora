@@ -163,9 +163,9 @@ def _find_target(cur, client, org, team, data, target):
                      data["alert_metadata"].get("correlation_key")))
         competing = [dict(source_type=data["source_type"], alert_title=title, alert_metadata=meta)
                      for title, meta in cur.fetchall()]
-        # PagerDuty can announce the same incident in several Slack channels.
+        # These can announce the same alert in several Slack channels.
         preferred_channel = None
-        if data["source_type"] == "pagerduty":
+        if data["source_type"] in ("pagerduty", "gcpmonitoring", "vercel"):
             preferred_channel = get_org_preference(org, "slack_incidents_channel_id", strict=True)
         match = find_source_thread(client, channels, team, data, competing=competing,
                                    cache=get_redis_client(), org=org, preferred_channel=preferred_channel)
