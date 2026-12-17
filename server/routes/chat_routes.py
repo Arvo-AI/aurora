@@ -10,6 +10,7 @@ from utils.web.cors_utils import create_cors_response
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.web.limiter_ext import limiter
+from utils.text.text_utils import TITLE_MAX_LENGTH as _TITLE_COLUMN_WIDTH, fit_title
 from utils.db.connection_pool import db_pool
 from routes.audit_routes import record_audit_event
 from utils.auth.viewer_run import (
@@ -151,6 +152,17 @@ def get_chat_sessions(user_id):
         if 'conn' in locals() and conn:
             conn.close()
 
+def _fit_user_title(title):
+    """A title the user wrote, cut only when it is too long for its column.
+
+    One that fits is stored exactly as written: its spacing is the user's, and
+    whether a title is still the default is decided by comparing it as stored.
+    """
+    if isinstance(title, str) and len(title) > _TITLE_COLUMN_WIDTH:
+        return fit_title(title)
+    return title
+
+
 @chat_bp.route('/sessions', methods=['POST'])
 @require_permission("chat", "write")
 def create_chat_session(user_id):
@@ -169,6 +181,7 @@ def create_chat_session(user_id):
         # Generate title from messages if not provided
         if not title:
             title = generate_chat_title(messages)
+        title = _fit_user_title(title)
 
         session_id = str(uuid.uuid4())
         now = datetime.now()
@@ -398,7 +411,7 @@ def update_chat_session(user_id, session_id):
         
         if title is not None:
             update_fields.append("title = %s")
-            update_values.append(title)
+            update_values.append(_fit_user_title(title))
         
         if messages is not None:
             update_fields.append("messages = %s")
