@@ -30,7 +30,7 @@ import re
 import shlex
 from typing import NamedTuple, Optional
 
-from utils.security import vercel_cli_grammar
+from utils.security import railway_cli_grammar, vercel_cli_grammar
 
 # Verbs that read. A hyphenated operation matches on its leading word, so
 # `describe-health-check` -> 'describe'.
@@ -911,30 +911,38 @@ def _ssh_remote_rejection(tokens: list[str], depth: int) -> str:
     return _ssh_invocation_rejection(tokens, depth, jump_forward=False)
 
 
-def _runs_vercel(segment: list[str]) -> bool:
-    """Whether *segment* starts the Vercel CLI, however it is spelled: behind
-    `NAME=value` words, by path, or in another case."""
+# CLIs whose token is not read-only, so Aurora runs a fixed list of their
+# commands in every mode. Each has its own grammar: display name -> module.
+_FIXED_READ_CLIS = {"Vercel": vercel_cli_grammar, "Railway": railway_cli_grammar}
+
+
+def _fixed_read_cli(segment: list[str]) -> str:
+    """The name of the fixed-list CLI *segment* starts, however it is spelled:
+    behind `NAME=value` words, by path, or in another case. '' for any other."""
     for token in segment:
         if re.fullmatch(r'[A-Za-z_]\w*=.*', token, re.DOTALL):
             continue
-        return token.rsplit('/', 1)[-1].lower() in vercel_cli_grammar.EXECUTABLES
-    return False
+        program = token.rsplit('/', 1)[-1].lower()
+        return next((name for name, grammar in _FIXED_READ_CLIS.items() if program in grammar.EXECUTABLES), '')
+    return ''
 
 
-def _vercel_rejection(segments: list[list[str]]) -> str:
-    """Why a Vercel CLI command isn't a read, or '' when it is.
+def _fixed_read_cli_rejection(name: str, segments: list[list[str]]) -> str:
+    """Why a command of the fixed-list CLI *name* isn't a read, or '' when it is.
 
-    The verb scan cannot judge it: `metrics` and `inspect` are not read verbs,
-    and `vercel logs --token x` or `vercel alerts mute` would pass as reads.
-    The CLI's own grammar decides, and nothing may be chained to the command.
+    The verb scan cannot judge these: `metrics` and `inspect` are not read
+    verbs, and `vercel logs --token x`, `vercel alerts mute` or `railway
+    status --json | sh` would pass as reads. The CLI's own grammar decides,
+    and nothing may be chained to the command.
     """
+    grammar = _FIXED_READ_CLIS[name]
     if len(segments) > 1:
-        return 'a Vercel command must be run alone, not chained or piped'
-    if segments[0][0] not in vercel_cli_grammar.EXECUTABLES:
-        return "a Vercel command must start with plain 'vercel', with no path or variable before it"
+        return f'a {name} command must be run alone, not chained or piped'
+    if segments[0][0] not in grammar.EXECUTABLES:
+        return f"a {name} command must start with plain '{grammar.EXECUTABLES[0]}', with no path or variable before it"
     if any('$' in token or '`' in token for token in segments[0]):
         return "it contains '$' or a backtick, which a shell would expand"
-    return vercel_cli_grammar.rejection(segments[0])
+    return grammar.rejection(segments[0])
 
 
 def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
@@ -947,8 +955,9 @@ def describe_rejection(command: str, _ssh_depth: int = 0) -> str:
     segments, parse_reason = _split_segments_or_reason(command)
     if not segments:
         return parse_reason
-    if any(_runs_vercel(segment) for segment in segments):
-        return _vercel_rejection(segments)
+    fixed = next(filter(None, map(_fixed_read_cli, segments)), '')
+    if fixed:
+        return _fixed_read_cli_rejection(fixed, segments)
     return _segments_rejection(segments, _ssh_depth)
 
 

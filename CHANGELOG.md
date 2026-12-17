@@ -34,10 +34,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   token the alert still opens an incident and the report says Vercel was not
   checked. For Cloud Monitoring the page says when the Google Cloud connector
   is not connected, since that is what reads the project's logs.
-  The server image now ships Node.js 22 (was 20) and the Vercel CLI 69.4.0.
+  Railway has the same optional token (a project token, or a workspace or
+  account token): with one, an investigation reads the service's deployments,
+  logs and metrics through the Railway CLI (`cloud_exec` provider `railway`).
+  Aurora runs only `logs`, `metrics`, `status`, `list`, `deployment list`,
+  `service list` and `service status`, and
+  refuses every other `railway` command, `railway variables` and `railway api`
+  among them.
+  The server image now ships Node.js 22 (was 20), the Vercel CLI 69.4.0 and
+  the Railway CLI 5.90.5.
   An organization whose command allow list predates this release has no rule
-  for the Vercel commands: the Vercel page says so and an admin can add the
-  rule there.
+  for the Vercel or Railway commands: the platform's page says so and an admin
+  can add the rule there.
   See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed

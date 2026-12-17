@@ -59,3 +59,21 @@ test('each source says how an investigation gets beyond the alert, and what it i
     assert.match(source.investigation.without, /^Without (it|a token), alerts still open incidents/, source.id);
   }
 });
+
+test('a source read with a token says how to create one, and its allow rule matches its commands', () => {
+  const samples: Record<string, string[]> = {
+    vercel: ['vercel logs --project web --since 1h', 'vc ls web', 'vercel alerts inspect ag_1'],
+    railway: ['railway logs -s api --lines 100', 'railway deployment list --json', 'railway service status -s api'],
+  };
+  for (const source of [vercel, railway]) {
+    const guide = source.investigation?.token;
+    assert.ok(guide, source.id);
+    assert.ok(guide.steps.length > 0 && guide.warning.length > 0, source.id);
+    const rule = new RegExp(guide.readRule.pattern);
+    for (const command of samples[source.id]) assert.ok(rule.test(command), command);
+    assert.ok(!rule.test(`echo ${samples[source.id][0]}`), source.id);
+  }
+  // Only Vercel needs to be told which team the token is for.
+  assert.ok(vercel.investigation?.token?.scopeField);
+  assert.equal(railway.investigation?.token?.scopeField, undefined);
+});

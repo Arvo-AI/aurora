@@ -10,7 +10,7 @@ import logging
 from flask import Blueprint, jsonify, request
 
 from routes.railway.tasks import PROVIDER, process_railway_event
-from services.alert_sources import connection
+from services.alert_sources import connection, railway_access
 from utils.auth.rbac_decorators import require_permission
 from utils.web.public_url import external_backend_url
 from utils.web.webhook_secrets import WEBHOOK_SECRET_HEADER, secret_matches
@@ -29,7 +29,7 @@ def _base_url() -> str:
 @railway_bp.route("/status", methods=["GET"])
 @require_permission("connectors", "read")
 def status(user_id):
-    body, code = connection.status(user_id, SOURCE)
+    body, code = connection.status(user_id, SOURCE, investigation=railway_access.investigation)
     return jsonify(body), code
 
 
@@ -37,6 +37,22 @@ def status(user_id):
 @require_permission("connectors", "write")
 def connect(user_id):
     body, code = connection.connect(user_id, SOURCE)
+    return jsonify(body), code
+
+
+@railway_bp.route("/access-token", methods=["POST"])
+@require_permission("connectors", "write")
+def save_access_token(user_id):
+    """Store an access token for investigations. Alerts do not need one."""
+    data = request.get_json(silent=True)
+    body, code = railway_access.save(user_id, SOURCE, data.get("accessToken") if isinstance(data, dict) else None)
+    return jsonify(body), code
+
+
+@railway_bp.route("/access-token", methods=["DELETE"])
+@require_permission("connectors", "write")
+def remove_access_token(user_id):
+    body, code = railway_access.remove(user_id, SOURCE)
     return jsonify(body), code
 
 

@@ -934,6 +934,14 @@ _VERCEL_READS = {
 }
 
 
+# The same for Railway.
+_RAILWAY_READS = {
+    "priority": 139,
+    "pattern": r"^railway\s+(logs|metrics|status|list|deployments?\s+list|service\s+(list|status))\b",
+    "description": "Railway read-only operations",
+}
+
+
 def get_policy_templates() -> List[dict]:
     """Return the library of pre-built policy templates.
 
@@ -995,6 +1003,7 @@ def get_policy_templates() -> List[dict]:
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+(apps\s+list|status|machine\s+(list|status)|logs|checks|releases|certs\s+list|ips\s+list|volumes?\s+list|scale\s+show|platform|services)\b",
                  "description": "Fly.io read-only operations"},
                 dict(_VERCEL_READS),
+                dict(_RAILWAY_READS),
                 # Terraform / IaC read-only
                 {"priority": 130, "pattern": r"^(terraform|tofu)\s+(init|plan|validate|fmt|output|show|state\s+(list|show|pull)|version)\b",
                  "description": "Non-destructive Terraform operations"},
@@ -1082,6 +1091,7 @@ def get_policy_templates() -> List[dict]:
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+(apps\s+list|status|machine\s+(list|status|restart|stop|start)|logs|checks|releases|certs\s+list|ips\s+list|volumes?\s+list|scale\s+(show|count)|platform|ssh|proxy|config\s+show|secrets\s+list|services)\b",
                  "description": "Fly.io standard operations"},
                 dict(_VERCEL_READS),
+                dict(_RAILWAY_READS),
                 # SSH access
                 {"priority": 135, "pattern": r"^(ssh|scp|sftp)\s",
                  "description": "SSH, SCP, and SFTP access"},
@@ -1152,6 +1162,7 @@ def get_policy_templates() -> List[dict]:
                 {"priority": 139, "pattern": r"^(fly|flyctl)\s+\w",
                  "description": "All Fly.io operations"},
                 dict(_VERCEL_READS),
+                dict(_RAILWAY_READS),
                 # SSH
                 {"priority": 135, "pattern": r"^(ssh|scp|sftp)\s",
                  "description": "SSH, SCP, and SFTP access"},

@@ -6,7 +6,7 @@ sidebar_position: 7
 
 Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these three platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
 
-Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, and with an optional access token for Vercel. In both cases Aurora only reads.
+Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, and with an optional access token for Vercel and for Railway. In every case Aurora only reads.
 
 ## What Each Platform Does
 
@@ -109,6 +109,38 @@ Every other command is refused before the token is read, as is any command that 
 
 Railway webhooks belong to one project. Repeat steps 2 to 5 for each project Aurora should watch; the same URL and header work for all of them.
 
+### Letting Aurora look inside Railway (optional)
+
+Alerts work with the webhook alone. With a Railway access token as well, an investigation reads the service's deployments, logs and metrics. The Railway page shows this as **Can investigate inside Railway**.
+
+Railway has no read-only token, so choose the narrowest one that covers your alerts:
+
+| Token | Reaches | Create it in |
+|---|---|---|
+| **Project token** (preferred) | One environment of one project | The project's **Settings > Tokens** |
+| **Workspace token** | Every project in the workspace | [Account Settings > Tokens](https://railway.com/account/tokens), with the workspace chosen |
+| **Account token** | Everything your account can reach | The same page, with no workspace chosen. Not recommended |
+
+In Aurora, on the Railway page, paste the token and choose **Check and save token**. Aurora asks Railway what kind of token it is and what it reaches, shows that on the page, and stores the token in Vault. It is never shown again. With a project token, alerts from other projects are investigated without it.
+
+**What Aurora runs.** The agent uses the Railway CLI, and Aurora runs only these commands, in every mode, whatever the token could do:
+
+| Command | Reads |
+|---|---|
+| `railway deployment list` | A service's deployments: status, time, commit |
+| `railway logs` | Runtime, build, HTTP request, network and DNS logs |
+| `railway metrics` | CPU, memory, network, disk and HTTP metrics |
+| `railway status`, `railway service status` | The project, its services and their current deployments |
+| `railway list`, `railway service list` | Projects, services |
+
+Every other command is refused before the token is read, as is any option not listed for these. That includes `railway up`, `railway redeploy` and `railway down`; `railway variables`, `railway run`, `railway shell`, `railway connect` and `railway ssh`, which return secrets; `railway link` and `railway login`; `railway api`, which sends any GraphQL request; and `railway metrics --watch`. The CLI takes the token from its environment, not from an option of the command, and each command runs with a home and working directory of its own.
+
+**An investigation with a token** checks the service's recent deployments, then the logs of the deployment that crashed, then its metrics. **Without a token** the alert still opens an incident, and the report says Railway itself was not checked.
+
+**Plan limits.** Railway keeps logs for 3 days on Free, 7 days on Trial and Hobby, 30 days on Pro and up to 90 days on Enterprise.
+
+**Command policy.** If your organization uses a command allow list that was set up before this release, it has no rule for the Railway commands. The Railway page says so, and an admin can add the rule there.
+
 ## Replies in Slack
 
 For Google Cloud Monitoring and Vercel: if the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
@@ -119,7 +151,7 @@ For Google Cloud Monitoring and Railway, choose **Rotate secret** on the connect
 
 ## Disconnecting
 
-**Disconnect** deletes the stored secret, and for Vercel the access token as well. The webhook URL then refuses every request. Delete the webhook or notification channel on the platform as well, so it stops sending.
+**Disconnect** deletes the stored secret, and for Vercel and Railway the access token as well. The webhook URL then refuses every request. Delete the webhook or notification channel on the platform as well, so it stops sending.
 
 ## Troubleshooting
 
@@ -131,6 +163,8 @@ For Google Cloud Monitoring and Railway, choose **Rotate secret** on the connect
 | A Google Cloud test notification opens no incident | Expected: a test is not an incident |
 | Vercel: "Vercel did not accept this token" | The token is wrong or expired, or it is limited to a team and the team field is empty or names another team |
 | A Vercel report says Vercel could not be checked | No access token is saved, or the command policy blocks the Vercel commands. The Vercel page says which |
+| Railway: "Railway rejected this token" | The token was not copied whole, or has been deleted in Railway |
+| A Railway report says Railway could not be checked | No access token is saved, the command policy blocks the Railway commands, or the saved project token belongs to another project than the alert. The Railway page shows what the token reaches |
 | A Vercel or Railway monitor incident never resolves | Expected: Vercel sends nothing when an alert ends, and Railway documents no such event. Resolve it in Aurora |
 | Railway stopped sending after a secret was rotated | Railway pauses a webhook for 24 hours after repeated failures. Update the header in Railway; deliveries resume when the pause ends |
 | A Railway build failure opens no incident | Expected: only a crash of a running deployment does |
