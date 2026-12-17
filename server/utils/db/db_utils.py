@@ -3864,6 +3864,19 @@ def initialize_tables():
                 logging.warning(f"Error adding aurora_summary_at to incidents: {e}")
                 conn.rollback()
 
+            # When the alert source last said the incident was open (PagerDuty:
+            # a trigger, acknowledge or reopen). A reopen clears resolved_at, so
+            # this is what lets a late copy of an earlier resolve be told from
+            # a new one.
+            try:
+                cursor.execute(
+                    "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS last_open_event_at TIMESTAMP;"
+                )
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding last_open_event_at to incidents: {e}")
+                conn.rollback()
+
             # NOTE: We intentionally do NOT backfill resolved_at from updated_at:
             # updated_at is bumped on every PATCH (summary, aurora status, active-tab,
             # etc.), so it would stamp the last metadata change rather than the true

@@ -72,6 +72,16 @@ _PRECEDES_RESOLVE_SQL = (
     " AND %(event_at)s::timestamptz <= incidents.resolved_at::timestamptz)"
 )
 
+# The other direction: whether a resolve happened before the latest event that
+# said the incident was open. A reopen clears resolved_at, so without a time
+# of its own on the row a second copy of the earlier resolve would close the
+# incident again. last_open_event_at is NULL on incidents from before the
+# column existed, and those resolve as they always did.
+_STALE_RESOLVE_SQL = (
+    "(incidents.status <> 'resolved' AND incidents.last_open_event_at IS NOT NULL"
+    " AND %(event_at)s::timestamptz < incidents.last_open_event_at::timestamptz)"
+)
+
 
 class UpsertedIncident(NamedTuple):
     incident_id: Optional[Any]
@@ -100,14 +110,16 @@ _UPSERT_INCIDENT_SQL = f"""
     )
     INSERT INTO incidents
     (user_id, org_id, source_type, source_alert_id, alert_title, alert_service,
-     severity, status, started_at, alert_metadata, alert_fired_at, resolved_at)
+     severity, status, started_at, alert_metadata, alert_fired_at, resolved_at,
+     last_open_event_at)
     VALUES (%(user_id)s, %(org_id)s, 'pagerduty', %(incident_number)s, %(title)s, %(service)s,
             %(severity)s, %(event_status)s, %(received_at)s, %(alert_metadata)s, %(alert_fired_at)s,
-            CASE WHEN %(event_status)s = 'resolved' THEN %(event_at)s::timestamptz END)
+            CASE WHEN %(event_status)s = 'resolved' THEN %(event_at)s::timestamptz END,
+            CASE WHEN %(event_status)s <> 'resolved' THEN %(event_at)s::timestamptz END)
     ON CONFLICT (org_id, source_type, source_alert_id, user_id) DO UPDATE
     SET updated_at = CURRENT_TIMESTAMP,
         status = CASE
-            WHEN EXCLUDED.status = 'resolved' THEN 'resolved'
+            WHEN EXCLUDED.status = 'resolved' AND NOT {_STALE_RESOLVE_SQL} THEN 'resolved'
             WHEN incidents.status = 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL} THEN 'investigating'
             ELSE incidents.status
         END,
@@ -116,10 +128,12 @@ _UPSERT_INCIDENT_SQL = f"""
             -- that is open takes this event's, whatever an earlier cycle left.
             WHEN EXCLUDED.status = 'resolved' AND incidents.status = 'resolved'
             THEN COALESCE(incidents.resolved_at, EXCLUDED.resolved_at)
-            WHEN EXCLUDED.status = 'resolved' THEN EXCLUDED.resolved_at
+            WHEN EXCLUDED.status = 'resolved' AND NOT {_STALE_RESOLVE_SQL} THEN EXCLUDED.resolved_at
             WHEN incidents.status = 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL} THEN NULL
             ELSE incidents.resolved_at
         END,
+        -- GREATEST skips NULL: a resolve leaves the time as it is.
+        last_open_event_at = GREATEST(incidents.last_open_event_at, EXCLUDED.last_open_event_at),
         severity = EXCLUDED.severity,
         started_at = CASE
             WHEN incidents.status = 'resolved' AND EXCLUDED.status != 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL}
@@ -181,7 +195,10 @@ def _upsert_incident(
     - an event that is not a resolve and happened after the incident was
       resolved (a trigger, a reopen, the acknowledge after one) sets
       'investigating', clears ``resolved_at`` and restarts ``started_at``.
-      One from before the resolve, delivered late or twice, changes nothing.
+      One from before the resolve, delivered late or twice, changes nothing;
+    - a resolve from before the latest event that said the incident was open
+      (``last_open_event_at``) changes nothing either, so a second copy of an
+      earlier resolve does not close a reopened incident.
 
     Anything else keeps the status the incident has. An acknowledge used to
     write 'investigating' over 'analyzed', which put a finished investigation

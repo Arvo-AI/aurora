@@ -113,7 +113,7 @@ def cursor(db_session):
                 alert_title TEXT, alert_service TEXT, severity VARCHAR(20),
                 status VARCHAR(20) NOT NULL DEFAULT 'investigating',
                 started_at TIMESTAMP, alert_metadata JSONB, alert_fired_at TIMESTAMP,
-                resolved_at TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                resolved_at TIMESTAMP, last_open_event_at TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE (org_id, source_type, source_alert_id, user_id)
             ) ON COMMIT DROP
             """
@@ -237,6 +237,40 @@ def test_a_reopened_incident_resolved_again_has_the_second_time(cursor):
     _upsert(cursor, status="resolved", at=second)
 
     assert _row(cursor)[:2] == ("resolved", second.replace(tzinfo=None))
+
+
+def test_an_earlier_resolve_delivered_again_leaves_a_reopened_incident_open(cursor):
+    resolved = _resolved_incident(cursor)
+    _upsert(cursor, at=resolved + timedelta(hours=2))
+
+    upserted = _upsert(cursor, status="resolved", at=resolved)
+
+    assert (upserted.previous_status, upserted.status) == ("investigating", "investigating")
+    assert _row(cursor)[:2] == ("investigating", None)
+
+
+def test_a_resolve_that_arrives_before_the_reopen_it_precedes_is_ignored_after_it(cursor):
+    # Out of order: the acknowledge at T+10 is processed before the resolve at T+5.
+    _upsert(cursor)
+    _upsert(cursor, at=T0 + timedelta(minutes=10))
+
+    assert _upsert(cursor, status="resolved", at=T0 + timedelta(minutes=5)).status == "investigating"
+    assert _upsert(cursor, status="resolved", at=T0 + timedelta(minutes=11)).status == "resolved"
+
+
+def test_a_late_open_event_does_not_move_the_open_time_back(cursor):
+    _upsert(cursor, at=T0 + timedelta(minutes=10))
+    _upsert(cursor, at=T0)
+
+    assert _upsert(cursor, status="resolved", at=T0 + timedelta(minutes=5)).status == "investigating"
+
+
+def test_an_incident_with_no_open_time_resolves(cursor):
+    # Created before the column existed.
+    _upsert(cursor)
+    cursor.execute("UPDATE incidents SET last_open_event_at = NULL")
+
+    assert _upsert(cursor, status="resolved", at=T0 - timedelta(minutes=1)).status == "resolved"
 
 
 def test_an_incident_resolved_with_no_recorded_time_reopens(cursor):

@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends an event that happened after the resolve: a reopen, the acknowledge
   after one, or a new trigger. An event from before the resolve that arrives
   late or twice changes nothing, so a repeated trigger no longer reopens a
-  resolved incident and investigates it again. Aurora now accepts
+  resolved incident and investigates it again, and a repeated resolve from
+  before a reopen no longer closes the reopened incident. Aurora now accepts
   `incident.reopened`; add it to the webhook's events in PagerDuty.
 - The incident page shows "Resolved <time>" beside the report when the
   incident has a resolved time, and says so when the incident was resolved
