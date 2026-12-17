@@ -14,6 +14,8 @@ from typing import Dict, Optional, Any
 from datetime import datetime, timedelta
 from threading import Lock
 
+from chat.backend.agent.ergo import ERGO_OPENROUTER_ID
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,6 +37,7 @@ class OpenRouterPricingService:
             )
 
         self.fallback_pricing = {
+            ERGO_OPENROUTER_ID: {"input": 0.001, "output": 0.003, "cached_input": 0.00003},
             # OpenAI (OpenRouter pricing per 1K tokens)
             "openai/gpt-6-astra": {"input": 0.010, "output": 0.050},
             "openai/gpt-5.6-sol": {"input": 0.004, "output": 0.020},

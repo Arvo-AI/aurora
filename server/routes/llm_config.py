@@ -10,6 +10,7 @@ import os
 
 from flask import Blueprint, jsonify, request
 
+from chat.backend.agent.ergo import ERGO_OPENROUTER_ID
 from chat.backend.agent.model_mapper import ModelMapper
 from chat.backend.agent.providers import get_available_providers, get_registry
 from utils.auth.rbac_decorators import require_permission
@@ -49,6 +50,15 @@ def picker_prefixes(mode: str | None, env: dict) -> list[str] | None:
     return configured or None
 
 
+def picker_extra_model_ids(mode: str, prefixes: list[str] | None) -> list[str]:
+    """These rows need a specific transport or inference profile, not just a prefix."""
+    if mode.strip().lower() == "openrouter":
+        return [ERGO_OPENROUTER_ID]
+    if prefixes and "bedrock" in prefixes:
+        return get_registry().get_provider("bedrock").get_supported_models()
+    return []
+
+
 llm_config_bp = Blueprint("llm_config", __name__, url_prefix="/api/llm-config")
 
 
@@ -58,11 +68,13 @@ def get_picker_config(user_id):
     """Chat-picker filter: provider mode + prefixes that can actually run."""
     try:
         mode = os.getenv("LLM_PROVIDER_MODE") or "direct"
+        prefixes = picker_prefixes(mode, os.environ)
         return jsonify(
             {
                 "success": True,
                 "mode": mode,
-                "prefixes": picker_prefixes(mode, os.environ),
+                "prefixes": prefixes,
+                "extra_model_ids": picker_extra_model_ids(mode, prefixes),
             }
         ), 200
     except Exception as e:

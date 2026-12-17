@@ -31,6 +31,10 @@ import os
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
+from chat.backend.agent.bedrock_sonnet import (
+    SONNET_55, SONNET_55_PICK, is_bedrock_sonnet_55, sonnet_55_profile,
+)
+from chat.backend.agent.ergo import ERGO_DEFAULT_MAX_TOKENS, ERGO_PROFILES, ergo_profile_for_region
 from chat.backend.agent.utils.cache_control import (
     CACHE_STYLE_CACHE_CONTROL,
     CACHE_STYLE_BEDROCK,
@@ -161,6 +165,12 @@ class BedrockProvider(BaseLLMProvider):
             raise ValueError(f"Model {model} is not supported by Bedrock provider")
 
         native_model = self.get_native_model_name(model)
+        if native_model in ERGO_PROFILES:
+            kwargs.setdefault("max_tokens", ERGO_DEFAULT_MAX_TOKENS)
+        elif is_bedrock_sonnet_55(native_model):
+            # Adaptive thinking models reject sampling; don't pay for a failed first turn.
+            temperature = None
+            kwargs.setdefault("max_tokens", 8192)
 
         # Gateway mode is auto-selected by the presence of BEDROCK_BASE_URL; otherwise
         # native mode (AWS SDK). is_available() above guarantees one of the two is set.
@@ -219,6 +229,13 @@ class BedrockProvider(BaseLLMProvider):
             config["aws_secret_access_key"] = self.secret_key
             if self.session_token:
                 config["aws_session_token"] = self.session_token
+        if native_model in ERGO_PROFILES:
+            # langchain-aws 1.9 predates Ergo: its defaults disable streaming and
+            # reject named tools locally, before the request reaches Converse.
+            config.update(disable_streaming=False, supports_tool_choice_values=("auto", "any", "tool"))
+        elif is_bedrock_sonnet_55(native_model):
+            # langchain-aws 1.9 otherwise parses the Canadian profile as provider "ca".
+            config["provider"] = "anthropic"
         if self.profile:
             config["credentials_profile_name"] = self.profile
 
@@ -249,20 +266,28 @@ class BedrockProvider(BaseLLMProvider):
         Anything else (OpenAI/Google/Gemini, or another prefix like ``openrouter/``)
         falls back to its own provider — match by prefix, not a loose substring."""
         prefix = model.split("/", 1)[0] if "/" in model else ""
-        if prefix in ("bedrock", "anthropic"):
+        if prefix in ("bedrock", "anthropic") or model in ERGO_PROFILES or is_bedrock_sonnet_55(model):
             return True
         # Bare canonical Claude name with no provider prefix, e.g. "claude-sonnet-4-6".
         return prefix == "" and model.lower().startswith("claude")
 
     def get_native_model_name(self, model: str) -> str:
         # Explicit bedrock id -> use the suffix as-is.
-        if "/" in model and model.split("/", 1)[0] == "bedrock":
+        if model != SONNET_55_PICK and model.startswith("bedrock/"):
             return model.split("/", 1)[1]
         # Clean Anthropic id -> Bedrock inference-profile id. Runs in both native and gateway
         # mode: a Bedrock-fronting gateway still expects profile ids, not clean names. Geo
         # prefix defaults to "us" (override with BEDROCK_REGION for eu/apac).
         anth = ModelMapper.get_native_name(model, "anthropic")
-        key = anth.replace(".", "-").lower()
+        key = SONNET_55 if model == SONNET_55_PICK else anth.replace(".", "-").lower()
+        if key == SONNET_55:
+            profile = sonnet_55_profile(self.region, _resolve_client_region(self.region))
+            if not profile:
+                raise ValueError(
+                    f"No geographic Sonnet 5.5 profile configured for {self.region!r}. "
+                    "Choose a supported BEDROCK_REGION or explicitly pin a supported bedrock/<profile-id>."
+                )
+            return profile
         if key.startswith("claude"):
             base = _ANTHROPIC_TO_BEDROCK_BASE.get(key, f"anthropic.{key}")
             geo = _geo_prefix_for(self.region)
@@ -279,4 +304,10 @@ class BedrockProvider(BaseLLMProvider):
         return model
 
     def get_supported_models(self) -> list[str]:
-        return []
+        """Explicit profile ids to offer alongside the normal Claude picker rows."""
+        client_region = _resolve_client_region(self.region)
+        profile = ergo_profile_for_region(self.region, client_region)
+        models = [f"bedrock/{profile}"] if profile else []
+        if sonnet_55_profile(self.region, client_region):
+            models.append(SONNET_55_PICK)
+        return models

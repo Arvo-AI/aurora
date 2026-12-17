@@ -2,6 +2,7 @@ from langchain_core.messages import ToolMessage, AIMessage, HumanMessage
 import logging
 import os
 from chat.backend.agent.db import PostgreSQLClient
+from chat.backend.agent.ergo import ERGO_DEFAULT_MAX_TOKENS, ERGO_OPENROUTER_ID
 from chat.backend.agent.llm import LLMManager, ModelConfig
 from chat.backend.agent.model_mapper import ModelMapper
 from chat.backend.agent.providers import create_chat_model, get_registry
@@ -686,6 +687,8 @@ class Agent:
                     openrouter_model_kwargs["extra_body"] = {"reasoning": reasoning_cfg}
                     logging.info(f"Enabled reasoning effort=high for {openrouter_model_name} via OpenRouter (exclude={not is_background})")
 
+                if openrouter_model_name == ERGO_OPENROUTER_ID:
+                    model_options.setdefault("max_tokens", ERGO_DEFAULT_MAX_TOKENS)
                 llm = _ReasoningChatOpenAI(
                     model=openrouter_model_name,
                     temperature=self.llm_manager.main_llm.temperature,

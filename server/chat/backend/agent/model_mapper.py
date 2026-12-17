@@ -10,6 +10,9 @@ The mapper supports bidirectional translation and automatic provider detection.
 
 from typing import Dict, Optional, Tuple
 
+from chat.backend.agent.bedrock_sonnet import SONNET_55, SONNET_55_PICK, SONNET_55_PROFILE_GEOS
+from chat.backend.agent.ergo import ERGO_OPENROUTER_ID, ERGO_PROFILES
+
 # Ids that appear three or more times in MODEL_MAPPINGS below — once as the canonical
 # key and again as the OpenRouter alias target of their dotted/dashed/vertex variants.
 # Named here so the literal is defined in a single place.
@@ -24,6 +27,9 @@ _OR_CLAUDE_FABLE_5_1 = "anthropic/claude-fable-5.1"
 
 # Model name mappings from OpenRouter format to native provider formats
 MODEL_MAPPINGS = {
+    SONNET_55_PICK: {"provider": "bedrock"},  # BedrockProvider resolves the regional id.
+    ERGO_OPENROUTER_ID: {"openrouter": ERGO_OPENROUTER_ID, "provider": "openrouter"},
+    **{f"bedrock/{p}": {"bedrock": p, "provider": "bedrock"} for p in ERGO_PROFILES},
     "openai/gpt-6-astra": {
         "openrouter": "openai/gpt-6-astra",
         "openai": "gpt-6-astra",
@@ -195,6 +201,11 @@ MODEL_MAPPINGS = {
         "anthropic": "claude-opus-5-5",
         "provider": "anthropic",
     },
+    "anthropic/claude-sonnet-5.5": {
+        "openrouter": "anthropic/claude-sonnet-5.5",
+        "anthropic": SONNET_55,
+        "provider": "anthropic",
+    },
     "anthropic/claude-sonnet-5": {
         "openrouter": "anthropic/claude-sonnet-5",
         "anthropic": "claude-sonnet-5",
@@ -291,6 +302,9 @@ class ModelMapper:
             if provider_prefix in known_providers:
                 return provider_prefix
             return "openrouter"
+
+        if model_name in ERGO_PROFILES or model_name in SONNET_55_PROFILE_GEOS:
+            return "bedrock"
 
         # Check native format mappings
         for mappings in MODEL_MAPPINGS.values():
