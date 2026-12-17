@@ -18,6 +18,22 @@ def truncate(value, limit: int, suffix: str = _TRUNCATION_SUFFIX) -> str:
     return s if len(s) <= limit else s[:limit] + suffix
 
 
+# The width of chat_sessions.title.
+TITLE_MAX_LENGTH = 255
+
+
+def fit_title(value, limit: int = TITLE_MAX_LENGTH) -> str:
+    """``value`` as one line of at most ``limit`` characters.
+
+    Runs of whitespace, line breaks included, become one space, and a title
+    that is still too long ends in an ellipsis. An alert's title is whatever
+    the monitoring tool sent, and one that does not fit its column fails the
+    insert that would have started the investigation.
+    """
+    s = " ".join(("" if value is None else str(value)).split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
 def clean_markdown(text: str) -> str:
     """Strip markdown formatting from text for clean thought display.
     
