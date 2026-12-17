@@ -246,10 +246,12 @@ class Workflow:
                 except Exception:
                     payload = {}
 
-                # Handle case where payload is a list (e.g., MCP tool responses)
-                if isinstance(payload, list):
-                    continue  # Lists don't contain failure status metadata
-                
+                # Only an object carries failure metadata. A tool's output can be
+                # any JSON: a list (MCP responses), or a bare number or string
+                # (a command that prints "0").
+                if not isinstance(payload, dict):
+                    continue
+
                 status = payload.get('status') or payload.get('success')
                 if status in (False, 'failed', 'error'):
                     last_failure = {
@@ -2025,12 +2027,13 @@ class Workflow:
             # Try to parse ToolMessage content as JSON, but handle invalid JSON gracefully
             try:
                 tool_content = json.loads(getattr(msg, 'content', '{}'))
-                # Handle case where tool_content is a list (e.g., MCP tool responses like empty PR lists)
-                if isinstance(tool_content, list):
-                    command_matching = None
-                else:
+                # Only an object can name its command: the output may be a list
+                # (MCP tool responses like empty PR lists) or a bare number or string.
+                if isinstance(tool_content, dict):
                     command_matching = tool_content.get('final_command')  # Optional - only for cloud_exec
-            except (json.JSONDecodeError, ValueError) as e:
+                else:
+                    command_matching = None
+            except (ValueError, TypeError):  # not JSON, or content blocks, not text
                 tool_content = {}
                 command_matching = None
             
