@@ -336,17 +336,22 @@ def _run_resolved_actions(user_id: str, org_id: str, incident_ids: list, prefix:
     """Run the org's "on incident resolved" actions, as resolving in Aurora does.
 
     Only for incidents this delivery resolved, so a repeated close runs nothing.
-    A failure is logged and goes no further: the incident is resolved either way.
+    A failure is logged and goes no further: the incident is resolved either
+    way, and one incident's failure must not cost the next its actions.
     """
     try:
         from services.actions.executor import dispatch_on_incident_actions
         from services.actions.system_actions import seed_system_actions
 
         seed_system_actions(org_id, user_id)
-        for incident_id in incident_ids:
-            dispatch_on_incident_actions(user_id, str(incident_id), timing="resolved")
     except Exception:
-        logger.warning("%s on-resolved actions failed", prefix, exc_info=True)
+        logger.warning("%s on-resolved actions could not be prepared", prefix, exc_info=True)
+        return
+    for incident_id in incident_ids:
+        try:
+            dispatch_on_incident_actions(user_id, str(incident_id), timing="resolved")
+        except Exception:
+            logger.warning("%s on-resolved actions failed for an incident", prefix, exc_info=True)
 
 
 def _start_investigation(user_id: str, incident_id: Any, event: AlertEvent, metadata: Dict[str, Any]) -> None:

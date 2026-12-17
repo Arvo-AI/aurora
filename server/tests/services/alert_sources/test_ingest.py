@@ -131,8 +131,10 @@ def test_resolved_actions_run_for_each_incident_and_a_failure_stops_nothing(monk
     pipeline._run_resolved_actions(USER, ORG, ["a", "b"], "[test]")
     assert (ran, seeded) == ([("a", "resolved"), ("b", "resolved")], [ORG])
 
-    executor.dispatch_on_incident_actions = MagicMock(side_effect=RuntimeError("queue down"))
-    pipeline._run_resolved_actions(USER, ORG, ["a"], "[test]")
+    # The first incident's failure does not cost the second its actions.
+    executor.dispatch_on_incident_actions = MagicMock(side_effect=[RuntimeError("queue down"), None])
+    pipeline._run_resolved_actions(USER, ORG, ["a", "b"], "[test]")
+    assert executor.dispatch_on_incident_actions.call_count == 2
 
 
 def test_info_event_is_only_stored(flow):

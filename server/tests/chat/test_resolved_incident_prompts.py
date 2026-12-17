@@ -193,6 +193,7 @@ def test_what_a_webhook_alert_reported_reaches_the_report_prompt():
         "policyName": "Checkout 5xx", "observedValue": "0.12", "thresholdValue": "0.05", "externalId": "inc-1",
     })
 
-    assert '"Observed value": "0.12"' in observations and '"Threshold": "0.05"' in observations
+    assert '"Observed value": "0.12"' in observations
+    assert '"Threshold": "0.05"' in observations
     assert "inc-1" not in observations
     assert summarization._source_observations("vercel", {}) == ""

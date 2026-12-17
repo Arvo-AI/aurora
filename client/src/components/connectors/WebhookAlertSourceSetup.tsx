@@ -123,8 +123,9 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
 
   const handleDisconnect = () =>
     run(async () => {
-      latestLoad.current += 1;
       await disconnect();
+      // Only once it has gone: a load still pending must finish if this failed.
+      latestLoad.current += 1;
       setDetails(null);
       setDetailsLoading(false);
       announce();
@@ -133,7 +134,6 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
 
   const handleRotate = () =>
     run(async () => {
-      latestLoad.current += 1;
       await service.rotateSecret();
       await loadDetails();
       toast({ title: "Secret rotated", description: `Update it in ${source.name}: the old one no longer works.` });
