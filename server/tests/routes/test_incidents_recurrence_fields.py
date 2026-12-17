@@ -116,3 +116,26 @@ def test_an_incident_never_dispatched_has_no_rca_dispatch_time(fmt):
     row = _merge_target_row() + (None, None)
     result = fmt(row, include_metadata=True, include_correlation=True, include_merge_target=True)
     assert result["rcaDispatchedAt"] is None
+
+
+def test_the_report_time_is_emitted_beside_the_resolved_time(fmt):
+    """The client compares the two to say a report predates the resolution."""
+    written = datetime(2026, 9, 1, 12, 50)
+    row = _merge_target_row() + (None, None, written)
+    result = fmt(row, include_metadata=True, include_correlation=True, include_merge_target=True)
+    assert result["summaryAt"].startswith("2026-09-01T12:50:00")
+    assert result["rcaDispatchedAt"] is None
+
+
+def test_a_report_never_written_has_no_report_time(fmt):
+    row = _merge_target_row() + (None, None, None)
+    result = fmt(row, include_metadata=True, include_correlation=True, include_merge_target=True)
+    assert result["summaryAt"] is None
+
+
+def test_the_list_and_detail_queries_select_the_report_time():
+    from routes import incidents_routes
+
+    assert incidents_routes._INCIDENT_COLUMNS.rstrip().endswith("i.aurora_summary_at")
+    assert incidents_routes._GROUP_LIST_COLUMNS.rstrip().endswith("i.aurora_summary_at")
+

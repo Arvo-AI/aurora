@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, NamedTuple, Optional
 
 from celery_config import celery_app
 from chat.background.rca_prompt_builder import build_rca_prompt
@@ -57,6 +57,177 @@ def _normalize_incident_status(pagerduty_status: str) -> str:
     return "resolved" if pagerduty_status.lower() == "resolved" else "investigating"
 
 
+_TRIGGERED = "incident.triggered"
+
+# Whether an event that is not a resolve happened before the incident was
+# resolved. PagerDuty repeats events and delivers them late, so the event's
+# own time is what tells a reopen (a trigger, a reopen or the acknowledge
+# that follows one, all later than the resolve) from a late or repeated copy
+# of an earlier event, which must change nothing. An incident resolved before
+# resolved_at was recorded has no time to compare with and reopens, as it
+# always did. resolved_at holds the session's local time, like every
+# timestamp on the row.
+_PRECEDES_RESOLVE_SQL = (
+    "(incidents.status = 'resolved' AND incidents.resolved_at IS NOT NULL"
+    " AND %(event_at)s::timestamptz <= incidents.resolved_at::timestamptz)"
+)
+
+# The other direction: whether a resolve happened before the latest event that
+# said the incident was open. A reopen clears resolved_at, so without a time
+# of its own on the row a second copy of the earlier resolve would close the
+# incident again. last_open_event_at is NULL on incidents from before the
+# column existed, and those resolve as they always did.
+_STALE_RESOLVE_SQL = (
+    "(incidents.status <> 'resolved' AND incidents.last_open_event_at IS NOT NULL"
+    " AND %(event_at)s::timestamptz < incidents.last_open_event_at::timestamptz)"
+)
+
+
+class UpsertedIncident(NamedTuple):
+    incident_id: Optional[Any]
+    inserted: bool
+    previous_status: Optional[str]
+    status: Optional[str]
+
+
+def _event_time(event_data: Dict[str, Any], fallback: datetime) -> datetime:
+    """When PagerDuty says the event happened, else when Aurora received it."""
+    occurred_at = event_data.get("occurred_at")
+    if isinstance(occurred_at, str) and occurred_at:
+        try:
+            parsed = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            logger.debug("[PAGERDUTY] Could not parse occurred_at=%r", occurred_at)
+    return fallback
+
+
+_UPSERT_INCIDENT_SQL = f"""
+    WITH prev AS (
+        SELECT status FROM incidents
+        WHERE org_id = %(org_id)s AND source_type = 'pagerduty'
+          AND source_alert_id = %(incident_number)s AND user_id = %(user_id)s
+    )
+    INSERT INTO incidents
+    (user_id, org_id, source_type, source_alert_id, alert_title, alert_service,
+     severity, status, started_at, alert_metadata, alert_fired_at, resolved_at,
+     last_open_event_at)
+    VALUES (%(user_id)s, %(org_id)s, 'pagerduty', %(incident_number)s, %(title)s, %(service)s,
+            %(severity)s, %(event_status)s, %(received_at)s, %(alert_metadata)s, %(alert_fired_at)s,
+            CASE WHEN %(event_status)s = 'resolved' THEN %(event_at)s::timestamptz END,
+            CASE WHEN %(event_status)s <> 'resolved' THEN %(event_at)s::timestamptz END)
+    ON CONFLICT (org_id, source_type, source_alert_id, user_id) DO UPDATE
+    SET updated_at = CURRENT_TIMESTAMP,
+        status = CASE
+            WHEN EXCLUDED.status = 'resolved' AND NOT {_STALE_RESOLVE_SQL} THEN 'resolved'
+            WHEN incidents.status = 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL} THEN 'investigating'
+            ELSE incidents.status
+        END,
+        resolved_at = CASE
+            -- A repeated resolve keeps the first time. A resolve of an incident
+            -- that is open takes this event's, whatever an earlier cycle left.
+            WHEN EXCLUDED.status = 'resolved' AND incidents.status = 'resolved'
+            THEN COALESCE(incidents.resolved_at, EXCLUDED.resolved_at)
+            WHEN EXCLUDED.status = 'resolved' AND NOT {_STALE_RESOLVE_SQL} THEN EXCLUDED.resolved_at
+            WHEN incidents.status = 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL} THEN NULL
+            ELSE incidents.resolved_at
+        END,
+        -- GREATEST skips NULL: a resolve leaves the time as it is.
+        last_open_event_at = GREATEST(incidents.last_open_event_at, EXCLUDED.last_open_event_at),
+        severity = EXCLUDED.severity,
+        started_at = CASE
+            WHEN incidents.status = 'resolved' AND EXCLUDED.status != 'resolved' AND NOT {_PRECEDES_RESOLVE_SQL}
+            THEN EXCLUDED.started_at
+            ELSE incidents.started_at
+        END,
+        alert_metadata = EXCLUDED.alert_metadata,
+        alert_fired_at = COALESCE(EXCLUDED.alert_fired_at, incidents.alert_fired_at)
+    RETURNING id, (xmax = 0) AS inserted, (SELECT status FROM prev) AS previous_status, status
+"""
+
+
+def _existing_incident(cursor, user_id: str, incident_number: Any, event_at: datetime):
+    """The metadata the incident already holds (its custom fields outlive the
+    event that rewrites the row), and whether ``event_at`` is from before the
+    incident was resolved. ``({}, False)`` when there is no incident yet."""
+    cursor.execute(
+        f"""
+        SELECT alert_metadata, {_PRECEDES_RESOLVE_SQL} FROM incidents
+        WHERE user_id = %(user_id)s AND source_type = 'pagerduty'
+          AND source_alert_id = %(incident_number)s
+        """,
+        {"user_id": user_id, "incident_number": incident_number, "event_at": event_at},
+    )
+    row = cursor.fetchone()
+    if not row:
+        return {}, False
+    metadata = row[0]
+    if not isinstance(metadata, dict):
+        try:
+            metadata = json.loads(metadata) if metadata else {}
+        except (json.JSONDecodeError, TypeError):
+            metadata = {}
+    return metadata or {}, bool(row[1])
+
+
+def _upsert_incident(
+    cursor,
+    *,
+    user_id: str,
+    org_id: str,
+    incident_number: Any,
+    title: str,
+    service: str,
+    severity: str,
+    event_status: str,
+    event_at: datetime,
+    received_at: datetime,
+    alert_metadata: Dict[str, Any],
+    alert_fired_at: Optional[datetime],
+) -> UpsertedIncident:
+    """Create the incident for a PagerDuty event, or bring the existing one up to date.
+
+    ``event_status`` is what the event says: 'resolved' or 'investigating'. On
+    an existing incident only two things change the status:
+
+    - a resolve sets 'resolved' and stamps ``resolved_at`` with the event's
+      time, once (a repeated resolve keeps the first time);
+    - an event that is not a resolve and happened after the incident was
+      resolved (a trigger, a reopen, the acknowledge after one) sets
+      'investigating', clears ``resolved_at`` and restarts ``started_at``.
+      One from before the resolve, delivered late or twice, changes nothing;
+    - a resolve from before the latest event that said the incident was open
+      (``last_open_event_at``) changes nothing either, so a second copy of an
+      earlier resolve does not close a reopened incident.
+
+    Anything else keeps the status the incident has. An acknowledge used to
+    write 'investigating' over 'analyzed', which put a finished investigation
+    back to "in progress" in the list.
+
+    The caller owns the RLS context and the commit.
+    """
+    cursor.execute(
+        _UPSERT_INCIDENT_SQL,
+        {
+            "user_id": user_id,
+            "org_id": org_id,
+            "incident_number": incident_number,
+            "title": title,
+            "service": service,
+            "severity": severity,
+            "event_status": event_status,
+            "event_at": event_at,
+            "received_at": received_at,
+            "alert_metadata": json.dumps(alert_metadata),
+            "alert_fired_at": alert_fired_at,
+        },
+    )
+    row = cursor.fetchone()
+    if not row:
+        return UpsertedIncident(None, False, None, None)
+    return UpsertedIncident(row[0], bool(row[1]), row[2], row[3])
+
+
 def _should_trigger_background_chat(user_id: str, event_type: str) -> bool:
     """Check if automated RCA should be triggered for this event.
 
@@ -65,7 +236,7 @@ def _should_trigger_background_chat(user_id: str, event_type: str) -> bool:
     # from utils.auth.stateless_auth import get_user_preference
     # return (get_user_preference(user_id, "automated_rca_enabled", default=True) and
     #         event_type == "incident.triggered")
-    return event_type == "incident.triggered"
+    return event_type == _TRIGGERED
 
 
 def _retrieve_incident_number(user_id: str, incident_id: str) -> Optional[int]:
@@ -522,26 +693,17 @@ def process_pagerduty_event(
 
                 severity = _extract_severity(incident)
                 aurora_status = _normalize_incident_status(incident_status)
+                event_at = _event_time(event_data, received_at)
 
-                # Check if incident already exists to preserve custom fields
-                cursor.execute(
-                    """
-                    SELECT alert_metadata FROM incidents
-                    WHERE user_id = %s AND source_type = 'pagerduty' AND source_alert_id = %s
-                    """,
-                    (user_id, incident_number),
+                existing_metadata, precedes_resolve = _existing_incident(
+                    cursor, user_id, incident_number, event_at
                 )
-                existing_result = cursor.fetchone()
-                existing_metadata = {}
-                if existing_result and existing_result[0]:
-                    try:
-                        existing_metadata = (
-                            existing_result[0]
-                            if isinstance(existing_result[0], dict)
-                            else json.loads(existing_result[0])
-                        )
-                    except (json.JSONDecodeError, TypeError):
-                        existing_metadata = {}
+                if precedes_resolve and aurora_status != "resolved":
+                    # A late or repeated copy of an event from before the
+                    # resolve. Stopping here also keeps a repeated trigger
+                    # from being correlated or investigated a second time.
+                    logger.info("[PAGERDUTY] Ignoring an event from before its incident was resolved")
+                    return
 
                 # Build new metadata, preserving existing custom fields
                 alert_metadata = {
@@ -573,7 +735,7 @@ def process_pagerduty_event(
                 if "correlation_hint" in existing_metadata:
                     alert_metadata["correlation_hint"] = existing_metadata["correlation_hint"]
 
-                if event_type == "incident.triggered":
+                if event_type == _TRIGGERED:
                     try:
                         correlator = AlertCorrelator()
                         correlation_result = correlator.correlate(
@@ -610,58 +772,36 @@ def process_pagerduty_event(
                             corr_exc,
                         )
 
-                # Insert or update incident.
-                # `xmax = 0` is true only for freshly inserted rows; combined with the
-                # previous-status returned via OLD-style trick below it lets us decide
-                # whether the lifecycle timeline should grow.
-                cursor.execute(
-                    """
-                    WITH prev AS (
-                        SELECT status FROM incidents
-                        WHERE org_id = %s AND source_type = 'pagerduty'
-                          AND source_alert_id = %s AND user_id = %s
-                    )
-                    INSERT INTO incidents
-                    (user_id, org_id, source_type, source_alert_id, alert_title, alert_service,
-                     severity, status, started_at, alert_metadata, alert_fired_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (org_id, source_type, source_alert_id, user_id) DO UPDATE
-                    SET updated_at = CURRENT_TIMESTAMP,
-                        status = EXCLUDED.status,
-                        severity = EXCLUDED.severity,
-                        started_at = CASE
-                            WHEN incidents.status = 'resolved' AND EXCLUDED.status != 'resolved'
-                            THEN EXCLUDED.started_at
-                            ELSE incidents.started_at
-                        END,
-                        alert_metadata = EXCLUDED.alert_metadata,
-                        alert_fired_at = COALESCE(EXCLUDED.alert_fired_at, incidents.alert_fired_at)
-                    RETURNING id, (xmax = 0) AS inserted, (SELECT status FROM prev) AS previous_status
-                    """,
-                    (
-                        org_id,
-                        incident_number,
-                        user_id,
-                        user_id,
-                        org_id,
-                        "pagerduty",
-                        incident_number,
-                        incident_title,
-                        service_name,
-                        severity,
-                        aurora_status,
-                        received_at,
-                        json.dumps(alert_metadata),
-                        alert_fired_at,
-                    ),
+                upserted = _upsert_incident(
+                    cursor,
+                    user_id=user_id,
+                    org_id=org_id,
+                    incident_number=incident_number,
+                    title=incident_title,
+                    service=service_name,
+                    severity=severity,
+                    event_status=aurora_status,
+                    event_at=event_at,
+                    received_at=received_at,
+                    alert_metadata=alert_metadata,
+                    alert_fired_at=alert_fired_at,
                 )
-                incident_row = cursor.fetchone()
-                incident_db_id = incident_row[0] if incident_row else None
-                incident_was_inserted = bool(incident_row[1]) if incident_row else False
-                previous_status = incident_row[2] if incident_row else None
+                incident_db_id = upserted.incident_id
+                incident_was_inserted = upserted.inserted
+                previous_status = upserted.previous_status
+                # What the row now holds, which is not always what the event
+                # said: an acknowledge leaves an analyzed incident analyzed.
+                written_status = upserted.status
                 conn.commit()
 
-                if event_type == "incident.triggered":
+                if written_status == "resolved" and aurora_status != "resolved":
+                    # Resolved between the check above and the upsert, which
+                    # then left it resolved: the same late event. Judged on
+                    # the status written, since the status read before it can
+                    # predate a resolve committed in between.
+                    return
+
+                if event_type == _TRIGGERED:
                     try:
                         cursor.execute(
                             """INSERT INTO incident_alerts
@@ -699,11 +839,11 @@ def process_pagerduty_event(
                 # previous_value / new_value rather than inventing new event types.
                 if incident_db_id:
                     lifecycle_writes = []
-                    if incident_was_inserted and event_type == "incident.triggered":
+                    if incident_was_inserted and event_type == _TRIGGERED:
                         lifecycle_writes.append(("created", None, "investigating"))
-                    elif previous_status is not None and previous_status != aurora_status:
-                        ev_name = "resolved" if aurora_status == "resolved" else "status_changed"
-                        lifecycle_writes.append((ev_name, previous_status, aurora_status))
+                    elif previous_status is not None and previous_status != written_status:
+                        ev_name = "resolved" if written_status == "resolved" else "status_changed"
+                        lifecycle_writes.append((ev_name, previous_status, written_status))
 
                     for ev_type, prev_val, new_val in lifecycle_writes:
                         try:
@@ -730,7 +870,7 @@ def process_pagerduty_event(
                             )
 
                 if incident_db_id:
-                    if event_type == "incident.triggered":
+                    if event_type == _TRIGGERED:
                         logger.info(
                             "[PAGERDUTY][WEBHOOK] Created/updated incident %s for triggered event %s",
                             incident_db_id,
@@ -766,7 +906,7 @@ def process_pagerduty_event(
 
                     # Only trigger summary generation and RCA for new incidents (incident.triggered)
                     # For acknowledged/resolved events, we just update the status without regenerating summaries
-                    if event_type == "incident.triggered":
+                    if event_type == _TRIGGERED:
                         # Trigger summary generation only for new incidents
                         from chat.background.summarization import (
                             generate_incident_summary,

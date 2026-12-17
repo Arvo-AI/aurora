@@ -41,6 +41,7 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { connectorRegistry } from '@/components/connectors/ConnectorRegistry';
 import { useExecutionCapabilities } from '@/hooks/use-execution-capabilities';
 import { isVisualizationEnabled } from '@/lib/feature-flags';
+import { resolvedAfterReport, resolvedTime } from '@/lib/incident-resolution';
 
 function sourceDisplayName(source: string): string {
   const connector = connectorRegistry.get(source);
@@ -258,6 +259,7 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
   const alert = incident.alert;
   const { user } = useUser();
   const canWrite = checkCanWrite(user?.role);
+  const resolvedAt = resolvedTime(incident);
   const execCaps = useExecutionCapabilities();
   const showSeverity = (alert.severity && (alert.severity as string) !== 'unknown') || incident.status === 'analyzed';
   const sourceIconSrc = getSourceIconSrc(alert.source);
@@ -541,6 +543,19 @@ export default function IncidentCard({ incident, duration, showThoughts, onToggl
               <span>{incident.auroraStatus === 'running' || incident.auroraStatus === 'summarizing' ? 'Thinking' : 'View Thoughts'}</span>
               <ChevronRight className={`w-3 h-3 transition-transform ${showThoughts ? 'rotate-90' : ''}`} />
             </button>
+
+            {resolvedAt && (
+              <span
+                className="inline-flex items-center gap-1.5 text-xs text-zinc-400"
+                title={new Date(resolvedAt).toLocaleString()}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />
+                <span>Resolved {incidentsService.formatTimeAgo(resolvedAt)}</span>
+                {resolvedAfterReport(incident) && (
+                  <span className="text-zinc-500">· resolved after this report was written</span>
+                )}
+              </span>
+            )}
           </div>
 
           {/* The most valuable content */}

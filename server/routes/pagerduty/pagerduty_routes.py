@@ -373,7 +373,7 @@ def get_webhook_url(user_id):
             "2. Navigate to Integrations → Generic Webhooks (v3)",
             "3. Click 'New Webhook'",
             "4. Paste the webhook URL above",
-            "5. Select the events you want to subscribe to (incident.triggered, incident.acknowledged, incident.resolved)",
+            "5. Select the events you want to subscribe to (incident.triggered, incident.acknowledged, incident.resolved, incident.reopened)",
             "6. Save the webhook configuration"
         ]
     })
@@ -423,7 +423,7 @@ def webhook(user_id: str):
     # Filter for specific incident event types (including custom field updates).
     # Never add incident.annotated here: Aurora posts RCA notes back to PagerDuty
     # incidents, and reacting to note events would loop.
-    if event_type not in ["incident.triggered", "incident.acknowledged", "incident.resolved", "incident.custom_field_values.updated"]:
+    if event_type not in ["incident.triggered", "incident.acknowledged", "incident.resolved", "incident.reopened", "incident.custom_field_values.updated"]:
         logger.debug("[PAGERDUTY] Ignoring incident event type: %s", event_type)
         return jsonify({"received": True, "reason": "event type not monitored"})
     

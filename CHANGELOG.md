@@ -15,6 +15,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fit and ends in "…"; the incident keeps the full title. Chat titles set
   through the API are cut the same way, and Netdata alert names of any
   length are stored.
+- A report written for an incident that is already resolved no longer tells
+  the reader to acknowledge or resolve it. The report writer and the
+  next-step recommender are now told the incident is resolved and when, and
+  write follow-ups (the durable fix, prevention, checks that the fix held)
+  in place of steps to restore service. The next steps are also what goes
+  out in the PagerDuty note.
+- PagerDuty: a resolve now records when the incident was resolved, so it
+  counts towards MTTR; a repeated resolve keeps the first time. An
+  acknowledge no longer puts an analyzed incident back to "investigating".
+  A resolved incident reopens, and loses its resolved time, when PagerDuty
+  sends an event that happened after the resolve: a reopen, the acknowledge
+  after one, or a new trigger. An event from before the resolve that arrives
+  late or twice changes nothing, so a repeated trigger no longer reopens a
+  resolved incident and investigates it again, and a repeated resolve from
+  before a reopen no longer closes the reopened incident. Aurora now accepts
+  `incident.reopened`; add it to the webhook's events in PagerDuty.
+- The incident page shows "Resolved <time>" beside the report when the
+  incident has a resolved time, and says so when the incident was resolved
+  after the report was written. The report
+  text itself is not rewritten. Reports written before this release carry
+  no report time and get the resolved time only.
 
 ## [1.5.38] - 2026-12-15
 

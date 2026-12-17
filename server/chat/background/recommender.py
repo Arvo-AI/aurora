@@ -630,6 +630,14 @@ def _format_self_exec_results(results: List[dict]) -> str:
 # Recommender prompt — Three-Class Invariant
 # ---------------------------------------------------------------------------
 
+_OPEN_FIX_RULES = """\
+- Generate ONLY mitigations and remediations that directly fix this root cause.
+- SIMPLEST FIX FIRST: What is the minimum change to restore service RIGHT NOW? Lead with that. The ideal architecture fix can come second.
+- PAIR STOPGAPS WITH THE DURABLE FIX: If your fastest mitigation does NOT itself fix the root cause (it only restores service or masks the symptom), you MUST also emit a separate "remediate" suggestion for the durable fix. Note the dependency in the mitigation's description (e.g. "temporary until the code fix ships"). Only skip the remediate when the quick fix IS the real fix."""
+_RESOLVED_FIX_RULES = """\
+- Service is already restored. Generate ONLY the durable fix for this root cause and what prevents it from happening again. Do NOT generate a mitigation or a stopgap."""
+
+
 def _build_recommender_prompt(
     service: str,
     alert_title: str,
@@ -639,6 +647,7 @@ def _build_recommender_prompt(
     self_exec_results: str,
     resource_inventory: str = "",
     rca_summary: str = "",
+    resolved_note: str = "",
 ) -> str:
     """Build the recommendation prompt following the Three-Class Invariant."""
 
@@ -651,15 +660,14 @@ ROOT CAUSE IS CONFIRMED — the investigation already determined the cause:
 
 Because root cause is confirmed:
 - Do NOT generate diagnostic suggestions. The diagnosis is complete.
-- Generate ONLY mitigations and remediations that directly fix this root cause.
-- SIMPLEST FIX FIRST: What is the minimum change to restore service RIGHT NOW? Lead with that. The ideal architecture fix can come second.
-- PAIR STOPGAPS WITH THE DURABLE FIX: If your fastest mitigation does NOT itself fix the root cause (it only restores service or masks the symptom), you MUST also emit a separate "remediate" suggestion for the durable fix. Note the dependency in the mitigation's description (e.g. "temporary until the code fix ships"). Only skip the remediate when the quick fix IS the real fix.
+{_RESOLVED_FIX_RULES if resolved_note else _OPEN_FIX_RULES}
 """
 
     return f"""You are an SRE generating the next actions an engineer should take after an incident investigation.
 
 INCIDENT: {alert_title}
 SERVICE: {service} | SEVERITY: {severity}
+{resolved_note}
 {summary_section}
 {trace_context}
 
@@ -690,7 +698,7 @@ CONSTRAINTS:
 - If the alert is invalid/phantom (no real service or resource), return []
 - No project management (tickets, status updates, notifications) — technical actions only
 - Medium/high risk items MUST have an "undo" command showing how to reverse the action
-- Output one suggestion per DISTINCT action the human must take. Hard cap 4. Do not pad toward the cap, and do not split one action into sequential steps (e.g. "apply the fix" + "open the PR for the fix" is ONE suggestion). If a single action resolves the incident, return exactly one. Every suggestion must independently move the incident closer to resolution.
+- Output one suggestion per DISTINCT action the human must take. Hard cap 4. Do not pad toward the cap, and do not split one action into sequential steps (e.g. "apply the fix" + "open the PR for the fix" is ONE suggestion). If a single action resolves the incident, return exactly one. Every suggestion must independently {"keep this incident from happening again" if resolved_note else "move the incident closer to resolution"}.
 - STRONG PREFERENCE for suggestions with runnable commands. Only omit the command for class "human_knowledge" (decisions, conversations, org context). If you can't write a command for a diagnostic/mitigation/remediate suggestion, drop it.
 - For commands: use kubectl, aws, gcloud, az, terraform, helm, curl, jq, gh, docker, sed, grep, python3 (available in sandbox)
 - Commands MUST use real values from the RESOURCE INVENTORY above — NEVER use placeholders like <bucket-name> or <timestamp>. If the inventory doesn't contain the value you need, set command to null.
@@ -1056,6 +1064,7 @@ def generate_recommendations(
     session_id: str = "",
     existing_fixes: Optional[List[dict]] = None,
     rca_summary: str = "",
+    resolved_note: str = "",
 ) -> List[Suggestion]:
     """Generate next steps from the investigation trace.
 
@@ -1070,7 +1079,9 @@ def generate_recommendations(
     from chat.backend.agent.utils.llm_usage_tracker import tracked_invoke
 
     # Step 0: Check if the investigation agent already validated fixes
-    validated_fixes = _extract_validated_fixes(agent_reasoning)
+    # Not for a resolved incident: a fix validated while it was open may only
+    # restore a service that has since recovered, and nothing here re-reads it.
+    validated_fixes = [] if resolved_note else _extract_validated_fixes(agent_reasoning)
     if validated_fixes:
         logger.info("[Recommender] Found %d pre-validated fixes from investigation agent", len(validated_fixes))
         _enrich_validated_fixes(validated_fixes, agent_reasoning, user_id, session_id)
@@ -1119,6 +1130,7 @@ def generate_recommendations(
         self_exec_results=self_exec_context,
         resource_inventory=resource_inventory + ("\n\n" + fix_context if fix_context else ""),
         rca_summary=rca_summary,
+        resolved_note=resolved_note,
     )
 
     try:
