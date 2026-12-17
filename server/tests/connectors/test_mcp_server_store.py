@@ -129,3 +129,38 @@ def test_an_upsert_replaces_a_server_with_the_same_label(org):
 
     assert org.saved == [["docs", "wiki"]]
     assert org.servers[0]["url"] == "https://moved.example.test/mcp"
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [(None, 10), ("", 10), ("25", 25), (" 3 ", 3), ("0", 10), ("-4", 10), ("many", 10)],
+)
+def test_the_server_cap_comes_from_the_env(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("MCP_MAX_SERVERS", raising=False)
+    else:
+        monkeypatch.setenv("MCP_MAX_SERVERS", raw)
+
+    assert store.max_servers() == expected
+
+
+def test_a_new_server_past_the_cap_is_refused(org, monkeypatch):
+    monkeypatch.setenv("MCP_MAX_SERVERS", "2")
+
+    assert store.upsert_server(USER, _server("new")) == (
+        False, "At most 2 MCP servers can be registered", 400,
+    )
+    assert org.saved == []
+
+
+def test_a_raised_cap_lets_a_new_server_in(org, monkeypatch):
+    monkeypatch.setenv("MCP_MAX_SERVERS", "3")
+
+    assert store.upsert_server(USER, _server("new")) == (True, "", 200)
+    assert org.saved == [["docs", "wiki", "new"]]
+
+
+def test_replacing_a_server_at_the_cap_is_still_allowed(org, monkeypatch):
+    monkeypatch.setenv("MCP_MAX_SERVERS", "2")
+
+    assert store.upsert_server(USER, _server("docs")) == (True, "", 200)
