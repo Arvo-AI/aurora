@@ -27,7 +27,6 @@ import {
   parseRabbitMQCommand,
   parseNewRelicCommand,
   parseCloudflareCommand,
-  parseGcpConfigChangesCommand,
   parseElasticCommand,
   parseSlackCommand,
   parseSplunkCommand,
@@ -204,9 +203,6 @@ const ToolExecutionWidget = ({ tool, className, sendMessage, sendRaw, onToolUpda
   }
   else if (tool.tool_name === "query_cloudflare" || tool.tool_name === "cloudflare_list_zones" || tool.tool_name === "cloudflare_action") {
     command = parseCloudflareCommand(tool.tool_name, normalizedInput)
-  }
-  else if (tool.tool_name === "gcp_config_changes") {
-    command = parseGcpConfigChangesCommand(normalizedInput)
   }
   // Elastic tools parsing
   else if (tool.tool_name?.startsWith("elastic_")) {

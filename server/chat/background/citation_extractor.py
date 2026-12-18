@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 _DETECTION_CHECKS = "Detection Checks"
 
 _TOOL_NAME_MAPPING: Dict[str, str] = {
-    "gcp_config_changes": "GCP Audit Logs",
     "bash": "Terminal",
     "run_bash_command": "Terminal",
     "terminal_exec": "Terminal",

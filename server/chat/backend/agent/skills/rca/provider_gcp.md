@@ -13,8 +13,8 @@ metadata:
 
 ## What changed (do this first)
 
-- Before other GCP reads, call `gcp_config_changes()` with no arguments: the newest configuration changes from the audit logs of every project, whatever their age. The change that caused an incident can be hours or days older than the alert, so do not pass `after` on the first call.
-- Then `gcp_config_changes(resource='SERVICE')` for the affected service. A change before the alert is a candidate cause: confirm it with other evidence or rule it out, and say which in the report.
+- The Admin Activity audit log records every configuration change in a project: who changed which resource and when. Read it before other GCP reads: `cloud_exec('gcp', 'logging read "logName:cloudaudit.googleapis.com%2Factivity" --freshness=7d --limit=50 --format="table(timestamp,protoPayload.authenticationInfo.principalEmail,protoPayload.methodName,protoPayload.resourceName)"')`. The change that caused an incident can be hours or days older than the alert, so do not narrow the time further on the first read.
+- Then read the full entry of any change to the affected service. A change before the alert is a candidate cause: confirm it with other evidence or rule it out, and say which in the report. Do not write a person's email address in the report; write "a person at <domain>".
 
 ## GCP/GKE Investigation
 

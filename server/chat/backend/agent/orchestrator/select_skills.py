@@ -91,7 +91,6 @@ _TOOL_METADATA: dict = {
     "cloudbees_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     "jenkins_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     # Cloudflare — read-only query tools; cloudflare_action mutates
-    "gcp_config_changes": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
     "query_cloudflare": {"capability_tags": ["metrics", "observability", "logs"], "mutates": False, "cacheable": True},
     "cloudflare_list_zones": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
     "cloudflare_action": {"capability_tags": [], "mutates": True, "cacheable": False},

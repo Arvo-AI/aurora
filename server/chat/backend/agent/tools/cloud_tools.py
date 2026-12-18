@@ -3521,21 +3521,6 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     except Exception as e:
         logging.warning(f"Failed to add Cloudflare tools (treating as not connected): {e}")
 
-    # GCP configuration changes: the agent's own read of the audit logs
-    try:
-        if "gcp" in get_connected_providers(user_id) and _open("gcp"):
-            from .gcp_config_changes_tool import DESCRIPTION, GcpConfigChangesArgs, gcp_config_changes
-
-            _notif = with_completion_notification(with_user_context(gcp_config_changes))
-            tools.append(StructuredTool.from_function(
-                func=wrap_func_with_capture(_notif, "gcp_config_changes") if tool_capture else _notif,
-                name="gcp_config_changes",
-                description=DESCRIPTION,
-                args_schema=GcpConfigChangesArgs,
-            ))
-    except Exception as e:
-        logging.warning(f"Failed to add the GCP configuration changes tool: {e}")
-
     # Add Fly.io metrics tool if connected
     try:
         if is_flyio_connected(user_id) and _open("flyio"):

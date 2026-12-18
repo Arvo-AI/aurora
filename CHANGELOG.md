@@ -36,20 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
   See `website/docs/integrations/platform-alerts.md`.
-- GCP: a `gcp_config_changes` tool lets the agent read configuration changes
-  from the Admin Activity and System Event audit logs in one call, with the
-  read-only identity: when, what made the change, which method, which
-  resource and, where the entry carries it, what was set (a Cloud Run ingress
-  or image, the fields of an update, an IAM binding). The GCP investigation
-  guidance tells the agent to call it before other GCP reads. There
-  is no fixed window and no limit on projects: each project the connection
-  and the user's role can see gives its newest changes, however old, and the
-  agent narrows to a project or a resource, or looks further back. A read
-  that stops early says how far back it got. A person who made a change is
-  not named, only their domain, since reports go out to chat and paging
-  tools; service accounts are named. A project that could not be read is
-  reported as unread, never as "no changes". Reading needs
-  `roles/logging.viewer`.
+- GCP: investigations read the Admin Activity audit log before other GCP
+  reads. The GCP investigation guidance gives the agent the command and tells
+  it that the change behind an incident can be hours or days older than the
+  alert, and to confirm or rule out a change that precedes it.
 
 ### Fixed
 - Investigations: a command whose whole output was a bare number or string
