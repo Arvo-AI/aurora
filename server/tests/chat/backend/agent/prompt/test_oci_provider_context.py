@@ -48,12 +48,12 @@ def test_block_gives_the_tenancy_facts_as_literal_values_and_says_read_only():
         "  Your Oracle Cloud context (use these literal values; do not invent OCIDs):",
         f"  - Tenancy OCID: {TENANCY}",
         "  - Default region (commands run here unless you pass --region): sa-saopaulo-1",
-        "  - Subscribed regions when connected: us-ashburn-1, sa-saopaulo-1 "
-        "(a later one: iam region-subscription list --tenancy-id <TENANCY_OCID>)",
+        ("  - Subscribed regions when connected: us-ashburn-1, sa-saopaulo-1 "
+         "(a later one: iam region-subscription list --tenancy-id <TENANCY_OCID>)"),
         "  - Default compartment OCID: ocid1.compartment.oc1..aaaaprod",
-        "  - Compartments when connected (name: OCID); if one you need is missing, list them with "
-        "cloud_exec('oci', 'iam compartment list --compartment-id <TENANCY_OCID> "
-        "--compartment-id-in-subtree true --all').",
+        ("  - Compartments when connected (name: OCID); if one you need is missing, list them with "
+         "cloud_exec('oci', 'iam compartment list --compartment-id <TENANCY_OCID> "
+         "--compartment-id-in-subtree true --all')."),
         "    - prod: ocid1.compartment.oc1..aaaaprod",
     ]
     header = _block().splitlines()[0]

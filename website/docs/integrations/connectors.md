@@ -1402,9 +1402,9 @@ See the [ServiceNow integration guide](./servicenow.md) for the Business Rule sc
 
 ---
 
-### Google Cloud Monitoring and Vercel
+### Google Cloud Monitoring, Oracle Cloud Monitoring and Vercel
 
-Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring is checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes; Vercel alerts stay open until resolved in Aurora.
+Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring and Oracle Cloud Monitoring are checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes, and Oracle Cloud alarms when they return to OK; Oracle events and Vercel alerts stay open until resolved in Aurora.
 
 See the [platform alerts guide](./platform-alerts.md) for setup on each platform.
 

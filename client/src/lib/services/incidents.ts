@@ -8,12 +8,13 @@ import { apiGet, apiPost, apiRequest, type ApiError } from '@/lib/services/api-c
 // streaming thoughts, and copy-pasteable post-mortems
 // ============================================================================
 
-export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'vercel' | 'chat';
+export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'chat';
 
 export function getSourceIconSrc(source: string): string | null {
   if (source === 'chat') return null;
   if (source === 'cloudwatch') return '/aws.ico';
   if (source === 'gcpmonitoring') return '/google-cloud-svgrepo-com.svg';
+  if (source === 'ocimonitoring') return '/oci.png';
   return `/${source}.svg`;
 }
 

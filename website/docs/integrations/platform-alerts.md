@@ -2,17 +2,18 @@
 sidebar_position: 7
 ---
 
-# Platform Alerts: Google Cloud Monitoring, Vercel
+# Platform Alerts: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel
 
 Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
 
-Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, and with an optional access token for Vercel. In both cases Aurora only reads.
+Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, the Oracle Cloud connector for Oracle Cloud Monitoring, and an optional access token for Vercel. In both cases Aurora only reads.
 
 ## What Each Platform Does
 
 | | Opens an incident | Kept as evidence, opens nothing | Resolves the incident |
 |---|---|---|---|
 | **Google Cloud Monitoring** | An alerting-policy incident opens | | Cloud Monitoring closes the incident. Aurora records the time Cloud Monitoring reports |
+| **Oracle Cloud Monitoring** | An alarm fires (`OK_TO_FIRING`), or an Events rule sends an event | An event whose type ends in `.information` | The alarm returns to OK (`FIRING_TO_OK`) or is reset (`RESET`). Events have no end: someone resolves them in Aurora |
 | **Vercel** | An alert triggers (`alerts.triggered`) | A deployment fails (`deployment.error`) | Someone resolves it in Aurora |
 
 Aurora resolves an incident only when the platform sends something that means the problem is over. Vercel sends no such event, so its incidents stay open until you resolve them in Aurora. Guessing would close incidents that are still happening.
@@ -28,6 +29,7 @@ A webhook URL alone is not a credential. Every request is checked before its bod
 | Platform | Check |
 |---|---|
 | **Google Cloud Monitoring** | HTTP basic auth. The password is a secret Aurora creates when you connect. The channel's "token in the URL" option is not used, because URLs end up in access logs |
+| **Oracle Cloud Monitoring** | HTTP basic auth, with a password Aurora creates when you connect. Oracle Notifications takes it as part of the subscription URL and sends it only when challenged, so a request without credentials gets a `401` that asks for them, and Oracle repeats it with them |
 | **Vercel** | The `x-vercel-signature` header: an HMAC-SHA1 of the request body under the secret Vercel shows when you create the webhook. You paste that secret into Aurora |
 
 Secrets are stored in Vault. A delivery that is sent twice is acted on once. Bodies over 1 MiB are refused.
@@ -96,13 +98,30 @@ Every other command is refused before the token is read, as is any command that 
 
 **Command policy.** If your organization uses a command allow list that was set up before this release, it has no rule for the Vercel commands, and the page says **blocked by the command policy**. An admin can choose **Allow Vercel read commands** there, or apply a policy template again in **Settings > Security**. New organizations and all three templates include the rule.
 
+## Oracle Cloud Monitoring
+
+Alarms and events reach Aurora through an Oracle Notifications topic with an HTTPS subscription.
+
+1. In Aurora, open **Connectors > Oracle Cloud Monitoring** and choose **Create webhook URL and secret**. Aurora shows a subscription URL with a user name and password in it. Treat it as a secret.
+2. In the Oracle Cloud console, open **Developer Services > Notifications** and create a topic, or open the one your alarms already use.
+3. Choose **Create Subscription**, protocol **HTTPS (Custom URL)**, and paste the subscription URL.
+4. Oracle sends a confirmation request. Aurora opens its confirmation link itself, after checking that the link points at Oracle Notifications, and the subscription turns from **Pending** to **Active** within a minute. The page in Aurora changes to **Connected**.
+5. In **Observability & Management > Monitoring > Alarm Definitions**, edit each alarm that should open an incident: add the topic as a destination, with the message format **Raw** (Pretty JSON and the optimised format work too).
+6. Optional: to investigate events, such as an Autonomous Database critical event, create a rule in **Events Service > Rules** whose action is **Notifications** with the topic. Route only events that need an investigation: each one opens an incident.
+
+An alarm that keeps firing sends `REPEAT` messages; Aurora ignores them, since the first message already opened the incident. When the alarm returns to OK, the incident resolves. If the alarm fires again later, that opens a new incident.
+
+### Investigating an Oracle Cloud alarm
+
+An alarm names its metric namespace, its query, the values that broke the rule and the metric's dimensions. To find out why, Aurora needs the **Oracle Cloud** connector, connected for the tenancy the alarms come from: the investigation then reads the same metric around the time the alarm fired, and the resources and logs it points at. Without it, alarms still open incidents, and the report says that Oracle Cloud itself could not be read.
+
 ## Replies in Slack
 
 If the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
 
 ## Rotating a Secret
 
-For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.
+For Google Cloud Monitoring and Oracle Cloud Monitoring, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. An Oracle subscription's URL cannot be edited: delete the subscription and create it again with the new URL. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.
 
 ## Disconnecting
 
@@ -116,6 +135,8 @@ For Google Cloud Monitoring, choose **Rotate secret** on the connector page. The
 | The platform reports `503` | Aurora could not read its secret store or its queue. The platform retries, and a retried delivery is acted on once |
 | The platform reports `413` | The body is over 1 MiB, which is not an alert |
 | A Google Cloud test notification opens no incident | Expected: a test is not an incident |
+| An Oracle subscription stays **Pending** | Aurora did not receive its confirmation request, or the request was refused. Check that the URL was pasted whole, then delete the subscription and create it again |
+| An Oracle event incident never resolves | Expected: an event has no end. Resolve it in Aurora |
 | Vercel: "Vercel did not accept this token" | The token is wrong or expired, or it is limited to a team and the team field is empty or names another team |
 | A Vercel report says Vercel could not be checked | No access token is saved, or the command policy blocks the Vercel commands. The Vercel page says which |
 | A Vercel incident never resolves | Expected: Vercel sends nothing when the alert ends. Resolve it in Aurora |

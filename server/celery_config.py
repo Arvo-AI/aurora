@@ -165,6 +165,7 @@ celery_app.conf.update(
         'routes.incidentio.tasks',
         'routes.servicenow.tasks',
         'routes.gcpmonitoring.tasks',
+        'routes.ocimonitoring.tasks',
         'routes.vercel.tasks',
         'routes.slack.slack_onboarding',
         'utils.terminal.terminal_pod_cleanup',

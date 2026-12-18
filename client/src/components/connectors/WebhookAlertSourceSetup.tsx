@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
-import { AlertThreadReplyToggle } from "@/components/connectors/AlertThreadReplyToggle";
+import { AlertThreadReplyToggle, repliesInThread } from "@/components/connectors/AlertThreadReplyToggle";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
 import { AccessSummary, InvestigationAccess, InvestigationNote, showsAccessCard, useReturnFocus } from "@/components/connectors/InvestigationAccess";
 import {
@@ -81,7 +81,7 @@ function SetupSteps({ source }: Readonly<{ source: WebhookAlertSource }>) {
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1 text-sm text-blue-600 hover:underline"
       >
-        {source.name} webhook documentation <ExternalLink className="h-3 w-3" />
+        {source.docsLabel ?? `${source.name} webhook documentation`} <ExternalLink className="h-3 w-3" />
       </a>
     </>
   );
@@ -160,7 +160,7 @@ function confirmTexts(kind: Confirm, source: WebhookAlertSource, firstSetup: boo
   if (kind === "rotate") {
     return {
       title: `Rotate the ${secretName}?`,
-      body: `The current ${secretName} stops working immediately. ${source.name} alerts are refused until you update it there.`,
+      body: `The current ${secretName} stops working immediately. ${source.wording?.afterRotate ?? `${source.name} alerts are refused until you update it there.`}`,
       keep: "Cancel",
       action: "Rotate",
       destructive: false,
@@ -168,7 +168,7 @@ function confirmTexts(kind: Confirm, source: WebhookAlertSource, firstSetup: boo
   }
   return {
     title: firstSetup ? "Cancel the setup?" : `Disconnect ${source.name}?`,
-    body: `Aurora deletes the ${secretName}${source.investigation?.access === "token" ? " and any access token saved here" : ""} and refuses every ${source.name} alert from then on. Remove the webhook in ${source.name} as well, so it stops sending.`,
+    body: `Aurora deletes the ${secretName}${source.investigation?.access === "token" ? " and any access token saved here" : ""} and refuses every ${source.name} alert from then on. ${source.wording?.onDisconnect ?? `Remove the webhook in ${source.name} as well, so it stops sending.`}`,
     keep: "Keep it",
     action: firstSetup ? "Cancel setup" : "Disconnect",
     destructive: true,
@@ -447,7 +447,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
       changed({ connected: false, pending: true, connectedAt: status?.connectedAt, investigation: status?.investigation });
       await loadDetails();
       announce();
-      toast({ title: `New ${secretName} created`, description: `Update it in ${source.name}: the old one no longer works.` });
+      toast({ title: `New ${secretName} created`, description: source.wording?.afterRotate ?? `Update it in ${source.name}: the old one no longer works.` });
     }, `Failed to rotate the ${secretName}`).finally(() => setConfirm(null));
 
   const copy = async (value: string, label: string) => {
@@ -464,7 +464,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   else if (waiting) title = source.waitingTitle;
 
   // Nothing is connected by this button: it only makes the secret exist.
-  let startLabel = `Create endpoint URL and ${secretName}`;
+  let startLabel = source.wording?.create ?? `Create endpoint URL and ${secretName}`;
   if (pasted) startLabel = hasSecret ? `Replace ${secretName}` : `Save ${secretName}`;
 
   // A minted secret has to exist before the steps can be followed: they ask for it.
@@ -508,8 +508,8 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                   {title}
                 </CardTitle>
                 <CardDescription>
-                  {source.name} sends its alerts to a webhook. Aurora opens an incident for each and
-                  investigates it. {source.resolves}
+                  {source.wording?.delivers ?? `${source.name} sends its alerts to a webhook.`} Aurora opens an
+                  incident for each and investigates it. {source.resolves}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -517,9 +517,8 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
 
                 {mustCreateFirst && (
                   <p className="text-sm">
-                    Start by creating the endpoint URL and {secretName} that{" "}
-                    {source.name} needs. Aurora then shows them with the steps to follow. Nothing is
-                    connected until {source.name} sends its first request.
+                    {source.wording?.intro ??
+                      `Start by creating the endpoint URL and ${secretName} that ${source.name} needs. Aurora then shows them with the steps to follow. Nothing is connected until ${source.name} sends its first request.`}
                   </p>
                 )}
                 {!mustCreateFirst && !stepsDone && steps}
@@ -565,7 +564,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 onChange={(investigation) => status && changed({ ...status, investigation })}
               />
             )}
-            {connected && <AlertThreadReplyToggle source={source.id} />}
+            {connected && repliesInThread(source.id) && <AlertThreadReplyToggle source={source.id} />}
           </div>
         )}
       </div>

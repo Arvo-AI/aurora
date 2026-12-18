@@ -353,7 +353,7 @@ def test_text_that_is_not_ascii_is_printed_as_it_is_so_a_filter_finds_it():
 
 
 def test_a_result_too_large_to_parse_here_is_refused_with_advice(monkeypatch):
-    import connectors.oci_connector.exec_env as exec_env
+    from connectors.oci_connector import exec_env
     monkeypatch.setattr(exec_env, "MAX_INPUT_CHARS", 100)
     returncode, stdout, stderr = finish_oci_result(_output(), 0, json.dumps({"data": ["x" * 200]}), "")
     assert (returncode, stdout) == (1, "")

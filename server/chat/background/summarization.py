@@ -72,6 +72,12 @@ _WEBHOOK_SOURCE_DETAILS = {
         ("Resource type", "resourceType"), ("Resource labels", "resourceLabels"),
         ("Project", "gcp_project_id"), ("Incident URL", "incidentUrl"),
     ),
+    "ocimonitoring": (
+        ("Alarm summary", "alarmSummary"), ("Alarm body", "body"), ("Metric namespace", "namespace"),
+        ("Alarm query", "query"), ("Metric values", "metricValues"), ("Dimensions", "dimensions"),
+        ("Alarm URL", "alarmUrl"), ("Event type", "eventType"), ("Compartment", "compartmentName"),
+        ("Resource", "resourceName"), ("Resource OCID", "resourceId"), ("Event details", "additionalDetails"),
+    ),
     "vercel": (
         ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
         ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),

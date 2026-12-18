@@ -35,6 +35,7 @@ _NAMES = {
     "elastic": "Elastic",
     "dynatrace": "Dynatrace",
     "gcpmonitoring": "Google Cloud Monitoring",
+    "ocimonitoring": "Oracle Cloud Monitoring",
     "vercel": "Vercel",
     "newrelic": "New Relic",
     "sentry": "Sentry",

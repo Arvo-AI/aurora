@@ -123,7 +123,8 @@ def connect(body: dict, *, transport=None, now=None) -> tuple:
         return 400, {"error": refused.message}, None
     failed = _probe_failure(client)
     if failed:
-        return (*failed, None)
+        status, error = failed
+        return status, error, None
 
     regions, compartments = client.subscribed_regions(), client.compartments()
     blob = {

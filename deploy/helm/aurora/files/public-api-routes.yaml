@@ -53,4 +53,5 @@ callbackPrefix:
   - /sentry/webhook
   - /servicenow/webhook
   - /gcpmonitoring/webhook
+  - /ocimonitoring/webhook
   - /vercel/webhook

@@ -18,6 +18,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'jenkins',
   'jira',
   'netdata',
+  'ocimonitoring',
   'opsgenie',
   'rabbitmq',
   'sentry',

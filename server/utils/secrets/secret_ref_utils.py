@@ -75,6 +75,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "incidentio",  # incident.io connector tokens
     "servicenow",  # ServiceNow connector tokens
     "gcpmonitoring",  # Google Cloud Monitoring webhook secret
+    "ocimonitoring",  # Oracle Cloud Monitoring webhook secret
     "vercel",    # Vercel webhook signing secret
     "flyio",    # Fly.io connector tokens
     "oci",      # Oracle Cloud Infrastructure API signing key

@@ -3,7 +3,7 @@
 // has passed that check; with a secret and no delivery yet it is "waiting".
 // One setup page serves all of them; what differs is in this table.
 
-export type WebhookAlertSourceId = 'gcpmonitoring' | 'vercel';
+export type WebhookAlertSourceId = 'gcpmonitoring' | 'ocimonitoring' | 'vercel';
 
 export interface WebhookAlertSource {
   id: WebhookAlertSourceId;
@@ -30,6 +30,17 @@ export interface WebhookAlertSource {
   // When an incident opened by this source is resolved, and by whom.
   resolves: string;
   docsUrl: string;
+  docsLabel?: string;
+  // For a platform that does not deliver to a "webhook" with a secret the user
+  // updates in place: how it delivers, what the create button makes, and what
+  // to do on the platform after a rotate or a disconnect.
+  wording?: {
+    delivers: string;
+    create: string;
+    intro: string;
+    afterRotate: string;
+    onDisconnect: string;
+  };
   // What an investigation reads from beyond the alert itself, and how it gets
   // access. 'token': an optional access token saved on this page. 'connector':
   // another connector, connected on the Connectors page.
@@ -41,6 +52,8 @@ export interface WebhookAlertSource {
     reads: string;
     // What an investigation is left with when it has none.
     without: string;
+    // For 'connector': which one, where it is connected, and what it needs access to.
+    connector?: { name: string; href: string; scope: string };
   };
 }
 
@@ -77,6 +90,51 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
       reads: 'the project’s logs, metrics and resources',
       without:
         'Without it, alerts still open incidents, but the alert is all Aurora has from Google Cloud: it cannot read the project’s logs or resources, and the report says so.',
+      connector: { name: 'Google Cloud', href: '/gcp/auth', scope: 'the project named in the alerts' },
+    },
+  },
+  ocimonitoring: {
+    id: 'ocimonitoring',
+    name: 'Oracle Cloud Monitoring',
+    iconPath: '/oci.png',
+    tagline: 'Investigate Oracle Cloud alarms and events as they fire',
+    storageKey: 'isOciMonitoringConnected',
+    stateEvent: 'ocimonitoringStateChanged',
+    secret: 'minted',
+    secretLabel: 'Password',
+    steps: [
+      'In the Oracle Cloud console, open Developer Services, then Notifications, and create a topic (or open the one your alarms use).',
+      'Choose Create Subscription, protocol HTTPS (Custom URL), and paste in the subscription URL shown below. It carries the password, so treat it as a secret.',
+      'Aurora confirms the subscription itself within a minute. Its status in Oracle changes from Pending to Active.',
+      'Send alarms to the topic: in Observability & Management, open Monitoring, then Alarm Definitions, edit each alarm and choose the topic as its Notifications destination. Any message format works.',
+      'Optional: to investigate events such as an Autonomous Database critical event, create an Events Service rule whose action is a notification to the topic.',
+    ],
+    waitingTitle: 'Waiting for the subscription',
+    firstRequest:
+      'Create the subscription in Oracle Cloud with the URL below. Its confirmation request connects Aurora. If the subscription stays Pending for more than a few minutes, check that the URL was pasted whole and the protocol is HTTPS (Custom URL), then delete it and create it again.',
+    afterNewSecret:
+      'Alarms are refused until the subscription uses the new URL. In Oracle Cloud, delete the subscription and create it again with the URL below.',
+    rejected:
+      'its password did not match. The subscription in Oracle Cloud uses an old URL: delete it and create it again with the URL below.',
+    connectedNote: 'Only alarms and Events rules that send to this topic open incidents.',
+    resolves:
+      'Aurora resolves an alarm’s incident when the alarm returns to OK. An event has no end, so its incident stays open until someone resolves it in Aurora.',
+    docsUrl: 'https://docs.oracle.com/iaas/Content/Notification/Tasks/create-subscription.htm',
+    docsLabel: 'Oracle documentation: creating a subscription',
+    wording: {
+      delivers: 'Oracle Notifications delivers alarms and events from a topic to an HTTPS subscription.',
+      create: 'Create subscription URL',
+      intro: 'Start by creating the subscription URL. Aurora then shows it with the steps to follow. Nothing is connected until Oracle confirms the subscription.',
+      afterRotate: 'Alarms are refused until the subscription uses the new URL: a subscription’s URL cannot be edited, so delete it in Notifications and create it again.',
+      onDisconnect: 'Delete the HTTPS subscription on your topic in Notifications as well, so Oracle stops sending.',
+    },
+    investigation: {
+      access: 'connector',
+      where: 'inside Oracle Cloud',
+      reads: 'the tenancy’s metrics, logs and resources',
+      without:
+        'Without it, alerts still open incidents, but the alert is all Aurora has from Oracle Cloud: it cannot read the tenancy’s metrics or resources, and the report says so.',
+      connector: { name: 'Oracle Cloud', href: '/oci/onboarding', scope: 'the tenancy the alarms come from' },
     },
   },
   vercel: {
@@ -127,6 +185,9 @@ export interface WebhookDetails {
   webhookUrl: string;
   webhookSecret?: string;
   username?: string;
+  // The URL with the user name and password in it, for a platform whose form
+  // takes no separate credentials (Oracle Notifications).
+  subscriptionUrl?: string;
 }
 
 export interface CopyField {
@@ -137,6 +198,7 @@ export interface CopyField {
 
 // The values the user copies into the platform, in the order its form asks for them.
 export function copyFields(source: WebhookAlertSource, details: WebhookDetails): CopyField[] {
+  if (details.subscriptionUrl) return [{ label: 'Subscription URL', value: details.subscriptionUrl, secret: true }];
   const fields: CopyField[] = [{ label: 'Endpoint URL', value: details.webhookUrl, secret: false }];
   if (details.username) fields.push({ label: 'User name', value: details.username, secret: false });
   if (details.webhookSecret) fields.push({ label: source.secretLabel, value: details.webhookSecret, secret: true });

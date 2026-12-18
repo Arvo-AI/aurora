@@ -324,7 +324,7 @@ A user can hold at most three API keys, so delete old ones as you go.
 - Authentication by API signing key only (no instance principals, resource principals, OKE workload identity or session tokens). This holds for a self-hosted Aurora running inside Oracle Cloud too.
 - Aurora does not run SQL against any database, and sees no sessions or data. What it reads about a database is what Oracle's services record: state, metrics and backups, and, with the optional `dbmgmt-family` and `opsi-family` lines, the SQL statements, plans and reports Database Management and Ops Insights keep.
 - No application-level health for Oracle Fusion Applications, E-Business Suite or SAP running on OCI; Aurora sees the infrastructure under them.
-- Oracle Cloud alarms are not ingested as incident triggers. Alerts must reach Aurora through a source it already receives, such as Grafana, ServiceNow, PagerDuty or Microsoft Teams.
+- Oracle Cloud alarms and events reach Aurora through the separate [Oracle Cloud Monitoring](./platform-alerts.md#oracle-cloud-monitoring) alert source, not through this connector.
 - No Terraform runs, and no Terraform state, plans or logs from Resource Manager. Stacks and jobs themselves can be read.
 - The connector runs only `oci` reads. Pods, events and logs on OKE need the [kubectl agent](./connectors.md#installing-the-kubectl-agent).
 - Government and sovereign realms are untested.

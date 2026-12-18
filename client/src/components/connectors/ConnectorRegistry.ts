@@ -101,6 +101,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "ocimonitoring",
+      name: "Oracle Cloud Monitoring",
+      description: "Receive Oracle Cloud alarms and events through a Notifications subscription. Aurora investigates each one and resolves an alarm's incident when it returns to OK.",
+      iconPath: "/oci.png",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Monitoring",
+      path: "/ocimonitoring/auth",
+      storageKey: "isOciMonitoringConnected",
+    });
+
+    this.register({
       id: "vercel",
       name: "Vercel",
       description: "Receive Vercel alerts by signed webhook. Aurora opens an incident for each alert and investigates it.",
@@ -450,7 +461,7 @@ class ConnectorRegistry {
     this.register({
       id: "oci",
       name: "Oracle Cloud",
-      description: "Connect Oracle Cloud Infrastructure (OCI) with an API signing key so Aurora can inspect your tenancy's resources during investigations. Read-only.",
+      description: "Connect Oracle Cloud Infrastructure (OCI) with an API signing key so Aurora can inspect your tenancy's resources during investigations, including those of Oracle Cloud Monitoring alarms. Read-only.",
       iconPath: "/oci.png",
       iconBgColor: "bg-white dark:bg-white",
       category: "Infrastructure",
