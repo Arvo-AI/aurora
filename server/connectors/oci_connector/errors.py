@@ -48,9 +48,10 @@ MESSAGES = {
         "from the OCI console."
     ),
     "ocid_wrong_type": (
-        "You pasted a {pasted} OCID into {label}. It expects a {expected} OCID "
-        "(starting with ocid1.{expected}.)."
+        "You pasted a {pasted} OCID into {label}, which expects a {expected} OCID: one that "
+        "starts with ocid1.{expected}"
     ),
+    "ocids_swapped": "The tenancy and user OCIDs look swapped. Put each in the other field.",
     "realm_mismatch": (
         "{label} belongs to realm {realm}, but the tenancy is in realm {tenancy_realm}. "
         "Use OCIDs from the same tenancy."
@@ -64,7 +65,10 @@ MESSAGES = {
         "The fingerprint should be 16 pairs of hex digits separated by colons, "
         "for example 12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0."
     ),
-    "fingerprint_mismatch": "The private key you provided is not the key registered under this fingerprint.",
+    "fingerprint_mismatch": (
+        "The fingerprint you entered does not match this private key, whose fingerprint is {actual}. "
+        "Check that you chose the key you added for this user, or leave the fingerprint empty."
+    ),
 }
 
 

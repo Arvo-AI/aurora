@@ -27,6 +27,7 @@ Nothing in this module logs, and no value it builds may be logged.
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -71,12 +72,18 @@ _HINTS = (
      "Oracle Cloud returned NotAuthorizedOrNotFound: the resource does not exist, or Aurora's "
      "OCI user lacks permission to read it (OCI reports both the same way). Do not retry the "
      "same command. Check the OCID and the compartment; if they are right, an administrator "
-     "has to grant Aurora's group an IAM policy such as 'Allow group <aurora-group> to read "
-     "<resource-family> in compartment <name>'."),
+     "has to grant Aurora's group an IAM policy such as 'Allow group aurora-readonly to read "
+     "RESOURCE-FAMILY in compartment COMPARTMENT-NAME' (aurora-readonly is the group the "
+     "setup guide uses)."),
     ("TooManyRequests",
      "Oracle Cloud is throttling requests (TooManyRequests). Wait before the next call and "
      "narrow the query (one compartment, --limit, a shorter time range)."),
 )
+# Lines of the CLI's own advice that point at what the connector refuses
+# (`--debug`, `oci -i`), so the agent would only be sent to a refusal.
+_CLI_TIPS = re.compile(
+    r'^ {0,8}"(?:logging_tips|troubleshooting_tips)": [^\n]{0,2000}\n'
+    r'|^For OCI CLI commands and parameters suggestion[^\n]{0,500}\n?', re.M)
 _TIMEOUT = (
     "The command timed out, possibly throttled: the OCI CLI retries internally for up to 10 "
     "minutes. Narrow the query (one compartment, --limit, a shorter time range) rather than "
@@ -293,5 +300,6 @@ def finish_oci_result(output: OciOutput, returncode: int, stdout: str, stderr: s
         (advice for marker, advice in _HINTS if marker in stderr or marker in stdout), None)
     # The CLI reports a failure on stderr. Whatever it had printed by then was
     # not checked for secrets, so only a text result is passed on.
+    stderr = _CLI_TIPS.sub("", stderr)
     return (returncode, stdout if output.text else "",
             "%s\n\nOriginal error:\n%s" % (hint, stderr.strip()) if hint else stderr)

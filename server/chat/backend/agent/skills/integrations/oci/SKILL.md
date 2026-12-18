@@ -20,13 +20,13 @@ metadata:
 Pass each command below, without the `oci` prefix, as `cloud_exec('oci', 'iam region-subscription list')`. Credentials and the default region are preconfigured.
 
 ## Rules
-- **Read-only in every mode.** Only list/get/summarize/search run; never attempt create, update, delete or an action. When a fix is needed, give the human the exact command and say you have not run it.
-- **Always refused, do not try:** `--auth`, `--profile`, `--config-file`, `--endpoint`, `--debug`; anything returning a credential (vault secrets, auth tokens, API keys, database wallets, Windows initial credentials, Terraform state); downloading object contents; `--file <path>` (use `--file -` to print).
+- **Read-only in every mode.** Only list/get/summarize/search run; never attempt create, update, delete or an action. When a fix is needed, give the human the exact command and say you have not run it. There is no write mode.
+- **Always refused, do not try:** `--auth`, `--profile`, `--config-file`, `--endpoint`, `--debug`; anything returning a credential (vault secrets, auth tokens, API keys, database wallets, Windows initial credentials, Terraform state); downloading object contents; `--file PATH` (use `--file -` to print).
 - **One plain command per call.** It is not a shell line: no `;`, `&&`, `>` or `$(...)`, and nothing is expanded, so write OCIDs and regions literally. After `|` only `grep`, `head`, `tail`, `sort`, `uniq`, `wc` (no `jq`, `awk`, `sed`).
 - **Compartments.** Almost every list needs `--compartment-id`. Use the literal OCIDs from your Oracle Cloud context. Resources usually live in child compartments, not the tenancy root.
 - **Regions.** Commands run in the default region unless you pass `--region <id>`. For "everywhere" questions, loop over the subscribed regions in context (Latin American ids start `sa-` or `mx-`). A region the tenancy is not subscribed to answers `NotAuthenticated`.
 - **`(no results)` means an empty list.** A wrong compartment or region also returns nothing.
-- **`NotAuthorizedOrNotFound` (404)** means the resource does not exist OR Aurora's OCI user lacks permission; Oracle does not say which. Do not retry; state both and suggest a statement for that resource type only, e.g. `Allow group <aurora-group> to read <resource-type> in compartment <name>`, as in the setup guide's policy. Never suggest `all-resources`.
+- **`NotAuthorizedOrNotFound` (404)** means the resource does not exist OR Aurora's OCI user lacks permission; Oracle does not say which. Do not retry; state both and suggest a statement for that resource type only, e.g. `Allow group aurora-readonly to read RESOURCE-TYPE in compartment NAME` (capitals; chat hides `<…>`). Never suggest `all-resources`.
 - **Pagination.** Only the first page returns without `--all`; use `--limit N` for a sample.
 - **Other services are refused.** A refusal naming the service is final; say it is outside this connector.
 - **`[removed by Aurora]`** marks a secret hidden on purpose (passwords, tokens, keys, function `config`, instance `metadata`, environment variables). Say it is set but hidden.

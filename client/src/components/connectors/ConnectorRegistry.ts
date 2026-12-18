@@ -450,7 +450,7 @@ class ConnectorRegistry {
     this.register({
       id: "oci",
       name: "Oracle Cloud",
-      description: "Connect Oracle Cloud Infrastructure with an API signing key so Aurora can inspect your tenancy's resources during investigations. Read-only.",
+      description: "Connect Oracle Cloud Infrastructure (OCI) with an API signing key so Aurora can inspect your tenancy's resources during investigations. Read-only.",
       iconPath: "/oci.svg",
       iconBgColor: "bg-white dark:bg-white",
       category: "Infrastructure",

@@ -302,6 +302,18 @@ def test_a_failure_not_worth_retrying_gets_advice_before_the_cli_error(returncod
     assert result[2].endswith("\n\nOriginal error:\n" + stderr.strip())
 
 
+def test_the_clis_advice_to_use_debug_or_interactive_mode_is_dropped():
+    # Both point at what the connector refuses, so they would send the agent to a refusal.
+    stderr = ('ServiceError:\n{\n    "code": "NotAuthorizedOrNotFound",\n'
+              '    "logging_tips": "Please run the OCI CLI command using --debug flag",\n'
+              '    "status": 404,\n'
+              '    "troubleshooting_tips": "See [https://docs.oracle.com] ... run this CLI command with --debug option"\n}\n'
+              'For OCI CLI commands and parameters suggestion, try the Interactive mode by typing `oci -i`.\n')
+    shown = finish_oci_result(_output(), 1, "", stderr)[2]
+    assert "--debug" not in shown and "oci -i" not in shown
+    assert '"code": "NotAuthorizedOrNotFound"' in shown and '"status": 404' in shown
+
+
 def test_any_other_failure_is_untouched():
     stderr = "Error: Missing option(s) --compartment-id."
     assert finish_oci_result(_output(), 2, None, stderr) == (2, "", stderr)

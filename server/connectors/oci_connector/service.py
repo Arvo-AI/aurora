@@ -57,9 +57,16 @@ def status_payload(blob: dict | None) -> dict:
         "tenancyOcid": blob.get("tenancy_ocid"),
         "region": blob.get("region"),
         "fingerprint": blob.get("fingerprint"),
+        "userOcid": blob.get("user_ocid"),
         "defaultCompartmentOcid": blob.get("default_compartment_ocid"),
         "subscribedRegions": blob.get("subscribed_regions") or [],
     }
+
+
+def _looks_swapped(tenancy, user) -> bool:
+    """Whether the tenancy field holds a user OCID and the user field a tenancy OCID."""
+    return (isinstance(tenancy, str) and isinstance(user, str)
+            and tenancy.strip().startswith("ocid1.user.") and user.strip().startswith("ocid1.tenancy."))
 
 
 def connect(body: dict, *, transport=None, now=None) -> tuple:
@@ -69,6 +76,8 @@ def connect(body: dict, *, transport=None, now=None) -> tuple:
     was proven; storing it is the caller's job.
     """
     try:
+        if _looks_swapped(body.get("tenancyOcid"), body.get("userOcid")):
+            raise OciInputError("ocids_swapped")
         tenancy = parse_ocid(body.get("tenancyOcid"), "Tenancy OCID", "tenancy")
         user = _same_realm(parse_ocid(body.get("userOcid"), "User OCID", "user"), "The user OCID", tenancy)
         region = validate_region(body.get("region"))
@@ -82,7 +91,7 @@ def connect(body: dict, *, transport=None, now=None) -> tuple:
                                passphrase if isinstance(passphrase, str) else None)
         fingerprint = body.get("fingerprint")
         if _filled(fingerprint) and normalize_fingerprint(fingerprint) != key.fingerprint:
-            raise OciInputError("fingerprint_mismatch")
+            raise OciInputError("fingerprint_mismatch", actual=key.fingerprint)
         client = OciIdentityClient(tenancy, user, region, key.fingerprint, key.private_key_pem,
                                    transport=transport, now=now)
     except OciInputError as refused:

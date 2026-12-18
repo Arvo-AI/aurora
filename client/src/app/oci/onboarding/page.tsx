@@ -35,6 +35,7 @@ interface OciStatus {
   tenancyOcid?: string;
   region?: string;
   fingerprint?: string;
+  userOcid?: string;
   defaultCompartmentOcid?: string;
   subscribedRegions?: string[];
 }
@@ -75,12 +76,14 @@ function Connection({ status }: Readonly<{ status: OciStatus }>) {
     toast({ title: "Disconnected", description: "Oracle Cloud disconnected." });
   };
 
+  const root = status.defaultCompartmentOcid === status.tenancyOcid;
   const rows = [
     ["Tenancy OCID", status.tenancyOcid],
+    ["User OCID", status.userOcid],
     ["Region", status.region],
     ["Subscribed regions", status.subscribedRegions?.join(", ")],
     ["Key fingerprint", status.fingerprint],
-    ["Default compartment", status.defaultCompartmentOcid],
+    ["Default compartment", root ? "Root compartment (the tenancy)" : status.defaultCompartmentOcid],
   ];
   return (
     <Card className="mb-6">
@@ -91,7 +94,7 @@ function Connection({ status }: Readonly<{ status: OciStatus }>) {
       </CardHeader>
       <CardContent className="space-y-2">
         {rows.map(([label, value]) => (
-          <div key={label} className="grid grid-cols-[10rem_1fr] gap-2 text-sm">
+          <div key={label} className="grid gap-0.5 text-sm sm:grid-cols-[10rem_1fr] sm:gap-2">
             <span className="text-muted-foreground">{label}</span>
             <span className="break-all font-mono text-xs">{value}</span>
           </div>
@@ -139,7 +142,9 @@ export default function OciOnboardingPage() {
       tenancyOcid: tenancy ?? prev.tenancyOcid,
       region: region ?? prev.region,
     }));
-    setSnippetNote(found ? "" : "No user, fingerprint, tenancy or region lines were found in the snippet.");
+    setSnippetNote(found
+      ? "Fields filled, and the box cleared. Now add the private key."
+      : "No user, fingerprint, tenancy or region lines were found in the snippet.");
     // The snippet may hold a pass_phrase line; don't keep it around.
     setSnippet("");
   };
@@ -178,6 +183,8 @@ export default function OciOnboardingPage() {
       // Don't keep the private key in the page once the server has it.
       setValues(EMPTY_OCI_FORM);
       announce(true);
+      // The connected card appears at the top; the form the user just sent is further down.
+      window.scrollTo({ top: 0, behavior: "smooth" });
       await providerPreferencesService.smartAutoSelect("oci", true).catch(() => {});
       toast({
         title: "Oracle Cloud connected",

@@ -59,7 +59,7 @@ def test_a_proven_key_is_stored_unencrypted_and_never_answered(caplog):
     }
     assert payload == {
         "success": True, "connected": True, "tenancyOcid": TENANCY, "region": "us-ashburn-1",
-        "fingerprint": FINGERPRINT, "defaultCompartmentOcid": TENANCY,
+        "fingerprint": FINGERPRINT, "userOcid": USER, "defaultCompartmentOcid": TENANCY,
         "subscribedRegions": ["us-ashburn-1", "eu-frankfurt-1"], "notes": [],
     }
     assert "-----BEGIN" not in caplog.text
@@ -79,7 +79,11 @@ def test_a_supplied_fingerprint_in_any_case_must_be_the_keys():
     assert _connect(_transport(), fingerprint=FINGERPRINT.upper().replace(":", ""))[0] == 200
     status, payload, blob = _connect(_transport(), fingerprint="00:" * 15 + "00")
     assert (status, blob) == (400, None)
-    assert "not the key registered under this fingerprint" in payload["error"]
+    # The typed fingerprint is compared with the key's own, not with anything at Oracle.
+    assert "does not match this private key, whose fingerprint is %s" % FINGERPRINT in payload["error"]
+
+
+
 
 
 @pytest.mark.parametrize("compartment", [COMPARTMENT, TENANCY])
@@ -89,7 +93,7 @@ def test_a_default_compartment_is_kept(compartment):
 
 @pytest.mark.parametrize("overrides, phrase", [
     ({"tenancyOcid": USER}, "You pasted a user OCID into Tenancy OCID"),
-    ({"tenancyOcid": USER, "userOcid": TENANCY}, "You pasted a user OCID into Tenancy OCID"),
+    ({"tenancyOcid": USER, "userOcid": TENANCY}, "The tenancy and user OCIDs look swapped."),
     ({"tenancyOcid": TENANCY.replace(".oc1.", ".oc99.")}, "realm"),
     ({"userOcid": "ocid1.user.oc2..aaaaaaaaxyz123"}, "The user OCID belongs to realm oc2, but the tenancy is in realm oc1"),
     ({"userOcid": None}, "User OCID is required"),

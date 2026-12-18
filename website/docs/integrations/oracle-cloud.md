@@ -63,12 +63,12 @@ Most tenancies now use **identity domains**: users and groups are managed inside
 
 ### 1. Create a group
 
-- **Identity domains:** **Identity & Security → Identity → Domains**, select the domain (usually `Default`), open **User management** (or **Groups** in the left menu, depending on the console version), and under **Groups** select **Create group**. Name it `aurora-readonly`.
+- **Identity domains:** **Identity & Security → Identity → Domains**, select the domain (usually `Default`) and open the **User management** tab. The page lists **Users** first and **Groups** below them: scroll down to **Groups** and select **Create group**. Name it `aurora-readonly`. (Not **Dynamic groups**, which hold compute instances, not users.)
 - **Without identity domains:** **Identity & Security → Identity → Groups → Create Group**.
 
 ### 2. Create the user
 
-- **Identity domains:** in the same domain, under **Users**, select **Create**. Enter a first and last name (for example `Aurora` / `Investigator`). To use a username that is not an email address, clear **Use the email address as the username** and enter `aurora-investigator`. If the domain has **Primary email address required** set in its domain settings, you have to give an email address; a team mailbox works. You can tick the `aurora-readonly` group on the same form.
+- **Identity domains:** on the same **User management** tab, under **Users**, select **Create**. Enter a first and last name (for example `Aurora` / `Investigator`). To use a username that is not an email address, clear **Use the email address as the username** and enter `aurora-investigator`. An email address is still required in most domains, and always in the Free domain type a new tenancy starts with; a team mailbox works. Oracle sends it an activation email, which you can ignore: the user never signs in to the console. You can tick the `aurora-readonly` group on the same form.
 - **Without identity domains:** **Identity & Security → Identity → Users → Create User**, then add it to the group from the group's page.
 
 The user needs no console password and no other credentials. Do **not** add it to the `Administrators` group or to any other group: its access should come only from the policy in step 4.
@@ -131,14 +131,20 @@ What each line grants, from Oracle's [policy reference](https://docs.oracle.com/
 | `read buckets` | Bucket configuration: lifecycle, retention and replication policies, multipart uploads, and the list of pre-authenticated requests | Storage investigation. Object **contents** need `read objects`, which this policy does not grant |
 | `read audit-events` | Audit log (`ListEvents`) | "Who changed what, when" |
 
-Four services on Aurora's list are not covered by the lines above beyond listing their resources. Add the line for each one you use:
+For these services on Aurora's list, the lines above allow listing resources but not reading their details. Add the line for each one you use:
 
 ```
+Allow group aurora-readonly to read functions-family in tenancy
+Allow group aurora-readonly to read orm-family in tenancy
+Allow group aurora-readonly to read compute-container-family in tenancy
+Allow group aurora-readonly to read health-check-monitor in tenancy
 Allow group aurora-readonly to read api-gateway-family in tenancy
 Allow group aurora-readonly to read bastion-family in tenancy
 Allow group aurora-readonly to read dbmgmt-family in tenancy
 Allow group aurora-readonly to read opsi-family in tenancy
 ```
+
+The first four are Functions, Resource Manager, Container Instances and Health Checks. They return settings where teams often keep secrets: a function's configuration, Terraform variables and outputs, a container's environment variables, the headers a health check sends. Aurora removes those values before the agent sees them (see below), but the key itself can read them.
 
 `read dbmgmt-family` and `read opsi-family` let the key read SQL statements, execution plans, alert logs and AWR reports from the databases those services manage. Leave them out if that text is more than you want an investigation to see.
 
@@ -154,6 +160,7 @@ Allow group aurora-readonly to read opsi-family in tenancy
 
 - `inspect` on IAM policies returns the policy statements themselves, and `inspect` on networking returns the full contents of security lists and route tables. Oracle documents both as exceptions to "inspect hides details". `inspect all-resources` also lists users and groups by name, and lists object names in buckets (`ListObjects` needs only `inspect objects`).
 - `read instances` returns user-provided instance metadata, which includes any cloud-init `user_data`. Aurora removes the values of instance metadata from what the agent sees (see below), but the key itself can still read them.
+- Listing volume attachments returns the CHAP secret of an iSCSI attachment that uses CHAP. Aurora removes it from what the agent sees; the key itself can read it.
 - `read log-content` returns whatever your services write to OCI Logging.
 - `read audit-events` returns the audit trail of API calls in the tenancy, including who made them.
 
