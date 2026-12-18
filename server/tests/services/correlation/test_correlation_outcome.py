@@ -23,17 +23,19 @@ from services.correlation.alert_correlator import (  # noqa: E402
 )
 
 
-def _call(mode, alert_metadata, hint_only_eligible=True):
+def _call(mode, alert_metadata, hint_only_eligible=True, still_open=True):
     result = CorrelationResult(
         is_correlated=True, incident_id="inc-1", score=0.72, strategy="similarity"
     )
     env = {"RECURRENCE_DETECTION_MODE": mode}
+    cursor = MagicMock(name="cursor")
+    cursor.fetchone.return_value = (1,) if still_open else None
     with patch.dict(os.environ, env):
         with patch(
             "services.correlation.alert_correlator.handle_correlated_alert"
         ) as mock_handle:
             returned = apply_correlation_outcome(
-                cursor=MagicMock(name="cursor"),
+                cursor=cursor,
                 user_id="u1",
                 incident_id="inc-1",
                 source_type="datadog",
@@ -51,6 +53,29 @@ def _call(mode, alert_metadata, hint_only_eligible=True):
 
 
 class TestApplyCorrelationOutcome:
+    @pytest.mark.parametrize("mode,eligible", [("off", True), ("shadow", True), ("live", False)])
+    def test_an_incident_resolved_since_it_was_matched_is_not_attached_to(self, mode, eligible):
+        # The caller then treats the alert as one that matched nothing.
+        returned, mock_handle = _call(mode, {}, hint_only_eligible=eligible, still_open=False)
+        assert returned is False
+        mock_handle.assert_not_called()
+
+    def test_the_incident_is_locked_before_the_alert_is_attached(self):
+        result = CorrelationResult(is_correlated=True, incident_id="inc-1", score=0.72, strategy="similarity")
+        cursor = MagicMock(name="cursor")
+        with patch.dict(os.environ, {"RECURRENCE_DETECTION_MODE": "off"}), patch(
+            "services.correlation.alert_correlator.handle_correlated_alert",
+            side_effect=lambda **kwargs: cursor.attach(),
+        ):
+            apply_correlation_outcome(
+                cursor=cursor, user_id="u1", incident_id="inc-1", source_type="datadog", source_alert_id=7,
+                alert_title="High CPU", alert_service="api", alert_severity="critical",
+                correlation_result=result, alert_metadata={}, raw_payload={}, org_id="org-1",
+            )
+        names = [call[0] for call in cursor.mock_calls]
+        assert names.index("execute") < names.index("attach")
+        assert "FOR UPDATE" in cursor.execute.call_args_list[0].args[0]
+
     def test_off_delegates_to_legacy_attach(self):
         meta = {}
         returned, mock_handle = _call("off", meta)

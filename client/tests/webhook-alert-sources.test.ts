@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
+
+const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
+
+test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
+  const fields = copyFields(gcpmonitoring, {
+    webhookUrl: 'https://api.example.test/gcpmonitoring/webhook/u1', username: 'aurora', webhookSecret: 's3cret',
+  });
+  assert.deepEqual(fields.map((f) => [f.label, f.value, f.secret]), [
+    ['Endpoint URL', 'https://api.example.test/gcpmonitoring/webhook/u1', false],
+    ['User name', 'aurora', false],
+    ['Password', 's3cret', true],
+  ]);
+});
+
+test('Vercel shows only the URL: its secret is never sent back', () => {
+  const fields = copyFields(vercel, { webhookUrl: 'https://api.example.test/vercel/webhook/u1' });
+  assert.deepEqual(fields.map((f) => f.label), ['Endpoint URL']);
+});
+
+test('every source says when its incidents are resolved', () => {
+  for (const source of Object.values(WEBHOOK_ALERT_SOURCES)) {
+    assert.ok(source.resolves.length > 0, source.id);
+    assert.ok(source.steps.length > 0, source.id);
+    for (const text of [source.firstRequest, source.afterNewSecret, source.rejected, source.connectedNote]) {
+      assert.ok(text.length > 0, source.id);
+    }
+    assert.ok(source.waitingTitle.startsWith('Waiting for'), source.id);
+  }
+});
+
+test('a stored secret is waiting until a request has passed the check against it', () => {
+  assert.equal(connectionPhase(null), 'none');
+  assert.equal(connectionPhase({ connected: false }), 'none');
+  assert.equal(connectionPhase({ connected: false, pending: false }), 'none');
+  assert.equal(connectionPhase({ connected: false, pending: true }), 'waiting');
+  assert.equal(connectionPhase({ connected: true, pending: false }), 'connected');
+});
+
+test('each source says how an investigation gets beyond the alert, and what it is left with otherwise', () => {
+  assert.equal(vercel.investigation?.access, 'token');
+  assert.equal(gcpmonitoring.investigation?.access, 'connector');
+  for (const source of [vercel, gcpmonitoring]) {
+    assert.ok(investigates(source), source.id);
+    assert.match(source.investigation.without, /^Without (it|a token), alerts still open incidents/, source.id);
+  }
+});

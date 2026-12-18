@@ -34,6 +34,8 @@ _NAMES = {
     "splunk": "Splunk",
     "elastic": "Elastic",
     "dynatrace": "Dynatrace",
+    "gcpmonitoring": "Google Cloud Monitoring",
+    "vercel": "Vercel",
     "newrelic": "New Relic",
     "sentry": "Sentry",
     "pagerduty": "PagerDuty",

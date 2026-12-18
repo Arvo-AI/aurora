@@ -114,7 +114,7 @@ def test_refresh_only_without_a_card_skips_google_chat(wired, monkeypatch):
     wired["slack"].assert_not_called()
 
 
-@pytest.mark.parametrize("source", ["cloudwatch", "sentry", "pagerduty", "incidentio", "datadog"])
+@pytest.mark.parametrize("source", ["cloudwatch", "sentry", "pagerduty", "incidentio", "gcpmonitoring", "vercel", "datadog"])
 def test_investigations_have_no_slack_status_cards(source, routing, wired, monkeypatch):
     incident = _incident(source_type=source)
     monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: incident)
@@ -126,7 +126,7 @@ def test_investigations_have_no_slack_status_cards(source, routing, wired, monke
 
     dispatcher.notify_investigation_completed("u1", "i1")
     wired["slack"].assert_not_called()
-    if source in ("cloudwatch", "sentry", "pagerduty", "incidentio"):
+    if source != "datadog":
         wired["reply"].assert_called_once_with("u1", "i1")
     else:
         wired["reply"].assert_not_called()

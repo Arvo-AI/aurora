@@ -8,7 +8,7 @@ import { useAuth } from "@/hooks/useAuthHooks";
 import { fetchR, jsonFetcher, useQuery } from "@/lib/query";
 import { canWrite } from "@/lib/roles";
 
-type Source = "cloudwatch" | "sentry" | "pagerduty" | "incidentio";
+type Source = "cloudwatch" | "sentry" | "pagerduty" | "incidentio" | "gcpmonitoring" | "vercel";
 const endpoint = "/api/proxy/user-preferences";
 
 export function AlertThreadReplyToggle({ source }: { source: Source }) {

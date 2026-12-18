@@ -932,6 +932,20 @@ def _check_gitlab(creds: Dict[str, Any]) -> Dict[str, Any]:
         return {"connected": False}
 
 
+def _check_webhook_alert_source(provider: str):
+    """A webhook alert source is connected once a request has passed its secret
+    check, the same rule its own status route uses. A stored secret alone is not."""
+    def check(creds: Dict[str, Any]) -> Dict[str, Any]:
+        from services.alert_sources.connection import is_verified, secret_of
+
+        if not secret_of(creds):
+            return {"connected": False}
+        verified = is_verified(creds.get("_user_id"), provider)
+        return {"connected": verified, "pending": not verified}
+
+    return check
+
+
 # ── Provider checker registry ──────────────────────────────────────
 
 
@@ -973,6 +987,9 @@ PROVIDER_CHECKERS = {
     "gcp": _check_gcp_credentials,
     "aws": _check_credentials_only,
     "azure": _check_credentials_only,
+    # Connected after the first request that passes the secret check
+    "gcpmonitoring": _check_webhook_alert_source("gcpmonitoring"),
+    "vercel": _check_webhook_alert_source("vercel"),
 }
 
 

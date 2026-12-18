@@ -7,7 +7,9 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import contextlib
 import contextvars
+import secrets
 from utils.terminal.terminal_run import terminal_run
 import time
 import requests
@@ -40,6 +42,7 @@ from utils.security.read_only_classifier import (  # noqa: F401
     describe_rejection,
     is_read_only_command,
 )
+from utils.security import vercel_cli_grammar
 from utils.auth.command_policy import ask_mode_permits
 from utils.log_sanitizer import hash_for_log
 
@@ -77,6 +80,8 @@ def _normalize_cloud_exec_provider(raw: Optional[str]) -> str:
         return "scaleway"
     if p in ("fly", "flyctl"):
         return "flyio"
+    if p == "vc":
+        return "vercel"
     return p
 
 
@@ -1178,6 +1183,88 @@ def execute_tailscale_command(command: str, isolated_env: dict) -> dict:
         }
 
 
+# What the agent is told when no Vercel token is saved. Alerts work without
+# one, so this is an expected state, and the investigation carries on.
+VERCEL_NO_TOKEN = (
+    "No Vercel access token is saved, so Aurora cannot look inside Vercel (logs, deployments, metrics). "
+    "Do not retry. Say in the report that Vercel itself could not be checked, and carry on with the alert's "
+    "own fields and the other connected tools. An admin can add a token on the Vercel connector page."
+)
+
+
+def _vercel_refusal(command: str) -> Optional[str]:
+    """JSON refusal when *command* is not one of the Vercel reads, else None.
+
+    Applies in every mode: Vercel has no read-only token, so the limit on what
+    a saved token is used for is this check.
+    """
+    try:
+        reason = vercel_cli_grammar.rejection(shlex.split(command))
+    except ValueError:
+        reason = "it could not be parsed (check for an unbalanced quote)"
+    if not reason:
+        return None
+    return json.dumps({
+        "success": False,
+        "error": f"Aurora only reads from Vercel, in every mode. '{command}' was not run: {reason}.",
+        "code": "READ_ONLY_CONNECTOR",
+        "final_command": command,
+        "provider": "vercel",
+    })
+
+
+@contextlib.contextmanager
+def _vercel_private_dirs(provider: str, env: Optional[dict]):
+    """A home and a working directory no earlier command wrote to, for one Vercel call.
+
+    The CLI takes its API host from a settings file under HOME ("api"), and
+    its team and project from files in the working directory, so a file left
+    in either would send the token, or the read, somewhere else. Yields the
+    working directory to run in, or None for any other provider.
+    """
+    if provider != 'vercel' or env is None:
+        yield None
+        return
+    if _POD_ISOLATION:
+        # The CLI creates its home inside the pod. '/' is not writable there.
+        home, cwd, made = f"{_ISOLATED_HOME}/.aurora-vercel-{secrets.token_hex(16)}", "/", None
+    else:
+        home = cwd = made = tempfile.mkdtemp(prefix="aurora-vercel-")
+    env.update(HOME=home, XDG_DATA_HOME=f"{home}/data", XDG_CACHE_HOME=f"{home}/cache")
+    try:
+        yield cwd
+    finally:
+        if made:
+            shutil.rmtree(made, ignore_errors=True)
+
+
+def setup_vercel_environment_isolated(user_id: str):
+    """Environment for one Vercel CLI call - NO global state modification.
+
+    The CLI reads the token from VERCEL_TOKEN, so the vercel command itself
+    never carries it.
+    Returns (success, team, auth_method, env); the team is None when none was saved.
+    """
+    try:
+        token_data = get_user_token_data(user_id, 'vercel') or {}
+        api_token = token_data.get('api_token')
+        if not api_token:
+            return False, None, None, None
+        isolated_env = {
+            "PATH": os.environ.get("PATH", ""),
+            # Replaced for each run by _vercel_private_dirs.
+            "HOME": _ISOLATED_HOME,
+            "USER": os.environ.get("USER", ""),
+            "VERCEL_TOKEN": api_token,
+            "VERCEL_TELEMETRY_DISABLED": "1",
+            "NO_COLOR": "1",
+        }
+        return True, token_data.get('team') or None, "api_token", isolated_env
+    except Exception:
+        logger.exception("Failed to set up the isolated Vercel environment")
+        return False, None, None, None
+
+
 def setup_flyio_environment_isolated(user_id: str, selected_org: str | None = None):
     """Set up Fly.io environment with isolated credentials - NO global state modification.
 
@@ -1404,6 +1491,7 @@ _PROVIDER_CLIS = {
     "ovh": ("ovhcloud", ("ovhcloud", "kubectl", "helm", "terraform")),
     "scaleway": ("scw", ("scw", "kubectl", "helm", "terraform")),
     "flyio": ("fly", ("fly", "flyctl")),
+    "vercel": ("vercel", ("vercel", "vc")),
     "tailscale": ("tailscale", ("tailscale",)),
 }
 
@@ -2004,6 +2092,12 @@ Security & Compliance
         # Provider subcommands arrive without their CLI (`ecs list-clusters`);
         # kubectl/helm/bq already include it and must not be prefixed.
         gated_cmd = _command_for_policy(provider, command)
+        if provider == 'vercel':
+            # Before the org policy and before the token is loaded.
+            refused = _vercel_refusal(gated_cmd)
+            if refused:
+                logger.warning("cloud_exec refused a Vercel command that is not a read")
+                return refused
         from utils.auth.command_gate import gate_command
         gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd)
         if not gate.allowed:
@@ -2154,6 +2248,11 @@ Security & Compliance
             if not success:
                 return _credential_setup_failure("Failed to setup Fly.io environment. Please connect your Fly.io account first.", command, requires_connection=True)
             resource_id = org_slug
+        elif normalized_provider == 'vercel':
+            success, team, auth_method, isolated_env = setup_vercel_environment_isolated(user_id)
+            if not success:
+                return _credential_setup_failure(VERCEL_NO_TOKEN, command, requires_connection=True)
+            resource_id = team
         elif normalized_provider not in CLOUD_EXEC_PROVIDERS:
             return json.dumps({
                 "success": False,
@@ -2446,6 +2545,11 @@ Security & Compliance
             if '-o' not in command and '--output' not in command and ('list' in command or 'get' in command) and 'kubeconfig' not in command:
                 command += " -o json"
                 
+        elif provider.lower() == 'vercel' and resource_id and not vercel_cli_grammar.has_scope(shlex.split(command)):
+            # The saved team, unless the command names one. A token limited to
+            # a team answers for nothing else.
+            command += f" --scope {shlex.quote(resource_id)}"
+
         # --- Auto-inject impersonation flag for gsutil ---------------------------------
         if provider.lower() in ['gcp', 'gcloud'] and cli_tool == 'gsutil' and auth_method == 'impersonated':
             # Read the impersonation email from the per-subprocess isolated_env
@@ -2609,17 +2713,19 @@ Security & Compliance
         exec_start = time.perf_counter()
         exec_started_at = time.time()
         try:
-            result = terminal_run(
-                exec_command,  # Use chained command for Azure, direct for others
-                capture_output=True,
-                text=True,
-                timeout=effective_timeout,
-                env=isolated_env,  # Use ISOLATED environment - NO global state!
-                # The gate already judged the user command. The token is added
-                # after that hash, and a second judge treats it as theft.
-                trusted=(cli_tool == "bq"),
-                oauth_access_token=bq_token,
-            )
+            with _vercel_private_dirs(provider.lower(), isolated_env) as run_dir:
+                result = terminal_run(
+                    exec_command,  # Use chained command for Azure, direct for others
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    cwd=run_dir,
+                    env=isolated_env,  # Use ISOLATED environment - NO global state!
+                    # The gate already judged the user command. The token is added
+                    # after that hash, and a second judge treats it as theft.
+                    trusted=(cli_tool == "bq"),
+                    oauth_access_token=bq_token,
+                )
             # A cached login can be gone (swept, expired) or predate a newly
             # connected subscription. Log in again and retry exactly once.
             if azure_login and result.returncode != 0 and azure_login.should_relogin(result.stderr):

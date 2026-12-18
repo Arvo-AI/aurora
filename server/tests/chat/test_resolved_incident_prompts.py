@@ -183,3 +183,17 @@ def test_writing_the_report_records_when(monkeypatch, status):
     assert "aurora_summary = %s" in sql
     # The time the incident's state was read when the caller has it, else now.
     assert "aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP)" in sql
+
+
+def test_what_a_webhook_alert_reported_reaches_the_report_prompt():
+    # The first summary had these; the report written after the investigation replaces it.
+    from chat.background import summarization
+
+    observations = summarization._source_observations("gcpmonitoring", {
+        "policyName": "Checkout 5xx", "observedValue": "0.12", "thresholdValue": "0.05", "externalId": "inc-1",
+    })
+
+    assert '"Observed value": "0.12"' in observations
+    assert '"Threshold": "0.05"' in observations
+    assert "inc-1" not in observations
+    assert summarization._source_observations("vercel", {}) == ""

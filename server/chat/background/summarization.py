@@ -62,6 +62,23 @@ def _completed_report_text(response) -> str:
     return text
 
 
+# Webhook alert sources (services/alert_sources): what the alert itself
+# reported, by alert_metadata key, with a label for each. Given to the first
+# summary and to the report written after the investigation.
+_WEBHOOK_SOURCE_DETAILS = {
+    "gcpmonitoring": (
+        ("Alerting policy", "policyName"), ("Condition", "conditionName"), ("Summary", "summary"),
+        ("Observed value", "observedValue"), ("Threshold", "thresholdValue"),
+        ("Resource type", "resourceType"), ("Resource labels", "resourceLabels"),
+        ("Project", "gcp_project_id"), ("Incident URL", "incidentUrl"),
+    ),
+    "vercel": (
+        ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
+        ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),
+    ),
+}
+
+
 def _source_observations(source_type: str, metadata: Dict[str, Any]) -> str:
     """Keep the provider's reported symptoms available alongside tool evidence."""
     if source_type == "cloudwatch":
@@ -70,6 +87,8 @@ def _source_observations(source_type: str, metadata: Dict[str, Any]) -> str:
         value = {key: metadata[key] for key in (
             "culprit", "level", "environment", "release", "triggeredRule", "count", "userCount",
         ) if metadata.get(key) is not None}
+    elif source_type in _WEBHOOK_SOURCE_DETAILS:
+        value = {label: metadata[key] for label, key in _WEBHOOK_SOURCE_DETAILS[source_type] if metadata.get(key)}
     else:
         return ""
     if not value:

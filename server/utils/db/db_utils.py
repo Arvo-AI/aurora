@@ -1220,6 +1220,35 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_dynatrace_problems_state ON dynatrace_problems(problem_state);
                     CREATE INDEX IF NOT EXISTS idx_dynatrace_problems_received_at ON dynatrace_problems(received_at DESC);
                 """,
+                # Alerts from platforms whose webhook Aurora receives through the
+                # shared pipeline (services/alert_sources/ingest.py). One table for
+                # all of them: they differ in payload, not in what is stored.
+                "webhook_alert_events": """
+                    CREATE TABLE IF NOT EXISTS webhook_alert_events (
+                        id SERIAL PRIMARY KEY,
+                        user_id VARCHAR(255) NOT NULL,
+                        org_id VARCHAR(255),
+                        source VARCHAR(50) NOT NULL,
+                        external_id TEXT,
+                        dedupe_key TEXT NOT NULL,
+                        state VARCHAR(20) NOT NULL,
+                        title TEXT,
+                        service TEXT,
+                        severity VARCHAR(20),
+                        payload JSONB NOT NULL,
+                        -- when the platform says it happened (UTC); orders an open against its close
+                        occurred_at TIMESTAMP,
+                        received_at TIMESTAMP NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_alert_events_dedupe
+                        ON webhook_alert_events(org_id, source, dedupe_key);
+                    CREATE INDEX IF NOT EXISTS idx_webhook_alert_events_user
+                        ON webhook_alert_events(user_id, received_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_webhook_alert_events_external
+                        ON webhook_alert_events(org_id, source, external_id);
+                """,
                 "bigpanda_events": """
                     CREATE TABLE IF NOT EXISTS bigpanda_events (
                         id SERIAL PRIMARY KEY,
@@ -2247,6 +2276,7 @@ def initialize_tables():
             rls_tables.append("jenkins_deployment_events")
             rls_tables.append("spinnaker_deployment_events")
             rls_tables.append("dynatrace_problems")
+            rls_tables.append("webhook_alert_events")
             rls_tables.append("opsgenie_events")
 
             # Add incidents table
@@ -3323,6 +3353,20 @@ def initialize_tables():
                 conn.commit()
             except Exception as e:
                 logging.warning(f"Error adding email column to user_tokens: {e}")
+                conn.rollback()
+
+            # When the first request passed a webhook alert source's secret
+            # check. Until then the connection is waiting, not connected, and
+            # rejected_at is when a request last failed that check.
+            try:
+                cursor.execute(
+                    "ALTER TABLE user_tokens "
+                    "ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ, "
+                    "ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMPTZ;"
+                )
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding verified_at and rejected_at columns to user_tokens: {e}")
                 conn.rollback()
 
             # Add alert_metadata column to incidents table for provider-specific fields

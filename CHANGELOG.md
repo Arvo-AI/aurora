@@ -7,7 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Alerts straight from Google Cloud Monitoring and Vercel. Each sends its
+  alerts to a webhook; Aurora opens an incident, folds related alerts into it
+  and starts an investigation. Every request is checked before it is read: a
+  basic-auth password for Cloud Monitoring, the request signature for Vercel.
+  A platform shows as connected only after its first request has passed that
+  check; until then its page says it is waiting and the Connectors list shows
+  it under "Finish setup". A request with the wrong secret is reported on the
+  page while it waits, and a rotated or replaced secret waits again.
+  Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
+  open until resolved in Aurora, because Vercel sends nothing when one ends.
+  When the platform's own Slack app posts the alert in a channel Aurora is
+  in, the finished RCA is posted as a reply under it; each connector page has
+  a switch for this. A Cloud Monitoring close runs the org's "on incident
+  resolved" actions.
+  Each page also says, apart from whether alerts arrive, whether Aurora can
+  investigate them. For Vercel that is an optional access token: with one, an
+  investigation reads the project's deployments, logs and metrics through the
+  Vercel CLI (`cloud_exec` provider `vercel`). Aurora runs only `list`,
+  `inspect`, `logs`, `metrics` and `alerts` (list and inspect), in every mode,
+  and refuses every other `vercel` command before the token is read. Without a
+  token the alert still opens an incident and the report says Vercel was not
+  checked. For Cloud Monitoring the page says when the Google Cloud connector
+  is not connected, since that is what reads the project's logs.
+  The server image now ships Node.js 22 (was 20) and the Vercel CLI 69.4.0.
+  An organization whose command allow list predates this release has no rule
+  for the Vercel commands: the Vercel page says so and an admin can add the
+  rule there.
+  See `website/docs/integrations/platform-alerts.md`.
+
 ### Fixed
+- Investigations: a command whose whole output was a bare number or string
+  (for example `0`) ended the investigation with an error while its messages
+  were being consolidated.
+- Alert correlation (every alert source, with recurrence detection `off` or
+  `shadow`): an alert is no longer attached to an incident that was resolved
+  or merged between being matched and being attached. It was left on a
+  closed incident with no investigation; it now opens its own.
 - An alert whose title is longer than about 250 characters now gets its
   investigation. The chat session title is a 255-character column, the
   title was written to it uncut, and the insert failed on every attempt, so

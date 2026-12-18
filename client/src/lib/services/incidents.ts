@@ -8,15 +8,16 @@ import { apiGet, apiPost, apiRequest, type ApiError } from '@/lib/services/api-c
 // streaming thoughts, and copy-pasteable post-mortems
 // ============================================================================
 
-export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'chat';
+export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'vercel' | 'chat';
 
 export function getSourceIconSrc(source: string): string | null {
   if (source === 'chat') return null;
   if (source === 'cloudwatch') return '/aws.ico';
+  if (source === 'gcpmonitoring') return '/google-cloud-svgrepo-com.svg';
   return `/${source}.svg`;
 }
 
-const _WHITE_BG_ICONS = new Set(['bigpanda', 'cloudwatch']);
+const _WHITE_BG_ICONS = new Set(['bigpanda', 'cloudwatch', 'vercel']);
 
 export function getSourceIconBgColor(source: string): string {
   return `object-contain${_WHITE_BG_ICONS.has(source) ? ' bg-white rounded-sm p-0.5' : ''}`;
