@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
   See `website/docs/integrations/platform-alerts.md`.
+- GCP: investigations read the Admin Activity audit log before other GCP
+  reads. The GCP investigation guidance gives the agent the command and tells
+  it that the change behind an incident can be hours or days older than the
+  alert, and to confirm or rule out a change that precedes it.
 
 ### Fixed
 - Investigations: a command whose whole output was a bare number or string
