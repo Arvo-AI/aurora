@@ -60,11 +60,13 @@ export interface AccessTokenGuide {
   steps: TokenStep[];
   // Asked for beside the token when the platform needs it to use the token (Vercel's team).
   scopeField?: { label: string; placeholder: string; hint: string };
-  // The commands Aurora runs, as the page lists them, and the allow rule for
-  // them: the same rule the command policy templates carry. An organization
-  // whose allow list was set up before the source existed does not have it.
-  readCommands: string;
-  readRule: { pattern: string; description: string; priority: number };
+  // For a platform read with its CLI (Vercel): the commands Aurora runs, as the
+  // page lists them, and the allow rule for them, the same rule the command
+  // policy templates carry. An organization whose allow list was set up before
+  // the source existed does not have it. A platform read through its API
+  // (Railway) runs no command, so it has neither.
+  readCommands?: string;
+  readRule?: { pattern: string; description: string; priority: number };
 }
 
 export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSource> = {
@@ -202,7 +204,7 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
         'Without a token, alerts still open incidents: Aurora investigates with the alert and your other connected tools, and the report says that Railway itself was not checked.',
       token: {
         warning:
-          'a project token can deploy to its environment and read its variables, and a workspace or account token can do whatever its owner can. Aurora runs only read commands with it and never reads variables, so prefer a project token.',
+          'a project token can deploy to its environment and read its variables, and a workspace or account token can do whatever its owner can. Aurora only reads deployments, logs and metrics with it, never variables, and changes nothing. Prefer a project token.',
         steps: [
           {
             text: 'Choose the kind of token. A project token reaches one environment of one project. A workspace token reaches every project in the workspace. ',
@@ -215,12 +217,6 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
           },
           { text: 'Copy the token (Railway shows it once) and paste it below. Aurora works out which kind it is.' },
         ],
-        readCommands: 'logs, metrics, status, list, deployment list, service list, service status',
-        readRule: {
-          pattern: String.raw`^railway\s+(logs|metrics|status|list|deployments?\s+list|service\s+(list|status))\b`,
-          description: 'Railway read-only operations',
-          priority: 139,
-        },
       },
     },
   },

@@ -236,7 +236,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
   const backToCard = () => setTimeout(() => document.getElementById(CARD_ID)?.focus(), 0);
   const guide = source.investigation.token;
   if (!guide) return null;
-  const rule = { mode: "allow" as const, ...guide.readRule };
+  const readRule = guide.readRule;
 
   const run = async (action: () => Promise<void>, failure: string, hint = "") => {
     setBusy(true);
@@ -250,6 +250,8 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
   };
 
   const allow = () => run(async () => {
+    if (!readRule) return;
+    const rule = { mode: "allow" as const, ...readRule };
     await commandPolicyService.createPolicy(rule);
     const next = await service.getStatus();
     if (next?.investigation) onChange(next.investigation);
@@ -303,7 +305,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
         </NotReady>
       )}
       <div className="flex flex-wrap gap-2">
-        {state.blockedByPolicy && (
+        {state.blockedByPolicy && readRule && (
           <Button onClick={() => void allow()} disabled={busy} className="h-auto min-h-9 whitespace-normal text-left">
             Add {source.name} read commands to the allow list
           </Button>

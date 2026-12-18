@@ -177,7 +177,7 @@ the terminal pod as every provider's does: as `export` lines ahead of the
 command.
 
 Each call gets a home directory and a working directory that nothing else has
-written to (`_private_cli_dirs`). The CLI takes its API host from a settings
+written to (`_vercel_private_dirs`). The CLI takes its API host from a settings
 file under `HOME` and its team and project from files in the working
 directory, so a file left in either by an earlier command would send the token
 or the read somewhere else.
@@ -187,44 +187,21 @@ then answers that Vercel could not be checked.
 
 Tests: `server/tests/security/test_vercel_cli_grammar.py`.
 
-### Railway (`railway`) is read-only in every mode
+### Railway is read through its API, with fixed queries
 
-The same arrangement, for the same reason: a Railway project token can deploy,
-and an account or workspace token can do whatever its owner can. `cloud_exec`
-runs a `railway` command only when `utils/security/railway_cli_grammar.py`
-accepts it. The command words come first and are on a list (`logs`, `metrics`,
-`status`, `list`, `deployment list`, `service list`, `service status`), every
-option is on that command's list, and the only argument is a deployment ID for
-`logs`. `--lines` and `--limit` are capped. Both CLIs share the option
-parser in `utils/security/cli_options.py`, which takes an option only when it
-is written whole (`-sapi`, `-db` and `--` are refused).
+A saved Railway access token is whatever the user created, and Railway has no
+read-only token: the GraphQL endpoint that returns logs also deploys, deletes
+and returns variables. So Railway is not a `cloud_exec` provider and no Railway
+CLI is installed. The agent gets four tools (`railway_list_deployments`,
+`railway_get_logs`, `railway_get_metrics`, `railway_get_project`), and each
+sends one of the query documents that are constants in
+`services/alert_sources/railway_api.py`. The model supplies ids (UUIDs), limits,
+times and a log filter, which travel as GraphQL variables, never as query text.
+To let the agent read something more, add a constant there; never build a
+document from input, and never select variables or tokens.
 
-What that keeps out, beyond the commands that change Railway:
-
-- **Secrets**: `variable`, `run`, `shell`, `connect`, `ssh`, `environment config`.
-- **`railway api`**, which sends any GraphQL document, mutations included.
-- **Local state**: `link`, `login`, and bare `service <name>` or
-  `environment <name>`, which link a directory. That is why a two-word command
-  must have its second word directly after the first.
-- **`metrics --watch`**, a dashboard that never returns.
-
-The token is found to be a project token or an account/workspace token when it
-is saved (`services/alert_sources/railway_access.py` asks Railway's API), and
-reaches the CLI as `RAILWAY_TOKEN` or `RAILWAY_API_TOKEN` accordingly. An
-account or workspace token reaches many projects, so `cloud_exec` asks for
-`--project` and `--environment` before running anything with one. The
-variables passed are listed one by one, as for Vercel, and none of the
-server's own `RAILWAY_*` variables is among them: `RAILWAY_ENV` would point
-the CLI, and the token, at another host. With pod isolation they reach the
-terminal pod as every provider's do, as `export` lines ahead of the command. Telemetry, self-update and the agent-tooling notice are switched off,
-and each call gets its own home and working directory, as for Vercel.
-
-`is_read_only_command()` hands a command that starts the Railway CLI to the
-same grammar, under the same rules as Vercel's (alone, plain `railway` first,
-no `$`). The CLI is pinned in `server/Dockerfile` and checked against a
-recorded SHA-256.
-
-Tests: `server/tests/security/test_railway_cli_grammar.py`.
+Tools: `server/chat/backend/agent/tools/railway_tool.py`.
+Tests: `server/tests/chat/test_railway_tool.py`.
 
 ### Relationship to the Security settings guardrails
 

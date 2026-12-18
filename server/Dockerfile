@@ -234,25 +234,6 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     npm install --global --ignore-scripts --no-fund --no-audit "vercel@${VERCEL_CLI_VERSION}" && \
     npm cache clean --force
 
-# The Railway CLI is pinned for the same reason (utils/security/railway_cli_grammar.py).
-# It is one static binary, taken from the release and checked against the digest
-# recorded here: the npm package and the install script download it unchecked.
-ARG RAILWAY_CLI_VERSION=5.90.5
-ARG RAILWAY_CLI_SHA256_AMD64=f8eda35ab969321d5ad3d83128d50a6aae032f5367a655b04a01460f216112cd
-ARG RAILWAY_CLI_SHA256_ARM64=1f0b1ce1a7fbeaf1910a71014f5e755244f04071c62717aead73b04ad734adf9
-RUN set -eu; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) target=x86_64-unknown-linux-musl; digest="${RAILWAY_CLI_SHA256_AMD64}" ;; \
-      arm64) target=aarch64-unknown-linux-musl; digest="${RAILWAY_CLI_SHA256_ARM64}" ;; \
-      *) echo "no Railway CLI build for this architecture" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/railway.tar.gz \
-      "https://github.com/railwayapp/cli/releases/download/v${RAILWAY_CLI_VERSION}/railway-v${RAILWAY_CLI_VERSION}-${target}.tar.gz"; \
-    echo "${digest}  /tmp/railway.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/railway.tar.gz --no-same-owner -C /usr/local/bin railway; \
-    rm /tmp/railway.tar.gz; \
-    railway --version
-
 # Copy GitHub MCP Server binary from build stage
 COPY --from=github-mcp-build /github-mcp-server /usr/local/bin/github-mcp-server
 

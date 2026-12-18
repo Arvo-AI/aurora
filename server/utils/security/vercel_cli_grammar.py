@@ -20,8 +20,6 @@ from __future__ import annotations
 import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from utils.security.cli_options import parse_options, split_option
-
 EXECUTABLES = ("vercel", "vc")
 
 # Option name -> whether it takes a value.
@@ -74,6 +72,13 @@ _READS: Dict[Tuple[str, ...], _Read] = {
 ALLOWED = "logs, metrics, list, inspect, alerts and alerts inspect"
 
 
+def _split_option(token: str) -> Tuple[str, Optional[str]]:
+    if token.startswith("--") and "=" in token:
+        name, value = token.split("=", 1)
+        return name, value
+    return token, None
+
+
 def rejection(tokens: List[str]) -> str:
     """Why the Vercel command in *tokens* is not run, or '' when it is one of the reads.
 
@@ -92,7 +97,7 @@ def rejection(tokens: List[str]) -> str:
         return unknown
     # A two-word read has its second word directly after the first.
     path = tuple(arguments[:2]) if tuple(arguments[:2]) in _READS else tuple(arguments[:1])
-    options, words, reason = parse_options(arguments[len(path):], _known_value, "Vercel")
+    options, words, reason = _parse(arguments[len(path):])
     if reason:
         return reason
     words = list(path) + words
@@ -101,6 +106,47 @@ def rejection(tokens: List[str]) -> str:
         if name not in read.options and name not in _GLOBAL:
             return "option '%s' is not accepted by 'vercel %s' here" % (name, " ".join(path))
     return _operands_rejection(path, read, words[len(path):])
+
+
+def _parse(arguments: List[str]) -> Tuple[List[str], List[str], str]:
+    """Option names and plain words of *arguments*, or the reason they cannot be told apart."""
+    options: List[str] = []
+    words: List[str] = []
+    rest = iter(arguments)
+    for token in rest:
+        if not token.startswith("-") or token == "-":
+            words.append(token)
+            continue
+        name, value = _split_option(token)
+        options.append(name)
+        takes_value = _known_value(name)
+        if takes_value is None:
+            # An option this module does not know may or may not take a value,
+            # so the words after it cannot be told apart.
+            return options, words, "option '%s' is not one Aurora passes to the Vercel CLI" % name
+        reason = ""
+        if takes_value and value is None:
+            reason = _separate_value_rejection(name, next(rest, None))
+        elif takes_value and value == "":
+            # `--scope=` would count as naming a team and name none.
+            reason = "option '%s' needs a value" % name
+        elif not takes_value and value is not None:
+            reason = "option '%s' takes no value" % name
+        if reason:
+            return options, words, reason
+    return options, words, ""
+
+
+def _separate_value_rejection(name: str, value: Optional[str]) -> str:
+    """Why *value*, written as its own word after option *name*, is not taken."""
+    if value is None:
+        return "option '%s' needs a value" % name
+    if not value.startswith("-"):
+        return ""
+    # The CLI would read it as another option (`--meta -d` turns debug on).
+    if name.startswith("--"):
+        return "the value of '%s' starts with '-'; write it as %s=<value>" % (name, name)
+    return "the value of '%s' starts with '-'" % name
 
 
 # `inspect` and `list` put their argument into the request path as written, so
@@ -150,4 +196,4 @@ def has_scope(tokens: List[str]) -> bool:
     """Whether a command this module accepted names its team itself. A value
     written apart from its option cannot start with '-', so no value is
     mistaken for the option."""
-    return any(split_option(t)[0] in ("--scope", "-S") for t in tokens)
+    return any(_split_option(t)[0] in ("--scope", "-S") for t in tokens)

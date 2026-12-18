@@ -42,7 +42,7 @@ from utils.security.read_only_classifier import (  # noqa: F401
     describe_rejection,
     is_read_only_command,
 )
-from utils.security import railway_cli_grammar, vercel_cli_grammar
+from utils.security import vercel_cli_grammar
 from utils.auth.command_policy import ask_mode_permits
 from utils.log_sanitizer import hash_for_log
 
@@ -1183,119 +1183,59 @@ def execute_tailscale_command(command: str, isolated_env: dict) -> dict:
         }
 
 
-# What the agent is told when no access token is saved for a platform whose
-# alerts arrive by webhook. Alerts work without one, so this is an expected
-# state, and the investigation carries on.
-def _no_token(name: str, reads: str) -> str:
-    return (
-        f"No {name} access token is saved, so Aurora cannot look inside {name} ({reads}). "
-        f"Do not retry. Say in the report that {name} itself could not be checked, and carry on with the alert's "
-        f"own fields and the other connected tools. An admin can add a token on the {name} connector page."
-    )
-
-
-VERCEL_NO_TOKEN = _no_token("Vercel", "logs, deployments, metrics")
-RAILWAY_NO_TOKEN = _no_token("Railway", "logs, deployments, metrics")
-# The saved token is an account or workspace token: it reaches many projects.
-RAILWAY_NAME_THE_PROJECT = (
-    "The saved Railway token is not limited to one project, so the command has to name one. Nothing was run. "
-    "Add --project <project id> --environment <environment name> (both), from the alert's "
-    "resource.project.id and resource.environment.name."
+# What the agent is told when no Vercel token is saved. Alerts work without
+# one, so this is an expected state, and the investigation carries on.
+VERCEL_NO_TOKEN = (
+    "No Vercel access token is saved, so Aurora cannot look inside Vercel (logs, deployments, metrics). "
+    "Do not retry. Say in the report that Vercel itself could not be checked, and carry on with the alert's "
+    "own fields and the other connected tools. An admin can add a token on the Vercel connector page."
 )
 
-# Providers whose token is not read-only: cloud_exec runs a fixed list of
-# their CLI's commands, in every mode. Provider -> (display name, grammar).
-_FIXED_READ_CLIS = {
-    "vercel": ("Vercel", vercel_cli_grammar),
-    "railway": ("Railway", railway_cli_grammar),
-}
 
+def _vercel_refusal(command: str) -> Optional[str]:
+    """JSON refusal when *command* is not one of the Vercel reads, else None.
 
-def _fixed_read_refusal(provider: str, command: str) -> Optional[str]:
-    """JSON refusal when *command* is not one of the provider's reads, else None.
-
-    Applies in every mode: the platform has no read-only token, so the limit
-    on what a saved token is used for is this check.
+    Applies in every mode: Vercel has no read-only token, so the limit on what
+    a saved token is used for is this check.
     """
-    name, grammar = _FIXED_READ_CLIS[provider]
     try:
-        reason = grammar.rejection(shlex.split(command))
+        reason = vercel_cli_grammar.rejection(shlex.split(command))
     except ValueError:
         reason = "it could not be parsed (check for an unbalanced quote)"
     if not reason:
         return None
     return json.dumps({
         "success": False,
-        "error": f"Aurora only reads from {name}, in every mode. '{command}' was not run: {reason}.",
+        "error": f"Aurora only reads from Vercel, in every mode. '{command}' was not run: {reason}.",
         "code": "READ_ONLY_CONNECTOR",
         "final_command": command,
-        "provider": provider,
+        "provider": "vercel",
     })
 
 
 @contextlib.contextmanager
-def _private_cli_dirs(provider: str, env: Optional[dict]):
-    """A home and a working directory no earlier command wrote to, for one
-    Vercel or Railway call.
+def _vercel_private_dirs(provider: str, env: Optional[dict]):
+    """A home and a working directory no earlier command wrote to, for one Vercel call.
 
-    Both CLIs read settings from files under HOME and in the working
-    directory (the Vercel CLI its API host, team and project; the Railway CLI
-    its login and linked project), so a file left in either would send the
-    token, or the read, somewhere else. Yields the working directory to run
-    in, or None for any other provider.
+    The CLI takes its API host from a settings file under HOME ("api"), and
+    its team and project from files in the working directory, so a file left
+    in either would send the token, or the read, somewhere else. Yields the
+    working directory to run in, or None for any other provider.
     """
-    if provider not in _FIXED_READ_CLIS or env is None:
+    if provider != 'vercel' or env is None:
         yield None
         return
     if _POD_ISOLATION:
         # The CLI creates its home inside the pod. '/' is not writable there.
-        home, cwd, made = f"{_ISOLATED_HOME}/.aurora-{provider}-{secrets.token_hex(16)}", "/", None
+        home, cwd, made = f"{_ISOLATED_HOME}/.aurora-vercel-{secrets.token_hex(16)}", "/", None
     else:
-        home = cwd = made = tempfile.mkdtemp(prefix=f"aurora-{provider}-")
+        home = cwd = made = tempfile.mkdtemp(prefix="aurora-vercel-")
     env.update(HOME=home, XDG_DATA_HOME=f"{home}/data", XDG_CACHE_HOME=f"{home}/cache")
     try:
         yield cwd
     finally:
         if made:
             shutil.rmtree(made, ignore_errors=True)
-
-
-def setup_railway_environment_isolated(user_id: str):
-    """Environment for one Railway CLI call - NO global state modification.
-
-    The CLI reads a project token from RAILWAY_TOKEN and an account or
-    workspace token from RAILWAY_API_TOKEN, so the command never carries it.
-    Nothing else named RAILWAY_* is passed: RAILWAY_ENV would point the CLI,
-    and the token, at another host.
-    Returns (success, project, auth_method, env); the project is the one a
-    project token is limited to, else None, and auth_method says which kind
-    of token it is ("project_token" or "api_token").
-    """
-    try:
-        token_data = get_user_token_data(user_id, 'railway') or {}
-        api_token = token_data.get('api_token')
-        if not api_token:
-            return False, None, None, None
-        project_token = token_data.get('token_kind') == 'project'
-        isolated_env = {
-            "PATH": os.environ.get("PATH", ""),
-            # Replaced for each run by _private_cli_dirs.
-            "HOME": _ISOLATED_HOME,
-            "USER": os.environ.get("USER", ""),
-            "RAILWAY_TOKEN" if project_token else "RAILWAY_API_TOKEN": api_token,
-            # No usage report, no self-update, no notice about agent tooling.
-            "RAILWAY_NO_TELEMETRY": "1",
-            "DO_NOT_TRACK": "1",
-            "RAILWAY_NO_AUTO_UPDATE": "1",
-            "RAILWAY_AGENT_ADVISORY": "0",
-            "CI": "true",
-            "NO_COLOR": "1",
-        }
-        auth_method = "project_token" if project_token else "api_token"
-        return True, token_data.get('project_id') or None, auth_method, isolated_env
-    except Exception:
-        logger.exception("Failed to set up the isolated Railway environment")
-        return False, None, None, None
 
 
 def setup_vercel_environment_isolated(user_id: str):
@@ -1312,7 +1252,7 @@ def setup_vercel_environment_isolated(user_id: str):
             return False, None, None, None
         isolated_env = {
             "PATH": os.environ.get("PATH", ""),
-            # Replaced for each run by _private_cli_dirs.
+            # Replaced for each run by _vercel_private_dirs.
             "HOME": _ISOLATED_HOME,
             "USER": os.environ.get("USER", ""),
             "VERCEL_TOKEN": api_token,
@@ -1323,25 +1263,6 @@ def setup_vercel_environment_isolated(user_id: str):
     except Exception:
         logger.exception("Failed to set up the isolated Vercel environment")
         return False, None, None, None
-
-
-def _railway_environment(user_id: str, command: str, gated_cmd: str):
-    """The environment for one Railway read, or the answer to give instead of
-    running it. Returns (refusal, project, auth_method, env)."""
-    success, project, auth_method, isolated_env = setup_railway_environment_isolated(user_id)
-    if not success:
-        return _credential_setup_failure(RAILWAY_NO_TOKEN, command, requires_connection=True), None, None, None
-    if auth_method != "project_token" and railway_cli_grammar.needs_project(shlex.split(gated_cmd)):
-        # The CLI would stop with "No linked project found", and its advice
-        # (`railway link`) is not a command Aurora runs.
-        return json.dumps({
-            "success": False,
-            "error": RAILWAY_NAME_THE_PROJECT,
-            "code": "RAILWAY_PROJECT_REQUIRED",
-            "final_command": gated_cmd,
-            "provider": "railway",
-        }), None, None, None
-    return None, project, auth_method, isolated_env
 
 
 def setup_flyio_environment_isolated(user_id: str, selected_org: str | None = None):
@@ -1571,7 +1492,6 @@ _PROVIDER_CLIS = {
     "scaleway": ("scw", ("scw", "kubectl", "helm", "terraform")),
     "flyio": ("fly", ("fly", "flyctl")),
     "vercel": ("vercel", ("vercel", "vc")),
-    "railway": ("railway", ("railway",)),
     "tailscale": ("tailscale", ("tailscale",)),
 }
 
@@ -2172,11 +2092,11 @@ Security & Compliance
         # Provider subcommands arrive without their CLI (`ecs list-clusters`);
         # kubectl/helm/bq already include it and must not be prefixed.
         gated_cmd = _command_for_policy(provider, command)
-        if provider in _FIXED_READ_CLIS:
+        if provider == 'vercel':
             # Before the org policy and before the token is loaded.
-            refused = _fixed_read_refusal(provider, gated_cmd)
+            refused = _vercel_refusal(gated_cmd)
             if refused:
-                logger.warning("cloud_exec refused a %s command that is not a read", provider)
+                logger.warning("cloud_exec refused a Vercel command that is not a read")
                 return refused
         from utils.auth.command_gate import gate_command
         gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd)
@@ -2333,10 +2253,6 @@ Security & Compliance
             if not success:
                 return _credential_setup_failure(VERCEL_NO_TOKEN, command, requires_connection=True)
             resource_id = team
-        elif normalized_provider == 'railway':
-            refused, resource_id, auth_method, isolated_env = _railway_environment(user_id, command, gated_cmd)
-            if refused:
-                return refused
         elif normalized_provider not in CLOUD_EXEC_PROVIDERS:
             return json.dumps({
                 "success": False,
@@ -2797,7 +2713,7 @@ Security & Compliance
         exec_start = time.perf_counter()
         exec_started_at = time.time()
         try:
-            with _private_cli_dirs(provider.lower(), isolated_env) as run_dir:
+            with _vercel_private_dirs(provider.lower(), isolated_env) as run_dir:
                 result = terminal_run(
                     exec_command,  # Use chained command for Azure, direct for others
                     capture_output=True,

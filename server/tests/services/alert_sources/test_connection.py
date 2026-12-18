@@ -624,9 +624,9 @@ ACCOUNT_TOKEN = {"apiToken": {"workspaces": [{"name": "Acme"}, {"name": "Side"}]
 @pytest.fixture
 def railway(monkeypatch, store):
     """Railway's answers to the token check, by the header the token came in."""
-    from services.alert_sources import railway_access, token_access
+    from services.alert_sources import railway_api
 
-    asked = {"answers": {}, "requests": [], "blocked": False}
+    asked = {"answers": {}, "requests": []}
 
     def post(url, json, headers, timeout, allow_redirects):
         assert allow_redirects is False  # the token is in a header
@@ -640,8 +640,7 @@ def railway(monkeypatch, store):
         reply.json.return_value = answer
         return reply
 
-    monkeypatch.setattr(railway_access.requests, "post", post)
-    monkeypatch.setattr(token_access, "policy_blocks", lambda user_id, sample: asked["blocked"])
+    monkeypatch.setattr(railway_api.requests, "post", post)
     return asked
 
 
@@ -760,17 +759,3 @@ def test_removing_the_railway_token_keeps_alerts_connected(store, railway):
     assert body["investigation"] == {"ready": False}
     assert set(store["railway"]) == {"webhook_secret", "connected_at"}
     assert _state(RAILWAY) == CONNECTED
-
-
-def test_a_railway_token_the_command_policy_refuses_is_not_ready(store, railway):
-    from services.alert_sources import railway_access
-
-    connection.connect(USER, RAILWAY)
-    railway["answers"]["Authorization"] = {"data": ACCOUNT_TOKEN}
-    railway_access.save(USER, RAILWAY, "token-1")
-    railway["blocked"] = True
-
-    state = _railway_investigation()
-
-    assert state["ready"] is False
-    assert state["blockedByPolicy"] is True
