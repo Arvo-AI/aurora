@@ -48,9 +48,12 @@ def test_block_gives_the_tenancy_facts_as_literal_values_and_says_read_only():
         "  Your Oracle Cloud context (use these literal values; do not invent OCIDs):",
         f"  - Tenancy OCID: {TENANCY}",
         "  - Default region (commands run here unless you pass --region): sa-saopaulo-1",
-        "  - Subscribed regions: us-ashburn-1, sa-saopaulo-1",
+        "  - Subscribed regions when connected: us-ashburn-1, sa-saopaulo-1 "
+        "(a later one: iam region-subscription list --tenancy-id <TENANCY_OCID>)",
         "  - Default compartment OCID: ocid1.compartment.oc1..aaaaprod",
-        "  - Compartments (name: OCID):",
+        "  - Compartments when connected (name: OCID); if one you need is missing, list them with "
+        "cloud_exec('oci', 'iam compartment list --compartment-id <TENANCY_OCID> "
+        "--compartment-id-in-subtree true --all').",
         "    - prod: ocid1.compartment.oc1..aaaaprod",
     ]
     header = _block().splitlines()[0]
@@ -75,7 +78,7 @@ def test_compartments_are_capped_with_a_note_and_none_says_how_to_list_them():
 
 def test_every_subscribed_region_is_listed_however_many():
     regions = ["eu-frankfurt-%d" % n for n in range(40)]
-    assert "  - Subscribed regions: %s\n" % ", ".join(regions) in _block(subscribed_regions=regions)
+    assert "  - Subscribed regions when connected: %s " % ", ".join(regions) in _block(subscribed_regions=regions)
 
 
 def test_provider_supplied_names_cannot_add_prompt_lines():

@@ -396,6 +396,13 @@ class TestTokenOwnerLookup:
         assert rls.call_args.kwargs["org_id"] == _OID
         assert cursor.execute.call_args.args[1] == (_UID, _OID, "oci")
 
+    def test_a_writer_finds_a_row_whose_secret_was_lost_and_a_reader_does_not(self, lookup):
+        cursor, _ = lookup
+        sru.get_token_owner_id(_UID, "oci", org_id=_OID)
+        assert "is_active" not in cursor.execute.call_args.args[0]
+        sru.get_token_owner_id(_UID, "oci")
+        assert "AND secret_ref IS NOT NULL AND is_active = TRUE" in cursor.execute.call_args.args[0]
+
     def test_a_writer_is_told_when_the_lookup_fails(self, lookup):
         lookup[0].execute.side_effect = RuntimeError("database unavailable")
         with pytest.raises(RuntimeError):

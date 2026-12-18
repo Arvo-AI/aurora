@@ -30,8 +30,9 @@ Applied at every depth:
   pre-authenticated Object Storage request loses its token, and SQL loses
   the password after `IDENTIFIED BY`.
 
-Numbers, booleans and nulls stay: `is-password-required: true` and
-`chap-secret: null` tell an investigator something and reveal nothing. A field
+Numbers, booleans and nulls stay in a field named as a secret:
+`is-password-required: true` and `chap-secret: null` tell an investigator
+something and reveal nothing. In a free-form field only nulls stay. A field
 that only points at a secret (`secret-id`, `password-secret-id`) stays too.
 
 A secret stored in an ordinary field, such as a description, a tag or a
@@ -80,7 +81,15 @@ USER_SETTINGS = {
     "container-instances": {"environment-variables", "command", "arguments", "headers", "configs"},
     # The values bound into a SQL job.
     "database-management": {"values"},
+    # What a recovery plan step sends a function, and the command line a step runs.
+    "disaster-recovery": {"request-body", "script-command"},
     "fn": {"config"},
+    # Kafka client settings (`sasl.jaas.config` carries a password) and the extra
+    # parameters of a database connection string. The rest are only accepted when
+    # a connection is written, and are listed in case a read ever returns them.
+    "goldengate": {"consumer-properties", "producer-properties", "additional-attributes", "properties",
+                   "ssl-key", "key-store", "trust-store", "wallet", "ssl-client-keystash",
+                   "ssl-client-keystoredb", "tls-certificate-key-file"},
     "health-checks": {"headers"},
     "iam": {"freeform-attributes"},
     "lb": {"value", "prefix", "suffix"},
@@ -124,11 +133,12 @@ def _without_passwords(statement) -> str:
 # counts keep each search linear.
 _SHAPES = (
     # `scheme://user:password@host`, with or without the user, up to the last `@` before the path.
-    ("://", re.compile(r"(://[^/\s:@]{0,256}):[^/\s?#]{1,1024}@"), r"\1:%s@" % REMOVED),
+    ("://", re.compile(r"(://[^/\s:@?#]{0,256}):[^/\s?#]{1,1024}@"), r"\1:%s@" % REMOVED),
     # `/p/<token>/n/<namespace>/b/<bucket>/o/<object>`: the token is the credential.
     ("/p/", re.compile(r"(/p/)[^/\s]{16,1024}(/n/)"), r"\g<1>%s\g<2>" % REMOVED),
-    # `?api_key=...`: a query parameter is judged by its name.
-    ("=", re.compile(r"([?&]([\w.-]{1,64})=)[^&#\s]{1,2048}"), _without_secret),
+    # `?api_key=...`: a query parameter is judged by its name, and so is a
+    # JDBC URL's `;password=...`.
+    ("=", re.compile(r"([?&;]([\w.-]{1,64})=)[^&#;\s]{1,2048}"), _without_secret),
     # SQL that sets a password, as a database records it: the new one, and
     # the old one Oracle asks for after REPLACE.
     ("", re.compile(r"(identified\s{1,8}by\s{1,8}(?:values\s{1,8})?)%s(?:(\s{1,8}replace\s{1,8})%s)?"
@@ -155,14 +165,21 @@ def names_a_secret(field: str) -> bool:
     return any(nouns.intersection(words) and kinds.intersection(words) for nouns, kinds in _KINDS)
 
 
-def _blank(value):
-    """*value* with every string in it replaced. Names, numbers, booleans and nulls stay."""
+def _blank(value, scalars: bool = False):
+    """*value* with every string in it replaced. Names and nulls stay.
+
+    Numbers and booleans stay too, unless *scalars*: in a free-form setting a
+    number can be the secret (a PIN), while `is-password-required: true` beside
+    a field named as a secret only says how the resource is set up.
+    """
     if isinstance(value, str):
         return REMOVED if value else value
     if isinstance(value, dict):
-        return {name: _blank(inner) for name, inner in value.items()}
+        return {name: _blank(inner, scalars) for name, inner in value.items()}
     if isinstance(value, list):
-        return [_blank(inner) for inner in value]
+        return [_blank(inner, scalars) for inner in value]
+    if scalars and isinstance(value, (bool, int, float)):
+        return REMOVED
     return value
 
 
@@ -194,7 +211,9 @@ def redact(data, service: str = ""):
 
     def field(name, value):
         spelled = "-".join(_hyphenated(name))
-        if spelled in settings or names_a_secret(name):
+        if spelled in settings:
+            return _blank(value, scalars=True)
+        if names_a_secret(name):
             return _blank(value)
         return _host_only(value) if spelled in addresses else walk(value)
 

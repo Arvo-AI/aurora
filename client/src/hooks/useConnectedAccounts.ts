@@ -19,7 +19,7 @@ const INFRA_PROVIDERS: Record<string, { name: string; icon: string }> = {
   azure: { name: 'Azure', icon: '/azure.ico' },
   ovh: { name: 'OVH Cloud', icon: '/ovh.svg' },
   scaleway: { name: 'Scaleway', icon: '/scaleway.svg' },
-  oci: { name: 'Oracle Cloud', icon: '/oci.svg' },
+  oci: { name: 'Oracle Cloud', icon: '/oci.png' },
   tailscale: { name: 'Tailscale', icon: '/tailscale.svg' },
   kubectl: { name: 'Kubernetes', icon: '/kubernetes-svgrepo-com.svg' },
   onprem: { name: 'Instances SSH Access', icon: '/cloud-server-svgrepo-com.svg' },

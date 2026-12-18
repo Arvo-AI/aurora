@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from utils.log_sanitizer import sanitize
+from utils.security.oci_cli_grammar import READ_ACTION_LEADS, READ_ACTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -864,17 +865,18 @@ def get_seed_rules() -> Dict[str, list]:
 # `oci <service> <resource...> <action> [options]`, and a loose rule like the
 # ones below, `^oci\s+.+\b(list|get)\b`, would match `oci compute instance
 # terminate --display-name get`. This one anchors the action to the end of the
-# command path; only `--region <id>` may come before the path. Credential reads
+# command path; only `--region <id>` and `--no-retry` may come before the path,
+# and help on any command path matches too. Built from the grammar's read words
+# so the two stay in step. Credential reads
 # and identity switches are refused by the connector itself, before this policy
 # is asked (utils/security/oci_cli_grammar.py).
 OCI_READ_RULE = {
     "priority": 148,
     "pattern": (
-        r"^oci(?:\s+--region(?:\s+|=)[a-z0-9-]+)?"
+        r"^oci(?:\s+--no-retry)?(?:\s+--region(?:\s+|=)[a-z0-9-]+)?(?:\s+--no-retry)?"
         r"(?:\s+[a-z0-9][a-z0-9-]*){1,8}?\s+"
-        r"(?:(?:list|get|summarize|search|head)(?:-[a-z0-9-]+)?"
-        r"|structured-search|free-text-search|request-summarized-usages)"
-        r"(?:\s+-.*)?$"
+        r"(?:(?:(?:%s)(?:-[a-z0-9-]+)?|%s)(?:\s+-.*)?|--help|-h)$"
+        % ("|".join(sorted(READ_ACTION_LEADS)), "|".join(sorted(READ_ACTIONS)))
     ),
     "description": "Oracle Cloud read-only operations (list, get, summarize, search)",
 }

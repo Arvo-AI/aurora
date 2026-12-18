@@ -36,7 +36,7 @@ from typing import Mapping, NamedTuple
 import jmespath
 
 from connectors.oci_connector.redact import redact
-from utils.kubectl.text_filters import FilterError, apply, parse
+from utils.kubectl.text_filters import MAX_INPUT_CHARS, FilterError, apply, parse
 from utils.security.oci_cli_grammar import (
     OUTPUT_FLAG, STREAMED_READS, oci_connector_rejection, parse_oci, split_output_options,
 )
@@ -85,9 +85,14 @@ _CLI_TIPS = re.compile(
     r'^ {0,8}"(?:logging_tips|troubleshooting_tips)": [^\n]{0,2000}\n'
     r'|^For OCI CLI commands and parameters suggestion[^\n]{0,500}\n?', re.M)
 _TIMEOUT = (
-    "The command timed out, possibly throttled: the OCI CLI retries internally for up to 10 "
-    "minutes. Narrow the query (one compartment, --limit, a shorter time range) rather than "
-    "repeating it."
+    "The command did not finish in the time allowed: its result is large, or Oracle Cloud is "
+    "throttling requests and the CLI is waiting to retry. Narrow the query (one compartment, "
+    "--limit instead of --all, a shorter time range) rather than repeating it."
+)
+_TOO_LARGE = (
+    "The command succeeded, but its result is larger than %d MB, so Aurora did not read it. "
+    "Narrow the query: one compartment, --limit instead of --all, a shorter time range."
+    % (MAX_INPUT_CHARS // 1_000_000)
 )
 
 
@@ -217,7 +222,8 @@ except JMESPathError as refused:
     sys.stderr.write(str(refused)[:300])
     sys.exit(3)
 if found is not None:
-    text = found if job["raw"] and isinstance(found, str) else json.dumps(found, indent=2, allow_nan=False)
+    text = found if job["raw"] and isinstance(found, str) else json.dumps(
+        found, indent=2, allow_nan=False, ensure_ascii=False)
     if len(text) > limit:
         sys.exit(4)
     sys.stdout.buffer.write((text + "\n").encode("utf-8"))
@@ -234,9 +240,13 @@ class QueryFailed(ValueError):
     """The --query could not be applied. Its text is for the agent."""
 
 
+class _TooLarge(ValueError):
+    """A result too large to parse in this process."""
+
+
 def _query(expression: str, raw: bool, data) -> str:
     """What the JMESPath *expression* selects from *data*, as the CLI would print it. Raises QueryFailed."""
-    job = json.dumps({"query": expression, "raw": raw, "data": data})
+    job = json.dumps({"query": expression, "raw": raw, "data": data}, ensure_ascii=False)
     try:
         child = subprocess.run(
             [sys.executable, "-I", "-c", _QUERY_PROGRAM, os.path.dirname(os.path.dirname(jmespath.__file__)),
@@ -261,10 +271,14 @@ def _shown(output: OciOutput, stdout: str) -> str:
     """
     if output.text or not stdout.strip():
         return stdout
+    # Parsed, the JSON takes several times its size in this process, the server.
+    if len(stdout) > MAX_INPUT_CHARS:
+        raise _TooLarge()
     data = redact(json.loads(stdout), output.service)
     if output.query:
         return _query(output.query, output.raw, data)
-    return json.dumps(data, indent=2) + "\n"
+    # As the CLI prints it: `café-web`, not `caf\u00e9-web`, so a filter can match it.
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def _success(output: OciOutput, stdout: str, stderr: str) -> tuple:
@@ -272,6 +286,8 @@ def _success(output: OciOutput, stdout: str, stderr: str) -> tuple:
     try:
         shown = _shown(output, stdout)
         filtered = apply(output.filters, shown) if output.filters else shown
+    except _TooLarge:
+        return 1, "", _TOO_LARGE
     except QueryFailed as refused:
         return 1, "", "Aurora could not apply --query: %s" % refused
     except FilterError as refused:

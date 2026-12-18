@@ -35,7 +35,6 @@ WRITES = [
     # Ordinary writes.
     "oci compute instance action --action STOP --instance-id x",
     "oci compute instance terminate --instance-id x",
-    "oci compute instance terminate --help",
     "oci os object put -bn b --file /etc/hostname",
     "oci os object bulk-download -bn b --download-dir /tmp/x",
     "oci ce node-pool update --node-pool-id x --size 9",
@@ -87,7 +86,7 @@ def test_rule_matches_no_write(command):
 
 
 @pytest.mark.parametrize("command", [
-    "oci --region us-ashburn-1 --no-retry compute instance list", "OCI compute instance list",
+    "OCI compute instance list",
     "oci compute instance LIST",
     # Not writes, and not commands the rule is for: no command path, another program.
     "oci list", "ocistuff compute instance list",
@@ -112,6 +111,10 @@ def test_rule_leaves_unusual_spellings_of_a_read_unmatched(command):
     "oci usage-api usage-summary request-summarized-usages --tenant-id x",
     f"oci --region sa-saopaulo-1 compute instance list {C}",
     f"oci --region=sa-saopaulo-1 ce cluster list {C}",
+    f"oci --region us-ashburn-1 --no-retry compute instance list {C}",
+    f"oci --no-retry logging log-group list {C}",
+    "oci compute --help",
+    "oci goldengate deployment list --compartment-id x",
 ])
 def test_rule_matches_common_reads_which_the_connector_runs(command):
     assert RULE.search(command), command

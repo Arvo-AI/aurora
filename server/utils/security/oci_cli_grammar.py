@@ -47,6 +47,7 @@ ROOT_BOOLEAN_OPTIONS = frozenset({
 })
 # With no command path, only these make a complete (and harmless) invocation.
 _INFO_OPTIONS = frozenset({'-v', '--version', '-?', '-h', '--help'})
+HELP_OPTIONS = ('-h', '--help', '-?')
 
 # A read is an action that leads with one of these words...
 READ_ACTION_LEADS = frozenset({'list', 'get', 'summarize', 'search', 'head'})
@@ -71,10 +72,11 @@ _NOT_READS = {
 # (tests/connectors/oci/test_oci_cli_contract.py). Add a service there first.
 CONNECTOR_SERVICES = frozenset({
     'announce', 'api-gateway', 'audit', 'autoscaling', 'bastion', 'bv', 'ce', 'certificates', 'compute',
-    'compute-management', 'container-instances', 'database-management', 'db', 'dns', 'events', 'fn',
-    'fs', 'health-checks', 'iam', 'kms', 'lb', 'limits', 'logging', 'logging-search', 'monitoring',
-    'mysql', 'network', 'nlb', 'nosql', 'ons', 'opsi', 'os', 'psql', 'queue', 'redis',
-    'resource-manager', 'search', 'streaming', 'usage-api', 'vn-monitoring', 'waf', 'work-requests',
+    'compute-management', 'container-instances', 'database-management', 'db', 'disaster-recovery', 'dns',
+    'events', 'fn', 'fs', 'goldengate', 'health-checks', 'iam', 'integration', 'kms', 'lb', 'limits',
+    'logging', 'logging-search', 'monitoring', 'mysql', 'network', 'nlb', 'nosql', 'ons', 'opsi', 'os',
+    'psql', 'queue', 'redis', 'resource-manager', 'sch', 'search', 'streaming', 'usage-api',
+    'vn-monitoring', 'waf', 'work-requests',
 })
 
 # Words that mark a command path as returning credential material: the
@@ -166,7 +168,7 @@ def parse_oci(tokens: list) -> OciCommand:
 
 
 def split_output_options(argv: list) -> tuple:
-    """``(argv without the output options, {option: value})``.
+    """``(argv without the output options, {option: value})``. Raises ValueError for one with no value.
 
     They are removed wherever they stand, so a command cannot keep one by
     placing it after its own options. The caller judges what is left: this
@@ -177,7 +179,10 @@ def split_output_options(argv: list) -> tuple:
     for word in words:
         name, equals, value = word.partition('=')
         if name in OUTPUT_VALUE_OPTIONS:
-            shaping[name] = value if equals else next(words, '')
+            value = value if equals else next(words, None)
+            if not value or (not equals and _is_option(value)):
+                raise ValueError("'%s' needs a value" % name)
+            shaping[name] = value
         elif name == OUTPUT_FLAG:
             shaping[name] = True
         else:
@@ -232,15 +237,42 @@ def _stored_data_rejection(path: tuple, files: list) -> str:
     return ''
 
 
+def _option_rejection(argv: list, command: OciCommand) -> str:
+    """Why an option on *argv* changes who or where it runs as, or ''."""
+    for token in filter(_is_option, argv[1:]):
+        name = token.partition('=')[0]
+        if name in REFUSED_OPTIONS:
+            return REFUSED_OPTIONS[name] % name
+        known = name in ROOT_BOOLEAN_OPTIONS or name in ROOT_VALUE_OPTIONS
+        if (not known and not token.startswith('--') and len(token) > 2
+                and _ROOT_SHORT_LETTERS.intersection(token[1:])):
+            return ("'%s' would be read as bundled one-letter options, one of them a root "
+                    'option; write options separately' % token[:40])
+    for name, value in command.root:
+        if name == '--region' and not OCI_REGION.fullmatch(value or ''):
+            return 'the --region value is not an Oracle Cloud region identifier such as us-ashburn-1'
+    return ''
+
+
 def oci_read_rejection(tokens: list) -> str:
-    """Why the `oci` invocation *tokens* is not a read, or '' when it is."""
+    """Why the `oci` invocation *tokens* is not a read, or '' when it is.
+
+    The options that switch identity or endpoint are refused here too: Ask
+    mode's terminal could otherwise act as the host (`--auth instance_principal`).
+    """
     if tokens[0] != 'oci':  # a leading `VAR=value`, or a path to some other `oci`
         return "it starts with '%s', not with oci" % tokens[0][:40]
     command = parse_oci(tokens)
     path, tail = command.path, command.tail
+    reason = _option_rejection(tokens, command)
+    if reason:
+        return reason
     if not path:
         info = not tail and any(name in _INFO_OPTIONS for name, _ in command.root)
         return '' if info else 'no oci operation was found in it'
+    # `oci <command path> --help`, nothing else: the CLI prints help and runs nothing.
+    if tokens[1:-1] == list(path) and tokens[-1] in HELP_OPTIONS:
+        return ''
     # The CLI replaces any parameter value written `file://path` with that
     # file's contents, which would then travel to Oracle or into an error.
     if any('file://' in token.lower() for token in tokens):
@@ -264,19 +296,7 @@ def oci_connector_rejection(argv: list) -> str:
     endpoint the key is used against, and it reads only the services whose
     results it knows how to clear of secrets.
     """
-    for token in filter(_is_option, argv[1:]):
-        name = token.partition('=')[0]
-        if name in REFUSED_OPTIONS:
-            return REFUSED_OPTIONS[name] % name
-        known = name in ROOT_BOOLEAN_OPTIONS or name in ROOT_VALUE_OPTIONS
-        if (not known and not token.startswith('--') and len(token) > 2
-                and _ROOT_SHORT_LETTERS.intersection(token[1:])):
-            return ("'%s' would be read as bundled one-letter options, one of them a root "
-                    'option; write options separately' % token[:40])
     command = parse_oci(argv)
-    for name, value in command.root:
-        if name == '--region' and not OCI_REGION.fullmatch(value):
-            return 'the --region value is not an Oracle Cloud region identifier such as us-ashburn-1'
     reason = oci_read_rejection(argv)
     if not reason and command.path and command.path[0] not in CONNECTOR_SERVICES:
         reason = ("the connector does not read the '%s' service: its results have not been "

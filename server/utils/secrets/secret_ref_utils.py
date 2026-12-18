@@ -466,8 +466,9 @@ def get_token_owner_id(user_id: str, provider: str, *, org_id: Optional[str] = N
 
     A caller about to store a secret under the owner's name passes ``org_id``,
     the org its request was authorized for. The lookup then runs in that org
-    (the cached one can lag a move between orgs) and a failure raises instead:
-    such a caller must not take "unknown" for "nobody".
+    (the cached one can lag a move between orgs), also finds a row whose secret
+    was lost, and a failure raises instead: such a caller must not take
+    "unknown" for "nobody".
     """
     provider_base = provider.lower().split('_')[0]
     pinned_org = org_id
@@ -479,12 +480,15 @@ def get_token_owner_id(user_id: str, provider: str, *, org_id: Optional[str] = N
         conn = connect_to_db_as_admin()
         cursor = conn.cursor()
         set_rls_context(cursor, conn, user_id, org_id=pinned_org, log_prefix="[SecretRef:tokenOwner]")
+        # A writer wants the row's owner even when its secret was lost and the
+        # row deactivated: the upsert keeps that owner, so the new secret has to
+        # be stored under that owner's name too.
+        live_only = "" if pinned_org else "AND secret_ref IS NOT NULL AND is_active = TRUE"
         cursor.execute(
             f"""SELECT user_id FROM user_tokens
                WHERE {predicate}
                  AND provider = %s
-                 AND secret_ref IS NOT NULL
-                 AND is_active = TRUE
+                 {live_only}
                ORDER BY (org_id IS NOT NULL) DESC, timestamp DESC
                LIMIT 1""",
             (*pred_params, provider_base),

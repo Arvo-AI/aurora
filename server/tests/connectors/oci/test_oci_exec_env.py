@@ -290,7 +290,7 @@ def test_a_filter_that_cannot_finish_is_an_ordinary_failure(monkeypatch):
     (1, "NotAuthorizedOrNotFound", ("does not exist, or Aurora's OCI user lacks permission", "Do not retry", "policy")),
     (1, "NotAuthenticated", ("reconnect Oracle", "Do not retry", "not subscribed")),
     (1, "TooManyRequests", ("throttling", "--limit")),
-    (124, "timed out after 60 seconds", ("possibly throttled", "10 minutes", "Narrow the query")),
+    (124, "timed out after 60 seconds", ("did not finish in the time allowed", "throttling", "--limit instead of --all")),
 ])
 def test_a_failure_not_worth_retrying_gets_advice_before_the_cli_error(returncode, code, phrases):
     stderr = 'ServiceError:\n{\n  "code": "%s",\n  "status": 400\n}\n' % code
@@ -310,8 +310,10 @@ def test_the_clis_advice_to_use_debug_or_interactive_mode_is_dropped():
               '    "troubleshooting_tips": "See [https://docs.oracle.com] ... run this CLI command with --debug option"\n}\n'
               'For OCI CLI commands and parameters suggestion, try the Interactive mode by typing `oci -i`.\n')
     shown = finish_oci_result(_output(), 1, "", stderr)[2]
-    assert "--debug" not in shown and "oci -i" not in shown
-    assert '"code": "NotAuthorizedOrNotFound"' in shown and '"status": 404' in shown
+    assert "--debug" not in shown
+    assert "oci -i" not in shown
+    assert '"code": "NotAuthorizedOrNotFound"' in shown
+    assert '"status": 404' in shown
 
 
 def test_any_other_failure_is_untouched():
@@ -330,6 +332,32 @@ def test_the_words_judged_are_the_words_left_after_the_output_options_are_remove
     with pytest.raises(OciRefused) as refused:
         parse_oci_command(command)
     assert "does not read the '%s' service" % service in str(refused.value)
+
+
+@pytest.mark.parametrize("command", [
+    "oci compute instance list --compartment-id x --query",
+    "oci compute instance list --query --compartment-id x",
+    "oci compute instance list --compartment-id x --output",
+    "oci compute instance list --compartment-id x --query=",
+])
+def test_an_output_option_with_no_value_is_refused(command):
+    # Dropped quietly, the read would run without its projection and print everything.
+    with pytest.raises(OciRefused, match="needs a value"):
+        parse_oci_command(command)
+
+
+def test_text_that_is_not_ascii_is_printed_as_it_is_so_a_filter_finds_it():
+    stdout = json.dumps({"data": [{"display-name": "café-web"}]}, ensure_ascii=False)
+    assert "café-web" in finish_oci_result(_output(" | grep café"), 0, stdout, "")[1]
+    assert finish_oci_result(_output(" --query 'data[0].\"display-name\"'"), 0, stdout, "")[1] == '"café-web"\n'
+
+
+def test_a_result_too_large_to_parse_here_is_refused_with_advice(monkeypatch):
+    import connectors.oci_connector.exec_env as exec_env
+    monkeypatch.setattr(exec_env, "MAX_INPUT_CHARS", 100)
+    returncode, stdout, stderr = finish_oci_result(_output(), 0, json.dumps({"data": ["x" * 200]}), "")
+    assert (returncode, stdout) == (1, "")
+    assert "--limit instead of --all" in stderr
 
 
 @pytest.mark.parametrize("command", ["oci --output json", "--query x", "oci --query"])

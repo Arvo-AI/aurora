@@ -73,9 +73,8 @@ NOT_READS = [
     # The action is the last word of the path and a whole read word.
     ("oci compute instance list terminate --instance-id x", "'terminate' is not a read-only"),
     ("oci compute instance relist --instance-id x", "'relist' is not a read-only"),
-    # Neither `--dry-run` nor `--help` clears a write.
+    # `--dry-run` does not clear a write (help right after the path does: nothing runs).
     ("oci compute instance terminate --instance-id x --dry-run", "'terminate' is not a read-only"),
-    ("oci compute instance terminate --help", "'terminate' is not a read-only"),
     # The CLI's own state, arbitrary requests, credential minting, the kubeconfig write.
     ("oci setup config", "'config' is not a read-only"),
     ("oci session authenticate --region us-ashburn-1", "'authenticate' is not a read-only"),
@@ -138,9 +137,9 @@ NOT_READS = [
     ("oci compute instance list --from-json file://args.json", "from a local file ('file://')"),
 ]
 
-# Reads, so Ask mode allows them (a laptop's own `--profile` is its user's
-# business); refused by the connector, which holds the tenancy's key.
-CONNECTOR_ONLY = [
+# Refused everywhere: by the connector, which holds the tenancy's key, and in
+# Ask mode, where `--auth instance_principal` would act as the host Aurora runs on.
+IDENTITY_SWITCHES = [
     (f"oci compute instance list {C} --auth instance_principal", "it passes '--auth', " + _IDENTITY),
     (f"oci --auth-purpose=x compute instance list {C}", "it passes '--auth-purpose', " + _IDENTITY),
     (f"oci compute instance list {C} --profile OTHER", "it passes '--profile', " + _IDENTITY),
@@ -191,14 +190,44 @@ def test_what_is_not_a_read_is_refused_by_the_connector(command, phrase):
     assert phrase in oci_connector_rejection(shlex.split(command))
 
 
-@pytest.mark.parametrize("command,phrase", CONNECTOR_ONLY)
+@pytest.mark.parametrize("command,phrase", IDENTITY_SWITCHES)
 def test_identity_and_endpoint_switches_are_refused_by_the_connector(command, phrase):
     assert phrase in oci_connector_rejection(shlex.split(command))
 
 
-@pytest.mark.parametrize("command", [command for command, _ in CONNECTOR_ONLY])
-def test_identity_and_endpoint_switches_are_still_reads(command):
-    assert oci_read_rejection(shlex.split(command)) == ""
+@pytest.mark.parametrize("command,phrase", IDENTITY_SWITCHES)
+def test_identity_and_endpoint_switches_are_refused_in_ask_mode(command, phrase):
+    assert phrase in oci_read_rejection(shlex.split(command))
+    assert phrase in describe_rejection(command)
+
+
+@pytest.mark.parametrize("command", [
+    "oci compute --help", "oci compute instance -h", "oci compute instance terminate --help", "oci --help",
+])
+def test_help_on_any_command_path_is_a_read(command):
+    # The CLI prints help and runs nothing, so the agent can look one level down.
+    assert describe_rejection(command) == ""
+    assert oci_connector_rejection(shlex.split(command)) == ""
+
+
+@pytest.mark.parametrize("command", [
+    "oci compute instance terminate --instance-id x --help",  # an option first: the word may be its value
+    "oci --region us-ashburn-1 compute instance terminate --help",
+])
+def test_help_is_recognised_only_right_after_the_command_path(command):
+    assert "not a read-only oci operation" in describe_rejection(command)
+
+
+@pytest.mark.parametrize("command", [
+    "oci integration integration-instance list --compartment-id x",
+    "oci goldengate deployment list --compartment-id x",
+    "oci goldengate connection get --connection-id x",
+    "oci sch service-connector list --compartment-id x",
+    "oci disaster-recovery dr-protection-group list --compartment-id x",
+    "oci disaster-recovery dr-plan-execution get --dr-plan-execution-id x",
+])
+def test_integration_pipelines_and_failover_are_read_by_the_connector(command):
+    assert oci_connector_rejection(shlex.split(command)) == ""
 
 
 @pytest.mark.parametrize("command", [
@@ -207,7 +236,6 @@ def test_identity_and_endpoint_switches_are_still_reads(command):
     "oci apm-synthetics monitor get --apm-domain-id d --monitor-id m",     # request bodies and headers
     "oci identity-domains my-device get --my-device-id d",                 # a TOTP seed
     "oci data-integration connection get --workspace-id w --connection-key k",
-    "oci golden-gate connection get --connection-id x",
     "oci instance-agent command get --command-id x --compartment-id c",    # the script itself
     "oci a-service-of-a-later-cli thing list",
 ])
@@ -269,3 +297,15 @@ def test_ask_mode_refuses_a_line_that_is_more_than_a_read(command, phrase):
 ])
 def test_other_clis_are_judged_as_before(command, expected):
     assert describe_rejection(command) == expected
+
+
+def test_a_read_written_over_two_lines_is_a_read_once_joined():
+    # cloud_exec joins the line before Ask mode judges it; unjoined, the newline ends the command.
+    from connectors.oci_connector.exec_env import join_continued_lines
+    command = "oci compute instance list \\\n  --compartment-id ocid1.compartment.oc1..aaaa"
+    assert describe_rejection(join_continued_lines(command)) == ""
+
+
+@pytest.mark.parametrize("wrapper", ["busybox", "systemd-run", "prlimit", "firejail"])
+def test_a_launcher_that_runs_its_argument_is_refused_as_the_leading_program(wrapper):
+    assert describe_rejection(f"{wrapper} oci compute instance list -c x")

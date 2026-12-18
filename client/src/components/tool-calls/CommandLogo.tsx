@@ -108,7 +108,7 @@ const logos = {
       onError={(e) => console.error('Failed to load Scaleway logo:', e)}
     />
   ),
-  oci: <img src="/oci.svg" className="w-4 h-4 min-w-4 min-h-4 object-contain" alt="Oracle Cloud" />,
+  oci: <img src="/oci.png" className="w-4 h-4 min-w-4 min-h-4 object-contain" alt="Oracle Cloud" />,
   tailscale: (
     <img
       src="/tailscale.svg"

@@ -228,7 +228,7 @@ export default function OciOnboardingPage() {
           </p>
         </div>
 
-        {notes.length > 0 && (
+        {connected && notes.length > 0 && (
           <Alert className="mb-6">
             <CheckCircle2 className="h-4 w-4" />
             <AlertTitle>Oracle Cloud connected</AlertTitle>
@@ -272,14 +272,18 @@ export default function OciOnboardingPage() {
                 .
               </li>
               <li>
-                Click <strong>Add API key</strong>, choose <strong>Generate API key pair</strong> and download the
-                private key. See{" "}
+                Click <strong>Add API key</strong>, choose <strong>Generate API key pair</strong> and click{" "}
+                <strong>Download private key</strong>. This is a <code className="font-mono text-xs">.pem</code> file;
+                don&apos;t use the public key. See{" "}
                 <a href={ORACLE_KEY_GUIDE} target="_blank" rel="noopener noreferrer" className={LINK}>
                   Oracle&apos;s guide to API signing keys
                 </a>
                 .
               </li>
-              <li>Click <strong>Add</strong>, then copy the configuration file preview into the box below.</li>
+              <li>
+                Click <strong>Add</strong>, then copy the configuration file preview and paste it into{" "}
+                <strong>Autofill</strong> below. It fills the tenancy, user, region and fingerprint fields.
+              </li>
             </ol>
 
             <div className="grid gap-1.5 rounded-lg border p-3">
@@ -311,23 +315,24 @@ export default function OciOnboardingPage() {
               {textField("region", "Region *", "us-ashburn-1")}
 
               <div className="grid gap-1.5">
-                <Label htmlFor="privateKey">Private key *</Label>
+                <Label htmlFor="privateKey">Private key * (the .pem file from step 2)</Label>
                 <div className="flex items-center gap-3">
-                  <Label
-                    htmlFor="oci-key-upload"
-                    className="flex items-center gap-2 px-4 py-2 rounded-md border cursor-pointer hover:bg-muted/50 transition-colors text-sm"
-                  >
-                    <Upload className="h-4 w-4" />
-                    Choose .pem file
-                  </Label>
+                  {/* Visually hidden but focusable, so a keyboard reaches it; the label shows its focus. */}
                   <input
                     id="oci-key-upload"
                     type="file"
                     accept=".pem,.key,.txt"
-                    className="hidden"
+                    className="peer sr-only"
                     onChange={handleFileChange}
                     disabled={isSubmitting}
                   />
+                  <Label
+                    htmlFor="oci-key-upload"
+                    className="flex items-center gap-2 px-4 py-2 rounded-md border cursor-pointer hover:bg-muted/50 transition-colors text-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2"
+                  >
+                    <Upload className="h-4 w-4" />
+                    Choose .pem file
+                  </Label>
                   <span className="text-xs text-muted-foreground">or paste it below. The file is read in your browser.</span>
                 </div>
                 <Textarea

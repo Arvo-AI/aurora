@@ -174,9 +174,11 @@ def build_oci_context_block(user_id: Optional[str]) -> str:
         "  Your Oracle Cloud context (use these literal values; do not invent OCIDs):\n",
         f"  - Tenancy OCID: {clean(blob['tenancy_ocid'])}\n",
         f"  - Default region (commands run here unless you pass --region): {clean(blob.get('region'))}\n",
-        f"  - Subscribed regions: {', '.join(clean(r) for r in blob.get('subscribed_regions') or [])}\n",
+        f"  - Subscribed regions when connected: {', '.join(clean(r) for r in blob.get('subscribed_regions') or [])} "
+        "(a later one: iam region-subscription list --tenancy-id <TENANCY_OCID>)\n",
         f"  - Default compartment OCID: {clean(blob.get('default_compartment_ocid'))}\n",
-        "  - Compartments (name: OCID):\n" if shown else "  - Compartments: none recorded; " + list_compartments,
+        ("  - Compartments when connected (name: OCID); if one you need is missing, " + list_compartments)
+        if shown else "  - Compartments: none recorded; " + list_compartments,
         *(f"    - {clean(c.get('name')) or '(unnamed)'}: {clean(c.get('id'))}\n" for c in shown),
     ]
     if len(compartments) > len(shown):

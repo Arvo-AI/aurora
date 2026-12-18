@@ -59,7 +59,7 @@ def test_what_reveals_nothing_stays_under_a_secret_name():
 def test_free_form_settings_keep_their_names_and_lose_every_value(service, field):
     settings = {"LOG_LEVEL": "debug", "CONNECTION": "postgres://app:hunter2@db/prod", "nested": {"a": ["x", 1]}}
     assert redact({"data": {field: settings, "shape": "VM.Standard3.Flex"}}, service) == {"data": {
-        field: {"LOG_LEVEL": REMOVED, "CONNECTION": REMOVED, "nested": {"a": [REMOVED, 1]}},
+        field: {"LOG_LEVEL": REMOVED, "CONNECTION": REMOVED, "nested": {"a": [REMOVED, REMOVED]}},
         "shape": "VM.Standard3.Flex",
     }}
 
@@ -138,6 +138,12 @@ def test_a_private_key_and_a_password_in_a_url_are_removed_from_any_text():
     ("SELECT name FROM users WHERE identified = 1", "SELECT name FROM users WHERE identified = 1"),
     ("ALTER USER app IDENTIFIED BY newpw REPLACE oldpw;", "ALTER USER app IDENTIFIED BY %s REPLACE %s;" % (REMOVED, REMOVED)),
     ("https://fn.example.net/api/ingest?code=hunter2&jwt=eyJhbGci", "https://fn.example.net/api/ingest?code=%s&jwt=%s" % (REMOVED, REMOVED)),
+    # A query is not part of the authority, so its `user:x@` is no password.
+    ("https://host.test?contact=user:x@example.test", "https://host.test?contact=user:x@example.test"),
+    ("https://host.test#user:x@example.test", "https://host.test#user:x@example.test"),
+    # A JDBC URL passes its options after semicolons.
+    ("jdbc:sqlserver://db.example.com:1433;user=app;password=hunter2;encrypt=true",
+     "jdbc:sqlserver://db.example.com:1433;user=app;password=%s;encrypt=true" % REMOVED),
 ])
 def test_a_password_or_request_token_inside_an_address_is_removed(written, shown):
     assert redact({"data": {"note": written}})["data"]["note"] == shown

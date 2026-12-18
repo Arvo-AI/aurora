@@ -69,6 +69,47 @@ def _looks_swapped(tenancy, user) -> bool:
             and tenancy.strip().startswith("ocid1.user.") and user.strip().startswith("ocid1.tenancy."))
 
 
+def _validated(body: dict, transport, now) -> tuple:
+    """``(client, tenancy, user, region, compartment, key)`` from the form. Raises OciInputError."""
+    if _looks_swapped(body.get("tenancyOcid"), body.get("userOcid")):
+        raise OciInputError("ocids_swapped")
+    tenancy = parse_ocid(body.get("tenancyOcid"), "Tenancy OCID", "tenancy")
+    user = _same_realm(parse_ocid(body.get("userOcid"), "User OCID", "user"), "The user OCID", tenancy)
+    region = validate_region(body.get("region"))
+    compartment = tenancy
+    if _filled(body.get("defaultCompartmentOcid")):
+        compartment = _same_realm(
+            parse_ocid(body["defaultCompartmentOcid"], "Default compartment OCID", "compartment", "tenancy"),
+            "The compartment OCID", tenancy)
+    private_key, passphrase = body.get("privateKey"), body.get("passphrase")
+    key = load_private_key(private_key if isinstance(private_key, str) else "",
+                           passphrase if isinstance(passphrase, str) else None)
+    fingerprint = body.get("fingerprint")
+    if _filled(fingerprint) and normalize_fingerprint(fingerprint) != key.fingerprint:
+        raise OciInputError("fingerprint_mismatch", actual=key.fingerprint)
+    client = OciIdentityClient(tenancy, user, region, key.fingerprint, key.private_key_pem,
+                               transport=transport, now=now)
+    return client, tenancy, user, region, compartment, key
+
+
+def _probe_failure(client) -> tuple | None:
+    """``(status code, payload)`` when Oracle did not accept the key, else None."""
+    try:
+        response = client.probe()
+    except OciUnreachable:
+        return 502, {"error": UNREACHABLE}
+    status = response.status_code
+    logger.info("[OCI] connect probe status=%s", status)
+    if status == 401:
+        return 401, {"error": REJECTED + (CLOCK_SKEW if client.clock_is_off(response) else "")}
+    if status == 429:
+        return 429, {"error": THROTTLED}
+    if status != 200 and not 400 <= status < 500:
+        return 502, {"error": SERVER_ERROR}
+    # Any other 4xx still proves the signature: the user may lack this one permission.
+    return None
+
+
 def connect(body: dict, *, transport=None, now=None) -> tuple:
     """Validate the form, load the key and prove it against Oracle.
 
@@ -76,42 +117,14 @@ def connect(body: dict, *, transport=None, now=None) -> tuple:
     was proven; storing it is the caller's job.
     """
     try:
-        if _looks_swapped(body.get("tenancyOcid"), body.get("userOcid")):
-            raise OciInputError("ocids_swapped")
-        tenancy = parse_ocid(body.get("tenancyOcid"), "Tenancy OCID", "tenancy")
-        user = _same_realm(parse_ocid(body.get("userOcid"), "User OCID", "user"), "The user OCID", tenancy)
-        region = validate_region(body.get("region"))
-        compartment = tenancy
-        if _filled(body.get("defaultCompartmentOcid")):
-            compartment = _same_realm(
-                parse_ocid(body["defaultCompartmentOcid"], "Default compartment OCID", "compartment", "tenancy"),
-                "The compartment OCID", tenancy)
-        private_key, passphrase = body.get("privateKey"), body.get("passphrase")
-        key = load_private_key(private_key if isinstance(private_key, str) else "",
-                               passphrase if isinstance(passphrase, str) else None)
-        fingerprint = body.get("fingerprint")
-        if _filled(fingerprint) and normalize_fingerprint(fingerprint) != key.fingerprint:
-            raise OciInputError("fingerprint_mismatch", actual=key.fingerprint)
-        client = OciIdentityClient(tenancy, user, region, key.fingerprint, key.private_key_pem,
-                                   transport=transport, now=now)
+        client, tenancy, user, region, compartment, key = _validated(body, transport, now)
     except OciInputError as refused:
         logger.info("[OCI] connect input refused: %s", refused.code)
         return 400, {"error": refused.message}, None
+    failed = _probe_failure(client)
+    if failed:
+        return (*failed, None)
 
-    try:
-        response = client.probe()
-    except OciUnreachable:
-        return 502, {"error": UNREACHABLE}, None
-    status = response.status_code
-    logger.info("[OCI] connect probe status=%s", status)
-    if status == 401:
-        return 401, {"error": REJECTED + (CLOCK_SKEW if client.clock_is_off(response) else "")}, None
-    if status == 429:
-        return 429, {"error": THROTTLED}, None
-    if status != 200 and not 400 <= status < 500:
-        return 502, {"error": SERVER_ERROR}, None
-
-    # Any other 4xx still proves the signature: the user may lack this one permission.
     regions, compartments = client.subscribed_regions(), client.compartments()
     blob = {
         "tenancy_ocid": tenancy.raw,

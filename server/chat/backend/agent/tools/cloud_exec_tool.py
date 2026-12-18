@@ -1331,6 +1331,11 @@ def get_command_timeout(command: str, user_timeout: int = None) -> int:
     if bq_timeout is not None:
         return bq_timeout
 
+    # Oracle Cloud reads only. A listing with --all pages through the tenancy,
+    # and the CLI waits between retries when Oracle throttles it.
+    if command.lstrip().startswith("oci "):
+        return 180
+
     # Very long-running operations (20 minutes) - based on typical cloud provider timings:
     # - Kubernetes clusters (GKE: 3-6min create/delete, EKS: 10-20min, AKS: 10-18min)
     # - Database instances (Cloud SQL: 5-30min, RDS: 5-45min, Azure SQL: 5-20min)
@@ -2112,9 +2117,11 @@ Security & Compliance
         # then applies that shaping and the filters after a pipe in Python.
         oci_argv, oci_output = None, None
         if provider == 'oci':
-            # One line from here on: the guardrail's rules do not match across a
-            # backslash-newline, and would refuse a read written over two lines.
+            # One line from here on: the guardrail's rules and Ask mode's check
+            # read a backslash-newline as the end of the command, and would refuse
+            # a read written over two lines. original_command stays as written.
             gated_cmd = join_continued_lines(gated_cmd)
+            command = gated_cmd
             try:
                 oci_argv, oci_output = parse_oci_command(gated_cmd)
             except OciRefused as refused:
@@ -2843,8 +2850,10 @@ Security & Compliance
             result.returncode, result.stdout, result.stderr = finish_oci_result(
                 oci_output, result.returncode, result.stdout, result.stderr)
         
-        # Add debug logging for specific commands and failed Scaleway commands
-        if any(keyword in command for keyword in ["compute instances", "ec2 describe-instances", "ecs list-clusters"]):
+        # Add debug logging for specific commands and failed Scaleway commands.
+        # Never for Oracle Cloud: its output can hold what redaction does not
+        # recognise, and belongs in the tool result only.
+        if not oci_argv and any(keyword in command for keyword in ["compute instances", "ec2 describe-instances", "ecs list-clusters"]):
             logger.info(f"Cloud command executed - Return Code: {result.returncode}")
             logger.info(f"STDOUT: {result.stdout}")
             logger.info(f"STDERR: {result.stderr}")
@@ -3157,7 +3166,7 @@ Security & Compliance
         else:
             response["error"] = sanitize_command_output(filter_error_messages(result.stderr) or result.stdout)
 
-        if oci_argv and result.returncode != 0:
+        if oci_argv and result.returncode != 0 and (result.stderr or result.stdout):
             # The CLI's error is a JSON document, which the line filter above cuts into fragments.
             response["chat_output"] = response["error"] = sanitize_command_output(result.stderr or result.stdout)
             

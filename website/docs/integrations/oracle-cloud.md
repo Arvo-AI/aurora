@@ -18,17 +18,18 @@ During an investigation, or when someone asks in chat, the agent can look at:
 - **Load balancers**, and **networking** (VCNs, subnets, route tables, security lists, network security groups and their rules, gateways).
 - **Object, block and file storage**: metadata and usage, not contents.
 - **Monitoring** metrics and alarms, **Logging** search, and **Audit** events.
+- **Integration pipelines and failover**: Oracle Integration instances, GoldenGate deployments and connections, Service Connector Hub connectors, and Full Stack Disaster Recovery protection groups, plans and plan runs.
 
 It can do this in any region your tenancy is subscribed to.
 
-Aurora reads a fixed list of Oracle Cloud services, the ones an incident investigation uses. In the `oci` CLI's names: `announce`, `api-gateway`, `audit`, `autoscaling`, `bastion`, `bv`, `ce`, `certificates`, `compute`, `compute-management`, `container-instances`, `database-management`, `db`, `dns`, `events`, `fn`, `fs`, `health-checks`, `iam`, `kms`, `lb`, `limits`, `logging`, `logging-search`, `monitoring`, `mysql`, `network`, `nlb`, `nosql`, `ons`, `opsi`, `os`, `psql`, `queue`, `redis`, `resource-manager`, `search`, `streaming`, `usage-api`, `vn-monitoring`, `waf` and `work-requests`. A command for any other service is refused, whatever your IAM policy allows: see [Secrets inside results](#secrets-inside-results) for why.
+Aurora reads a fixed list of Oracle Cloud services, the ones an incident investigation uses. In the `oci` CLI's names: `announce`, `api-gateway`, `audit`, `autoscaling`, `bastion`, `bv`, `ce`, `certificates`, `compute`, `compute-management`, `container-instances`, `database-management`, `db`, `disaster-recovery`, `dns`, `events`, `fn`, `fs`, `goldengate`, `health-checks`, `iam`, `integration`, `kms`, `lb`, `limits`, `logging`, `logging-search`, `monitoring`, `mysql`, `network`, `nlb`, `nosql`, `ons`, `opsi`, `os`, `psql`, `queue`, `redis`, `resource-manager`, `sch`, `search`, `streaming`, `usage-api`, `vn-monitoring`, `waf` and `work-requests`. A command for any other service is refused, whatever your IAM policy allows: see [Secrets inside results](#secrets-inside-results) for why.
 
 ## What Aurora will not do
 
 - **Change anything.** Aurora refuses every Oracle Cloud (`oci`) command that creates, changes or deletes a resource, in every chat mode, whatever your IAM policy would allow. When a fix is needed, the agent writes out the command for a person to review and run.
 - **Fetch credentials.** Aurora refuses `oci` commands whose purpose is to return a credential: Vault secret contents, auth tokens, API keys, Autonomous Database wallets, Windows initial passwords, and Terraform state from Resource Manager.
 - **Show secrets that come back with other details.** Many ordinary reads return a secret beside the state they report: a volume attachment includes its CHAP secret, a FastConnect virtual circuit its BGP key, a function its configuration. Aurora removes these values before the agent sees the result, so they are not shown in the chat or saved in its history. See [Secrets inside results](#secrets-inside-results) for what is covered and what is not.
-- **Read a service it has not checked.** Aurora can only remove secrets from results whose fields it knows, so it reads the services listed above and refuses the rest, for example Identity Domains, Database Migration, Data Integration and GoldenGate, whose results carry credentials under names that do not say so.
+- **Read a service it has not checked.** Aurora can only remove secrets from results whose fields it knows, so it reads the services listed above and refuses the rest, for example Identity Domains, Database Migration and Data Integration, whose results carry credentials under names that do not say so.
 - **Switch identity or endpoint.** Aurora refuses `oci` options that would use another profile, another key, a session token, a different endpoint, or a raw API request.
 - **Run Terraform** against the tenancy.
 
@@ -142,11 +143,17 @@ Allow group aurora-readonly to read api-gateway-family in tenancy
 Allow group aurora-readonly to read bastion-family in tenancy
 Allow group aurora-readonly to read dbmgmt-family in tenancy
 Allow group aurora-readonly to read opsi-family in tenancy
+Allow group aurora-readonly to read integration-instance in tenancy
+Allow group aurora-readonly to read goldengate-family in tenancy
+Allow group aurora-readonly to read serviceconnectors in tenancy
+Allow group aurora-readonly to read disaster-recovery-family in tenancy
 ```
 
 The first four are Functions, Resource Manager, Container Instances and Health Checks. They return settings where teams often keep secrets: a function's configuration, Terraform variables and outputs, a container's environment variables, the headers a health check sends. Aurora removes those values before the agent sees them (see below), but the key itself can read them.
 
 `read dbmgmt-family` and `read opsi-family` let the key read SQL statements, execution plans, alert logs and AWR reports from the databases those services manage. Leave them out if that text is more than you want an investigation to see.
+
+The last four are Oracle Integration, GoldenGate, Service Connector Hub and Full Stack Disaster Recovery, for integration pipelines and failover between regions. A GoldenGate connection returns the endpoints and user names of the systems it replicates between, and its Kafka client properties; a disaster recovery plan returns the commands its steps run. Aurora removes the properties and the commands (see below). Oracle does not return GoldenGate's passwords and keys at all.
 
 **What this policy deliberately leaves out:**
 
@@ -169,9 +176,9 @@ The first four are Functions, Resource Manager, Container Instances and Health C
 Aurora removes these values from the result of an `oci` command before the agent sees it:
 
 - **Fields that Oracle names as secrets**, in any command: a field whose name contains `password`, `secret`, `token`, `passphrase` or `credential`, a key that is not a public key or an identifier (`bgp-md5-auth-key`, `api-key`, `private-key`), an `Authorization` header in an audit event, a pre-authenticated request URL. The field stays in the result with its value replaced by `[removed by Aurora]`. A field that only points at a secret, such as `secret-id`, is left as it is.
-- **Free-form settings where teams keep secrets under their own names**: a function's or Functions application's `config`; a container's environment variables, command, arguments and mounted configuration files; a compute instance's and instance configuration's `metadata` (which holds `user_data`) and iPXE script; an OKE node pool's node metadata and a cluster add-on's configuration; Resource Manager stack and job variables, the values of a job's Terraform outputs, and the attributes of the resources a job manages; an OCI Cache user's ACL string; the data a network load balancer's TCP or UDP health check sends; the header and query values an API Gateway route adds to a request; the values bound into a Database Management SQL job; the command line of a process that Ops Insights reports on a host; an Object Storage bucket's user metadata; the headers a health check sends; the header values a load balancer rule adds; a SAML identity provider's extra attributes. The names stay and every value is removed, so the agent can see that `DB_HOST` is set but not what it is set to.
+- **Free-form settings where teams keep secrets under their own names**: a function's or Functions application's `config`; a container's environment variables, command, arguments and mounted configuration files; a compute instance's and instance configuration's `metadata` (which holds `user_data`) and iPXE script; an OKE node pool's node metadata and a cluster add-on's configuration; Resource Manager stack and job variables, the values of a job's Terraform outputs, and the attributes of the resources a job manages; an OCI Cache user's ACL string; the data a network load balancer's TCP or UDP health check sends; the header and query values an API Gateway route adds to a request; the values bound into a Database Management SQL job; the command line of a process that Ops Insights reports on a host; an Object Storage bucket's user metadata; a GoldenGate Kafka connection's producer and consumer properties and the extra connection-string attributes of a GoldenGate database connection; the command line and the function request body of a disaster recovery plan step; the headers a health check sends; the header values a load balancer rule adds; a SAML identity provider's extra attributes. The names stay and every value is removed, so the agent can see that `DB_HOST` is set but not what it is set to.
 - **Webhook addresses**: a notification subscription's endpoint, a Functions application's syslog URL and an Ops Insights AWR hub's mailbox URL keep their scheme and host (`https://hooks.slack.com/[removed by Aurora]`), because the rest of such an address is often a token. An email address is left as it is.
-- **In any other text**: a private key block, the password inside a URL (`postgres://app:[removed by Aurora]@db`), the value of a URL query parameter whose name says it is a secret (`?api_key=[removed by Aurora]`), the token in the path of a pre-authenticated Object Storage request, and the password after `IDENTIFIED BY` in SQL.
+- **In any other text**: a private key block, the password inside a URL (`postgres://app:[removed by Aurora]@db`), the value of a URL query parameter whose name says it is a secret (`?api_key=[removed by Aurora]`, or a JDBC URL's `;password=[removed by Aurora]`), the token in the path of a pre-authenticated Object Storage request, and the password after `IDENTIFIED BY` in SQL.
 
 This works only for results whose fields Aurora knows. For each service on the list above, every field its read commands can return was looked at. A test repeats that walk against the installed `oci` CLI and fails on a free-form map, or a text field whose name or description suggests a secret, that nobody has looked at. A new field with an ordinary name and description, such as `notes`, passes that test. That is why Aurora refuses services that are not on the list.
 
@@ -314,10 +321,10 @@ A user can hold at most three API keys, so delete old ones as you go.
 
 - Read-only. Aurora will not create, change or delete anything in Oracle Cloud; it proposes commands for a person to run.
 - One tenancy per Aurora organization.
-- Authentication by API signing key only (no instance principals, resource principals or session tokens).
-- Nothing inside the database: no SQL, sessions or data for Autonomous Database or any other database service.
+- Authentication by API signing key only (no instance principals, resource principals, OKE workload identity or session tokens). This holds for a self-hosted Aurora running inside Oracle Cloud too.
+- Aurora does not run SQL against any database, and sees no sessions or data. What it reads about a database is what Oracle's services record: state, metrics and backups, and, with the optional `dbmgmt-family` and `opsi-family` lines, the SQL statements, plans and reports Database Management and Ops Insights keep.
 - No application-level health for Oracle Fusion Applications, E-Business Suite or SAP running on OCI; Aurora sees the infrastructure under them.
 - Oracle Cloud alarms are not ingested as incident triggers. Alerts must reach Aurora through a source it already receives, such as Grafana, ServiceNow, PagerDuty or Microsoft Teams.
-- No Terraform or Resource Manager.
+- No Terraform runs, and no Terraform state, plans or logs from Resource Manager. Stacks and jobs themselves can be read.
 - The connector runs only `oci` reads. Pods, events and logs on OKE need the [kubectl agent](./connectors.md#installing-the-kubectl-agent).
 - Government and sovereign realms are untested.

@@ -132,7 +132,8 @@ _KEPT_MAPS_EVERYWHERE = {"defined-tags", "freeform-tags", "system-tags", "securi
 # keys are still searched for secret names), metric dimensions, hardware and
 # maintenance details, connection strings without passwords, search matches,
 # the expressions a gateway passes its authorizer, a bastion session's
-# connection hint, a database's details as Ops Insights copies them.
+# connection hint, a database's details as Ops Insights copies them, the
+# settings of a Service Connector Hub plugin (the OCIDs of its source).
 KEPT_MAPS = {
     "api-gateway": {"parameters"},
     "audit": {"additional-details", "current", "headers", "parameters", "payload", "previous"},
@@ -149,6 +150,7 @@ KEPT_MAPS = {
     "network": {"attributes"},
     "opsi": {"db-additional-details", "group-by", "metadata"},
     "psql": {"metadata"},
+    "sch": {"config-map"},
     "search": {"additional-details", "highlights", "identity-context"},
     "vn-monitoring": {"attributes"},
 }
@@ -166,7 +168,7 @@ _SUSPECT_TEXT = r"passw|passphrase|secret|token|credential|private key|api key|a
                 r"|pre-?authenticated|wallet|connection string"
 _SUSPECT_NAME = r"header|body|script|user-?data|payload|contents?$|^text$|values?$|data$|endpoint$|url$" \
                 r"|uri$|command|argument|config$|^key$|-key$|cert|file$|string$|output|proxy$|params?$" \
-                r"|options?$|statement|template$|^args$|cookie"
+                r"|options?$|statement|template$|^args$|cookie|propert"
 REVIEWED_TEXT = {
     "announce": {"description", "value"},
     "api-gateway": {"allowed-headers", "artifact-url", "audiences", "body", "cache-key", "certificate", "description",
@@ -193,10 +195,22 @@ REVIEWED_TEXT = {
            "multi-rack-configuration-file", "okv-kms-key", "okv-uri", "options", "ords-url", "parameter-values",
            "pdb-default", "pdb-ip-default", "private-endpoint", "public-endpoint", "service-console-url",
            "service-endpoint-uri", "spatial-studio-url", "sql-dev-web-url", "target-db-version", "value", "vault-uri"},
+    "disaster-recovery": {"entity-uri"},
     "dns": {"description", "rdata", "self-uri", "template"},
     "events": {"description"},
     "fn": {"description", "entity-uri", "invoke-endpoint", "metadata"},
+    # Connections to other systems: their endpoints and connection strings (a
+    # password in one is removed by shape), public certificates, user names,
+    # wallet paths on a database host, and the names of credential store aliases.
+    "goldengate": {"adb-wallet-path", "alias-name", "base-url", "bucket", "certificate", "certificate-content",
+                   "cluster-endpoint", "connection-string", "connection-url", "default-base-url", "deployment-url",
+                   "description", "endpoint", "endpoint-url", "entity-uri", "jndi-provider-url", "key", "model-key",
+                   "namespace", "next-maintenance-description", "path", "public-key", "public-key-fingerprint",
+                   "region", "rest-endpoint", "source-wallet-path", "ssl-cert", "ssl-server-certificate",
+                   "supported-technologies-url", "target-wallet-path", "tls-ca-file", "uri", "url", "username",
+                   "workspace-url"},
     "health-checks": {"geo-key", "key", "results-url"},
+    "integration": {"entity-uri", "instance-design-time-url", "instance-url"},
     "iam": {"db-user-name", "description", "entity-uri", "home-region-key", "home-region-url", "key", "metadata",
             "metadata-url", "possible-values", "redirect-url", "region-key", "regional-url", "signing-certificate",
             "statements", "upi-idcs-compatibility-layer-endpoint", "url", "value", "values"},
@@ -220,6 +234,7 @@ REVIEWED_TEXT = {
              "overriden-config-value"},
     "queue": {"entity-uri", "messages-endpoint"},
     "redis": {"config-key", "config-value", "default-config-value", "description", "entity-uri"},
+    "sch": {"description", "entity-uri", "value"},
     "resource-manager": {"api-endpoint", "clone-url", "description", "email", "entity-uri", "long-description",
                          "output-name", "output-type", "repository-url"},
     "streaming": {"entity-uri", "messages-endpoint"},
@@ -317,6 +332,18 @@ shown = [
         content="alter user app identified by " + P)],
     ["opsi", oci.opsi.models.TopProcessesUsage(command="mysql -p" + P)],
     ["opsi", oci.opsi.models.AwrHub(awr_mailbox_url="https://objectstorage.example.com/p/" + P + "/n/ns/b/awr/o/")],
+    # Integration pipelines and failover.
+    ["goldengate", oci.golden_gate.models.KafkaConnection(
+        producer_properties="sasl.jaas.config=... password=" + P, consumer_properties=P)],
+    ["goldengate", oci.golden_gate.models.PostgresqlConnection(
+        additional_attributes=[oci.golden_gate.models.NameValuePair(name="sslpassword", value=P)])],
+    ["goldengate", oci.golden_gate.models.AzureSynapseConnection(
+        connection_string="jdbc:sqlserver://ws.sql.azuresynapse.net:1433;user=app;password=" + P + ";encrypt=true")],
+    ["goldengate", oci.golden_gate.models.JavaMessageServiceConnection(
+        jndi_provider_url="tcp://jms:" + P + "@myjms.example.com:61616")],
+    ["disaster-recovery", oci.disaster_recovery.models.RunLocalScriptUserDefinedStep(
+        script_command="/opt/failover.sh --db-pass " + P)],
+    ["disaster-recovery", oci.disaster_recovery.models.InvokeFunctionStep(request_body='{"token": "' + P + '"}')],
 ]
 print(json.dumps([[service, {"data": cli_util.to_dict(model)}] for service, model in shown]))
 """
@@ -328,6 +355,22 @@ POST_QUERY_SERVICES = {
     "apm-config", "bds", "cloud-bridge", "data-catalog", "devops", "identity-domains", "logging-search",
     "marketplace", "monitoring", "network", "os-management-hub", "redis", "resource-manager", "search",
     "stack-monitoring", "usage-api",
+}
+# Those the connector runs, each a search, a metrics or usage request or a
+# listing sent with its filter in the body.
+CONNECTOR_POST_QUERIES = {
+    ("logging-search", "search-logs"),
+    ("monitoring", "alarm-suppression", "summarize-alarm-suppression-history"),
+    ("monitoring", "metric", "list"),
+    ("network", "drg", "get-all-drg-attachments"),
+    ("network", "ipam", "get-vcn-overlap"),
+    ("network", "ipam", "list-ip-inventory"),
+    ("redis", "oci-cache-config-set", "associated-oci-cache-cluster-summary", "list-associated-oci-cache-clusters"),
+    ("redis", "oci-cache-user", "attached-oci-cache-cluster", "list-attached-redis-clusters"),
+    ("redis", "redis-cluster", "attached-oci-cache-user", "list"),
+    ("resource-manager", "stack", "list-resource-drift-details"),
+    ("search", "resource", "free-text-search"),
+    ("usage-api", "usage-summary", "request-summarized-usages"),
 }
 
 
@@ -386,11 +429,20 @@ def test_the_reads_that_may_stream_a_body_are_the_named_ones(cli):
     assert streamed == set(STREAMED_READS)
 
 
-def test_a_read_that_is_not_sent_as_a_get_is_a_query_in_a_reviewed_service():
+@pytest.fixture(scope="module")
+def not_gets():
+    return {tuple(path) for path, sent in cli_python(_DUMP_READ_METHODS)
+            if set(sent) - {"GET", "HEAD"} and oci_read_rejection(["oci", *path]) == ""}
+
+
+def test_a_read_that_is_not_sent_as_a_get_is_a_query_in_a_reviewed_service(not_gets):
     # `generative-ai-inference ... summarize-text` is named like a read and runs a model.
-    not_gets = {path[0] for path, sent in cli_python(_DUMP_READ_METHODS)
-                if set(sent) - {"GET", "HEAD"} and oci_read_rejection(["oci", *path]) == ""}
-    assert not_gets == POST_QUERY_SERVICES
+    assert {path[0] for path in not_gets} == POST_QUERY_SERVICES
+
+
+def test_each_read_the_connector_sends_as_a_post_was_looked_at(not_gets):
+    # By the whole command, so a new one in a service already listed is looked at too.
+    assert {path for path in not_gets if path[0] in CONNECTOR_SERVICES} == CONNECTOR_POST_QUERIES
 
 
 def test_every_service_the_connector_reads_is_one_the_cli_has(cli):

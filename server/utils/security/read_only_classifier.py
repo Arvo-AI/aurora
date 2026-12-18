@@ -105,6 +105,7 @@ COMMAND_WRAPPERS = frozenset({
     # Shell builtins and launchers that run their argument as the command.
     'command', 'builtin', 'flock', 'chroot', 'nsenter', 'unshare', 'setpriv',
     'runuser', 'taskset', 'chrt', 'strace', 'ltrace', 'unbuffer', 'parallel',
+    'busybox', 'systemd-run', 'prlimit', 'firejail',
 })
 
 # CLIs that take their operands as positional arguments after the verb, so the

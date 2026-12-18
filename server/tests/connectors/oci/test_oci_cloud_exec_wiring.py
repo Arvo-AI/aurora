@@ -28,6 +28,8 @@ _BODY = ast.get_source_segment(_SOURCE, _CLOUD_EXEC)
     # What runs is the argument list that was judged.
     ("exec_command = oci_argv", "result = terminal_run("),
     ("result = terminal_run(", "finish_oci_result("),
+    # Ask mode judges the joined line too: background RCAs run in Ask mode.
+    ("command = gated_cmd", "ModeAccessController.ensure_cloud_command_allowed("),
 ])
 def test_steps_run_in_this_order(earlier, later):
     assert -1 < _BODY.find(earlier) < _BODY.find(later)
@@ -39,6 +41,10 @@ def test_nothing_reads_the_output_before_its_secret_values_are_removed():
     ran_to_finished = _BODY[_BODY.find("exec_command = oci_argv"):_BODY.find(finished)]
     assert "result = terminal_run(" in ran_to_finished
     assert "result.stdout" not in ran_to_finished
+
+
+def test_the_output_is_never_logged():
+    assert "if not oci_argv and any(keyword in command" in _BODY
 
 
 def test_the_result_is_labelled_with_the_region_the_command_named():
