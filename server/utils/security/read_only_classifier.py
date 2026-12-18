@@ -484,9 +484,15 @@ def _hidden_group(tokens: list[str], positionals: list[tuple[int, str]],
     if not groups or program >= len(positionals):
         return None
     end = positionals[first_word][0] if first_word < len(positionals) else len(tokens)
+    takes_value = CLI_VALUE_OPTIONS.get(executable, frozenset())
+    is_value = False
     for token in tokens[positionals[program][0] + 1:end]:
-        if token.lower() in groups:
+        # The value of an option known to take one is a value and nothing
+        # else: `gcloud --configuration run compute instances list` uses a
+        # configuration called run.
+        if not is_value and token.lower() in groups:
             return token.lower()
+        is_value = not is_value and token.lower() in takes_value
     return None
 
 

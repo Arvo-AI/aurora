@@ -699,6 +699,22 @@ def test_cloud_run_read_with_options_that_cannot_hide_a_word_is_allowed(command)
     assert is_read_only_command(command), describe_rejection(command)
 
 
+@pytest.mark.parametrize("command, expected", [
+    # `run` is the value of an option known to take one: a configuration or a
+    # project called run, and no Cloud Run command at all.
+    ("gcloud --configuration run compute instances list", ""),
+    ("gcloud --project run compute instances list", ""),
+    ("gcloud --configuration run compute instances delete vm-1", "'delete' is a write operation"),
+    ("gcloud --project run jobs execute nightly", "no recognised read verb was found in it"),
+    # An unknown option's value may be the group, so that is still refused.
+    ("gcloud --project p --some-switch run jobs execute get-report",
+     "an option ahead of 'run' takes it as a value, which hides what the command "
+     "runs; put options last"),
+])
+def test_a_known_options_value_called_run_is_not_the_group(command, expected):
+    assert describe_rejection(command) == expected, command
+
+
 @pytest.mark.parametrize("command", [
     # The option takes `cp` / `rm` as its value, leaving only `... cat` to judge.
     "gcloud storage --some-switch cp cat gs://bucket/o",
