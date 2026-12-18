@@ -130,7 +130,10 @@ def build_filter(until: datetime, since: Optional[datetime] = None, resource: st
     `system:` principals, and leader-election leases alone would fill the page.
     """
     logs = " OR ".join(f'"{name}"' for name in _AUDIT_LOGS)
-    parts = [f"logName:({logs})", f'timestamp<="{_rfc3339(until)}"']
+    # Up to the end of *until*'s second: rows show times to the second, so a
+    # read that continues from the oldest time shown must not skip what else
+    # happened in that second.
+    parts = [f"logName:({logs})", f'timestamp<"{_rfc3339(until + timedelta(seconds=1))}"']
     if since is not None:
         parts.append(f'timestamp>="{_rfc3339(since)}"')
     if resource:
@@ -542,7 +545,7 @@ def _scope(result: AuditResult) -> str:
     if result.since:
         scope += f", from {_rfc3339(result.since)}"
     if result.resource:
-        scope += f", for changes that name '{result.resource}'"
+        scope += f", for changes that name '{_without_people(result.resource)}'"
     return scope + ", newest first."
 
 
@@ -578,7 +581,8 @@ def render_data(result: AuditResult) -> str:
     count += f"; the oldest shown is from {result.changes[-1].time}"
     lines.append(count + ". Columns: time | who | service | method | resource | what changed.")
     lines.append(_PEOPLE_NOTE)
+    # Before the rows: what keeps only the start of a long result keeps this.
+    lines.extend(_not_reached(result))
     several = len(result.searched) > 1
     lines.extend(_row(change, name_project=several) for change in result.changes)
-    lines.extend(_not_reached(result))
     return "\n".join(lines)

@@ -72,9 +72,9 @@ class _Response:
 
 def _within(log_filter, entry):
     """Whether the entry's time is inside the filter's two time limits."""
-    upper = re.search(r'timestamp<="([^"]+)"', log_filter).group(1)
+    upper = re.search(r'timestamp<"([^"]+)"', log_filter).group(1)
     lower = re.search(r'timestamp>="([^"]+)"', log_filter).group(1)
-    return lower <= entry["timestamp"] <= upper
+    return lower <= entry["timestamp"] < upper
 
 
 @pytest.fixture
@@ -141,7 +141,7 @@ def test_the_filter_reads_changes_only():
     assert '"cloudaudit.googleapis.com%2Factivity"' in log_filter
     assert '"cloudaudit.googleapis.com%2Fsystem_event"' in log_filter
     assert "data_access" not in log_filter
-    assert 'timestamp<="2026-12-15T10:15:00Z"' in log_filter
+    assert 'timestamp<"2026-12-15T10:15:01Z"' in log_filter
     # A GKE control plane writes to the same log all day.
     assert 'NOT protoPayload.authenticationInfo.principalEmail:"system:"' in log_filter
     assert 'NOT protoPayload.methodName:"io.k8s.coordination.v1.leases"' in log_filter
@@ -152,12 +152,12 @@ def test_the_read_goes_back_in_growing_steps_to_the_start_of_the_log(gcp):
     """No window: the newest day first, then further, to where retention ends."""
     result = _fetch()
 
-    limits = [re.findall(r'timestamp[<>]="([^"]+)"', request["filter"]) for request in gcp.requests]
+    limits = [re.findall(r'timestamp[<>]=?"([^"]+)"', request["filter"]) for request in gcp.requests]
     assert limits == [
-        ["2026-12-15T10:15:00Z", "2026-12-14T10:15:00Z"],
-        ["2026-12-14T10:15:00Z", "2026-12-08T10:15:00Z"],
-        ["2026-12-08T10:15:00Z", "2026-11-15T10:15:00Z"],
-        ["2026-11-15T10:15:00Z", "2025-11-10T10:15:00Z"],
+        ["2026-12-15T10:15:01Z", "2026-12-14T10:15:00Z"],
+        ["2026-12-14T10:15:01Z", "2026-12-08T10:15:00Z"],
+        ["2026-12-08T10:15:01Z", "2026-11-15T10:15:00Z"],
+        ["2026-11-15T10:15:01Z", "2025-11-10T10:15:00Z"],
     ]
     assert result.reached == {}
 
@@ -580,7 +580,7 @@ def test_the_agent_can_look_further_back_and_at_one_resource(gcp):
     newest, oldest = gcp.requests[0], gcp.requests[-1]
     assert newest["resourceNames"] == ["projects/shop-prod"]
     assert newest["pageSize"] == audit.MAX_ROWS
-    assert 'timestamp<="2026-12-01T00:00:00Z"' in newest["filter"]
+    assert 'timestamp<"2026-12-01T00:00:01Z"' in newest["filter"]
     # Never further back than the agent asked.
     assert 'timestamp>="2026-09-01T00:00:00Z"' in oldest["filter"]
     assert all('protoPayload.resourceName:"checkout"' in r["filter"] for r in gcp.requests)
@@ -604,3 +604,25 @@ def test_the_agents_read_refuses_what_cannot_be_a_filter_before_asking(gcp, argu
     assert "ingress" not in answer
     assert gcp.requests == []
     assert gcp.token_calls == []
+
+
+def test_a_read_continued_from_the_oldest_time_shown_skips_nothing_in_that_second(gcp):
+    from chat.backend.agent.tools.gcp_config_changes_tool import gcp_config_changes
+
+    gcp.logs["shop-prod"] = [
+        _entry(timestamp="2026-12-15T09:41:07.900Z", insertId="shown"),
+        _entry(timestamp="2026-12-15T09:41:07.800Z", insertId="unread", resource="services/second"),
+    ]
+
+    answer = gcp_config_changes(before="2026-12-15T09:41:07Z", user_id="user-1")
+
+    assert "services/second" in answer
+
+
+def test_a_person_named_as_the_resource_is_not_echoed(gcp):
+    from chat.backend.agent.tools.gcp_config_changes_tool import gcp_config_changes
+
+    answer = gcp_config_changes(resource="dana@example.com", user_id="user-1")
+
+    assert "dana" not in answer
+    assert "for changes that name 'a person at example.com'" in answer
