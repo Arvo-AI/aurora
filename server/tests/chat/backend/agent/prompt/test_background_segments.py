@@ -44,3 +44,32 @@ def test_other_sources_fall_through_to_general(source):
     assert "background_source_general" in names
     assert "background_source_slack" not in names
     assert "background_source_teams" not in names
+
+
+def _segments_with(integrations: dict) -> list:
+    appended = []
+
+    def fake_append(parts, name, *args, **kwargs):
+        appended.append(name)
+
+    state = SimpleNamespace(
+        is_background=True,
+        rca_context={"source": "grafana", "providers": ["aws"], "integrations": integrations},
+        model="anthropic/claude",
+    )
+    with patch.object(bg, "_append_segment", side_effect=fake_append):
+        bg.build_background_mode_segment(state)
+    return appended
+
+
+def test_follow_the_call_segment_needs_github():
+    assert "background_follow_service_calls" in _segments_with({"github": True})
+    assert "background_follow_service_calls" not in _segments_with({})
+
+
+def test_follow_the_call_segment_file_loads():
+    parts = []
+    bg._append_segment(parts, "background_follow_service_calls")
+
+    assert parts
+    assert "github_code(action='search'" in parts[0]

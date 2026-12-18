@@ -52,6 +52,8 @@ _TOOL_METADATA: dict = {
     # Source control — read-only
     "github_rca": {"capability_tags": ["source_control_read", "ci_cd"], "mutates": False, "cacheable": True},
     "get_connected_repos": {"capability_tags": ["source_control_read"], "mutates": False, "cacheable": False},
+    # Not cacheable: the answer says which commit was read, and a failed search must be retried, not replayed.
+    "github_code": {"capability_tags": ["source_control_read"], "mutates": False, "cacheable": False},
     # Write tools — excluded from sub-agents
     "github_commit": {"capability_tags": ["source_control_write"], "mutates": True, "cacheable": False},
     "github_fix": {"capability_tags": ["source_control_write"], "mutates": True, "cacheable": False},

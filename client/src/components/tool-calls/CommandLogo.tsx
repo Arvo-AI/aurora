@@ -632,6 +632,7 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
     (tool.startsWith('mcp_') && GITHUB_MCP_TOOLS.has(tool.slice(4))) ||
     tool === 'github' ||
     tool === 'github_rca' ||
+    tool === 'github_code' ||
     // Also check command for GitHub-related keywords
     cmd.toLowerCase().includes('github:')
   )

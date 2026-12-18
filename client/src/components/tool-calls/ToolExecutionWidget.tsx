@@ -27,6 +27,7 @@ import {
   parseRabbitMQCommand,
   parseNewRelicCommand,
   parseCloudflareCommand,
+  parseGithubCodeCommand,
   parseElasticCommand,
   parseSlackCommand,
   parseSplunkCommand,
@@ -203,6 +204,9 @@ const ToolExecutionWidget = ({ tool, className, sendMessage, sendRaw, onToolUpda
   }
   else if (tool.tool_name === "query_cloudflare" || tool.tool_name === "cloudflare_list_zones" || tool.tool_name === "cloudflare_action") {
     command = parseCloudflareCommand(tool.tool_name, normalizedInput)
+  }
+  else if (tool.tool_name === "github_code") {
+    command = parseGithubCodeCommand(normalizedInput)
   }
   // Elastic tools parsing
   else if (tool.tool_name?.startsWith("elastic_")) {

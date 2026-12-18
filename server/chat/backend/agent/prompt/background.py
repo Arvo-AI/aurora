@@ -125,6 +125,9 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
     # Integration-specific guidance (Splunk, Datadog, GitHub, Jira, etc.)
     # now loaded from skill files above via SkillRegistry.load_skills_for_rca().
 
+    if integrations.get("github"):
+        _append_segment(parts, "background_follow_service_calls", leading_blank=True)
+
     # Memory behavioral contract — shared with foreground chat (single source of truth)
     _append_segment(parts, "memory", leading_blank=True, base_dir=CORE_SKILLS_DIR)
     _append_segment(parts, "background_vm_access", leading_blank=True)

@@ -629,6 +629,29 @@ export function parseElasticCommand(toolName: string, toolInput: string): string
   }
 }
 
+// "GitHub: search "/v1/payments" in all repos" in place of the raw arguments.
+export function parseGithubCodeCommand(toolInput: string): string {
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(toolInput)
+    args = parsed?.kwargs || parsed || {}
+  } catch {
+    // Not JSON yet (still streaming): the plain label.
+    return "GitHub: code"
+  }
+  const text = (value: unknown) => (typeof value === "string" ? value : "")
+  const repo = text(args.repo)
+  const at = text(args.commit) ? ` @ ${text(args.commit).substring(0, 10)}` : ""
+  if (args.action === "search") {
+    const wanted = [text(args.query), ...(Array.isArray(args.any_of) ? args.any_of.map(text) : [])].filter(Boolean)
+    const quoted = wanted.map((w) => '"' + w + '"').join(" or ")
+    return `GitHub: search ${quoted} in ${repo || "all connected repos"}${at}`
+  }
+  const path = text(args.path)
+  if (args.action === "find_in_file") return `GitHub: find "${text(args.query)}" in ${repo}/${path}${at}`
+  return `GitHub: read ${repo}/${path}${at}`
+}
+
 export function parseCloudflareCommand(toolName: string, toolInput: string): string {
   const args = (() => {
     try {

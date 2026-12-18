@@ -1712,14 +1712,19 @@ def create_mcp_langchain_tools(real_mcp_tools: List, tool_capture=None, send_too
                     
                     # Enhanced error handling for GitHub MCP tools
                     if server_type == "github" and "not found" in str(e).lower():
+                        # "Not found" from GitHub also means "this credential cannot
+                        # see it". The MCP server holds one installation's token, so a
+                        # repository under another installation looks missing. Say so:
+                        # read as "the code is not there", it ends an investigation
+                        # at the wrong repository.
                         enhanced_error = (
                             f"GitHub MCP Error: {str(e)}\n"
-                            f"This might be due to:\n"
-                            f"1. Repository access permissions - ensure your GitHub token has 'repo' scope\n"
-                            f"2. Repository doesn't exist or is private\n"
-                            f"3. Branch protection rules preventing direct commits\n"
-                            f"4. Token has expired or been revoked\n"
-                            f"\nTry re-authenticating with GitHub or using a Personal Access Token."
+                            f"This does NOT show that the repository, file or code is absent. "
+                            f"GitHub answers 'not found' when the credential this tool uses cannot "
+                            f"see the repository (it may belong to another GitHub App installation), "
+                            f"as well as when the path, branch or repository name is wrong.\n"
+                            f"To search or read code, use github_code: it uses the credential that "
+                            f"can read each connected repository and says what it searched."
                         )
                         error_msg = enhanced_error
                     

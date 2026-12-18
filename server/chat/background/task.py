@@ -1184,6 +1184,15 @@ def run_background_chat(
             except Exception:
                 logger.exception("[BackgroundChat] Could not start the next waiting text for session %s", session_id)
 
+        # Code snapshots fetched by github_code belong to this investigation
+        # only, and go when it ends, however it ended.
+        try:
+            from chat.backend.agent.tools.github_code_snapshots import remove_session_everywhere
+            remove_session_everywhere(session_id)
+        except Exception as snapshot_err:
+            logger.warning("[BackgroundChat] Could not remove code snapshots for session %s: %s",
+                           session_id, snapshot_err)
+
         # Release dedup lock so Celery retries can re-acquire after failure
         if _dedup_acquired and _dedup_redis is not None:
             try:

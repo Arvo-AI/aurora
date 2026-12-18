@@ -9,6 +9,7 @@ import * as React from "react"
 import Convert from 'ansi-to-html'
 import DOMPurify from 'dompurify'
 import { IaCEditorPanel } from "./iac-editor-panel"
+import { GithubCodeOutput, isGithubCodeAnswer } from "./github-code-output"
 
 interface RenderOutputProps {
   output: any
@@ -45,7 +46,7 @@ export function RenderOutput({
   output,
   toolName,
   theme,
-}: RenderOutputProps): JSX.Element | null {
+}: Readonly<RenderOutputProps>): JSX.Element | null {
   // Initialize ANSI to HTML converter
   const ansiConverter = React.useMemo(() => new Convert({
     fg: theme === 'dark' ? '#e5e5e5' : '#333333',
@@ -79,6 +80,10 @@ export function RenderOutput({
     } catch {
       /* fallthrough to raw */
     }
+  }
+
+  if (isGithubCodeAnswer(toolName, parsed)) {
+    return <GithubCodeOutput answer={parsed} />
   }
 
   // If not JSON, check tool type for appropriate rendering
