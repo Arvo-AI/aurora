@@ -9,6 +9,7 @@ execution.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from mcp import ClientSession
@@ -304,7 +305,7 @@ def flatten_content(result: Any) -> str:
     parts: List[str] = []
     for item in getattr(result, "content", None) or []:
         text = getattr(item, "text", None)
-        if text:
+        if text is not None:
             parts.append(text)
             continue
         resource = getattr(item, "resource", None)
@@ -316,6 +317,9 @@ def flatten_content(result: Any) -> str:
         else:
             parts.append(str(item))
     joined = "\n".join(p for p in parts if p)
+    structured = getattr(result, "structuredContent", None)
+    if not joined and structured is not None:
+        joined = json.dumps(structured)
     if getattr(result, "isError", False):
         return f"Tool reported an error: {joined or 'no detail provided'}"
     return joined or "(tool returned no content)"
