@@ -11,6 +11,11 @@ metadata:
   version: "1.0"
 ---
 
+## What changed (do this first)
+
+- Before other GCP reads, call `gcp_config_changes()` with no arguments: the newest configuration changes from the audit logs of every project, whatever their age. The change that caused an incident can be hours or days older than the alert, so do not pass `after` on the first call.
+- Then `gcp_config_changes(resource='SERVICE')` for the affected service. A change before the alert is a candidate cause: confirm it with other evidence or rule it out, and say which in the report.
+
 ## GCP/GKE Investigation
 
 - Check cluster status: `cloud_exec('gcp', 'container clusters list')`

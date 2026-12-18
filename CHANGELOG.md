@@ -40,8 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the Admin Activity and System Event audit logs in one call, with the
   read-only identity: when, what made the change, which method, which
   resource and, where the entry carries it, what was set (a Cloud Run ingress
-  or image, the fields of an update, an IAM binding). Its description tells
-  the agent to call it early in an investigation that may involve GCP. There
+  or image, the fields of an update, an IAM binding). The GCP investigation
+  guidance tells the agent to call it before other GCP reads. There
   is no fixed window and no limit on projects: each project the connection
   and the user's role can see gives its newest changes, however old, and the
   agent narrows to a project or a resource, or looks further back. A read

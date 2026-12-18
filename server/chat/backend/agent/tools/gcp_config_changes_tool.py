@@ -21,12 +21,13 @@ logger = logging.getLogger(__name__)
 DESCRIPTION = (
     "Read configuration changes from the GCP audit logs (Admin Activity and System Event): who or "
     "what changed which resource, when, and what was set where the log says. Newest first, across "
-    "every project the connection can see, with no fixed window (logs go back 400 days). When "
-    "investigating an incident that may involve GCP, call this early, as the 'review recent "
-    "changes' step: a change shortly before the alert is a candidate cause to confirm or rule out "
-    "with other evidence, not a conclusion. Narrow with resource='checkout' (any resource whose "
-    "name contains it) or project_id; look further back with before=<the oldest time you have "
-    "seen>. People are shown by domain only. Read-only."
+    "every project the connection can see. When investigating an incident that may involve GCP, "
+    "call this before other GCP reads, and leave 'after' unset: the change that caused an incident "
+    "can be hours or days older than the alert, and the newest changes come back whatever their "
+    "age (logs go back 400 days). A change before the alert is a candidate cause to confirm or "
+    "rule out with other evidence, not a conclusion. Narrow with resource='checkout' (any "
+    "resource whose name contains it) or project_id; look further back with before=<the oldest "
+    "time you have seen>. People are shown by domain only. Read-only."
 )
 
 
@@ -42,7 +43,7 @@ class GcpConfigChangesArgs(BaseModel):
         default=None, description="Only changes at or before this ISO 8601 time. Default: now.",
     )
     after: Optional[str] = Field(
-        default=None, description="Only changes at or after this ISO 8601 time. Default: no lower limit.",
+        default=None, description="Only changes at or after this ISO 8601 time. Default, and best for a first call: no lower limit.",
     )
     limit: int = Field(
         default=audit.DEFAULT_ROWS, description=f"How many changes to return, {audit.MAX_ROWS} at most.",
