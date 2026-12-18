@@ -3521,6 +3521,25 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     except Exception as e:
         logging.warning(f"Failed to add Cloudflare tools (treating as not connected): {e}")
 
+    # Railway reads, when an access token is saved beside the alert webhook
+    try:
+        from .railway_tool import RAILWAY_TOOLS, is_railway_connected
+
+        if is_railway_connected(user_id) and _open("railway"):
+            for _func, _name, _schema, _desc in RAILWAY_TOOLS:
+                _ctx = with_user_context(_func)
+                _notif = with_completion_notification(_ctx)
+                _final = wrap_func_with_capture(_notif, _name) if tool_capture else _notif
+                tools.append(StructuredTool.from_function(
+                    func=_final,
+                    name=_name,
+                    description=_desc,
+                    args_schema=_schema,
+                ))
+            logging.info(f"Added {len(RAILWAY_TOOLS)} Railway tools for user {user_id}")
+    except Exception as e:
+        logging.warning(f"Failed to add Railway tools (treating as not connected): {e}")
+
     # Add Fly.io metrics tool if connected
     try:
         if is_flyio_connected(user_id) and _open("flyio"):

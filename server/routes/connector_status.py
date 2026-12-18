@@ -990,6 +990,7 @@ PROVIDER_CHECKERS = {
     # Connected after the first request that passes the secret check
     "gcpmonitoring": _check_webhook_alert_source("gcpmonitoring"),
     "vercel": _check_webhook_alert_source("vercel"),
+    "railway": _check_webhook_alert_source("railway"),
 }
 
 

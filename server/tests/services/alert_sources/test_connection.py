@@ -196,7 +196,10 @@ def test_a_delivery_is_accepted_when_the_mark_cannot_be_saved(store, monkeypatch
     assert connection.status(USER, MINTED)[1] == 503
 
 
-@pytest.mark.parametrize("source", [MINTED, SIGNED])
+RAILWAY = connection.WebhookSource(provider="railway", display_name="Railway")
+
+
+@pytest.mark.parametrize("source", [MINTED, SIGNED, RAILWAY])
 def test_the_connectors_list_follows_the_same_rule(store, source):
     from routes.connector_status import PROVIDER_CHECKERS
 
@@ -610,3 +613,149 @@ def test_an_allowed_read_does_not_drop_the_policy_cache(monkeypatch):
     monkeypatch.setattr(command_policy, "invalidate_cache", lambda org: pytest.fail("cache dropped"))
 
     assert vercel_access._policy_blocks(USER) is False
+
+
+# --- Railway: the optional access token ----------------------------------------
+
+PROJECT_TOKEN = {"projectToken": {"projectId": "prj-1", "project": {"name": "web"}, "environment": {"name": "production"}}}
+ACCOUNT_TOKEN = {"apiToken": {"workspaces": [{"name": "Acme"}, {"name": "Side"}]}}
+
+
+@pytest.fixture
+def railway(monkeypatch, store):
+    """Railway's answers to the token check, by the header the token came in."""
+    from services.alert_sources import railway_api
+
+    asked = {"answers": {}, "requests": []}
+
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False  # the token is in a header
+        asked["requests"].append((url, json["query"], headers))
+        answer = asked["answers"].get(next(iter(headers)), {"data": None, "errors": [{"message": "Not Authorized"}]})
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return MagicMock(status_code=answer)
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = answer
+        return reply
+
+    monkeypatch.setattr(railway_api.requests, "post", post)
+    return asked
+
+
+def _railway_investigation():
+    from services.alert_sources import railway_access
+
+    return connection.status(USER, RAILWAY, investigation=railway_access.investigation)[0]["investigation"]
+
+
+def test_a_project_token_is_stored_with_what_it_reaches(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    _deliver(RAILWAY, store)
+    secret = store["railway"]["webhook_secret"]
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+
+    body, code = railway_access.save(USER, RAILWAY, " token-1 ")
+
+    assert code == 200
+    assert body["investigation"] == {"ready": True, "kind": "project", "project": "web", "environment": "production"}
+    assert store["railway"]["api_token"] == "token-1"
+    assert store["railway"]["token_kind"] == "project"
+    assert store["railway"]["project_id"] == "prj-1"
+    assert store["railway"]["webhook_secret"] == secret
+    assert _state(RAILWAY) == CONNECTED
+    assert "token-1" not in str(body)
+    # One request: it was accepted as a project token, so it is never sent as a bearer token.
+    (url, _, headers), = railway["requests"]
+    assert url == "https://backboard.railway.com/graphql/v2"
+    assert headers == {"Project-Access-Token": "token-1"}
+
+
+def test_an_account_or_workspace_token_is_stored_with_its_workspaces(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Authorization"] = {"data": ACCOUNT_TOKEN}
+
+    body, code = railway_access.save(USER, RAILWAY, "token-2")
+
+    assert code == 200
+    assert body["investigation"] == {"ready": True, "kind": "account", "workspaces": ["Acme", "Side"]}
+    assert store["railway"]["token_kind"] == "account"
+    assert railway["requests"][-1][2] == {"Authorization": "Bearer token-2"}
+
+
+def test_a_token_of_the_other_kind_replaces_every_field_of_the_first(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+    railway["answers"] = {"Authorization": {"data": ACCOUNT_TOKEN}}
+
+    railway_access.save(USER, RAILWAY, "token-2")
+
+    assert store["railway"]["api_token"] == "token-2"
+    assert "project_id" not in store["railway"]
+    assert "environment" not in store["railway"]
+    assert _railway_investigation() == {"ready": True, "kind": "account", "workspaces": ["Acme", "Side"]}
+
+
+@pytest.mark.parametrize("answers,code", [
+    ({}, 400),  # refused as both kinds
+    ({"Project-Access-Token": {"data": {"projectToken": None}}}, 400),
+    ({"Project-Access-Token": 502}, 503),
+    ({"Authorization": 429}, 503),
+    ({"Project-Access-Token": __import__("requests").ConnectionError("down")}, 503),
+])
+def test_a_token_railway_does_not_accept_is_not_stored(store, railway, answers, code):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"] = answers
+
+    body, got = railway_access.save(USER, RAILWAY, "token-1")
+
+    assert got == code
+    assert "error" in body
+    assert "api_token" not in store["railway"]
+
+
+@pytest.mark.parametrize("token", ["", None, "two words", "x" * 513, "tokén", "tok\ten", 7])
+def test_an_unusable_railway_token_is_refused_before_railway_is_asked(store, railway, token):
+    from services.alert_sources import railway_access
+
+    assert railway_access.save(USER, RAILWAY, token)[1] == 400
+    assert railway["requests"] == []
+
+
+def test_rotating_the_railway_secret_keeps_the_token(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+
+    connection.rotate(USER, RAILWAY)
+
+    assert store["railway"]["api_token"] == "token-1"
+    assert _railway_investigation()["ready"] is True
+
+
+def test_removing_the_railway_token_keeps_alerts_connected(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    _deliver(RAILWAY, store)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+
+    body, code = railway_access.remove(USER, RAILWAY)
+
+    assert code == 200
+    assert body["investigation"] == {"ready": False}
+    assert set(store["railway"]) == {"webhook_secret", "connected_at"}
+    assert _state(RAILWAY) == CONNECTED

@@ -8,20 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Alerts straight from Google Cloud Monitoring and Vercel. Each sends its
-  alerts to a webhook; Aurora opens an incident, folds related alerts into it
-  and starts an investigation. Every request is checked before it is read: a
-  basic-auth password for Cloud Monitoring, the request signature for Vercel.
-  A platform shows as connected only after its first request has passed that
-  check; until then its page says it is waiting and the Connectors list shows
-  it under "Finish setup". A request with the wrong secret is reported on the
-  page while it waits, and a rotated or replaced secret waits again.
-  Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
-  open until resolved in Aurora, because Vercel sends nothing when one ends.
-  When the platform's own Slack app posts the alert in a channel Aurora is
-  in, the finished RCA is posted as a reply under it; each connector page has
-  a switch for this. A Cloud Monitoring close runs the org's "on incident
-  resolved" actions.
+- Alerts straight from Google Cloud Monitoring, Vercel and Railway. Each sends
+  its alerts to a webhook; Aurora opens an incident, folds related alerts into
+  it and starts an investigation. Every request is checked before it is read:
+  a basic-auth password for Cloud Monitoring, the request signature for Vercel,
+  a secret header for Railway. A platform shows as connected only after its
+  first request has passed that check; until then its page says it is waiting
+  and the Connectors list shows it under "Finish setup". A request with the
+  wrong secret is reported on the page while it waits, and a rotated or
+  replaced secret waits again. Cloud Monitoring incidents resolve when the
+  alert closes, and a Railway deployment crash resolves on the next successful
+  deployment of the same service. Vercel alerts and Railway monitor and volume
+  alerts stay open until resolved in Aurora: Vercel sends nothing when one
+  ends, and Railway documents no such event.
+  When Cloud Monitoring's or Vercel's own Slack app posts the alert in a
+  channel Aurora is in, the finished RCA is posted as a reply under it; each
+  of the two connector pages has a switch for this. A close from a platform
+  runs the org's "on incident resolved" actions.
   Each page also says, apart from whether alerts arrive, whether Aurora can
   investigate them. For Vercel that is an optional access token: with one, an
   investigation reads the project's deployments, logs and metrics through the
@@ -35,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An organization whose command allow list predates this release has no rule
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
+  Railway has an optional token too (a project token, or a workspace or
+  account token): with one, an investigation reads the service's deployments,
+  logs (runtime, build, HTTP) and metrics from Railway's API, with four
+  read-only tools (`railway_list_deployments`, `railway_get_logs`,
+  `railway_get_metrics`, `railway_get_project`). Aurora sends only a fixed set
+  of read queries: nothing that deploys or changes a service, and nothing that
+  reads variables. No Railway CLI is installed.
   See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed

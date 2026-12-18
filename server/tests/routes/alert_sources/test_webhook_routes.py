@@ -1,4 +1,4 @@
-"""The webhooks through Flask's test client.
+"""The three webhooks through Flask's test client.
 
 These routes sit outside the RBAC decorators: the platform has no Aurora
 session, so the secret or signature is the only gate. Each must refuse a
@@ -24,6 +24,7 @@ SECRET = "s3cr3t-" + "x" * 30
 
 GCP_BODY = {"version": "1.2", "incident": {"incident_id": "inc-1", "state": "open", "policy_name": "p"}}
 VERCEL_BODY = {"id": "evt_1", "type": "alerts.triggered", "payload": {"projectId": "prj_1", "alerts": []}}
+RAILWAY_BODY = {"type": "Deployment.crashed", "resource": {}, "timestamp": "2026-12-15T23:48:42.311Z"}
 
 
 def _basic(password, user="aurora"):
@@ -38,12 +39,13 @@ def _signed(body: bytes, secret=SECRET):
 SOURCES = {
     "gcpmonitoring": ("routes.gcpmonitoring.gcpmonitoring_routes", "gcpmonitoring_bp", "process_gcpmonitoring_alert"),
     "vercel": ("routes.vercel.vercel_routes", "vercel_bp", "process_vercel_event"),
+    "railway": ("routes.railway.railway_routes", "railway_bp", "process_railway_event"),
 }
 
 
 @pytest.fixture
 def site(monkeypatch):
-    """A Flask app with both blueprints, one connected user, and the queue recorded."""
+    """A Flask app with the three blueprints, one connected user, and the queue recorded."""
     from services.alert_sources import connection
 
     application = flask.Flask(__name__)
@@ -57,7 +59,7 @@ def site(monkeypatch):
                   else importlib.import_module(module_name))
         application.register_blueprint(getattr(module, blueprint), url_prefix=f"/{provider}")
         # The route's own name for the task is replaced: under the suite's Celery
-        # stub the tasks can be one object, so patching .delay would not do.
+        # stub the three tasks can be one object, so patching .delay would not do.
         monkeypatch.setattr(module, task, SimpleNamespace(
             delay=lambda payload, user_id=None, _p=provider: enqueued.append((_p, payload, user_id))))
     marked = []
@@ -143,15 +145,40 @@ def test_vercel_signed_body_that_is_not_json_is_a_400(site):
     assert _enqueued(site) == []
 
 
-# --- Both ------------------------------------------------------------------
+# --- Railway: secret in a custom header ---------------------------------------
+
+@pytest.mark.parametrize("headers", [
+    {"Authorization": f"Bearer {SECRET}"}, {"X-Aurora-Webhook-Secret": SECRET},
+])
+def test_railway_accepts_the_secret_and_enqueues(site, headers):
+    resp = site.test_client().post(f"/railway/webhook/{USER}", json=RAILWAY_BODY, headers=headers)
+
+    assert resp.status_code == 200
+    assert _enqueued(site) == [("railway", RAILWAY_BODY, USER)]
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}, {"X-Aurora-Webhook-Secret": ""}])
+def test_railway_refuses_a_missing_or_wrong_secret(site, headers):
+    resp = site.test_client().post(f"/railway/webhook/{USER}", json=RAILWAY_BODY, headers=headers)
+
+    assert resp.status_code == 401
+    assert _enqueued(site) == []
+
+
+# --- All three ------------------------------------------------------------------
 
 def _valid_request(provider, body=None):
     """(raw body, headers) for a request the source accepts."""
-    payload = {"gcpmonitoring": GCP_BODY, "vercel": VERCEL_BODY}[provider] \
+    payload = {"gcpmonitoring": GCP_BODY, "vercel": VERCEL_BODY, "railway": RAILWAY_BODY}[provider] \
         if body is None else body
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     headers = {"Content-Type": "application/json"}
-    headers.update(_basic(SECRET) if provider == "gcpmonitoring" else _signed(raw))
+    if provider == "gcpmonitoring":
+        headers.update(_basic(SECRET))
+    elif provider == "vercel":
+        headers.update(_signed(raw))
+    else:
+        headers["Authorization"] = f"Bearer {SECRET}"
     return raw, headers
 
 
@@ -186,9 +213,10 @@ GCP_TEST_NOTIFICATION = {"version": "test", "incident": {
 
 
 @pytest.mark.parametrize("provider, body", [
-    ("gcpmonitoring", None), ("gcpmonitoring", GCP_TEST_NOTIFICATION), ("vercel", None),
+    ("gcpmonitoring", None), ("gcpmonitoring", GCP_TEST_NOTIFICATION), ("vercel", None), ("railway", None),
     # Marked before the body is looked at: the platform proved it holds the secret.
-    ("gcpmonitoring", b"not json"), ("vercel", b"not json"),
+    # Railway's "Test Webhook" sample is not documented, so nothing may depend on it.
+    ("gcpmonitoring", b"not json"), ("vercel", b"not json"), ("railway", b"not json"),
 ])
 def test_a_request_with_the_right_secret_marks_the_source_verified(site, provider, body):
     raw, headers = _valid_request(provider, body)
@@ -200,7 +228,8 @@ def test_a_request_with_the_right_secret_marks_the_source_verified(site, provide
 @pytest.mark.parametrize("provider", SOURCES)
 def test_a_request_with_the_wrong_secret_marks_nothing(site, provider):
     raw, _ = _valid_request(provider)
-    wrong = _basic("wrong") if provider == "gcpmonitoring" else _signed(raw, secret="wrong")
+    wrong = {"gcpmonitoring": _basic("wrong"), "vercel": _signed(raw, secret="wrong"),
+             "railway": {"Authorization": "Bearer wrong"}}[provider]
     for user, headers in ((USER, wrong), (USER, {}), (OTHER_USER, _valid_request(provider)[1])):
         resp = site.test_client().post(f"/{provider}/webhook/{user}", data=raw, headers=headers)
         assert resp.status_code == 401
@@ -250,9 +279,10 @@ def test_oversized_body_is_refused(site, provider):
     assert _enqueued(site) == []
 
 
-def test_verified_body_that_is_not_a_json_object_is_a_400(site):
-    raw, headers = _valid_request("gcpmonitoring", body=[1, 2])
-    resp = site.test_client().post(f"/gcpmonitoring/webhook/{USER}", data=raw, headers=headers)
+@pytest.mark.parametrize("provider", ["gcpmonitoring", "railway"])
+def test_verified_body_that_is_not_a_json_object_is_a_400(site, provider):
+    raw, headers = _valid_request(provider, body=[1, 2])
+    resp = site.test_client().post(f"/{provider}/webhook/{USER}", data=raw, headers=headers)
     assert resp.status_code == 400
 
 

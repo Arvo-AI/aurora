@@ -5,7 +5,12 @@ import type { WebhookAlertSourceId, WebhookDetails } from '@/lib/webhook-alert-s
 // second: whether an investigation can read from the platform itself.
 export interface InvestigationState {
   ready: boolean;
+  // What the saved token reaches, as the platform reported it when it was saved.
   team?: string | null;
+  kind?: 'project' | 'account';
+  project?: string;
+  environment?: string;
+  workspaces?: string[];
   // A token is saved, and the organization's command policy refuses the commands that use it.
   blockedByPolicy?: boolean;
 }
@@ -53,7 +58,7 @@ export function webhookAlertSourceService(id: WebhookAlertSourceId) {
     },
 
     // The access token is checked with the platform before it is stored.
-    async saveAccessToken(accessToken: string, team: string): Promise<InvestigationState> {
+    async saveAccessToken(accessToken: string, team = ''): Promise<InvestigationState> {
       const raw = await apiRequest<{ investigation: InvestigationState }>(`${base}/access-token`, {
         method: 'POST',
         body: JSON.stringify({ accessToken, team: team || undefined }),

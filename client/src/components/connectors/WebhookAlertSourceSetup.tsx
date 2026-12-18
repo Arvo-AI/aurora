@@ -565,7 +565,8 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 onChange={(investigation) => status && changed({ ...status, investigation })}
               />
             )}
-            {connected && <AlertThreadReplyToggle source={source.id} />}
+            {/* Railway has no Slack app whose post Aurora could reply under. */}
+            {connected && source.id !== "railway" && <AlertThreadReplyToggle source={source.id} />}
           </div>
         )}
       </div>

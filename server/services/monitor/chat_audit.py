@@ -394,7 +394,7 @@ def validate_session_id(session_id: str) -> str:
 _ALERT_SOURCES = (
     "grafana", "pagerduty", "datadog", "sentry", "opsgenie", "newrelic", "cloudwatch",
     "splunk", "netdata", "incidentio", "dynatrace", "bigpanda", "kibana", "servicenow",
-    "gcpmonitoring", "vercel",
+    "gcpmonitoring", "vercel", "railway",
     "jira", "spinnaker", "incident", "on_incident", "incident_chat", "stored_event",
 )
 _TRIGGER_SRC = "LOWER(COALESCE(cs.ui_state->'triggerMetadata'->>'source', ''))"

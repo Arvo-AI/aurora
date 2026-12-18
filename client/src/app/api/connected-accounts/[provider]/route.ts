@@ -20,6 +20,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'netdata',
   'opsgenie',
   'rabbitmq',
+  'railway',
   'sentry',
   'servicenow',
   'sharepoint',

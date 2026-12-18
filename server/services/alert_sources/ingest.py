@@ -1,6 +1,6 @@
 """One pipeline for alerts that arrive by webhook from a platform's own alerting.
 
-Google Cloud Monitoring and Vercel each send a different payload and
+Google Cloud Monitoring, Vercel and Railway each send a different payload and
 then need the same thing done with it: store the delivery once, fold the alert
 into an incident that is already open for the same problem or open a new one,
 start the investigation, and close the incident when the platform says the
