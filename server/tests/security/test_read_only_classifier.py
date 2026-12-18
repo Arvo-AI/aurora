@@ -922,3 +922,133 @@ def test_diagnostic_ssh_is_read_only(is_read_only, command):
 ])
 def test_ssh_writes_and_interactive_sessions_are_blocked(is_read_only, command):
     assert is_read_only(command) is False, command
+
+
+# Cloud Deploy, CodeDeploy and `kubectl rollout`: groups named like a write verb.
+@pytest.mark.parametrize("command", [
+    "gcloud deploy releases list --delivery-pipeline p --region r",
+    "gcloud deploy rollouts describe x --release r --delivery-pipeline p --region r",
+    "gcloud deploy delivery-pipelines list",
+    "gcloud deploy targets describe t --region r",
+    "gcloud deploy job-runs list --rollout x --release r --delivery-pipeline p",
+    "gcloud deploy get-config --region r",
+    "gcloud --project p deploy releases list --delivery-pipeline p",
+    "aws deploy list-deployments --application-name a --deployment-group-name g",
+    "aws deploy get-deployment --deployment-id d-123",
+    "aws deploy list-applications",
+    "aws deploy get-deployment-group --application-name a --deployment-group-name g",
+    "aws --region us-east-1 --profile prod deploy list-deployments",
+    "aws --no-cli-pager deploy list-deployments --output json",
+    "kubectl rollout history deployment/api",
+    "kubectl rollout history deployment/api --revision=3 -n prod",
+    "kubectl rollout status deployment/api --timeout=30s",
+    "kubectl -n prod rollout history deployment/api",
+    # `history` and `status` take the same options ahead of the group.
+    "kubectl --insecure-skip-tls-verify rollout history deploy/x",
+    "kubectl --insecure-skip-tls-verify rollout status deploy/x",
+    "kubectl --request-timeout=5s rollout history deploy/x",
+    # A resource name is not part of the operation, so `key` in it is a name.
+    "kubectl rollout history deployment/api-key-service",
+    "kubectl rollout history deployment api-key-service",
+    "kubectl rollout status deployment/api-key-service",
+    "kubectl --namespace=prod --context c rollout status ds/agent --watch=false",
+    # What follows the action is a resource name, whatever it is spelled like.
+    "kubectl rollout history deployment status-page",
+    "kubectl rollout status deployment restart-handler",
+    # `deploy` is the short name of a Deployment here, not the verb.
+    "kubectl rollout history deploy api",
+    "kubectl rollout status deploy api",
+    "kubectl rollout history deployment update-cache",
+    "gcloud deploy deploy-policies list --region r",
+    "gcloud deploy deploy-policies describe p --region r",
+    "kubectl rollout history deployment/api | grep -v REVISION | tail -3",
+    # A namespace or profile called like a group is a value, not the group.
+    "kubectl -n rollout get pods",
+    "aws --profile deploy ec2 describe-instances",
+])
+def test_release_history_reads_are_read_only(command):
+    assert is_read_only_command(command), describe_rejection(command)
+
+
+def test_the_fallback_ask_mode_session_policy_lets_codedeploy_reads_through():
+    """A read the classifier allows is still refused by AWS when the session
+    policy Ask mode falls back to does not name its service."""
+    import json
+
+    from utils.aws.aws_session_policies import get_read_only_session_policy
+
+    actions = json.loads(get_read_only_session_policy())["Statement"][0]["Action"]
+    assert {"codedeploy:Get*", "codedeploy:List*", "codedeploy:BatchGet*"} <= set(actions)
+    assert not [action for action in actions if action.endswith(":*")]
+
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("gcloud deploy releases promote --release r --delivery-pipeline p", "'promote' is a write operation"),
+    ("gcloud deploy releases create r --delivery-pipeline p", "'create' is a write operation"),
+    ("gcloud deploy apply --file clouddeploy.yaml", "'apply' is a write operation"),
+    ("gcloud deploy targets rollback t --delivery-pipeline p", "'rollback' is a write operation"),
+    ("gcloud deploy rollouts approve x --release r", "no recognised read verb was found in it"),
+    ("gcloud deploy rollouts approve get-rollout",
+     "'approve' is not part of a read-only 'gcloud deploy' command"),
+    ("gcloud deploy rollouts advance list",
+     "'advance' is not part of a read-only 'gcloud deploy' command"),
+    ("gcloud deploy rollouts --async cancel get-rollout",
+     "it puts an option between 'gcloud deploy' and the operation, where the option "
+     "can hide the operation; put options last"),
+    ("gcloud --some-switch app deploy list",
+     "an option ahead of 'gcloud deploy' may take the word after it as a value, which hides "
+     "what the command runs; put options last"),
+    ("gcloud deploy", "no recognised read verb was found in it"),
+    ("aws deploy create-deployment --application-name a",
+     "'create-deployment' is a write operation (it leads with 'create')"),
+    ("aws deploy stop-deployment --deployment-id d",
+     "'stop-deployment' is a write operation (it leads with 'stop')"),
+    ("aws deploy push --application-name a --s3-location s3://b/k", "'push' is a write operation"),
+    ("aws deploy continue-deployment list",
+     "'continue-deployment' is not part of a read-only 'aws deploy' command"),
+    ("aws deploy wait deployment-successful --deployment-id d", "no recognised read verb was found in it"),
+    ("aws --some-switch lambda deploy list-functions",
+     "an option ahead of 'aws deploy' may take the word after it as a value, which hides "
+     "what the command runs; put options last"),
+    ("aws deploy list-git-hub-account-token-names", "it returns a credential, key, secret or token"),
+    ("kubectl rollout undo deployment/api", "'undo' is not part of a read-only 'kubectl rollout' command"),
+    ("kubectl rollout pause deployment/api", "'pause' is not part of a read-only 'kubectl rollout' command"),
+    ("kubectl rollout restart deployment/api", "'restart' is a write operation"),
+    ("kubectl rollout resume deployment/api", "'resume' is a write operation"),
+    ("kubectl -n prod rollout undo deployment/api --to-revision=2",
+     "'undo' is not part of a read-only 'kubectl rollout' command"),
+    # The resource name reads like a read verb. The action is what runs.
+    ("kubectl rollout undo deployment status-page",
+     "'undo' is not part of a read-only 'kubectl rollout' command"),
+    ("kubectl rollout undo deployment get", "'undo' is not part of a read-only 'kubectl rollout' command"),
+    ("kubectl rollout --some-switch undo status",
+     "it puts an option between 'kubectl rollout' and the operation, where the option "
+     "can hide the operation; put options last"),
+    ("kubectl --some-switch rollout undo status",
+     "an option ahead of 'rollout' takes it as a value, which hides what the command "
+     "runs; put options last"),
+    ("kubectl rollout", "'kubectl rollout' needs an operation after it"),
+    ("gcloud deploy deploy-policies delete p", "'delete' is a write operation"),
+    ("gcloud deploy deploy-policies create p --file f", "'create' is a write operation"),
+    ("kubectl rollout restart deploy api", "'restart' is a write operation"),
+    ("kubectl rollout undo deploy api", "'undo' is not part of a read-only 'kubectl rollout' command"),
+    ("kubectl rollout status deploy/api && kubectl rollout restart deploy/api", "'restart' is a write operation"),
+    ("kubectl rollout history deploy/api | bash", "its output is piped into 'bash', which is not a text filter"),
+])
+def test_release_writes_stay_blocked_and_say_why(command, expected):
+    assert not is_read_only_command(command), command
+    assert describe_rejection(command) == expected, command
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud app deploy",
+    "gcloud functions deploy fn --runtime python312",
+    "gcloud run deploy svc --image i",
+    "aws s3 deploy",
+    "helm rollout history api",
+    "az webapp deploy --name n",
+    "oc rollout latest dc/api",
+])
+def test_deploy_and_rollout_are_still_writes_everywhere_else(command):
+    assert not is_read_only_command(command), command

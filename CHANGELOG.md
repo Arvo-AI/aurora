@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the Vercel commands: the Vercel page says so and an admin can add the
   rule there.
   See `website/docs/integrations/platform-alerts.md`.
+- GCP: investigations read the Admin Activity audit log before other GCP
+  reads. The GCP investigation guidance gives the agent the command and tells
+  it that the change behind an incident can be hours or days older than the
+  alert, and to confirm or rule out a change that precedes it.
 
 ### Fixed
 - A `grep` pattern after a pipe in a kubectl agent command is refused when its
@@ -99,6 +103,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Deploys, updates, deletes, `jobs execute`, `services proxy` and `logs
   tail` stay refused, and so does an option placed before the operation.
   Scheduled checks get the same reads.
+- Ask mode: release history reads run. `gcloud deploy` (Cloud Deploy
+  `releases`, `rollouts`, `targets`, `delivery-pipelines` list and describe),
+  `aws deploy list-*` and `get-*` (CodeDeploy), and `kubectl rollout history`
+  and `rollout status` were refused because `deploy` and `rollout` are write
+  verbs to the read-only check. Promoting, approving, creating, stopping,
+  `rollout undo`, `restart`, `pause` and `resume` stay refused.
 - `bq` works in terminal pods. The pod runs the server image, whose
   `PYTHONPATH=/app` put Aurora's `utils` package ahead of the one `bq`
   ships, and every `bq` command that reached the API failed on import.

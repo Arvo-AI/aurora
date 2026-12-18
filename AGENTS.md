@@ -115,6 +115,27 @@ release track, `--option=value`, switches known to take no value
 command is stored without its CLI name (`run services list`), so
 `read_only_rejection()` classifies it in the form the executor runs.
 
+**`gcloud deploy`, `aws deploy` and `kubectl rollout` are groups too.** `deploy`
+and `rollout` are write verbs, and these three are where "what was released, and
+when" is read, so the same rules apply to them: Cloud Deploy reads sit under its
+subgroups (`releases`, `rollouts`, `targets`, …), and CodeDeploy's operation
+follows `deploy` directly. `kubectl rollout` is judged by the word after it
+alone (`GROUP_READ_ACTIONS`): `status` and `history` read, and nothing else
+does. That is because `undo` and `pause` are not write verbs, and the resource
+name after them can read like a verb.
+
+```
+gcloud deploy rollouts approve get-rollout    → 'approve' is not part of a read-only 'gcloud deploy' command
+aws deploy continue-deployment list           → 'continue-deployment' is not part of a read-only 'aws deploy' command
+kubectl rollout undo deployment status-page   → 'undo' is not part of a read-only 'kubectl rollout' command
+kubectl rollout restart deployment/api        → 'restart' is a write operation
+```
+
+Ahead of these groups `aws` may carry `--region`, `--profile` and `--output`,
+and `kubectl` `-n`, `--namespace`, `--context` and `--kubeconfig`
+(`CLI_VALUE_OPTIONS`). `kubectl rollout status` waits for a rollout in progress
+to finish; pass `--timeout` or `--watch=false`.
+
 **Storage reads are listed whole.** `cat`, `du` and `stat` are not read verbs —
 as a leading program `cat` reads a local file — so `READ_OPERATIONS` lists
 `gsutil cat|du|stat` and `gcloud storage cat|du` as complete operations. They
@@ -394,6 +415,16 @@ kubectl get statefulsets -n <namespace>
 kubectl describe pod <pod-name> -n <namespace>
 kubectl logs <pod-name> -n <namespace>
 kubectl top nodes
+kubectl rollout history deployment/<name> -n <namespace>
+kubectl rollout status deployment/<name> -n <namespace> --timeout=30s
+```
+
+**Deployment history:**
+```bash
+gcloud deploy releases list --delivery-pipeline <pipeline> --region <region>
+gcloud deploy rollouts describe <rollout> --release <release> --delivery-pipeline <pipeline> --region <region>
+aws deploy list-deployments --application-name <app> --deployment-group-name <group>
+aws deploy get-deployment --deployment-id <id>
 ```
 
 **Blocked in Ask mode (use Agent mode):** any mutation, and any credential- or

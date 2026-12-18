@@ -9,7 +9,7 @@ By explicitly allowing read operations, we ensure they work in ask mode.
 SUPPORTED SERVICES:
 - EC2, EKS, S3, RDS, Lambda, IAM, CloudFormation
 - CloudWatch & CloudWatch Logs (for viewing logs)
-- ECS, STS
+- ECS, STS, CodeDeploy
 """
 
 import json
@@ -80,7 +80,12 @@ def get_read_only_session_policy() -> str:
 
                     # ECS read operations
                     "ecs:Describe*",
-                    "ecs:List*"
+                    "ecs:List*",
+
+                    # CodeDeploy read operations (what was released, and when)
+                    "codedeploy:Get*",
+                    "codedeploy:List*",
+                    "codedeploy:BatchGet*"
                 ],
                 "Resource": "*"
             }

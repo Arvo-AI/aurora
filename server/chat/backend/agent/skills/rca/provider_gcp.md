@@ -11,6 +11,11 @@ metadata:
   version: "1.0"
 ---
 
+## What changed (do this first)
+
+- The Admin Activity audit log records configuration changes in a project: who changed which resource and when. Read it before other GCP reads: `cloud_exec('gcp', 'logging read "logName:cloudaudit.googleapis.com%2Factivity" --project=PROJECT --freshness=7d --limit=50 --format="table(timestamp,protoPayload.authenticationInfo.principalEmail,protoPayload.methodName,protoPayload.resourceName)"')`. The change that caused an incident can be hours or days older than the alert, so do not narrow the time on the first read, and raise `--freshness` if nothing in the last 7 days explains it.
+- Then search that log for the affected service by name and read the full entry of any change to it. A change before the alert is a candidate cause: confirm it with other evidence or rule it out, and say which in the report. Do not write a person's email address in the report; write "a person at <domain>".
+
 ## GCP/GKE Investigation
 
 - Check cluster status: `cloud_exec('gcp', 'container clusters list')`
