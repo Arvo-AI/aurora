@@ -830,7 +830,7 @@ def test_a_retry_that_succeeds_replaces_the_failed_row_in_the_chat(gcp, steps):
 
     audit.config_changes_for_rca("user-1", "session-1", INCIDENT)
 
-    _, (_sql, (messages, _session)) = steps.statements("UPDATE chat_sessions")
+    messages = steps.statements("UPDATE chat_sessions")[-1][1][0]
     first, second = json.loads(messages)
     assert first["toolCalls"][0]["status"] == "completed"
     assert second["text"] == "I could not read the audit logs."
