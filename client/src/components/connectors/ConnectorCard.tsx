@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Check, ExternalLink, AlertCircle, Loader2, LogOut, KeyRound, Settings, Lock } from "lucide-react";
+import { Check, Clock, ExternalLink, AlertCircle, Loader2, LogOut, KeyRound, Settings, Lock } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useConnectorStatus } from "@/hooks/use-connector-status";
 import { googleChatService } from "@/lib/services/google-chat";
@@ -95,6 +95,8 @@ function TeamsStatusBadge({ status }: { status: { connected?: boolean; setup_com
 interface ConnectorCardProps {
   connector: ConnectorConfig;
   connectedOverride?: boolean;
+  // Set up, and waiting for the platform's first request to show it works.
+  setupPending?: boolean;
 }
 
 // Otherwise the dialog reopens by itself when the card next mounts.
@@ -105,7 +107,7 @@ function clearConnectParam() {
   globalThis.history.replaceState(null, "", url.toString());
 }
 
-export default function ConnectorCard({ connector, connectedOverride }: ConnectorCardProps) {
+export default function ConnectorCard({ connector, connectedOverride, setupPending = false }: Readonly<ConnectorCardProps>) {
   const router = useRouter();
   const { toast } = useToast();
   const { user } = useUser();
@@ -142,6 +144,7 @@ export default function ConnectorCard({ connector, connectedOverride }: Connecto
   } = useConnectorOAuth(connector, userId);
 
   const isConnecting = isConnectingOAuth || isConnectingOAuthHandler;
+  const connectLabel = setupPending ? "Finish setup" : "Connect";
   // Slack Manage only opens the page, which viewers can already open by URL.
   const slackManageOpen = connector.id === "slack" && isConnected;
   const buttonLocked = !canWrite && !slackManageOpen;
@@ -315,6 +318,15 @@ export default function ConnectorCard({ connector, connectedOverride }: Connecto
       );
     }
 
+    if (setupPending) {
+      return (
+        <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+          <Clock className="h-4 w-4" />
+          <span className="text-xs font-medium whitespace-nowrap">Waiting</span>
+        </div>
+      );
+    }
+
     return null;
   }
 
@@ -477,10 +489,10 @@ export default function ConnectorCard({ connector, connectedOverride }: Connecto
                         ) : !canWrite ? (
                           <>
                             <Lock className="h-4 w-4 mr-2" />
-                            Connect
+                            {connectLabel}
                           </>
                         ) : (
-                          "Connect"
+                          connectLabel
                         )}
                       </Button>
                     </span>

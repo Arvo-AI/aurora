@@ -10,6 +10,11 @@ WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /github-mcp-server ./cmd/github-mcp-server
 
 # ============================================
+# Node.js runtime, copied into the base stage
+# ============================================
+FROM node:22-bookworm-slim AS node
+
+# ============================================
 # Base Stage - Common dependencies
 # ============================================
 FROM python:3.12-slim AS base
@@ -234,10 +239,18 @@ RUN uv venv --no-cache --python /usr/local/bin/python3 /opt/oci-cli && \
 ARG FLYCTL_VERSION=0.4.57
 RUN set -o pipefail && curl -fsSL --proto '=https' --proto-redir '=https' "https://fly.io/install.sh" | FLYCTL_INSTALL="/usr/local" FLYCTL_VERSION=${FLYCTL_VERSION} sh
 
-# Install Node.js for MCP servers
-RUN curl -fsSL --proto '=https' --proto-redir '=https' https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
+# Node.js for MCP servers and for the Vercel CLI, which needs Node 22. Taken
+# from the official image, not from a setup script run as it downloads.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+
+# The Vercel CLI is pinned: the commands Aurora lets it run are listed by name,
+# with their options, against this version (utils/security/vercel_cli_grammar.py).
+ARG VERCEL_CLI_VERSION=69.4.0
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    npm install --global --ignore-scripts --no-fund --no-audit "vercel@${VERCEL_CLI_VERSION}" && \
+    npm cache clean --force
 
 # Copy GitHub MCP Server binary from build stage
 COPY --from=github-mcp-build /github-mcp-server /usr/local/bin/github-mcp-server

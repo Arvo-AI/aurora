@@ -25,10 +25,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is told an admin has to add it. Pods on OKE are reached
   through the kubectl agent. The setup guide gives a narrow IAM policy, a
   broad one, and a compartment-scoped variant.
+- Alerts straight from Google Cloud Monitoring and Vercel. Each sends its
+  alerts to a webhook; Aurora opens an incident, folds related alerts into it
+  and starts an investigation. Every request is checked before it is read: a
+  basic-auth password for Cloud Monitoring, the request signature for Vercel.
+  A platform shows as connected only after its first request has passed that
+  check; until then its page says it is waiting and the Connectors list shows
+  it under "Finish setup". A request with the wrong secret is reported on the
+  page while it waits, and a rotated or replaced secret waits again.
+  Cloud Monitoring incidents resolve when the alert closes. Vercel alerts stay
+  open until resolved in Aurora, because Vercel sends nothing when one ends.
+  When the platform's own Slack app posts the alert in a channel Aurora is
+  in, the finished RCA is posted as a reply under it; each connector page has
+  a switch for this. A Cloud Monitoring close runs the org's "on incident
+  resolved" actions.
+  Each page also says, apart from whether alerts arrive, whether Aurora can
+  investigate them. For Vercel that is an optional access token: with one, an
+  investigation reads the project's deployments, logs and metrics through the
+  Vercel CLI (`cloud_exec` provider `vercel`). Aurora runs only `list`,
+  `inspect`, `logs`, `metrics` and `alerts` (list and inspect), in every mode,
+  and refuses every other `vercel` command before the token is read. Without a
+  token the alert still opens an incident and the report says Vercel was not
+  checked. For Cloud Monitoring the page says when the Google Cloud connector
+  is not connected, since that is what reads the project's logs.
+  The server image now ships Node.js 22 (was 20) and the Vercel CLI 69.4.0.
+  An organization whose command allow list predates this release has no rule
+  for the Vercel commands: the Vercel page says so and an admin can add the
+  rule there.
+  See `website/docs/integrations/platform-alerts.md`.
 
 ### Fixed
 - A `grep` pattern after a pipe in a kubectl agent command is refused when its
   repeat counts (`{n}`) would take gigabytes of memory to compile.
+- Investigations: a command whose whole output was a bare number or string
+  (for example `0`) ended the investigation with an error while its messages
+  were being consolidated.
+- Alert correlation (every alert source, with recurrence detection `off` or
+  `shadow`): an alert is no longer attached to an incident that was resolved
+  or merged between being matched and being attached. It was left on a
+  closed incident with no investigation; it now opens its own.
 - An alert whose title is longer than about 250 characters now gets its
   investigation. The chat session title is a 255-character column, the
   title was written to it uncut, and the insert failed on every attempt, so
@@ -36,6 +71,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fit and ends in "…"; the incident keeps the full title. Chat titles set
   through the API are cut the same way, and Netdata alert names of any
   length are stored.
+- A report written for an incident that is already resolved no longer tells
+  the reader to acknowledge or resolve it. The report writer and the
+  next-step recommender are now told the incident is resolved and when, and
+  write follow-ups (the durable fix, prevention, checks that the fix held)
+  in place of steps to restore service. The next steps are also what goes
+  out in the PagerDuty note.
+- PagerDuty: a resolve now records when the incident was resolved, so it
+  counts towards MTTR; a repeated resolve keeps the first time. An
+  acknowledge no longer puts an analyzed incident back to "investigating".
+  A resolved incident reopens, and loses its resolved time, when PagerDuty
+  sends an event that happened after the resolve: a reopen, the acknowledge
+  after one, or a new trigger. An event from before the resolve that arrives
+  late or twice changes nothing, so a repeated trigger no longer reopens a
+  resolved incident and investigates it again, and a repeated resolve from
+  before a reopen no longer closes the reopened incident. Aurora now accepts
+  `incident.reopened`; add it to the webhook's events in PagerDuty.
+- The incident page shows "Resolved <time>" beside the report when the
+  incident has a resolved time, and says so when the incident was resolved
+  after the report was written. The report
+  text itself is not rewritten. Reports written before this release carry
+  no report time and get the resolved time only.
+- Ask mode on GCP: Cloud Run reads run (`gcloud run services list`,
+  `describe`, `revisions list`, `jobs executions list`, `services logs
+  read`). `run` is a write verb to the read-only check, and it took the
+  Cloud Run command group for one, so every Cloud Run read was refused.
+  Deploys, updates, deletes, `jobs execute`, `services proxy` and `logs
+  tail` stay refused, and so does an option placed before the operation.
+  Scheduled checks get the same reads.
+- `bq` works in terminal pods. The pod runs the server image, whose
+  `PYTHONPATH=/app` put Aurora's `utils` package ahead of the one `bq`
+  ships, and every `bq` command that reached the API failed on import.
+- Ask mode on GCP: `gcloud storage ls`, `cat` and `du`, and `gsutil cat`,
+  `du` and `stat`, are reads. The Observability Only and Standard
+  Operations policy templates gain a `gcloud storage` read rule beside the
+  `gsutil` one, and orgs that already hold the template's `gsutil` rule
+  receive it once at start-up, with the same enabled state and scope.
+  `cat` returns whatever the object holds.
 
 ## [1.5.38] - 2026-12-15
 

@@ -550,6 +550,8 @@ def apply_correlation_outcome(
     off/shadow: legacy behavior — attach the alert to the existing incident
     (handle_correlated_alert) and return True (caller commits and skips
     incident creation).
+    If the incident has stopped being open since the correlator read it,
+    nothing is attached and the return is False.
 
     live: the rule correlator becomes hint-only — stamp the hint onto
     alert_metadata and return False (caller falls through to normal incident
@@ -566,6 +568,19 @@ def apply_correlation_outcome(
     from services.correlation.recurrence_config import is_live
 
     if not is_live() or not hint_only_eligible:
+        # The correlator read the incident without a lock, and it can have
+        # been resolved or merged since. Attaching to it now would leave the
+        # alert on an incident nobody is working: no investigation, nothing
+        # open. The row lock makes this wait for a resolve that is under way;
+        # an incident that is no longer open is not attached to, and the
+        # caller goes on as for an alert that matched nothing.
+        cursor.execute(
+            "SELECT 1 FROM incidents WHERE id = %s AND status = 'investigating' FOR UPDATE",
+            (incident_id,),
+        )
+        if not cursor.fetchone():
+            logger.info("[CORRELATION] Incident %s is no longer open; alert not attached", incident_id)
+            return False
         handle_correlated_alert(
             cursor=cursor,
             user_id=user_id,

@@ -274,6 +274,10 @@ _OPEN_PREFIXES = (
     "/incidentio/alerts/webhook/",
     # ServiceNow Business Rule webhook — verified via the per-user shared secret, not session.
     "/servicenow/webhook/",
+    # Webhook alert sources (services/alert_sources): each delivery is checked
+    # against a per-connection secret or the platform's signature, not a session.
+    "/gcpmonitoring/webhook/",
+    "/vercel/webhook/",
     "/ovh_api/ovh/oauth2/callback",
     "/azure/setup-script",
     "/azure/setup-script-ps1",
@@ -535,6 +539,13 @@ app.register_blueprint(thousandeyes_bp, url_prefix="/thousandeyes")
 from routes.dynatrace import bp as dynatrace_bp  # noqa: F401
 import routes.dynatrace.tasks  # noqa: F401
 app.register_blueprint(dynatrace_bp, url_prefix="/dynatrace")
+
+# --- Webhook alert sources: Google Cloud Monitoring, Vercel ---
+from routes.gcpmonitoring import bp as gcpmonitoring_bp  # noqa: F401
+app.register_blueprint(gcpmonitoring_bp, url_prefix="/gcpmonitoring")
+
+from routes.vercel import bp as vercel_bp  # noqa: F401
+app.register_blueprint(vercel_bp, url_prefix="/vercel")
 
 # --- BigPanda Integration Routes ---
 from routes.bigpanda import bp as bigpanda_bp  # noqa: F401

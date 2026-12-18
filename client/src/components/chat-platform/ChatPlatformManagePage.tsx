@@ -844,7 +844,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                 <div>
                   <h4 className="font-medium text-sm">Alert thread replies</h4>
                   <p className="text-xs text-muted-foreground">
-                    Reply with the completed RCA in the original CloudWatch, Sentry, PagerDuty, or incident.io alert thread, wherever it was posted.
+                    Reply with the completed RCA in the original CloudWatch, Sentry, PagerDuty, incident.io, Google Cloud Monitoring, or Vercel alert thread, wherever it was posted.
                   </p>
                 </div>
                 <Switch

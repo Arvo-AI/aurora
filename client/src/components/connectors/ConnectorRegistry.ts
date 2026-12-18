@@ -90,6 +90,28 @@ class ConnectorRegistry {
       });
 
     this.register({
+      id: "gcpmonitoring",
+      name: "Google Cloud Monitoring",
+      description: "Receive Google Cloud Monitoring alerting-policy incidents by webhook. Aurora investigates each one and resolves it when Cloud Monitoring closes it.",
+      iconPath: "/google-cloud-svgrepo-com.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Monitoring",
+      path: "/gcpmonitoring/auth",
+      storageKey: "isGcpMonitoringConnected",
+    });
+
+    this.register({
+      id: "vercel",
+      name: "Vercel",
+      description: "Receive Vercel alerts by signed webhook. Aurora opens an incident for each alert and investigates it.",
+      iconPath: "/vercel.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Monitoring",
+      path: "/vercel/auth",
+      storageKey: "isVercelConnected",
+    });
+
+    this.register({
       id: "coroot",
       name: "Coroot",
       description: "Connect Coroot for full-stack observability: metrics, logs, traces, incidents, service maps, and profiling.",

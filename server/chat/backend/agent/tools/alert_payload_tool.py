@@ -29,6 +29,8 @@ _SOURCE_TABLE_MAP = {
     "netdata": "netdata_alerts",
     "incidentio": "incidentio_alerts",
     "servicenow": "servicenow_events",
+    "gcpmonitoring": "webhook_alert_events",
+    "vercel": "webhook_alert_events",
     "jenkins": "jenkins_deployment_events",
     "cloudbees": "jenkins_deployment_events",
     "spinnaker": "spinnaker_deployment_events",

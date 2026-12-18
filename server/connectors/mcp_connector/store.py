@@ -10,13 +10,21 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
+import os
 import re
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 PROVIDER = "mcp"
 
-MAX_SERVERS = 10
+# How many custom MCP servers an org may register. A bad value must not stop
+# every service that imports this module, so it falls back to 10.
+try:
+    MAX_SERVERS = max(1, int(os.getenv("MCP_MAX_SERVERS") or 10))
+except ValueError:
+    logging.getLogger(__name__).warning("MCP_MAX_SERVERS is not an integer; using 10")
+    MAX_SERVERS = 10
 MAX_LABEL_CHARS = 32
 
 MAX_TOOL_NAME_CHARS = 64

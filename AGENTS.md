@@ -87,6 +87,46 @@ and namespace every later read resolves against, so they are writes. `config` is
 in `SUBCOMMAND_GROUPS`, which carries the scan one positional further —
 `config view` / `get-contexts` / `current-context` stay read-only.
 
+**`gcloud run` is a command group, not the verb `run`.** `run` is a write verb
+(`kubectl run`, `gcloud scheduler jobs run`), so every Cloud Run read was refused
+as a write. `COMMAND_GROUPS` names the group and the subgroups a read can sit
+under (`services`, `revisions`, `jobs`, `executions`, …). Inside the group the
+name `run` is not judged as a verb, and three things are refused that the verb
+scan alone would let through:
+
+```
+gcloud run jobs execute get-report            → 'execute' is not part of a read-only 'gcloud run' command
+gcloud run services --async delete get-svc    → it puts an option between 'gcloud run' and the operation, where the option can hide the operation; put options last
+gcloud run services logs tail svc             → only 'logs read' reads logs and returns; anything else under 'logs' is not a read
+gcloud --some-switch workflows run export     → an option ahead of 'gcloud run' may take the word after it as a value, which hides what the command runs; put options last
+```
+
+`execute`, `proxy` and `compose` are not write verbs anywhere else, so a word
+after them that reads like a read (`get-report`) would be taken for the
+operation; the subgroup list is what stops them. The option rule is there
+because the scan cannot tell a boolean option from one that takes a value: it
+treats `delete` as `--async`'s value and reads `get-svc` as the verb. The same
+blindness works ahead of the group: an unknown switch takes `workflows` as its
+value and `gcloud workflows run` is left reading as `gcloud run`. So `run` is
+the group only when it is in plain sight: between the CLI and it there may be a
+release track, `--option=value`, switches known to take no value
+(`CLI_VALUELESS_FLAGS`) and gcloud's own options known to take one
+(`CLI_VALUE_OPTIONS`), nothing else. A check's
+command is stored without its CLI name (`run services list`), so
+`read_only_rejection()` classifies it in the form the executor runs.
+
+**Storage reads are listed whole.** `cat`, `du` and `stat` are not read verbs —
+as a leading program `cat` reads a local file — so `READ_OPERATIONS` lists
+`gsutil cat|du|stat` and `gcloud storage cat|du` as complete operations. They
+are consulted last, after the credential, write, pipeline and redirect checks,
+so `gsutil cat gs://b/x | bash` is still refused. The words must be typed next
+to each other: with an option among them (`gsutil -m rm cat`) the option may
+have taken the real operation as its value, so the command is refused and told
+to put options last. The one exception is `gsutil -i <account>`, which
+`cloud_exec` inserts itself for an impersonated connection and which is known to
+take a value (`VALUE_OPTIONS_BEFORE_OPERATION`). `cat` returns whatever the
+object holds; the org policy templates already allowed `gsutil cat`.
+
 `describe_rejection()` returns why a command was refused, and
 `ensure_cloud_command_allowed()` puts it in the error the agent sees — naming the
 offending token is what lets the agent repair a command instead of retrying it:
@@ -257,6 +297,48 @@ Tests: `server/tests/security/test_read_only_classifier.py`.
 
 Oracle Cloud grammar: `server/utils/security/oci_cli_grammar.py`, tests in
 `server/tests/security/test_oci_cli_grammar.py`.
+
+### Vercel (`vercel`) is read-only in every mode
+
+A saved Vercel access token is whatever the user created, and Vercel has no
+read-only token. So `cloud_exec` runs a `vercel` command only when
+`utils/security/vercel_cli_grammar.py` accepts it: the subcommand, every
+option, and the number of positional arguments are each on a list (`logs`,
+`metrics`, `metrics schema`, `list`, `inspect`, `alerts`, `alerts inspect`).
+The subcommand must come first: given an option first, the CLI deploys
+(`vercel --json logs` deploys a directory named `logs`). A value written apart
+from its option may not start with `-`, since the CLI would read it as an
+option. The argument of `inspect` and `list` must look like a name, an ID or a
+URL's host, since the CLI puts it into the request path as written (`../` or
+`?` would ask the API for something else). Anything else is refused before the org policy is consulted and before the
+token is loaded, in Agent mode too. That covers `vercel env`, `vercel api`,
+`deploy`, `alerts mute`, and the options that move the token or the
+configuration (`--token`, `--api`, `--cwd`, `--global-config`,
+`--local-config`, `--debug`). An option the list does not know is refused, so
+a new CLI version cannot widen what runs; the CLI is pinned in
+`server/Dockerfile` for the same reason.
+
+`is_read_only_command()` hands any command that starts the Vercel CLI to the
+same grammar (the verb scan would pass `vercel logs --token x` and refuse
+`vercel metrics`), and there it must also be a single command: no pipe, chain,
+or `$`, and it must start with plain `vercel` (`FOO=1 vercel …` and
+`/usr/local/bin/vercel …` are refused, not handed to the verb scan).
+
+The command runs as an argument list, and the CLI gets the token from
+`VERCEL_TOKEN`, not from `--token`. With pod isolation the environment reaches
+the terminal pod as every provider's does: as `export` lines ahead of the
+command.
+
+Each call gets a home directory and a working directory that nothing else has
+written to (`_vercel_private_dirs`). The CLI takes its API host from a settings
+file under `HOME` and its team and project from files in the working
+directory, so a file left in either by an earlier command would send the token
+or the read somewhere else.
+
+The token is optional: the alert webhook works without it, and `cloud_exec`
+then answers that Vercel could not be checked.
+
+Tests: `server/tests/security/test_vercel_cli_grammar.py`.
 
 ### Relationship to the Security settings guardrails
 

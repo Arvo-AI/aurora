@@ -73,6 +73,7 @@ const sidebars: SidebarsConfig = {
         'integrations/spinnaker',
         'integrations/servicenow',
         'integrations/oracle-cloud',
+        'integrations/platform-alerts',
         'integrations/llm-providers',
       ],
     },

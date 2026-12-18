@@ -17,6 +17,7 @@ from chat.backend.agent.utils.llm_usage_tracker import tracked_invoke
 from chat.backend.agent.utils.message_content import extract_text_from_content
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
+from utils.query_helpers import iso_utc
 
 
 from chat.background.citation_extractor import (
@@ -61,6 +62,23 @@ def _completed_report_text(response) -> str:
     return text
 
 
+# Webhook alert sources (services/alert_sources): what the alert itself
+# reported, by alert_metadata key, with a label for each. Given to the first
+# summary and to the report written after the investigation.
+_WEBHOOK_SOURCE_DETAILS = {
+    "gcpmonitoring": (
+        ("Alerting policy", "policyName"), ("Condition", "conditionName"), ("Summary", "summary"),
+        ("Observed value", "observedValue"), ("Threshold", "thresholdValue"),
+        ("Resource type", "resourceType"), ("Resource labels", "resourceLabels"),
+        ("Project", "gcp_project_id"), ("Incident URL", "incidentUrl"),
+    ),
+    "vercel": (
+        ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
+        ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),
+    ),
+}
+
+
 def _source_observations(source_type: str, metadata: Dict[str, Any]) -> str:
     """Keep the provider's reported symptoms available alongside tool evidence."""
     if source_type == "cloudwatch":
@@ -69,6 +87,8 @@ def _source_observations(source_type: str, metadata: Dict[str, Any]) -> str:
         value = {key: metadata[key] for key in (
             "culprit", "level", "environment", "release", "triggeredRule", "count", "userCount",
         ) if metadata.get(key) is not None}
+    elif source_type in _WEBHOOK_SOURCE_DETAILS:
+        value = {label: metadata[key] for label, key in _WEBHOOK_SOURCE_DETAILS[source_type] if metadata.get(key)}
     else:
         return ""
     if not value:
@@ -261,6 +281,8 @@ def _build_summary_prompt_with_chat(
     fix_suggestions: Optional[List[Dict[str, Any]]] = None,
     agent_reasoning: Optional[str] = None,
     source_observations: str = "",
+    resolved: bool = False,
+    resolved_at: Optional[str] = None,
 ) -> str:
     """Build a concise summary prompt that incorporates RCA chat context.
 
@@ -275,6 +297,8 @@ def _build_summary_prompt_with_chat(
     because both paths emit AIMessage content during investigation.
     """
     triggered_line = f"- Triggered at: {triggered_at}" if triggered_at else ""
+    if resolved:
+        triggered_line = f"{triggered_line}\n{resolved_incident_note(resolved_at)}".strip()
     observations_block = ""
     if source_observations:
         observations_block = (
@@ -436,6 +460,24 @@ At most 3 bullets, one line each and under 200 characters, most important first.
 
 
 
+def resolved_incident_note(resolved_at: Optional[str]) -> str:
+    """What a prompt is told when the incident is already resolved.
+
+    The report and the next steps are written for someone reading after the
+    fact. Without this the model writes for an open incident and tells the
+    reader to acknowledge or resolve one that is already closed.
+    """
+    when = f" at {resolved_at}" if resolved_at else ""
+    return (
+        f"- Status: RESOLVED{when}\n"
+        "The incident is already resolved, so write for a reader who comes to it afterwards. "
+        "Next steps are follow-ups that still apply: the durable fix, prevention, and checks that "
+        "the fix held. Do NOT tell the reader to acknowledge, triage, escalate, mitigate, resolve "
+        "or close the incident, and do NOT propose a step whose only purpose is to restore a "
+        "service that has already recovered."
+    )
+
+
 def _fetch_fix_suggestions(incident_id: str, _retries: int = 2) -> List[Dict[str, Any]]:
     """Fetch pre-existing fix suggestions (created by github_fix during RCA)."""
     import time
@@ -492,7 +534,7 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                 cursor.execute(
                     """
                     SELECT source_type, alert_title, severity, alert_service, started_at, correlated_alert_count,
-                           alert_metadata
+                           alert_metadata, status, resolved_at, LOCALTIMESTAMP
                     FROM incidents
                     WHERE id = %s
                     """,
@@ -502,7 +544,8 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                 if not row:
                     return None
 
-                source_type, alert_title, severity, alert_service, started_at, correlated_alert_count, metadata = row
+                (source_type, alert_title, severity, alert_service, started_at, correlated_alert_count,
+                 metadata, incident_status, resolved_at, read_at) = row
                 triggered_at = None
                 try:
                     triggered_at = started_at.isoformat() if started_at else None
@@ -517,6 +560,11 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                     "triggered_at": triggered_at,
                     "correlated_alert_count": correlated_alert_count or 0,
                     "source_observations": _source_observations(source_type, metadata or {}),
+                    "resolved": incident_status == "resolved",
+                    "resolved_at": iso_utc(resolved_at) if incident_status == "resolved" else None,
+                    # The report describes the incident as it was now. A resolve
+                    # that lands while the report is being written is after it.
+                    "read_at": read_at,
                 }
     except Exception as e:
         logger.error(
@@ -964,6 +1012,8 @@ def generate_incident_summary_from_chat(
             fix_suggestions=fix_suggestions if fix_suggestions else None,
             agent_reasoning=agent_reasoning,
             source_observations=basics.get("source_observations", ""),
+            resolved=basics.get("resolved", False),
+            resolved_at=basics.get("resolved_at"),
         )
         if unfinished_reason:
             prompt = _unfinished_investigation_note(unfinished_reason) + "\n\n" + prompt
@@ -1038,6 +1088,9 @@ def generate_incident_summary_from_chat(
                     session_id=session_id,
                     existing_fixes=fix_suggestions or [],
                     rca_summary=summary or "",
+                    resolved_note=(
+                        resolved_incident_note(basics.get("resolved_at")) if basics.get("resolved") else ""
+                    ),
                 )
             else:
                 suggestions = []
@@ -1057,6 +1110,7 @@ def generate_incident_summary_from_chat(
         summary_written = _update_incident_summary(
             incident_id, summary, user_id=user_id,
             clear_unfinished=finishes_rca and not unfinished_reason,
+            state_read_at=basics.get("read_at"),
         ) is not False
         if not summary_written:
             raise RuntimeError("The incident summary could not be saved")
@@ -1351,6 +1405,7 @@ def _notify_unwritten_partial_report(user_id: str, incident_id: str, unfinished_
 def _update_incident_summary(
     incident_id: str, summary: str, status: Optional[str] = "complete",
     user_id: Optional[str] = None, clear_unfinished: bool = False,
+    state_read_at: Optional[datetime] = None,
 ) -> bool:
     """Update the aurora_summary field for an incident.
 
@@ -1382,17 +1437,19 @@ def _update_incident_summary(
                         """
                         UPDATE incidents
                         SET aurora_summary = %s,
+                            aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP),
                             updated_at = %s
                         WHERE id = %s AND analyzed_at IS NULL
                           AND aurora_status IS DISTINCT FROM 'complete'
                         """,
-                        (summary, datetime.now(), incident_id),
+                        (summary, state_read_at, datetime.now(), incident_id),
                     )
                 else:
                     cursor.execute(
                         """
                         UPDATE incidents
                         SET aurora_summary = %s,
+                            aurora_summary_at = COALESCE(%s, CURRENT_TIMESTAMP),
                             aurora_status = %s,
                             status = CASE WHEN status = 'investigating' AND %s = 'complete' THEN 'analyzed' ELSE status END,
                             analyzed_at = CASE WHEN analyzed_at IS NULL THEN %s ELSE analyzed_at END,
@@ -1400,7 +1457,7 @@ def _update_incident_summary(
                             updated_at = %s
                         WHERE id = %s
                         """,
-                        (summary, status, status, datetime.now(), clear_unfinished, datetime.now(), incident_id),
+                        (summary, state_read_at, status, status, datetime.now(), clear_unfinished, datetime.now(), incident_id),
                     )
 
                 rows_updated = cursor.rowcount

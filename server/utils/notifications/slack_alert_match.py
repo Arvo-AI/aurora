@@ -15,6 +15,8 @@ _APP_SOURCES = {
     "A1FKYAUUX": "pagerduty",
     "A0238CWMJDB": "pagerduty",
     "A01DEGPUHHC": "incidentio",
+    "A03EA2WU3": "gcpmonitoring",
+    "A024HTHQZ47": "vercel",
 }
 SOURCE_REPLY_PREFERENCES = {source: f"slack_{source}_rca_replies" for source in _APP_SOURCES.values()}
 _WINDOW = 180
@@ -53,6 +55,10 @@ def _incident_link(url, source):
         match = re.fullmatch(r"/(incidents)/([A-Za-z0-9_-]+)/?", parts.path)
     elif source == "incidentio" and host == "app.incident.io":
         match = re.fullmatch(r"/(?:[\w-]+/)?(incidents|alerts)/([\w-]+)/?", parts.path)
+    elif source == "gcpmonitoring" and host == "console.cloud.google.com":
+        match = re.fullmatch(r"/monitoring/alerting/(incidents|alerts)/([\w.-]+)/?", parts.path)
+    elif source == "vercel" and host in ("vercel.com", "www.vercel.com"):
+        match = re.fullmatch(r"/[\w.-]+/[\w.-]+/observability/(alerts)/([\w-]+)/?", parts.path)
     else:
         return None
     if match:
@@ -108,6 +114,13 @@ def _matches(message, data, team):
         link = re.compile(r"/issues/" + re.escape(issue) + r"(?:/events/([a-fA-F0-9]{32}))?(?=[/?#|>\s]|$)")
         event = str(meta.get("eventId") or "").lower()
         return any(not match[1] or not event or match[1].lower() == event for match in link.finditer(text))
+    if source in ("gcpmonitoring", "vercel"):
+        # Cloud Monitoring posts a second message, with the same link, when the alert closes.
+        if source == "gcpmonitoring" and "/cloud-monitoring/incident_closed." in text:
+            return False
+        expected = _incident_link(meta.get("incidentUrl") or "", source)
+        links = (_incident_link(url, source) for url in re.findall(r"https://[^\s<>|]+", text))
+        return bool(expected) and any(link and link[3] == expected[3] for link in links)
     if source in ("incidentio", "pagerduty"):
         expected = _incident_link(meta.get("incidentUrl") or meta.get("permalink") or "", source)
         native_id = meta.get("incidentId")
@@ -162,7 +175,7 @@ def _channel_page(client, params, team, cache, org):
     key = None
     if cache is not None and float(params["latest"]) < time.time():
         identity = json.dumps([org, team, params], sort_keys=True).encode()
-        key = "rca:slack-app-history:v2:" + hashlib.sha256(identity).hexdigest()
+        key = "rca:slack-app-history:v3:" + hashlib.sha256(identity).hexdigest()
         try:
             saved = cache.get(key)
             if saved:

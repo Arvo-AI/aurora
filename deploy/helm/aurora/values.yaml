@@ -523,6 +523,8 @@ config:
   # Set "false" on a multi-tenant deployment so a tenant cannot aim Aurora at
   # internal services. Loopback and link-local addresses are refused either way.
   MCP_ALLOW_PRIVATE_TARGETS: "true"
+  # How many custom MCP servers an org may register.
+  MCP_MAX_SERVERS: "10"
   # Connectors (Jenkins, Splunk, Jira, Elastic and others) may use a server address on a
   # private network: a self-hosted install usually runs inside the network its tools are on.
   # Set "false" on a multi-tenant deployment, where someone who can add a connector does not

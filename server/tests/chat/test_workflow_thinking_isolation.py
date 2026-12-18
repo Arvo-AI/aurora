@@ -139,3 +139,32 @@ def test_plain_string_reply_and_per_turn_reset(workflow):
     thought_only = AIMessage(id="reply", content=[BLOCKS[0]])
     assert run_stream(workflow, [], thought_only, thought_only)[1] == [""]
     assert extract_text_from_content(thought_only.content) == ""
+
+
+# A tool's output can be any JSON, not only an object. A command that printed
+# "0" ended the whole investigation with "'int' object has no attribute 'get'".
+SCALAR_OUTPUTS = ["0", "42", '"text"', "true", "null", "[]", "not json"]
+
+
+def test_a_tool_output_that_is_not_a_json_object_is_not_a_failure(workflow):
+    from langchain_core.messages import ToolMessage
+
+    scalars = [ToolMessage(content=content, tool_call_id=f"call-{i}") for i, content in enumerate(SCALAR_OUTPUTS)]
+    failed = ToolMessage(content='{"status": "failed", "message": "denied", "final_command": "kubectl get pods"}',
+                         tool_call_id="call-failed", name="cloud_exec")
+
+    assert workflow._extract_last_tool_failure(scalars) is None
+    assert workflow._extract_last_tool_failure([failed, *scalars]) == {
+        "tool_name": "cloud_exec", "message": "denied", "command": "kubectl get pods",
+    }
+
+
+@pytest.mark.parametrize("content", SCALAR_OUTPUTS)
+def test_a_tool_output_that_is_not_a_json_object_still_reaches_its_tool_call(workflow, content):
+    from langchain_core.messages import ToolMessage
+
+    ui = [{"sender": "bot", "toolCalls": [{"id": "call-1", "tool_name": "cloud_exec", "input": "{}"}]}]
+
+    workflow._associate_tool_calls_with_output(ui, [ToolMessage(content=content, tool_call_id="call-1")])
+
+    assert ui[0]["toolCalls"][0]["output"] == content

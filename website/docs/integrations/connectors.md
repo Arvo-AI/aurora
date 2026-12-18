@@ -1390,6 +1390,7 @@ To receive PagerDuty alerts in Aurora:
    - `incident.triggered`
    - `incident.acknowledged`
    - `incident.resolved`
+   - `incident.reopened`
 
 ---
 
@@ -1398,6 +1399,14 @@ To receive PagerDuty alerts in Aurora:
 Connect with the instance URL and either Basic auth (an integration user with the `itil` role) or OAuth 2.0 client credentials. Aurora gives you a webhook URL and shared secret; a Business Rule on the Incident table POSTs new incidents to Aurora, which creates an incident and starts an RCA. Aurora can optionally post the root cause back to the incident as one work note.
 
 See the [ServiceNow integration guide](./servicenow.md) for the Business Rule script, RCA settings, and security details.
+
+---
+
+### Google Cloud Monitoring and Vercel
+
+Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring is checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes; Vercel alerts stay open until resolved in Aurora.
+
+See the [platform alerts guide](./platform-alerts.md) for setup on each platform.
 
 ---
 

@@ -19,6 +19,7 @@ from utils.auth.stateless_auth import (
 from utils.auth.command_policy import (
     evaluate_compound_command,
     get_policy_templates,
+    mark_template_backfills_done,
     get_seed_rules,
     invalidate_cache,
     read_only_allow_covers,
@@ -355,6 +356,7 @@ def apply_template(user_id):
             store_org_preference(org_id, "command_policy_allowlist", "on", cursor=cur)
             store_org_preference(org_id, "command_policy_denylist", "on", cursor=cur)
             store_org_preference(org_id, "command_policy_active_template", template_id, cursor=cur)
+            mark_template_backfills_done(org_id, cur)
         conn.commit()
 
     invalidate_cache(org_id)

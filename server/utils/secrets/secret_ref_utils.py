@@ -74,6 +74,8 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "google",   # Google Chat — provider is "google_chat", split('_')[0] matches this
     "incidentio",  # incident.io connector tokens
     "servicenow",  # ServiceNow connector tokens
+    "gcpmonitoring",  # Google Cloud Monitoring webhook secret
+    "vercel",    # Vercel webhook signing secret
     "flyio",    # Fly.io connector tokens
     "oci",      # Oracle Cloud Infrastructure API signing key
     "kubeconfig", # Kubernetes kubeconfig uploads

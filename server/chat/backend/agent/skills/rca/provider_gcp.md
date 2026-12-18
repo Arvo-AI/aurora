@@ -27,6 +27,23 @@ metadata:
 - Check HPA: `cloud_exec('gcp', 'kubectl get hpa -n NAMESPACE')`
 - Check PVC status: `cloud_exec('gcp', 'kubectl get pvc -n NAMESPACE')`
 
+## Cloud Run
+
+- List services and their URLs: `cloud_exec('gcp', 'run services list --region=REGION')`
+- Service config (ingress, traffic split, env, scaling, latest ready revision): `cloud_exec('gcp', 'run services describe SERVICE --region=REGION --format=yaml')`
+- Revisions, to see what changed and when: `cloud_exec('gcp', 'run revisions list --service=SERVICE --region=REGION')`, then `run revisions describe REVISION --region=REGION`
+- Who can invoke it: `cloud_exec('gcp', 'run services get-iam-policy SERVICE --region=REGION')`
+- Logs: `cloud_exec('gcp', 'run services logs read SERVICE --region=REGION --limit=100')`. `logs tail` never returns and is refused.
+- Jobs: `run jobs list`, `run jobs describe JOB`, `run jobs executions list --job=JOB`
+- Ask mode reads only. Put options after the operation (`run services list --region=REGION`, not `run --region=REGION services list`): an option placed before it is refused.
+
+## Cloud Storage
+
+- List: `cloud_exec('gcp', 'storage ls -l gs://BUCKET/PREFIX')`
+- Size: `cloud_exec('gcp', 'storage du -s gs://BUCKET/PREFIX')`
+- Read an object: `cloud_exec('gcp', 'storage cat gs://BUCKET/OBJECT --range=0-65535')`. Check the size with `ls -l` first and read a range of a large object, not the whole of it.
+- A 403 means the connected identity cannot read the bucket (`roles/storage.objectViewer`). Say that.
+
 ## BigQuery
 
 When the question is whether data landed, a load job failed, or a table is empty, start with metadata. Do not scan the table first.

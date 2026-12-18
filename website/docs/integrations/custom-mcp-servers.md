@@ -135,4 +135,4 @@ Set `MCP_ALLOW_PRIVATE_TARGETS=false` on **multi-tenant SaaS** (or anywhere you 
 | The agent reports `mcp_call_failed` | The call did not complete: `kind` says whether it timed out, the server was unreachable, or it rejected the stored credentials. Reconnect the server if the credentials expired. |
 | A tool the agent should use is never called | Check its mode. A **confirm** tool is withheld from background investigations by design — set it to **Allow** if it is safe to run unattended. |
 | Tools the server added are missing | Click **Refresh tools**. Discovery runs on connect, not on a schedule. |
-| "At most 10 MCP servers can be registered" | Remove one first. |
+| "At most 10 MCP servers can be registered" | Remove one first, or raise `MCP_MAX_SERVERS` (default 10). |
