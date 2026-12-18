@@ -1372,11 +1372,14 @@ def _cloud_exec_aws_multi_account(
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     current_mode = get_mode_from_context()
+    # Judged with its CLI name, as the single-account path does: `deploy
+    # list-deployments` is a CodeDeploy read only as `aws deploy …`.
+    judged = _command_for_policy("aws", command)
     allowed, read_only_message = ModeAccessController.ensure_cloud_command_allowed(
         current_mode,
-        ask_mode_permits(user_id, command),
-        command,
-        describe_rejection(command),
+        ask_mode_permits(user_id, judged),
+        judged,
+        describe_rejection(judged),
     )
     if not allowed:
         logger.warning(read_only_message)
