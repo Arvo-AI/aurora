@@ -68,7 +68,8 @@ def test_existing_vision_and_text_routes_are_unchanged(manager, messages):
     manager._get_or_create_model.return_value.invoke.assert_called_with("text only")
 
 
-def test_agent_rejects_the_image_before_enrichment_or_model_calls(messages, monkeypatch):
+@pytest.fixture
+def agent_module():
     # Load an isolated copy: CI does not install the production tool/prompt stack,
     # and these collaborators should not run at all for a rejected image turn.
     module_path = Path(__file__).resolve().parents[2] / "chat/backend/agent/agent.py"
@@ -79,10 +80,32 @@ def test_agent_rejects_the_image_before_enrichment_or_model_calls(messages, monk
     with patch.dict(sys.modules, {name: Mock() for name in unused_modules}):
         spec.loader.exec_module(module)
 
-    agent = Mock(spec=module.Agent)
+    return module
+
+
+def test_agent_rejects_the_image_before_enrichment_or_model_calls(agent_module, messages, monkeypatch):
+    agent = Mock(spec=agent_module.Agent)
+    agent.ctx_len = 1  # The previous image is exactly at the retained history boundary.
     monkeypatch.setattr(ModelConfig, "VISION_MODEL", ERGO_OPENROUTER_ID)
     for selected in (ERGO_OPENROUTER_ID, f"bedrock/{ERGO_US_PROFILE}", f"bedrock/{ERGO_GLOBAL_PROFILE}", None):
         state = SimpleNamespace(messages=messages, model=selected)
+        turn = agent_module.Agent.agentic_tool_flow(agent, state)
         with pytest.raises(ErgoImageInputError, match="text only"):
-            asyncio.run(module.Agent.agentic_tool_flow(agent, state))
+            asyncio.run(turn)
     agent._fetch_session_files.assert_not_called()
+
+
+def test_older_image_does_not_reject_a_text_only_window(agent_module, messages):
+    agent = Mock(spec=agent_module.Agent)
+    agent.ctx_len = 1
+    # Stop immediately after validation, before tools or a model can be initialized.
+    agent._log_attachments.side_effect = StopAfterValidation
+    state = SimpleNamespace(messages=[*messages, HumanMessage(content="New question")], model=ERGO_OPENROUTER_ID)
+    turn = agent_module.Agent.agentic_tool_flow(agent, state)
+    with pytest.raises(StopAfterValidation):
+        asyncio.run(turn)
+    agent._log_attachments.assert_called_once_with(state)
+
+
+class StopAfterValidation(Exception):
+    pass

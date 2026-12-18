@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelsForPrefixes, pickerOptions } from '../src/components/ModelSelector';
+import { modelsForPrefixes, pickerOptions } from '@/components/ModelSelector';
 
 const us = 'bedrock/us.amazon.ergo-1.0';
 const global = 'bedrock/global.amazon.ergo-1.0';

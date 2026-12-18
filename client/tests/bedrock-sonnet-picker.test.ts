@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelsForPrefixes } from '../src/components/ModelSelector';
+import { modelsForPrefixes } from '@/components/ModelSelector';
 
 const sonnet55 = 'bedrock/claude-sonnet-5.5';
 

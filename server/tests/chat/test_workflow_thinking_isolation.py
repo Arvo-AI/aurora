@@ -8,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
 from chat.backend.agent.utils.message_content import extract_text_from_content
 
@@ -38,6 +38,7 @@ def workflow(monkeypatch):
     spec = importlib.util.spec_from_file_location("_thinking_test_workflow", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "chat.backend.agent.workflow", module)
     monkeypatch.setattr(module.Workflow, "get_compiled_workflow", lambda self: MagicMock())
     return module.Workflow(MagicMock(), "test-session")
 
@@ -139,3 +140,48 @@ def test_plain_string_reply_and_per_turn_reset(workflow):
     thought_only = AIMessage(id="reply", content=[BLOCKS[0]])
     assert run_stream(workflow, [], thought_only, thought_only)[1] == [""]
     assert extract_text_from_content(thought_only.content) == ""
+
+
+@pytest.mark.parametrize("reject", [False, True], ids=["agent-awaits-rail", "image-rejection"])
+def test_turn_owns_its_input_rail(workflow, monkeypatch, reject):
+    from chat.backend.agent.ergo import ERGO_OPENROUTER_ID, ErgoImageInputError, validate_image_model
+    from chat.backend.agent.workflow import _guardrail_task_var
+
+    async def exercise():
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        calls = []
+
+        async def check(text):
+            calls.append(text)
+            started.set()
+            try:
+                if reject:
+                    await asyncio.Future()  # Would outlive the rejected turn without cleanup.
+                return "checked"
+            finally:
+                await asyncio.sleep(0)  # Cancellation alone does not finish async cleanup.
+                finished.set()
+
+        monkeypatch.setattr(sys.modules["guardrails.input_rail"], "check_input", check)
+
+        async def events(*args, **kwargs):
+            await started.wait()
+            if reject:
+                validate_image_model(ERGO_OPENROUTER_ID)
+            assert await _guardrail_task_var.get() == "checked"
+            yield {"event": "on_chain_end"}
+
+        workflow.app.astream_events = events
+        state = SimpleNamespace(messages=[HumanMessage(content="Question")], session_id=None, user_id=None)
+        stream = workflow.stream(state)
+        if reject:
+            with pytest.raises(ErgoImageInputError):
+                await anext(stream)
+        else:
+            assert [item async for item in stream] == []
+        assert calls == ["Question"]
+        assert finished.is_set()  # Check *before* asyncio.run cancels leftover tasks at shutdown.
+        assert _guardrail_task_var.get() is None
+
+    asyncio.run(exercise())

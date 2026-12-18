@@ -267,7 +267,9 @@ class Agent:
         # ------------------------------------------------------------------
         # 1. Pre-run enrichment & quick logging
         # ------------------------------------------------------------------
-        has_images = has_image_content(state.messages)
+        # Validate the same window we send: at most ctx_len previous messages plus this turn.
+        turn_messages = state.messages[-(self.ctx_len + 1):]
+        has_images = has_image_content(turn_messages)
         model_name = state.model or (ModelConfig.VISION_MODEL if has_images else ModelConfig.MAIN_MODEL)
         if has_images:
             validate_image_model(model_name)
@@ -826,10 +828,7 @@ class Agent:
                 # Prepare chat history for the agent - handle LangChain message objects
                 chat_history = []
                 
-                # Use only the last self.ctx_len messages from history (exclude the current user message)
-                prev_messages = state.messages[:-1]
-                if len(prev_messages) > self.ctx_len:
-                    prev_messages = prev_messages[-self.ctx_len:]
+                prev_messages = turn_messages[:-1]
 
                 # Build chat_history by preserving original LangChain message objects
                 # so that AIMessage(tool_calls) → ToolMessage pairs stay intact
@@ -970,8 +969,8 @@ class Agent:
 
                 # Execute the agent - get current query from last message
                 # For multimodal messages, we need to preserve the entire structure
-                if isinstance(state.messages[-1], HumanMessage):
-                    current_query = state.messages[-1].content
+                if isinstance(turn_messages[-1], HumanMessage):
+                    current_query = turn_messages[-1].content
                     # If content is a list (multimodal), extract just the text for the query
                     # but keep the full message structure in chat_history
                     if isinstance(current_query, list):
@@ -984,10 +983,10 @@ class Agent:
                                 text_parts.append(part)
                         current_query = ' '.join(text_parts)
                         logging.info(f"Extracted text from multimodal message: {current_query}")
-                elif isinstance(state.messages[-1], dict):
-                    current_query = state.messages[-1].get("content", "")
+                elif isinstance(turn_messages[-1], dict):
+                    current_query = turn_messages[-1].get("content", "")
                 else:
-                    current_query = str(state.messages[-1])
+                    current_query = str(turn_messages[-1])
                     
                 # Inject conversation context to help agent remember original goals
                 context_injection = ""
@@ -1028,7 +1027,7 @@ class Agent:
                         agent_messages.append(msg)
                 
                 # Add current query as HumanMessage
-                last_message = state.messages[-1]
+                last_message = turn_messages[-1]
                 if isinstance(last_message, HumanMessage) and isinstance(last_message.content, list):
                     # Multimodal message - use directly
                     agent_messages.append(HumanMessage(content=last_message.content))

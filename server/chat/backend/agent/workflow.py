@@ -1054,11 +1054,10 @@ class Workflow:
         history_prefix_len = len(input_state.messages) - new_turn_input_count
         self._history_prefix_len = history_prefix_len
 
-        # --- Input rail: fire check concurrently with persistence + LangGraph setup ---
+        # Derive the rail input from the current turn, not the restored history.
         from guardrails.input_rail import check_input
         last_msg = input_state.messages[-1] if input_state.messages else None
-        msg_text: Optional[str] = None
-        is_scaffold = False
+        rail_text: Optional[str] = None
 
         if last_msg and hasattr(last_msg, "type") and last_msg.type == "human":
             # Skip persistence for scaffold messages (background prompts, not user input)
@@ -1072,11 +1071,10 @@ class Workflow:
                 last_msg.content,
             )
             # Skip guardrails for PR change-gating reviews (PR title/body is GitHub API
-            # data, not user input to Aurora). Otherwise fire concurrently — the result
-            # is awaited in agent.py (agentic_tool_flow) right before the LLM call.
+            # data, not user input to Aurora). The agent awaits the check before its LLM call.
             is_pr_review = getattr(input_state, "is_pr_review", False)
             if msg_text and not is_pr_review:
-                _guardrail_task_var.set(asyncio.create_task(check_input(msg_text)))
+                rail_text = msg_text
 
             if input_state.session_id and input_state.user_id and not is_scaffold:
                 from chat.backend.agent.utils.immediate_save_handler import handle_immediate_save
@@ -1103,6 +1101,11 @@ class Workflow:
         }
         _USAGE_UPDATE_INTERVAL = 3  # Yield usage_update every N output chunks
 
+        # The graph runs in a copied context. Retain the task here even if a node
+        # clears its own ContextVar or rejects the turn before awaiting the check.
+        previous_rail = _guardrail_task_var.get()
+        rail_task = asyncio.create_task(check_input(rail_text)) if rail_text else None
+        _guardrail_task_var.set(rail_task)
         try:
             async for event in self.app.astream_events(input_state, self.config, version="v2"):
                 _event_count += 1
@@ -1332,6 +1335,11 @@ class Workflow:
         except Exception as stream_exception:
             logger.exception(f"[WORKFLOW STREAM ERROR] Exception in workflow stream for session {input_state.session_id}: {stream_exception}")
             raise
+        finally:
+            _guardrail_task_var.set(previous_rail)
+            if rail_task is not None:
+                rail_task.cancel()  # No-op if the agent already awaited it.
+                await asyncio.gather(rail_task, return_exceptions=True)
 
         # Consolidate message chunks and save final state
         self._consolidate_message_chunks()
