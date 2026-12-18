@@ -115,7 +115,9 @@ are consulted last, after the credential, write, pipeline and redirect checks,
 so `gsutil cat gs://b/x | bash` is still refused. The words must be typed next
 to each other: with an option among them (`gsutil -m rm cat`) the option may
 have taken the real operation as its value, so the command is refused and told
-to put options last. `cat` returns whatever the
+to put options last. The one exception is `gsutil -i <account>`, which
+`cloud_exec` inserts itself for an impersonated connection and which is known to
+take a value (`VALUE_OPTIONS_BEFORE_OPERATION`). `cat` returns whatever the
 object holds; the org policy templates already allowed `gsutil cat`.
 
 `describe_rejection()` returns why a command was refused, and

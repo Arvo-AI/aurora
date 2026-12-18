@@ -682,6 +682,27 @@ def test_storage_read_whose_group_an_option_took_is_blocked():
     assert not is_read_only_command("gcloud --log-http storage cat gs://bucket/o")
 
 
+@pytest.mark.parametrize("command", [
+    # What cloud_exec runs for an impersonated connection: it inserts the account.
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com cat gs://bucket/app.log",
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com du -sh gs://bucket",
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com stat gs://bucket/app.log",
+])
+def test_storage_read_as_an_impersonated_account_is_allowed(command):
+    assert is_read_only_command(command), describe_rejection(command)
+
+
+@pytest.mark.parametrize("command", [
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com rm gs://bucket/app.log",
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com cp cat gs://bucket/o",
+    "gsutil -i reader@shop-prod.iam.gserviceaccount.com -m rm cat",
+    "gsutil -i -m rm cat",
+    "gcloud storage -i x cat gs://bucket/o",  # -i is gsutil's, not gcloud's
+])
+def test_the_account_option_does_not_hide_a_write(command):
+    assert not is_read_only_command(command), command
+
+
 def test_storage_read_with_its_options_last_is_allowed():
     assert is_read_only_command("gcloud storage cat gs://bucket/app.log --project p")
     assert is_read_only_command("gsutil du -sh gs://bucket")

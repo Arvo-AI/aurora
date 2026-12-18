@@ -1298,6 +1298,9 @@ def _backfill_org(cursor, org_id: str, backfill: dict) -> int:
         "SELECT org_id, 'allow', %s, %s, %s, 'system', 'template', enabled, scope "
         "FROM org_command_policies "
         "WHERE org_id = %s AND mode = 'allow' AND source = 'template' AND pattern = %s "
+        # Locked, so an admin's edit or removal of that rule that is under way
+        # finishes first and what is copied is the rule as they left it.
+        "FOR UPDATE "
         "ON CONFLICT (org_id, mode, pattern, source) DO NOTHING",
         (rule["pattern"], rule["description"], rule["priority"], org_id, backfill["beside"]),
     )
