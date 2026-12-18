@@ -12,6 +12,7 @@ from typing import Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
+from chat.backend.agent.ergo import ERGO_DEFAULT_MAX_TOKENS, ERGO_OPENROUTER_ID
 from chat.backend.agent.utils.cache_control import CACHE_STYLE_CACHE_CONTROL
 from .base_provider import BaseLLMProvider
 from ..model_mapper import ModelMapper
@@ -63,6 +64,8 @@ class OpenRouterProvider(BaseLLMProvider):
             "max_retries": 3,
             "stream_usage": True,
         }
+        if openrouter_model == ERGO_OPENROUTER_ID:
+            config["max_tokens"] = ERGO_DEFAULT_MAX_TOKENS
         config.update(kwargs)
 
         return ChatOpenAI(**config)

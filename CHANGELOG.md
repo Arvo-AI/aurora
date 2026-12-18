@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Claude Sonnet 5.5 is selectable on Bedrock. The setup examples now use 5.5 instead of the retiring Sonnet 4.5; existing model pins are unchanged.
+- Amazon Ergo 1.0 is selectable for text chat and configurable for RCA through OpenRouter or Amazon Bedrock. The Bedrock picker uses the US profile in supported US regions and only offers Global when explicitly configured.
 
 ### Added
 - Alerts straight from Google Cloud Monitoring and Vercel. Each sends its

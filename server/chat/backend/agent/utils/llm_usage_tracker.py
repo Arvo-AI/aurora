@@ -10,6 +10,10 @@ from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from .openrouter_pricing_service import get_pricing_service
 from .provider_pricing_service import get_provider_pricing_service
+from chat.backend.agent.bedrock_sonnet import SONNET_55_PICK, SONNET_55_PROFILE_GEOS, is_bedrock_sonnet_55
+from chat.backend.agent.ergo import (
+    ERGO_GLOBAL_PROFILE, ERGO_OPENROUTER_ID, ERGO_PROFILES, ERGO_US_PROFILE, ergo_catalog_id,
+)
 from .cache_control import claude_family
 from .usage_normalizer import normalize_usage
 
@@ -41,6 +45,14 @@ class LLMUsageTracker:
     """Tracks LLM usage including token counting and cost calculation"""
 
     MODEL_PRICING = {
+        # Ergo: USD per 1K tokens, with the Bedrock profile's own rates already included.
+        ERGO_OPENROUTER_ID: {"input": 0.001, "output": 0.003, "cached_input": 0.00003},
+        f"bedrock/{ERGO_GLOBAL_PROFILE}": {
+            "input": 0.001, "output": 0.003, "cached_input": 0.00003, "cache_write": 0.00125,
+        },
+        f"bedrock/{ERGO_US_PROFILE}": {
+            "input": 0.0011, "output": 0.0033, "cached_input": 0.000033, "cache_write": 0.001375,
+        },
         # OpenAI (direct API pricing per 1K tokens)
         # cached_input = automatic prompt caching discount
         "openai/gpt-6-astra": {"input": 0.010, "output": 0.050, "cached_input": 0.001},
@@ -60,6 +72,7 @@ class LLMUsageTracker:
         # Anthropic (cached input = 90% discount)
         "anthropic/claude-opus-5.5": {"input": 0.004, "output": 0.020, "cached_input": 0.0002},
         "anthropic/claude-opus-5-5": {"input": 0.004, "output": 0.020, "cached_input": 0.0002},
+        "anthropic/claude-sonnet-5.5": {"input": 0.002, "output": 0.010, "cached_input": 0.0001},
         "anthropic/claude-sonnet-5": {"input": 0.002, "output": 0.010, "cached_input": 0.0002},
         # Haiku 5.5 base tier (prompts up to 100K tokens). Above that Anthropic bills 5x.
         "anthropic/claude-haiku-5.5": {"input": 0.0001, "output": 0.0005, "cached_input": 0.00001},
@@ -189,6 +202,13 @@ class LLMUsageTracker:
 
         Only regional endpoints carry a premium; global endpoints bill at the direct rate.
         """
+        native = model_name.removeprefix("bedrock/")
+        if native in SONNET_55_PROFILE_GEOS:
+            return 1.0 if SONNET_55_PROFILE_GEOS[native] == "global" else cls._REGIONAL_PREMIUM_MULTIPLIER
+        if model_name == SONNET_55_PICK:
+            provider_mode = "bedrock"  # The picker pins Bedrock even in direct mode.
+        if native in ERGO_PROFILES:
+            return 1.0  # The profile-specific row already includes any regional premium.
         mode = (provider_mode or "").lower()
 
         # Bedrock: Aurora routes through geo CRIS (us./eu./apac.) which is +10% over global.
@@ -268,6 +288,8 @@ class LLMUsageTracker:
         if provider_mode is None:
             provider_mode = os.getenv("LLM_PROVIDER_MODE")
 
+        model_name = ergo_catalog_id(model_name)
+
         try:
             pricing = None
             # The regional premium is baked into the static list price only; dynamic
@@ -275,7 +297,8 @@ class LLMUsageTracker:
             using_static_pricing = False
 
             if use_dynamic_pricing:
-                if provider_mode == "openrouter":
+                if (provider_mode == "openrouter" and model_name.removeprefix("bedrock/") not in ERGO_PROFILES
+                        and not is_bedrock_sonnet_55(model_name)):
                     try:
                         pricing_service = get_pricing_service()
                         pricing = pricing_service.get_model_pricing(model_name)

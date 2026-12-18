@@ -72,7 +72,7 @@ A clean pick like **Claude Opus 4.7** is then translated to that provider's nati
 | | `anthropic/claude-opus-4.6` | Previous generation flagship |
 | | `anthropic/claude-sonnet-4.6` | Previous generation balanced |
 | | `anthropic/claude-opus-4.5` | Previous generation flagship |
-| | `anthropic/claude-sonnet-4.5` | Balanced quality and speed |
+| | `anthropic/claude-sonnet-4.5` | Legacy on Bedrock; see the migration note below |
 | | `anthropic/claude-haiku-5.5` | Fast, affordable |
 | | `anthropic/claude-3.5-sonnet` | Widely used, reliable |
 | | `anthropic/claude-3-haiku` | Legacy Claude 3 |
@@ -93,7 +93,10 @@ A clean pick like **Claude Opus 4.7** is then translated to that provider's nati
 | **Ollama** | `ollama/llama3.1` | Meta's Llama 3.1 (8B/70B) |
 | | `ollama/qwen2.5` | Alibaba's Qwen 2.5 (various sizes) |
 | | Any model via `ollama pull` | |
-| **AWS Bedrock** | `bedrock/us.anthropic.claude-sonnet-4-5-v1:0` | Native mode: a Bedrock **inference-profile** id (region-prefixed `us.`/`eu.`/`apac.`) |
+| **OpenRouter** | `amazon/ergo-1.0` | Amazon Ergo 1.0, text and tools, 1M context |
+| **AWS Bedrock** | `bedrock/us.amazon.ergo-1.0` | Amazon Ergo 1.0, US cross-region inference |
+| | `bedrock/global.amazon.ergo-1.0` | Same model, explicitly global routing |
+| | `bedrock/eu.anthropic.claude-sonnet-5-5` | Claude Sonnet 5.5 via the EU inference profile |
 | | `bedrock/us.anthropic.claude-haiku-5-5` | Faster, cheaper Claude on Bedrock |
 | | Gateway: the model name your gateway expects | Gateway mode passes the suffix through to your OpenAI-compatible endpoint |
 
@@ -221,7 +224,7 @@ Use [AWS Bedrock](https://aws.amazon.com/bedrock/) for Claude (and other Bedrock
 Bedrock is configured by an admin via environment variables. There are two ways to route models to it:
 
 - **`LLM_PROVIDER_MODE=bedrock`** (recommended for native mode) — every model picked in the app (e.g. "Claude Opus 4.7") routes through Bedrock automatically, translated to the matching inference-profile id (region-aware). No `bedrock/` prefix and no per-model configuration needed; the picker shows clean model names.
-- **`LLM_PROVIDER_MODE=direct`** + explicit `bedrock/<id>` model ids (e.g. `MAIN_MODEL=bedrock/us.anthropic.claude-sonnet-4-5-v1:0`) — pin specific Bedrock ids per model. Use this for **gateway mode**, where the model name is whatever your gateway expects.
+- **`LLM_PROVIDER_MODE=direct`** + explicit `bedrock/<id>` model ids (e.g. `MAIN_MODEL=bedrock/eu.anthropic.claude-sonnet-5-5`) — pin specific Bedrock ids per model. Use this for **gateway mode**, where the model name is whatever your gateway expects.
 
 #### Gateway mode (OpenAI-compatible endpoint)
 
@@ -240,7 +243,7 @@ MAIN_MODEL=bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0   # the model name 
 
 #### Native mode (AWS SDK)
 
-For talking to AWS Bedrock directly. Requires a region plus AWS credentials (or an IAM role). On-demand Claude models on Bedrock require an **inference-profile id** (region-prefixed, e.g. `us.anthropic.claude-sonnet-4-5-v1:0`), not the bare model id.
+For talking to AWS Bedrock directly. Requires a region plus AWS credentials (or an IAM role). On-demand Claude models on Bedrock require an **inference-profile id** (region-prefixed, e.g. `eu.anthropic.claude-sonnet-5-5`), not the bare model id.
 
 ```bash
 # Required: AWS region (falls back to AWS_REGION / AWS_DEFAULT_REGION)
@@ -257,7 +260,7 @@ BEDROCK_SECRET_ACCESS_KEY=...
 
 # Recommended: route every model pick through Bedrock with clean model names.
 LLM_PROVIDER_MODE=bedrock
-MAIN_MODEL=anthropic/claude-sonnet-5   # auto-translated to us.anthropic.claude-sonnet-5
+MAIN_MODEL=bedrock/claude-sonnet-5.5   # auto-translated to us.anthropic.claude-sonnet-5-5
 ```
 
 **Inference-profile geo:** the geo prefix (`us.` / `eu.` / `apac.`) is derived from
@@ -266,6 +269,32 @@ which bill at the direct list price rather than the ~10% cross-region (geo CRIS)
 premium; boto3 still signs against `AWS_REGION` / `AWS_DEFAULT_REGION` (default
 `us-east-1`). Claude Fable 5 / 5.1 are only published as `us.` and `global.` profiles,
 so on an EU or APAC install those two automatically route to `global.`.
+
+**Migrating from Sonnet 4.5:** On Bedrock, [Sonnet 4.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-5.html) is Legacy. In commercial regions, public extended access starts January 8, 2027 and the model retires April 8, 2027 (April 27 in GovCloud). Update any `MAIN_MODEL`, `RCA_MODEL` or other override pinned to 4.5; Aurora does not silently redirect those IDs.
+
+Select **Claude Sonnet 5.5** in the Bedrock picker or set `RCA_MODEL=bedrock/claude-sonnet-5.5` to use it for background investigations. With `BEDROCK_REGION=eu-west-1`, Aurora resolves that name to `eu.anthropic.claude-sonnet-5-5`. Global routing is opt-in. If your role restricts model ARNs, allow the new inference profile and its destination foundation models before switching. [Sonnet 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html) uses adaptive thinking and does not support forced tool choice; start a fresh conversation when changing models to avoid replaying model-bound thinking blocks.
+
+**Amazon Ergo 1.0:** To use Ergo for text chat, select it in the model picker. For
+background investigations on a US deployment, set:
+
+```bash
+LLM_PROVIDER_MODE=bedrock
+BEDROCK_REGION=us-east-1
+RCA_MODEL=bedrock/us.amazon.ergo-1.0
+```
+
+The picker offers the US profile in the four supported US commercial regions.
+It offers the Global profile only with `BEDROCK_REGION=global` and a supported
+source region. There is no EU or single-region profile: deployments requiring
+EU residency should use another model. A gateway must accept the chosen profile
+ID. For OpenRouter, use `LLM_PROVIDER_MODE=openrouter` and `amazon/ergo-1.0`
+instead. Ergo accepts text only. If the conversation includes an image, select a
+vision-capable model in chat. Aurora does not send the image to Ergo or silently
+switch an explicit selection to `VISION_MODEL`. When no model is selected, image
+turns use `VISION_MODEL`; set it to a vision-capable model if `MAIN_MODEL` is Ergo.
+See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html)
+for supported regions and pricing, or the [OpenRouter catalog](https://openrouter.ai/amazon/ergo-1.0)
+for that route.
 
 **Requirements (native mode):**
 - A Bedrock-enabled AWS account with access to the chosen model granted in the Bedrock console.
@@ -413,7 +442,7 @@ Use a small model. Flash-Lite still thinks at its minimum setting, so the select
 
 ### Bedrock: "on-demand throughput isn't supported"
 
-- Native mode requires an **inference-profile id**, not the bare model id. Use a region-prefixed id such as `bedrock/us.anthropic.claude-sonnet-4-5-v1:0` (`us.`/`eu.`/`apac.`).
+- Native mode requires an **inference-profile id**, not the bare model id. Use a region-prefixed id such as `bedrock/eu.anthropic.claude-sonnet-5-5` for Sonnet 5.5 in Ireland.
 
 ### Bedrock: "Unable to locate credentials" / "NoRegionError"
 

@@ -16,6 +16,8 @@ from .llm_context_manager import LLMContextManager
 from ..llm import LLMManager
 from .llm_usage_tracker import LLMUsageTracker
 from utils.db.connection_pool import db_pool
+from chat.backend.agent.bedrock_sonnet import SONNET_55_PICK, is_bedrock_sonnet_55
+from chat.backend.agent.ergo import ERGO_OPENROUTER_ID, ERGO_PROFILES, ergo_catalog_id
 from chat.backend.agent.model_mapper import ModelMapper
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,10 @@ class ChatContextManager:
     # Model context limits (tokens) - leaving some buffer for system prompts and tool calls
     # Keys use OpenRouter format (dot notation) since ModelMapper resolves to this
     MODEL_CONTEXT_LIMITS = {
+        SONNET_55_PICK: 950000,  # 1M - 50K buffer
+        "anthropic/claude-sonnet-5.5": 950000,
+        ERGO_OPENROUTER_ID: 950000,  # 1M - 50K buffer
+        **{f"bedrock/{p}": 950000 for p in ERGO_PROFILES},
         "openai/gpt-6-astra": 1000000,  # 1.05M - 50K buffer
         "openai/gpt-5.6-sol": 950000,  # 1M - 50K buffer
         "openai/gpt-5.6-terra": 950000,  # 1M - 50K buffer
@@ -91,6 +97,9 @@ class ChatContextManager:
     @classmethod
     def get_context_limit(cls, model_name: str) -> int:
         """Get the context limit for a specific model."""
+        if is_bedrock_sonnet_55(model_name):
+            return cls.MODEL_CONTEXT_LIMITS[SONNET_55_PICK]
+        model_name = ergo_catalog_id(model_name)
         # Resolve via ModelMapper so all name variants (dash/dot) map correctly
         try:
             resolved = ModelMapper.get_native_name(model_name, "openrouter")

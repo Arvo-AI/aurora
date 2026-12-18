@@ -39,6 +39,9 @@ interface ModelSelectorProps {
 
 // Pricing information mapping (input/output per 1M tokens)
 const modelPricing: Record<string, string> = {
+  'amazon/ergo-1.0': '$1/$3 per 1M tokens (input/output)',
+  'bedrock/us.amazon.ergo-1.0': '$1.10/$3.30 per 1M tokens (input/output)',
+  'bedrock/global.amazon.ergo-1.0': '$1/$3 per 1M tokens (input/output); global routing',
   'openai/gpt-6-astra': 'Premium Cost ($10/$50 per 1M)',
   'openai/gpt-5.6-sol': 'High Cost ($4/$20 per 1M)',
   'openai/gpt-5.6-terra': 'Medium Cost ($2/$12 per 1M)',
@@ -47,6 +50,7 @@ const modelPricing: Record<string, string> = {
   'anthropic/claude-fable-5.1': 'Premium Cost ($10/$50 per 1M)',
   'anthropic/claude-fable-5': 'Premium Cost ($10/$50 per 1M)',
   'anthropic/claude-opus-5.5': 'High Cost ($4/$20 per 1M)',
+  'bedrock/claude-sonnet-5.5': 'Bedrock Standard: $2.20/$11 per 1M in EU; $2/$10 Global',
   'anthropic/claude-sonnet-5': 'Medium Cost ($2/$10 per 1M)',
   'anthropic/claude-haiku-5.5': 'Lowest Cost ($0.10/$0.50 per 1M up to 100K prompt tokens; $0.50/$2.50 above)',
   'anthropic/claude-sonnet-4.6': 'Medium Cost ($3/$15 per 1M)',
@@ -70,6 +74,8 @@ type ModelOverrides = Partial<Pick<ModelOption, 'hasReasoning' | 'isSlow' | 'con
 
 // Display label for each id prefix, so rows below don't repeat the provider name.
 const providerLabels: Record<string, string> = {
+  amazon: 'Amazon',
+  bedrock: 'Amazon Bedrock',
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
@@ -83,8 +89,12 @@ const modelCatalog: Array<[string, string, ModelTier, ModelOverrides?]> = [
   ['anthropic/claude-fable-5.1', 'Claude Fable 5.1', 'premium', { isSlow: true }],
   ['anthropic/claude-fable-5', 'Claude Fable 5', 'premium', { isSlow: true }],
   ['anthropic/claude-opus-5.5', 'Claude Opus 5.5', 'premium', { isSlow: true }],
+  ['bedrock/claude-sonnet-5.5', 'Claude Sonnet 5.5', 'pro'],
   ['anthropic/claude-sonnet-5', 'Claude Sonnet 5', 'pro'],
   ['anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'free'],
+  ['amazon/ergo-1.0', 'Amazon Ergo 1.0', 'pro'],
+  ['bedrock/us.amazon.ergo-1.0', 'Amazon Ergo 1.0 (US)', 'pro'],
+  ['bedrock/global.amazon.ergo-1.0', 'Amazon Ergo 1.0 (Global)', 'pro'],
   ['openai/gpt-6-astra', 'GPT-6 Astra', 'premium'],
   ['openai/gpt-5.6-sol', 'GPT-5.6 Sol', 'premium'],
   ['openai/gpt-5.6-terra', 'GPT-5.6 Terra', 'pro'],
@@ -120,31 +130,30 @@ const modelOptions: ModelOption[] = modelCatalog.map(([id, displayName, tier, ov
 
 interface PickerConfig {
   prefixes: string[] | null;
+  extra_model_ids?: string[];
 }
 
-function modelsForPrefixes(prefixes: string[] | null): ModelOption[] {
-  // OpenRouter / no keys: full catalog minus Vertex-only ids (those are not Google AI / OpenRouter picks).
-  if (!prefixes) {
-    return modelOptions.filter((m) => m.id.split('/')[0] !== 'vertex');
-  }
+function routesForModel(model: ModelOption, prefixes: string[] | null, extraIds: string[]): ModelOption[] {
+  const prefix = model.id.split('/')[0];
+  if (prefix === 'amazon' || prefix === 'bedrock') return extraIds.includes(model.id) ? [model] : [];
+  if (!prefixes) return prefix === 'vertex' ? [] : [model];
 
-  const out: ModelOption[] = [];
-  for (const model of modelOptions) {
-    const prefix = model.id.split('/')[0];
-    if (prefix === 'openai' && prefixes.includes('openai')) {
-      out.push(model);
-    } else if (prefix === 'anthropic' && (prefixes.includes('anthropic') || prefixes.includes('bedrock'))) {
-      out.push(model);
-    } else if (prefix === 'google') {
-      if (prefixes.includes('google')) out.push(model);
-      if (prefixes.includes('vertex')) {
-        out.push({ ...model, id: `vertex/${model.name}` });
-      }
-    } else if (prefix === 'vertex' && prefixes.includes('vertex')) {
-      out.push(model);
-    }
+  const enabled = prefixes.includes(prefix) || (prefix === 'anthropic' && prefixes.includes('bedrock'));
+  const routes = enabled ? [model] : [];
+  if (prefix === 'google' && prefixes.includes('vertex')) {
+    routes.push({ ...model, id: `vertex/${model.name}` });
   }
-  return out;
+  return routes;
+}
+
+export function modelsForPrefixes(prefixes: string[] | null, extraIds: string[] = []): ModelOption[] {
+  return modelOptions.flatMap(model => routesForModel(model, prefixes, extraIds));
+}
+
+export function pickerOptions(picker: PickerConfig | undefined, error: Error | null): ModelOption[] {
+  // A failed revalidation leaves the last successful config in the query cache.
+  if (picker) return modelsForPrefixes(picker.prefixes, picker.extra_model_ids);
+  return error ? modelsForPrefixes(null) : [];
 }
 
 export default function ModelSelector({ 
@@ -159,18 +168,14 @@ export default function ModelSelector({
     jsonFetcher,
     { staleTime: 60_000 },
   );
-  const visibleModels = useMemo(() => {
-    if (pickerError) return modelsForPrefixes(null);
-    if (!picker) return [];
-    return modelsForPrefixes(picker.prefixes);
-  }, [picker, pickerError]);
+  const visibleModels = useMemo(() => pickerOptions(picker, pickerError), [picker, pickerError]);
 
   // Load saved model from localStorage on mount, then drop anything this
   // deployment cannot actually serve (e.g. GPT under Vertex). Only reconcile
   // once the picker config is known: the error fallback catalog is display-only,
   // so persisting against it would discard a valid saved choice (e.g. Vertex).
   useEffect(() => {
-    if (!picker) return;
+    if (!picker || pickerError) return;
 
     const catalog = visibleModels;
     if (catalog.length === 0) return;
@@ -190,7 +195,7 @@ export default function ModelSelector({
     } else if (candidate !== savedModel) {
       localStorage.setItem('selectedModel', candidate);
     }
-  }, [picker, visibleModels]);
+  }, [picker, pickerError, visibleModels]);
 
   const handleModelSelect = (modelId: string) => {
     onModelChange(modelId);

@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from dataclasses import dataclass
 
+from chat.backend.agent.bedrock_sonnet import SONNET_55, SONNET_55_PICK, is_bedrock_sonnet_55
+from chat.backend.agent.ergo import ERGO_OPENROUTER_ID, ERGO_PROFILES, ergo_catalog_id
+
 logger = logging.getLogger(__name__)
 
 # Longer prefixes first: "us." is a prefix of "us-gov."
@@ -72,7 +75,15 @@ class ModelCutoffManager:
         def cutoff_date(year: int, month: int, day: int = 1) -> datetime:
             return datetime(year, month, day, tzinfo=timezone.utc)
 
-        models = {}
+        # AWS publishes June 2026 (month precision); Ergo accepts text only.
+        models = {
+            SONNET_55_PICK: ModelInfo(SONNET_55, "bedrock", cutoff_date(2026, 6), True, True),
+            ERGO_OPENROUTER_ID: ModelInfo("ergo-1.0", "openrouter", cutoff_date(2026, 6), supports_reasoning=True),
+            **{
+                f"bedrock/{p}": ModelInfo(p, "bedrock", cutoff_date(2026, 6), supports_reasoning=True)
+                for p in ERGO_PROFILES
+            },
+        }
 
         # OpenAI Models (via OpenRouter)
         # Dates are the "knowledge cutoff" published on each model's page at
@@ -115,6 +126,9 @@ class ModelCutoffManager:
         anthropic_models = {
             "anthropic/claude-opus-5.5": ModelInfo(
                 "claude-opus-5-5", "anthropic", cutoff_date(2026, 6, 1), True, True
+            ),
+            "anthropic/claude-sonnet-5.5": ModelInfo(
+                SONNET_55, "anthropic", cutoff_date(2026, 6), True, True
             ),
             "anthropic/claude-sonnet-5": ModelInfo(
                 "claude-sonnet-5", "anthropic", cutoff_date(2026, 1, 1), True, True
@@ -270,6 +284,9 @@ class ModelCutoffManager:
         if not model_name:
             return None
 
+        if is_bedrock_sonnet_55(model_name):
+            return self.models[SONNET_55_PICK]
+        model_name = ergo_catalog_id(model_name)
         # Direct lookup first
         if model_name in self.models:
             return self.models[model_name]

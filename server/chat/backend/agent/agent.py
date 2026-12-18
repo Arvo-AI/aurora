@@ -2,9 +2,11 @@ from langchain_core.messages import ToolMessage, AIMessage, HumanMessage
 import logging
 import os
 from chat.backend.agent.db import PostgreSQLClient
+from chat.backend.agent.ergo import ERGO_DEFAULT_MAX_TOKENS, ERGO_OPENROUTER_ID, validate_image_model
 from chat.backend.agent.llm import LLMManager, ModelConfig
 from chat.backend.agent.model_mapper import ModelMapper
 from chat.backend.agent.providers import create_chat_model, get_registry
+from chat.backend.agent.utils.message_content import has_image_content
 from chat.backend.agent.utils.state import State
 from chat.backend.agent.utils.tool_context_capture import ToolContextCapture
 from langchain_core.tools import StructuredTool
@@ -265,6 +267,10 @@ class Agent:
         # ------------------------------------------------------------------
         # 1. Pre-run enrichment & quick logging
         # ------------------------------------------------------------------
+        has_images = has_image_content(state.messages)
+        model_name = state.model or (ModelConfig.VISION_MODEL if has_images else ModelConfig.MAIN_MODEL)
+        if has_images:
+            validate_image_model(model_name)
         self._log_attachments(state)
         self._fetch_session_files(state)
         
@@ -480,35 +486,6 @@ class Agent:
                         pass
             except Exception as e:
                 logging.debug(f"Prefix cache registration failed: {e}")
-            # Check if state contains multimodal content to determine model
-            has_images = False
-            try:
-                for message in state.messages:
-                    if hasattr(message, 'content') and isinstance(message.content, list):
-                        for content_part in message.content:
-                            if isinstance(content_part, dict) and content_part.get('type') == 'image_url':
-                                has_images = True
-                                break
-                    if has_images:
-                        break
-            except Exception as e:
-                logging.warning(f"Error checking for multimodal content: {e}")
-                
-            # Determine which model to use based on user selection and content type
-            if state.model:
-                # Use selected model from frontend
-                model_name = state.model
-                logging.info(f"Using user-selected model for agentic workflow: {model_name}")
-            elif has_images:
-                # Fall back to vision model for images if no model selected
-                model_name = ModelConfig.VISION_MODEL
-                logging.info(f"Using vision model for agentic workflow: {model_name}")
-            else:
-                # Default main model
-                model_name = ModelConfig.MAIN_MODEL
-                logging.info(f"Using default main model for agentic workflow: {model_name}")
-            
-            
             # Create a custom callback for tracking LLM usage
             class AgentLLMUsageCallback(BaseCallbackHandler):
                 """Tracks LLM usage using provider-reported usage_metadata."""
@@ -635,6 +612,9 @@ class Agent:
 
             def _build_streaming_llm(name: str, routing_phase: Optional[str] = None, **model_options):
                 """Streaming chat model for ``name`` with its own usage callback."""
+                # Background routing can choose another model after the initial input check.
+                if has_images:
+                    validate_image_model(name)
                 # Detect the actual provider from model prefix (e.g., "google/gemini-3.1-pro" → "google")
                 detected = ModelMapper.detect_provider(name)
                 direct_only = detected in _DIRECT_ONLY_PROVIDERS
@@ -686,6 +666,8 @@ class Agent:
                     openrouter_model_kwargs["extra_body"] = {"reasoning": reasoning_cfg}
                     logging.info(f"Enabled reasoning effort=high for {openrouter_model_name} via OpenRouter (exclude={not is_background})")
 
+                if openrouter_model_name == ERGO_OPENROUTER_ID:
+                    model_options.setdefault("max_tokens", ERGO_DEFAULT_MAX_TOKENS)
                 llm = _ReasoningChatOpenAI(
                     model=openrouter_model_name,
                     temperature=self.llm_manager.main_llm.temperature,

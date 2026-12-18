@@ -28,6 +28,26 @@ from typing import Any
 _THINKING_BLOCK_TYPES = ("thinking", "reasoning")
 
 
+def has_image_content(prompt: Any) -> bool:
+    """Check the whole input: earlier image turns are sent to the model again."""
+    messages = getattr(prompt, "messages", prompt)
+    if not isinstance(messages, (list, tuple)):
+        messages = (messages,)
+    for message in messages:
+        if isinstance(message, dict):
+            content = message.get("content")
+        elif isinstance(message, tuple) and len(message) == 2:
+            _, content = message  # LangChain's (role, content) shorthand.
+        else:
+            content = getattr(message, "content", None)
+        if isinstance(content, list) and any(
+            isinstance(block, dict) and block.get("type") in ("image_url", "image", "input_image")
+            for block in content
+        ):
+            return True
+    return False
+
+
 def extract_text_from_content(content: Any, include_thinking: bool = False) -> str:
     """Return the text of a message ``content`` payload as one string.
 

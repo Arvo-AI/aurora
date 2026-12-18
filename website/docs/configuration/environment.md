@@ -285,7 +285,7 @@ OLLAMA_BASE_URL=http://host.docker.internal:11434
 
 One `bedrock` provider with two modes, auto-selected: set `BEDROCK_BASE_URL` for **gateway mode** (OpenAI-compatible endpoint in front of Bedrock), or leave it unset for **native mode** (AWS SDK). `BEDROCK_*` variables take precedence over the standard `AWS_*` ones.
 
-For native mode, set **`LLM_PROVIDER_MODE=bedrock`** to route clean model picks (e.g. `anthropic/claude-sonnet-5`) through Bedrock automatically — translated to the matching inference-profile id, region-aware. For gateway mode (or to pin specific ids), use `LLM_PROVIDER_MODE=direct` and point `MAIN_MODEL` (etc.) at an explicit `bedrock/<id>` model.
+For native mode, set **`LLM_PROVIDER_MODE=bedrock`** to route clean model picks (e.g. `anthropic/claude-sonnet-5.5`) through Bedrock automatically — translated to the matching inference-profile id, region-aware. For gateway mode (or to pin specific ids), use `LLM_PROVIDER_MODE=direct` and point `MAIN_MODEL` (etc.) at an explicit `bedrock/<id>` model.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -310,7 +310,7 @@ BEDROCK_ACCESS_KEY_ID=AKIA...          # or use BEDROCK_PROFILE / an IAM role
 BEDROCK_SECRET_ACCESS_KEY=...
 BEDROCK_SESSION_TOKEN=                  # omit unless using temporary / STS credentials
 LLM_PROVIDER_MODE=bedrock               # routes clean model picks through Bedrock
-MAIN_MODEL=anthropic/claude-sonnet-5    # auto-translated to us.anthropic.claude-sonnet-5
+MAIN_MODEL=bedrock/claude-sonnet-5.5    # resolves to us.anthropic.claude-sonnet-5-5
 ```
 
 ### Web Search
