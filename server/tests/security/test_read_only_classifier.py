@@ -663,6 +663,31 @@ def test_cloud_run_command_that_only_looks_like_a_read_is_blocked(command, expec
 
 
 @pytest.mark.parametrize("command", [
+    # The option takes `cp` / `rm` as its value, leaving only `... cat` to judge.
+    "gcloud storage --log-http cp cat gs://bucket/o",
+    "gcloud storage --log-http rm cat",
+    "gsutil -m cp cat gs://bucket/o",
+    "gsutil -m rm cat",
+    "gcloud storage --verbosity debug cat gs://bucket/o",
+])
+def test_storage_read_with_an_option_inside_it_is_blocked(command):
+    assert not is_read_only_command(command), command
+    assert describe_rejection(command) == (
+        "it puts an option ahead of 'cat', where the option can hide the operation; "
+        "put options last"), command
+
+
+def test_storage_read_whose_group_an_option_took_is_blocked():
+    # `storage` is the option's value here, so nothing says this is a storage read.
+    assert not is_read_only_command("gcloud --log-http storage cat gs://bucket/o")
+
+
+def test_storage_read_with_its_options_last_is_allowed():
+    assert is_read_only_command("gcloud storage cat gs://bucket/app.log --project p")
+    assert is_read_only_command("gsutil du -sh gs://bucket")
+
+
+@pytest.mark.parametrize("command", [
     "gcloud scheduler jobs run nightly",
     "gcloud workflows run wf",
     "kubectl run debug --image busybox",

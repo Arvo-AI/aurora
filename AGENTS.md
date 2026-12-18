@@ -112,7 +112,10 @@ command is stored without its CLI name (`run services list`), so
 as a leading program `cat` reads a local file — so `READ_OPERATIONS` lists
 `gsutil cat|du|stat` and `gcloud storage cat|du` as complete operations. They
 are consulted last, after the credential, write, pipeline and redirect checks,
-so `gsutil cat gs://b/x | bash` is still refused. `cat` returns whatever the
+so `gsutil cat gs://b/x | bash` is still refused. The words must be typed next
+to each other: with an option among them (`gsutil -m rm cat`) the option may
+have taken the real operation as its value, so the command is refused and told
+to put options last. `cat` returns whatever the
 object holds; the org policy templates already allowed `gsutil cat`.
 
 `describe_rejection()` returns why a command was refused, and

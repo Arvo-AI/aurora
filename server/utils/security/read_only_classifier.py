@@ -225,6 +225,7 @@ class SegmentFacts(NamedTuple):
     words: frozenset  # every operation word, for the CREDENTIAL_READS combos
     credential_words: frozenset  # words the credential rules are matched against
     group_rejection: str = ''  # why a command group's rules refuse it, see COMMAND_GROUPS
+    listed_read: bool = False  # one of READ_OPERATIONS, typed with no option inside it
 
 
 def split_segments(command: str) -> Optional[list[list[str]]]:
@@ -492,6 +493,7 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
                            "command runs; put options last" % hidden)
     else:
         group_rejection = ''
+    listed_read, listed_rejection = _listed_read(positionals)
     return SegmentFacts(
         executable=executable,
         verb=verb,
@@ -499,17 +501,32 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
         operation=tuple(operation),
         words=frozenset(w for token in operation for w in _split_words(token)),
         credential_words=frozenset(_credential_words_of(operation, verb_index)),
-        group_rejection=group_rejection,
+        group_rejection=group_rejection or listed_rejection,
+        listed_read=listed_read,
     )
 
 
-def _is_listed_read(operation: tuple) -> bool:
-    """Whether the operation is one of READ_OPERATIONS, anchored at the program."""
+def _listed_read(positionals: list[tuple[int, str]]) -> tuple[bool, str]:
+    """Whether the command is one of READ_OPERATIONS, and why not when it only looks like one.
+
+    The words must be next to each other in the command as typed. With an
+    option among them, the option may have taken the real operation as its
+    value: `gsutil -m rm cat` runs `rm`, and only `gsutil cat` is left to judge.
+    """
+    operation = [token for _, token in positionals]
     start = _program_index(operation)
     if start >= len(operation):
-        return False
+        return False, ''
     anchored = (operation[start].rsplit('/', 1)[-1],) + tuple(operation[start + 1:])
-    return any(anchored[:len(read)] == read for read in READ_OPERATIONS)
+    for read in READ_OPERATIONS:
+        if anchored[:len(read)] != read:
+            continue
+        indexes = [index for index, _ in positionals[start:start + len(read)]]
+        if indexes == list(range(indexes[0], indexes[0] + len(read))):
+            return True, ''
+        return False, ("it puts an option ahead of '%s', where the option can hide the "
+                       "operation; put options last" % read[-1])
+    return False, ''
 
 
 def _is_kubeconfig_fetch(operation: tuple) -> bool:
@@ -1138,7 +1155,7 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
             return reason
 
     if (facts[0].verb in READ_ONLY_VERBS or _is_real_dry_run(segments)
-            or _is_listed_read(facts[0].operation)):
+            or facts[0].listed_read):
         return ''
 
     # Unknown or absent operation.
