@@ -260,8 +260,6 @@ async def _build_triage_prompt(state: State, available_roles: list) -> str:
 
     gen_cap = _PER_ROLE_CAPS[_GENERAL_INVESTIGATOR_ROLE]
     incident_time_line = f"Incident start time (authoritative — use this for all time_window values): {incident_start_time}\n" if incident_start_time else ""
-    config_changes = getattr(state, "config_changes_section", None)
-    config_changes_block = f"{config_changes}\n\n" if config_changes else ""
     return (
         f"You are an RCA orchestrator deciding whether to fan out to parallel sub-agents.\n\n"
         f"Incident ID: {incident_id}\n"
@@ -269,7 +267,6 @@ async def _build_triage_prompt(state: State, available_roles: list) -> str:
         f"Alert/question: {question}\n"
         f"Severity: {rca_context.get('severity', 'unknown')}\n\n"
         f"{context_block}"
-        f"{config_changes_block}"
         f"Available investigator roles (use ONLY these role_name values):\n{role_lines}\n\n"
         f"Decision rule: choose mode='fanout' ONLY if the latest message genuinely requires "
         f"NEW parallel investigation that prior findings don't already cover — typically "

@@ -226,13 +226,8 @@ class CitationExtractor:
             )
             return []
 
-    def extract_citations_from_steps(
-        self, incident_id: str, user_id: str, tool_names: Optional[frozenset] = None,
-    ) -> List[Citation]:
+    def extract_citations_from_steps(self, incident_id: str, user_id: str) -> List[Citation]:
         """Citations from the RCA's execution_steps, in the order they ran.
-
-        ``tool_names`` limits them to those tools: the steps Aurora runs itself
-        are in no chat context, so the report needs them from here every time.
 
         Each tool call is written there as it starts and ends, so this survives a
         run whose chat context was never saved (its worker died, say). Only the
@@ -262,8 +257,6 @@ class CitationExtractor:
         citations: List[Citation] = []
         for tool_name, tool_call_id, tool_input, tool_output, started_at in rows:
             if tool_name in _NON_EVIDENCE_TOOLS:
-                continue
-            if tool_names is not None and tool_name not in tool_names:
                 continue
             output = self._extract_output(tool_output or "")
             if not output.strip():

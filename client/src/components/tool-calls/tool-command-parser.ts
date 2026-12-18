@@ -639,12 +639,6 @@ export function parseGcpConfigChangesCommand(toolInput: string): string {
     // Not JSON yet (still streaming): the plain label.
   }
   const text = (value: unknown) => (typeof value === "string" && value ? value : "")
-  // The read Aurora makes itself before an investigation starts.
-  if (args.fixed_step) {
-    const outcome = text(args.outcome)
-    const label = "GCP audit logs, read before the investigation"
-    return outcome ? `${label}: ${outcome}` : label
-  }
   const parts = ["GCP: configuration changes"]
   if (text(args.resource)) parts.push(`that name ${text(args.resource)}`)
   if (text(args.project_id)) parts.push(`in ${text(args.project_id)}`)

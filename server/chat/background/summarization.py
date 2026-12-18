@@ -25,7 +25,6 @@ from chat.background.citation_extractor import (
     CitationExtractor,
     save_incident_citations,
 )
-from chat.background.gcp_change_audit import TOOL_NAME as GCP_CONFIG_CHANGES_TOOL
 from chat.background.recommender import generate_recommendations
 from chat.background.suggestion_extractor import save_incident_suggestions
 
@@ -329,7 +328,7 @@ When writing the Suggested Next Steps, include the [S:id] marker inline next to 
         # Format evidence for prompt (limit to last 30 most recent citations)
         # Use last 30 to focus on the most recent investigation findings
         evidence_lines = []
-        for c in _citations_for_prompt(citations):
+        for c in citations[-30:]:
             # Skip citations without a valid index
             if c.index is None:
                 logger.warning("[Summarization] Skipping citation with None index")
@@ -340,10 +339,7 @@ When writing the Suggested Next Steps, include the [S:id] marker inline next to 
             c_tool_name = c.tool_name if c.tool_name else "Unknown"
             c_command = c.command if c.command else "N/A"
 
-            # A fixed step opens with what was searched, and its rows come
-            # after: the usual preview would end before the first of them.
-            shown = _FIXED_STEP_PREVIEW_CHARS if _is_fixed_step(c) else 500
-            output_preview = c_output[:shown] + "..." if len(c_output) > shown else c_output
+            output_preview = c_output[:500] + "..." if len(c_output) > 500 else c_output
             output_preview = output_preview.replace("\n", " ").strip()
             evidence_lines.append(
                 f"[{c.index}] {c_tool_name} - {c_command}\n    Output: {output_preview}"
@@ -365,12 +361,6 @@ If the correlated alerts are relevant, clearly indicate their relationship to th
             reasoning_block = (
                 "\nINVESTIGATOR NOTES (context only — do NOT cite as a source, use numeric evidence citations instead):\n"
                 f"{agent_reasoning}\n"
-            )
-        if investigation_transcript:
-            # The investigation called no tool, so what it found is in the chat.
-            reasoning_block += (
-                "\nINVESTIGATION TRANSCRIPT (context only — do NOT cite as a source):\n"
-                f"{investigation_transcript}\n"
             )
 
         prompt = f"""You are writing an incident report from alert data, investigator notes, and forensic evidence.
@@ -486,29 +476,6 @@ def resolved_incident_note(resolved_at: Optional[str]) -> str:
         "or close the incident, and do NOT propose a step whose only purpose is to restore a "
         "service that has already recovered."
     )
-
-
-# Steps written by Aurora before the agent's first turn, not by a tool call.
-FIXED_STEP_TOOLS = frozenset({GCP_CONFIG_CHANGES_TOOL})
-_FIXED_STEP_PREVIEW_CHARS = 6000
-
-
-def _is_fixed_step(citation) -> bool:
-    """A step Aurora ran itself: one of the fixed tools, with no tool call behind it."""
-    from chat.background.citation_extractor import _TOOL_NAME_MAPPING
-
-    names = {_TOOL_NAME_MAPPING.get(name, name) for name in FIXED_STEP_TOOLS}
-    return citation.tool_name in names and not citation.tool_call_id
-
-
-def _citations_for_prompt(citations: list, newest: int = 30) -> list:
-    """The newest citations, and the fixed steps however old.
-
-    A fixed step is the first thing recorded, so in a long investigation it is
-    the first to fall outside the newest few, and the report could not cite the
-    one read every investigation starts from.
-    """
-    return [c for c in citations[:-newest] if _is_fixed_step(c)] + citations[-newest:]
 
 
 def _fetch_fix_suggestions(incident_id: str, _retries: int = 2) -> List[Dict[str, Any]]:
@@ -1006,25 +973,14 @@ def generate_incident_summary_from_chat(
             all_citations = extractor.merge_citations(
                 all_citations, extractor.extract_citations_from_steps(incident_id, user_id),
             )
-        else:
-            # Steps Aurora ran itself before the first turn are evidence the
-            # agent reasoned from, and no tool message in the chat holds them.
-            # The agent's own calls of the same tool are already among the
-            # session's citations, in the order they ran.
-            fixed = extractor.extract_citations_from_steps(incident_id, user_id, tool_names=FIXED_STEP_TOOLS)
-            all_citations = extractor.merge_citations(
-                all_citations, [c for c in fixed if _is_fixed_step(c)],
-            )
 
         logger.info(
             f"{_LOG_PREFIX} Extracted {len(all_citations)} potential citations for incident {incident_id}"
         )
 
-        # Fetch transcript as fallback if no citations. A fixed step is there
-        # whatever the agent did, so alone it does not show an investigation
-        # that used tools: its answer is still only in the chat.
+        # Fetch transcript as fallback if no citations
         transcript = None
-        if all(_is_fixed_step(c) for c in all_citations):
+        if not all_citations:
             transcript = _fetch_chat_transcript(user_id=user_id, session_id=session_id)
 
         # Fetch pre-existing fix suggestions (created by github_fix during RCA)

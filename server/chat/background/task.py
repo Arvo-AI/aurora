@@ -1588,34 +1588,6 @@ def _action_is_generate_postmortem(action_id: Optional[str], user_id: Optional[s
     return _action_has_system_key(action_id, "generate_postmortem", user_id)
 
 
-def _wants_config_changes(
-    user_id: str,
-    incident_id: Optional[str],
-    trigger_metadata: Optional[Dict[str, Any]],
-    provider_preference: Optional[List[str]],
-) -> bool:
-    """Whether this run is an investigation of an incident with GCP connected.
-
-    Actions on an incident, monitor runs and PR reviews pass an incident or a
-    source of their own and are not investigations of an alert.
-
-    An alert's investigation is started with no provider list, which means
-    "whatever is connected", so the connections are what is asked then.
-    """
-    from chat.background.gcp_change_audit import SKIPPED_SOURCES
-
-    if not incident_id or (trigger_metadata or {}).get("source", "") in SKIPPED_SOURCES:
-        return False
-    if provider_preference:
-        return "gcp" in provider_preference
-    try:
-        from utils.auth.stateless_auth import get_connected_providers
-        return "gcp" in get_connected_providers(user_id)
-    except Exception:
-        logger.exception("[BackgroundChat] Could not tell whether GCP is connected")
-        return False
-
-
 async def _execute_background_chat(
     user_id: str,
     session_id: str,
@@ -1722,21 +1694,6 @@ async def _execute_background_chat(
                 logger.warning(f"[BackgroundChat] Could not fetch incident started_at: {_e}")
         logger.info("[BackgroundChat] incident_start_time=%r for incident %s", incident_start_time, context_incident_id)
 
-        # What changed in GCP in the day before the alert, read here so that it
-        # is in the prompt of every investigation and does not depend on the
-        # agent asking. At investigation time, never when the webhook arrives:
-        # the read can take 20 seconds. Its own failures are in the section
-        # text; anything else must not stop the investigation.
-        config_changes_section: Optional[str] = None
-        if _wants_config_changes(user_id, incident_id, trigger_metadata, provider_preference):
-            try:
-                from chat.background.gcp_change_audit import config_changes_for_rca
-                config_changes_section = await asyncio.to_thread(
-                    config_changes_for_rca, user_id, session_id, incident_id,
-                )
-            except Exception:
-                logger.exception("[BackgroundChat] Could not read recent GCP configuration changes")
-
         # True when triggered by the "Generate Postmortem" action; gates save_postmortem.
         # source is "postmortem_generation" when no action_id exists, "action" otherwise.
         _tm_source = (trigger_metadata or {}).get("source", "")
@@ -1772,7 +1729,6 @@ async def _execute_background_chat(
             session_id=session_id,
             incident_id=context_incident_id,
             incident_start_time=incident_start_time,
-            config_changes_section=config_changes_section,
             provider_preference=provider_preference,
             selected_project_id=None,
             messages=[human_message],

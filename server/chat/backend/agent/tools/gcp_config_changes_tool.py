@@ -1,10 +1,9 @@
-"""`gcp_config_changes`: the agent's own read of GCP's configuration-change log.
+"""`gcp_config_changes`: what changed in GCP, from the audit logs.
 
-Every investigation starts with the newest changes of each project already in
-its prompt (``chat/background/gcp_change_audit.py``). This tool is how the
-agent goes past them: further back in time, into one project, or to the
-changes of one resource. It is the same read, with the same read-only identity
-and the same rows.
+A configuration change shortly before an alert is a common cause of one, and
+whether an investigation looked used to depend on the agent thinking to ask
+the audit log with `gcloud`. This tool makes that one cheap call
+(``chat/background/gcp_change_audit.py`` does the reading).
 """
 
 from __future__ import annotations
@@ -21,10 +20,13 @@ logger = logging.getLogger(__name__)
 
 DESCRIPTION = (
     "Read configuration changes from the GCP audit logs (Admin Activity and System Event): who or "
-    "what changed which resource, when, and what was set where the log says. Newest first, with no "
-    "fixed window: logs go back 400 days. The newest changes are already in your prompt; use this "
-    "to look further back (before=<the oldest time you have seen>), at one project, or at one "
-    "resource (resource='checkout' matches any resource whose name contains it). Read-only."
+    "what changed which resource, when, and what was set where the log says. Newest first, across "
+    "every project the connection can see, with no fixed window (logs go back 400 days). When "
+    "investigating an incident that may involve GCP, call this early, as the 'review recent "
+    "changes' step: a change shortly before the alert is a candidate cause to confirm or rule out "
+    "with other evidence, not a conclusion. Narrow with resource='checkout' (any resource whose "
+    "name contains it) or project_id; look further back with before=<the oldest time you have "
+    "seen>. People are shown by domain only. Read-only."
 )
 
 

@@ -26,9 +26,6 @@ class State(BaseModel):
     session_id: Optional[str] = None  # Add session ID for tracking chat sessions
     incident_id: Optional[str] = None  # Incident ID for RCA sessions
     incident_start_time: Optional[str] = None  # ISO 8601 timestamp from incidents.started_at
-    # Recent GCP configuration changes read before the RCA's first turn
-    # (chat/background/gcp_change_audit.py). Part of the system prompt whatever skills load.
-    config_changes_section: Optional[str] = None
     org_id: Optional[str] = None  # Org ID for tenant-scoped telemetry
     provider_preference: Optional[List[str]] = None  # Must be explicitly set, e.g. ["gcp", "aws", "azure"]
     selected_project_id: Optional[str] = None  # Selected project ID from frontend UI
