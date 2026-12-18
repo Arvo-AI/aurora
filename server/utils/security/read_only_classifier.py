@@ -129,13 +129,32 @@ CLI_VALUELESS_FLAGS = {
 # is an allowlist because the write scan cannot be trusted with what it does
 # not know: `run jobs execute get-report` has no write verb in it, and its
 # operand supplies a read one.
+#
+# `deploy` and `rollout` are the same case: Cloud Deploy, CodeDeploy and
+# `kubectl rollout` are where "what was released, and when" is read, and the
+# group name alone refused all of it. CodeDeploy's operations follow the group
+# directly (`aws deploy list-deployments`), so nothing may stand between.
 COMMAND_GROUPS = {
     'gcloud': {
         'run': frozenset({
             'services', 'revisions', 'jobs', 'executions', 'tasks',
             'domain-mappings', 'regions', 'worker-pools', 'multi-region-services',
         }),
+        'deploy': frozenset({
+            'delivery-pipelines', 'targets', 'releases', 'rollouts', 'job-runs',
+            'automations', 'automation-runs', 'custom-target-types', 'deploy-policies',
+        }),
     },
+    'aws': {'deploy': frozenset()},
+    'kubectl': {'rollout': frozenset()},
+}
+# Groups whose next word is the whole operation, and the ones that read.
+# `kubectl rollout undo`, `pause` and `restart` are not all write verbs, and
+# what follows them is a resource name that may read like a verb
+# (`rollout undo deployment status-page`), so the action is named here and
+# nothing after it is asked.
+GROUP_READ_ACTIONS = {
+    ('kubectl', 'rollout'): frozenset({'status', 'history'}),
 }
 RELEASE_TRACKS = frozenset({'alpha', 'beta'})
 
@@ -152,7 +171,7 @@ READ_OPERATIONS = (
 # impersonated connection, so refusing it would refuse every storage read there.
 VALUE_OPTIONS_BEFORE_OPERATION = {'gsutil': frozenset({'-i'})}
 
-# gcloud's global options that take exactly one value. Ahead of a command
+# A CLI's global options that take exactly one value. Ahead of a command
 # group the scan has to know what an option does with the next word, and these
 # are the ones it does.
 CLI_VALUE_OPTIONS = {
@@ -160,6 +179,9 @@ CLI_VALUE_OPTIONS = {
         '--project', '--account', '--format', '--verbosity', '--configuration',
         '--impersonate-service-account', '--billing-project',
     }),
+    'aws': frozenset({'--region', '--profile', '--output'}),
+    # Where a kubectl command says which cluster and namespace it means.
+    'kubectl': frozenset({'-n', '--namespace', '--context', '--kubeconfig'}),
 }
 
 # Subcommand groups of the CLIs above whose operation continues one token
@@ -496,6 +518,20 @@ def _hidden_group(tokens: list[str], positionals: list[tuple[int, str]],
     return None
 
 
+def _group_action_rejection(tokens: list[str], positionals: list[tuple[int, str]],
+                            group_index: int, name: str, actions: frozenset) -> str:
+    """Why the word after a group is not one of its read actions, or ''."""
+    if group_index + 1 >= len(positionals):
+        return "'%s' needs an operation after it" % name
+    at, action = positionals[group_index + 1]
+    if any(token.startswith('-') for token in tokens[positionals[group_index][0] + 1:at]):
+        return ("it puts an option between '%s' and the operation, where the "
+                "option can hide the operation; put options last" % name)
+    if action not in actions:
+        return "'%s' is not part of a read-only '%s' command" % (action, name)
+    return ''
+
+
 def _group_rejection(tokens: list[str], positionals: list[tuple[int, str]], executable: str,
                      group_index: int, verb: Optional[str], verb_index: int) -> str:
     """Why a command inside a command group is not one of its reads, or ''.
@@ -504,9 +540,12 @@ def _group_rejection(tokens: list[str], positionals: list[tuple[int, str]], exec
     """
     operation = [token for _, token in positionals]
     group = operation[group_index]
+    name = '%s %s' % (executable, group)
+    actions = GROUP_READ_ACTIONS.get((executable, group))
+    if actions is not None:
+        return _group_action_rejection(tokens, positionals, group_index, name, actions)
     if verb is None:
         return ''
-    name = '%s %s' % (executable, group)
     for word in operation[group_index + 1:verb_index]:
         if word not in COMMAND_GROUPS[executable][group]:
             return "'%s' is not part of a read-only '%s' command" % (word, name)
@@ -521,6 +560,26 @@ def _group_rejection(tokens: list[str], positionals: list[tuple[int, str]], exec
     return ''
 
 
+def _judged_inside_group(operation: list[str], executable: str, group_index: int) -> list[str]:
+    """The operation as the verb scans should see it inside a command group.
+
+    The group's name is no verb, and neither is a subgroup that leads with one
+    (`gcloud deploy deploy-policies list`). After a group whose next word is
+    the whole operation, the rest are resource names, and `deploy` is the
+    short name of a Deployment (`kubectl rollout history deploy api`).
+    """
+    judged = list(operation)
+    group = operation[group_index]
+    judged[group_index] = ''
+    if (executable, group) in GROUP_READ_ACTIONS:
+        return judged[:group_index + 2]
+    index = group_index + 1
+    while index < len(judged) and judged[index] in COMMAND_GROUPS[executable][group]:
+        judged[index] = ''
+        index += 1
+    return judged
+
+
 def analyze_segment(tokens: list[str]) -> SegmentFacts:
     """Reduce one shell segment to the facts the deny rules need."""
     positionals = _positionals(tokens)
@@ -531,7 +590,7 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
     # every index into the operation still means the same token.
     judged = list(operation)
     if group_index is not None:
-        judged[group_index] = ''
+        judged = _judged_inside_group(operation, executable, group_index)
     verb, verb_index = _find_verb(judged)
     hidden = _hidden_group(tokens, positionals, executable)
     if group_index is not None and not _group_is_in_plain_sight(tokens, positionals, executable, group_index):
@@ -545,6 +604,12 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
     else:
         group_rejection = ''
     listed_read, listed_rejection = _listed_read(tokens, positionals)
+    if group_index is not None and (executable, operation[group_index]) in GROUP_READ_ACTIONS:
+        # The word after the group is the whole operation: it is a read when
+        # it is one of the group's read actions (`history` is no read verb),
+        # and what follows it is a resource name, not part of the operation.
+        listed_read = not group_rejection
+        verb_index = min(verb_index, group_index + 1)
     return SegmentFacts(
         executable=executable,
         verb=verb,
