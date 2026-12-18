@@ -1331,6 +1331,7 @@ def _load_aws_fanout(run_command):
         }),
         "ask_mode_permits": lambda _user_id, _command: True,
         "describe_rejection": lambda _command: "",
+        "_command_for_policy": lambda provider, command: f"{provider} {command}",
         "setup_aws_environment_isolated": lambda user_id, selected_region=None, target_account_id=None: (
             True, selected_region, "assume_role", {"AWS_ACCESS_KEY_ID": "test"},
         ),
@@ -1384,6 +1385,22 @@ def test_aws_fanout_keeps_the_full_check_when_the_worker_runs_another_program(mo
         "aws_completer --region eu-west-1",
         "aws_completer --region us-east-1",
     ]
+
+
+def test_aws_fanout_asks_the_read_only_check_about_the_command_with_its_cli_name():
+    """`deploy list-deployments` is a CodeDeploy read only as `aws deploy …`."""
+    asked = []
+    fanout = _load_aws_fanout(lambda *args, **kwargs: None)
+    fanout.__globals__["ask_mode_permits"] = lambda _user_id, command: asked.append(command) or False
+    fanout.__globals__["ModeAccessController"] = type("M", (), {
+        "ensure_cloud_command_allowed": staticmethod(lambda m, ro, c, reason="": (ro, "refused")),
+    })
+
+    out = json.loads(fanout("u", [{"account_id": "111111111111"}], "deploy list-deployments",
+                            gated_command="aws deploy list-deployments"))
+
+    assert asked == ["aws deploy list-deployments"]
+    assert out["success"] is False
 
 
 def test_aws_fanout_without_a_gate_approval_keeps_the_full_check_per_account(monkeypatch):
