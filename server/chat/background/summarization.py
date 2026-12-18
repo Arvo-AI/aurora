@@ -340,7 +340,10 @@ When writing the Suggested Next Steps, include the [S:id] marker inline next to 
             c_tool_name = c.tool_name if c.tool_name else "Unknown"
             c_command = c.command if c.command else "N/A"
 
-            output_preview = c_output[:500] + "..." if len(c_output) > 500 else c_output
+            # A fixed step opens with what was searched, and its rows come
+            # after: the usual preview would end before the first of them.
+            shown = _FIXED_STEP_PREVIEW_CHARS if _is_fixed_step(c) else 500
+            output_preview = c_output[:shown] + "..." if len(c_output) > shown else c_output
             output_preview = output_preview.replace("\n", " ").strip()
             evidence_lines.append(
                 f"[{c.index}] {c_tool_name} - {c_command}\n    Output: {output_preview}"
@@ -362,6 +365,12 @@ If the correlated alerts are relevant, clearly indicate their relationship to th
             reasoning_block = (
                 "\nINVESTIGATOR NOTES (context only — do NOT cite as a source, use numeric evidence citations instead):\n"
                 f"{agent_reasoning}\n"
+            )
+        if investigation_transcript:
+            # The investigation called no tool, so what it found is in the chat.
+            reasoning_block += (
+                "\nINVESTIGATION TRANSCRIPT (context only — do NOT cite as a source):\n"
+                f"{investigation_transcript}\n"
             )
 
         prompt = f"""You are writing an incident report from alert data, investigator notes, and forensic evidence.
@@ -481,6 +490,7 @@ def resolved_incident_note(resolved_at: Optional[str]) -> str:
 
 # Steps written by Aurora before the agent's first turn, not by a tool call.
 FIXED_STEP_TOOLS = frozenset({GCP_CONFIG_CHANGES_TOOL})
+_FIXED_STEP_PREVIEW_CHARS = 6000
 
 
 def _is_fixed_step(citation) -> bool:
@@ -1010,9 +1020,11 @@ def generate_incident_summary_from_chat(
             f"{_LOG_PREFIX} Extracted {len(all_citations)} potential citations for incident {incident_id}"
         )
 
-        # Fetch transcript as fallback if no citations
+        # Fetch transcript as fallback if no citations. A fixed step is there
+        # whatever the agent did, so alone it does not show an investigation
+        # that used tools: its answer is still only in the chat.
         transcript = None
-        if not all_citations:
+        if all(_is_fixed_step(c) for c in all_citations):
             transcript = _fetch_chat_transcript(user_id=user_id, session_id=session_id)
 
         # Fetch pre-existing fix suggestions (created by github_fix during RCA)

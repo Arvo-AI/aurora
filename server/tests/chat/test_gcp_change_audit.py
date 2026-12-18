@@ -953,6 +953,36 @@ def test_a_long_investigation_still_gives_the_report_the_fixed_step():
     assert summarization._citations_for_prompt(citations[:10]) == citations[:10]
 
 
+def _summary_prompt(citations, transcript=None):
+    from chat.background import summarization
+
+    return summarization._build_summary_prompt_with_chat(
+        source_type="pagerduty", alert_title="checkout down", severity="high", service="checkout",
+        triggered_at="2026-12-15T10:00:00Z", citations=citations, investigation_transcript=transcript,
+    )
+
+
+def test_the_report_sees_the_rows_of_the_fixed_step_not_only_its_heading():
+    fixed = _citation(1, "GCP Audit Logs", call="")
+    fixed.output = "Projects searched: " + ", ".join(f"project-{n:03d}" for n in range(60)) + "\n- THE ROW"
+    ordinary = _citation(2)
+    ordinary.output = "x" * 600 + "PAST THE PREVIEW"
+
+    prompt = _summary_prompt([fixed, ordinary])
+
+    assert "THE ROW" in prompt
+    assert "PAST THE PREVIEW" not in prompt
+
+
+def test_an_investigation_that_called_no_tool_keeps_its_transcript():
+    fixed = _citation(1, "GCP Audit Logs", call="")
+
+    prompt = _summary_prompt([fixed], transcript="assistant: the pool was exhausted")
+
+    assert "the pool was exhausted" in prompt
+    assert "[1] GCP Audit Logs" in prompt
+
+
 # ---------------------------------------------------------------------------
 # The agent's own read
 # ---------------------------------------------------------------------------

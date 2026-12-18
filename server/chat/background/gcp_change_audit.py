@@ -650,7 +650,7 @@ def _scope(result: AuditResult) -> str:
     scope = f"Changes up to {_rfc3339(result.until)}"
     if result.alert_time and result.until < result.alert_time + LOOKAHEAD:
         scope += (f" (when the logs were read; the alert was at {_rfc3339(result.alert_time)}, "
-                  "and later changes are not in this list)")
+                  f"and later changes are not in this list: call `{TOOL_NAME}` for them)")
     elif result.alert_time:
         scope += f" ({int(LOOKAHEAD.total_seconds() // 60)} minutes after the alert of {_rfc3339(result.alert_time)})"
     if result.since:
