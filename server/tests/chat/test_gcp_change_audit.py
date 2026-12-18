@@ -190,8 +190,8 @@ def test_enough_rows_stop_the_read_and_say_where(gcp):
 
     result = _fetch()
 
-    assert len(result.changes) == audit.ROWS_PER_PROJECT
-    assert result.reached == {"shop-prod": "2026-12-15T09:10:00Z"}
+    assert len(result.changes) == audit.DEFAULT_ROWS
+    assert result.reached == {"shop-prod": "2026-12-15T09:20:00Z"}
     assert len(gcp.requests) == 1
 
 
@@ -204,19 +204,12 @@ def test_a_lower_limit_and_a_resource_narrow_the_filter_when_asked():
     assert 'OR protoPayload.serviceData.policyDelta.bindingDeltas.member:"checkout"' in log_filter
 
 
-def test_a_naive_alert_time_is_read_as_utc(gcp):
-    # incidents.alert_fired_at is a TIMESTAMP column and comes back naive.
-    audit.fetch_config_changes("user-1", (ALERT_TIME + timedelta(minutes=15)).replace(tzinfo=None))
-
-    assert 'timestamp<="2026-12-15T10:15:00Z"' in gcp.requests[0]["filter"]
-
-
 def test_the_logs_are_read_with_the_read_only_identity(gcp):
     _fetch()
 
     assert gcp.token_calls == [{"user_id": "user-1", "project": None, "mode": "ask"}]
     assert gcp.requests[0]["orderBy"] == "timestamp desc"
-    assert gcp.requests[0]["pageSize"] == audit.ROWS_PER_PROJECT
+    assert gcp.requests[0]["pageSize"] == audit.DEFAULT_ROWS
 
 
 # ---------------------------------------------------------------------------
@@ -304,16 +297,6 @@ def test_a_role_whose_projects_could_not_be_listed_is_told_so(gcp):
 
     assert "the projects your role may read could not be listed" in data
     assert gcp.requests == []
-
-
-def test_a_fraction_of_a_second_stays_in_the_filter():
-    lower = datetime(2026, 12, 15, 10, 0, 0, 100000, tzinfo=timezone.utc)
-    upper = datetime(2026, 12, 15, 10, 0, 0, 900000, tzinfo=timezone.utc)
-
-    log_filter = audit.build_filter(upper, lower)
-
-    assert 'timestamp<="2026-12-15T10:00:00.900000Z"' in log_filter
-    assert 'timestamp>="2026-12-15T10:00:00.100000Z"' in log_filter
 
 
 # ---------------------------------------------------------------------------
@@ -434,33 +417,6 @@ def test_values_from_the_log_cannot_break_out_of_their_row():
     assert change.principal == "a a person at example.com"
 
 
-def test_affected_service_ranks_first(gcp):
-    gcp.logs["shop-prod"] = [
-        _entry(method="v1.compute.instances.stop", resource="projects/shop-prod/zones/a/instances/batch-7",
-               timestamp="2026-12-15T09:59:00Z"),
-        _entry(method="v1.compute.firewalls.patch", resource="projects/shop-prod/global/firewalls/default",
-               principal="autoscaler@shop-prod.iam.gserviceaccount.com", timestamp="2026-12-15T09:58:00Z"),
-        CLOUD_RUN_INGRESS_CHANGE,  # 09:41, the oldest of the three
-    ]
-
-    result = _fetch(affected_services=["checkout"])
-
-    assert [c.method for c in result.changes] == [
-        "google.cloud.run.v1.Services.ReplaceService",  # names the affected service
-        "v1.compute.instances.stop",                    # a person, newest
-        "v1.compute.firewalls.patch",                   # a service account
-    ]
-
-
-def test_a_placeholder_service_name_matches_nothing():
-    changes = [audit.normalise_entry(_entry(resource="projects/p/unknown/x", timestamp="2026-12-15T09:00:00Z"), "p"),
-               audit.normalise_entry(_entry(resource="projects/p/other", timestamp="2026-12-15T09:30:00Z"), "p")]
-
-    assert [c.time for c in audit.rank(changes, ["unknown", "", "ab"])] == [
-        "2026-12-15T09:30:00Z", "2026-12-15T09:00:00Z",
-    ]
-
-
 # ---------------------------------------------------------------------------
 # The three answers
 # ---------------------------------------------------------------------------
@@ -495,7 +451,6 @@ def test_empty_renders_none_found(gcp):
     result = _fetch()
 
     data = audit.render_data(result)
-    assert result.read_nothing is False
     assert "Projects searched (1): shop-prod." in data
     assert "No configuration changes found in the projects searched." in data
     assert "Could not read" not in data
@@ -507,7 +462,6 @@ def test_permission_denied_renders_could_not_read(gcp):
     result = _fetch()
 
     data = audit.render_data(result)
-    assert result.read_nothing is True
     assert ("Could not read (1): shop-prod: permission denied (the connected identity needs "
             "roles/logging.viewer on the project).") in data
     # Not being able to look is never reported as having found nothing.
@@ -523,7 +477,6 @@ def test_one_unreadable_project_does_not_hide_the_others(gcp):
     result = _fetch()
 
     data = audit.render_data(result)
-    assert result.read_nothing is False
     assert "Projects searched (1): shop-prod." in data
     assert "Could not read (1): shop-staging: permission denied" in data
     assert "1 change(s) read" in data
@@ -548,7 +501,6 @@ def test_no_credentials_renders_could_not_read_without_the_cause(gcp):
     result = _fetch()
 
     data = audit.render_data(result)
-    assert result.read_nothing is True
     assert "Could not read the audit logs: no read-only GCP credentials were available." in data
     assert "secret" not in data
     assert gcp.requests == []
@@ -571,7 +523,6 @@ def test_a_project_still_unread_when_the_budget_ends_is_reported(gcp, monkeypatc
         release.set()
 
     assert result.unreadable == {"shop-prod": "timed out"}
-    assert result.read_nothing is True
     assert "Could not read (1): shop-prod: timed out." in audit.render_data(result)
 
 
@@ -596,17 +547,20 @@ def test_an_empty_page_with_a_token_is_followed_to_the_entries_behind_it(gcp, mo
     assert result.reached == {}
 
 
-def test_only_the_most_relevant_rows_are_shown(gcp):
-    gcp.logs["shop-prod"] = [
-        _entry(timestamp=f"2026-12-15T09:{minute:02d}:00Z", resource=f"services/s{minute}") for minute in range(50)
-    ]
+def test_the_newest_rows_of_all_projects_are_shown(gcp):
+    gcp.projects = ["shop-prod", "billing"]
+    for project in gcp.projects:
+        gcp.logs[project] = [
+            _entry(timestamp=f"2026-12-15T09:{minute:02d}:00Z", insertId=f"{project}-{minute}")
+            for minute in range(30)
+        ]
 
     data = audit.render_data(_fetch())
 
-    assert "50 change(s) read; the 40 shown are those that name the affected service" in data
+    assert "60 change(s) read; the 40 newest are shown; the oldest shown is from 2026-12-15T09:10:00Z." in data
     times = [line.split(" | ")[0] for line in data.splitlines() if line.startswith("- ")]
-    assert times == sorted(times, reverse=True)  # what is shown reads newest first
-    assert sum(line.startswith("- ") for line in data.splitlines()) == audit.MAX_ROWS_IN_PROMPT
+    assert len(times) == 40
+    assert times == sorted(times, reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +579,7 @@ def test_the_agent_can_look_further_back_and_at_one_resource(gcp):
 
     newest, oldest = gcp.requests[0], gcp.requests[-1]
     assert newest["resourceNames"] == ["projects/shop-prod"]
-    assert newest["pageSize"] == audit.MAX_ROWS_PER_CALL
+    assert newest["pageSize"] == audit.MAX_ROWS
     assert 'timestamp<="2026-12-01T00:00:00Z"' in newest["filter"]
     # Never further back than the agent asked.
     assert 'timestamp>="2026-09-01T00:00:00Z"' in oldest["filter"]

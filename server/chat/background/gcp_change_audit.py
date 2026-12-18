@@ -28,28 +28,25 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import requests
 
 logger = logging.getLogger(__name__)
 
-TOOL_NAME = "gcp_config_changes"
-
 # Every accessible project is read, newest entries first. What is bounded is
-# the time one RCA waits before it starts and the rows it is given, not how
-# many projects there are or how far back a change may be.
+# the time one call takes and the rows it returns, not how many projects there
+# are or how far back a change may be.
 BUDGET_SECONDS = 20
 REQUEST_TIMEOUT_SECONDS = 8
-ROWS_PER_PROJECT = 50
+DEFAULT_ROWS = 40
+MAX_ROWS = 100
 # How far back each step of a read goes, in days. Not a limit on what is read:
 # the last is the retention of Admin Activity logs, so it is the whole log.
 REACH_BACK_DAYS = (1, 7, 30, 400)
 MAX_PARALLEL_READS = 16
 PROJECT_LIST_PAGE = 500
 
-MAX_ROWS_IN_PROMPT = 40
-MAX_ROWS_PER_CALL = 100
 MAX_PROJECTS_NAMED = 30
 
 _LOGGING_URL = "https://logging.googleapis.com/v2/entries:list"
@@ -96,7 +93,8 @@ class AuditResult:
     resource: str = ""
     searched: List[str] = field(default_factory=list)
     unreadable: Dict[str, str] = field(default_factory=dict)
-    changes: List[Change] = field(default_factory=list)
+    changes: List[Change] = field(default_factory=list)  # newest first
+    read: int = 0  # how many changes were read, of which `changes` are the newest
     # Projects whose log was not read to its end, and the time the read got
     # back to: older changes there are unknown, not absent.
     reached: Dict[str, str] = field(default_factory=dict)
@@ -105,9 +103,6 @@ class AuditResult:
     # that were never searched.
     listing_incomplete: bool = False
 
-    @property
-    def read_nothing(self) -> bool:
-        return bool(self.error) or (bool(self.unreadable) and not self.searched)
 
 
 # ---------------------------------------------------------------------------
@@ -118,20 +113,10 @@ def _rfc3339(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _exact(moment: datetime) -> str:
-    """A time for a filter, where a fraction of a second is part of the limit."""
-    moment = moment.astimezone(timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if moment.microsecond else _rfc3339(moment)
-
-
 def _second(stamp: str) -> str:
     """A log timestamp cut to the second: `2026-12-15T09:41:07.123456789Z` is
     nine digits nobody reads."""
     return stamp[:19] + "Z" if len(stamp) > 20 and stamp[19] == "." else stamp
-
-
-def _utc(moment: datetime) -> datetime:
-    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
 
 def build_filter(until: datetime, since: Optional[datetime] = None, resource: str = "") -> str:
@@ -145,9 +130,9 @@ def build_filter(until: datetime, since: Optional[datetime] = None, resource: st
     `system:` principals, and leader-election leases alone would fill the page.
     """
     logs = " OR ".join(f'"{name}"' for name in _AUDIT_LOGS)
-    parts = [f"logName:({logs})", f'timestamp<="{_exact(until)}"']
+    parts = [f"logName:({logs})", f'timestamp<="{_rfc3339(until)}"']
     if since is not None:
-        parts.append(f'timestamp>="{_exact(since)}"')
+        parts.append(f'timestamp>="{_rfc3339(since)}"')
     if resource:
         # A change to something is not always logged against it: an IAM grant
         # to a service account is a change to the project's policy, and names
@@ -165,23 +150,6 @@ def build_filter(until: datetime, since: Optional[datetime] = None, resource: st
         'NOT protoPayload.methodName:"Operations.GetOperation"',
     ]
     return " AND ".join(parts)
-
-
-def choose_projects(
-    only_project: Optional[str], root_project: Optional[str], accessible: Sequence[str],
-) -> List[str]:
-    """The projects to read: the one asked for, or every one the identity sees.
-
-    The root project comes first and the rest follow in name order, so the same
-    incident reads the same projects in the same order every time.
-    """
-    if only_project:
-        return [only_project]
-    ordered: List[str] = []
-    for project in ([root_project] if root_project else []) + sorted(accessible):
-        if project and project not in ordered:
-            ordered.append(project)
-    return ordered
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +187,10 @@ def _entries_page(access_token: str, body: Dict[str, Any], timeout: float) -> Di
     return answer if isinstance(answer, dict) else {}
 
 
+def _floor(until: datetime, since: Optional[datetime]) -> datetime:
+    return since if since is not None else until - timedelta(days=REACH_BACK_DAYS[-1])
+
+
 def _steps_back(until: datetime, since: Optional[datetime]) -> List[Tuple[datetime, datetime]]:
     """The stretches of time to read, newest first: (from, to) pairs.
 
@@ -228,7 +200,7 @@ def _steps_back(until: datetime, since: Optional[datetime]) -> List[Tuple[dateti
     last day answers at once, and a read that runs out of time can say how far
     back it got. The last step ends where Admin Activity retention does.
     """
-    floor = since if since is not None else until - timedelta(days=REACH_BACK_DAYS[-1])
+    floor = _floor(until, since)
     steps: List[Tuple[datetime, datetime]] = []
     upper = until
     for days in REACH_BACK_DAYS:
@@ -239,79 +211,57 @@ def _steps_back(until: datetime, since: Optional[datetime]) -> List[Tuple[dateti
     return steps
 
 
-class _Read:
-    """One project's read in progress: the entries so far and when to stop."""
-
-    def __init__(self, access_token: str, project: str, timeout: float, page_size: int):
-        self.access_token = access_token
-        self.project = project
-        self.page_size = page_size
-        self.deadline = time.monotonic() + timeout
-        self.entries: List[dict] = []
-        self._seen: set = set()
-
-    @property
-    def full(self) -> bool:
-        return len(self.entries) >= self.page_size
-
-    @property
-    def out_of_time(self) -> bool:
-        return time.monotonic() >= self.deadline
-
-    def _keep(self, page: List[Any]) -> None:
-        for entry in page:
+def _read_step(access_token: str, body: Dict[str, Any], deadline: float, rows: int,
+               entries: List[dict], seen: set) -> bool:
+    """Read one stretch of time into *entries*. True when all of it was read,
+    False when the read had its *rows* or ran out of time first."""
+    while True:
+        answer = _entries_page(access_token, body, max(0.5, deadline - time.monotonic()))
+        for entry in answer.get("entries") or []:
             # A step's end is the next one's start, so an entry on the
             # boundary comes back twice.
-            if isinstance(entry, dict) and entry.get("insertId") not in self._seen:
-                self._seen.add(entry.get("insertId") or object())
-                self.entries.append(entry)
-
-    def step(self, lower: datetime, upper: datetime, resource: str) -> bool:
-        """Read one stretch of time. True when all of it was read."""
-        body: Dict[str, Any] = {
-            "resourceNames": [f"projects/{self.project}"],
-            "filter": build_filter(upper, lower, resource),
-            "orderBy": "timestamp desc",
-            "pageSize": self.page_size,
-        }
-        while True:
-            answer = _entries_page(self.access_token, body, max(0.5, self.deadline - time.monotonic()))
-            self._keep(answer.get("entries") or [])
-            token = answer.get("nextPageToken")
-            if not token and not self.full:
-                return True
-            if self.full or self.out_of_time:
-                return False
-            body = {**body, "pageToken": token}
+            if isinstance(entry, dict) and entry.get("insertId") not in seen:
+                seen.add(entry.get("insertId") or object())
+                entries.append(entry)
+        token = answer.get("nextPageToken")
+        if len(entries) >= rows or (token and time.monotonic() >= deadline):
+            return False
+        if not token:
+            return True
+        body = {**body, "pageToken": token}
 
 
 def _list_entries(access_token: str, project: str, until: datetime, since: Optional[datetime],
-                  resource: str, timeout: float,
-                  page_size: int = ROWS_PER_PROJECT) -> Tuple[List[dict], Optional[str]]:
+                  resource: str, timeout: float, rows: int) -> Tuple[List[dict], Optional[str]]:
     """A project's newest audit entries, newest first, and how far back the read got.
 
     The second value is None when the log was read to its start (or to
     *since*). Otherwise it is the time the read reached, because it had its
-    *page_size* entries or *timeout* passed: older changes were not looked at.
+    *rows* entries or *timeout* passed: older changes were not looked at.
     """
-    read = _Read(access_token, project, timeout, page_size)
-    steps = _steps_back(until, since)
-    for lower, upper in steps:
-        held = len(read.entries)
+    deadline = time.monotonic() + timeout
+    entries: List[dict] = []
+    seen: set = set()
+    floor = _floor(until, since)
+    for lower, upper in _steps_back(until, since):
+        body = {
+            "resourceNames": [f"projects/{project}"],
+            "filter": build_filter(upper, lower, resource),
+            "orderBy": "timestamp desc",
+            "pageSize": rows,
+        }
         try:
-            finished = read.step(lower, upper, resource)
+            finished = _read_step(access_token, body, deadline, rows, entries, seen)
         except AuditReadError:
-            if not read.entries and upper == until:
+            if not entries and upper == until:
                 raise  # nothing was read at all: the reason is the answer
             finished = False
         if not finished:
-            kept = read.entries[:page_size]
-            # Back to the oldest entry this step gave, or to where it began.
-            reached = str(kept[-1].get("timestamp")) if len(kept) > held else _rfc3339(upper)
-            return kept, _second(reached)
-        if read.out_of_time and (lower, upper) != steps[-1]:
-            return read.entries, _rfc3339(lower)
-    return read.entries, None
+            del entries[rows:]
+            return entries, _second(str(entries[-1].get("timestamp"))) if entries else _rfc3339(upper)
+        if time.monotonic() >= deadline and lower > floor:
+            return entries, _rfc3339(lower)
+    return entries, None
 
 
 def _accessible_projects(access_token: str, deadline: float) -> Tuple[List[str], bool]:
@@ -459,27 +409,12 @@ def _shown(value: Any, limit: int) -> str:
     return _clean(_without_people(str(value if value is not None else "")), limit)
 
 
-def rank(changes: Iterable[Change], affected_services: Sequence[str]) -> List[Change]:
-    """Most relevant first: changes that name an affected service, then changes
-    a person made, then the rest; newest first within each."""
-    needles = [name.lower() for name in affected_services if name and len(name) >= 3 and name != "unknown"]
-
-    def touches(change: Change) -> bool:
-        haystack = f"{change.resource} {change.hint}".lower()
-        return any(needle in haystack for needle in needles)
-
-    ranked = sorted(changes, key=lambda c: c.time, reverse=True)
-    # A stable sort: within each group the newest stay first.
-    ranked.sort(key=lambda c: (not touches(c), not c.principal.startswith("a person")))
-    return ranked
-
-
 # ---------------------------------------------------------------------------
 # Fetch
 # ---------------------------------------------------------------------------
 
 def _read_projects(access_token: str, projects: List[str],
-                   deadline: float, result: AuditResult, page_size: int = ROWS_PER_PROJECT) -> None:
+                   deadline: float, result: AuditResult, rows: int) -> None:
     """Read each project in parallel, filling *result*. A project still unread
     when the budget runs out is reported as timed out, not dropped."""
     raw: List[Change] = []
@@ -487,7 +422,7 @@ def _read_projects(access_token: str, projects: List[str],
     try:
         futures = {
             pool.submit(_list_entries, access_token, project, result.until, result.since,
-                        result.resource, REQUEST_TIMEOUT_SECONDS, page_size): project
+                        result.resource, REQUEST_TIMEOUT_SECONDS, rows): project
             for project in projects
         }
         done, pending = concurrent.futures.wait(futures, timeout=max(0.0, deadline - time.monotonic()))
@@ -508,24 +443,25 @@ def _read_projects(access_token: str, projects: List[str],
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     result.searched.sort(key=projects.index)
-    result.changes = raw
+    raw.sort(key=lambda change: change.time, reverse=True)
+    result.read = len(raw)
+    result.changes = raw[:rows]
 
 
 def fetch_config_changes(
     user_id: str,
     until: datetime,
     only_project: Optional[str] = None,
-    affected_services: Sequence[str] = (),
     since: Optional[datetime] = None,
     resource: str = "",
-    rows_per_project: int = ROWS_PER_PROJECT,
+    rows: int = DEFAULT_ROWS,
 ) -> AuditResult:
-    """Read the newest audit entries up to *until* with the org's read-only identity.
+    """Read the *rows* newest audit entries up to *until* with the org's read-only identity.
 
-    Never raises: whatever goes wrong is in the result, because the prompt has
-    to say that the logs could not be read.
+    Never raises: whatever goes wrong is in the result, because the agent has
+    to be told that the logs could not be read.
     """
-    result = AuditResult(until=_utc(until), since=_utc(since) if since else None, resource=resource)
+    result = AuditResult(until=until, since=since, resource=resource)
     deadline = time.monotonic() + BUDGET_SECONDS
     # An admin can limit a role to some projects. The token below belongs to
     # the connection, which sees them all, so the limit is applied here.
@@ -554,10 +490,10 @@ def fetch_config_changes(
             access_token, min(deadline, time.monotonic() + BUDGET_SECONDS / 2),
         )
         result.listing_incomplete = not complete
-    projects = [
-        project for project in choose_projects(only_project, token.get("project_id"), accessible)
-        if access.may_use("gcp", project)
-    ]
+    # The connection's own project first, then the rest by name: the same
+    # question reads the same projects in the same order every time.
+    wanted = [only_project] if only_project else [token.get("project_id"), *sorted(accessible)]
+    projects = [p for p in dict.fromkeys(wanted) if p and access.may_use("gcp", p)]
     if not projects:
         result.error = (
             "the projects your role may read could not be listed" if result.listing_incomplete
@@ -565,8 +501,7 @@ def fetch_config_changes(
         )
         return result
 
-    _read_projects(access_token, projects, deadline, result, rows_per_project)
-    result.changes = rank(result.changes, affected_services)
+    _read_projects(access_token, projects, deadline, result, rows)
     return result
 
 
@@ -586,11 +521,10 @@ def _row(change: Change, name_project: bool = True) -> str:
     return row
 
 
-def _named(projects: Sequence[str]) -> str:
-    """Project names for a line of text; a long list is counted, not recited."""
-    shown = ", ".join(_clean(p, 60) for p in projects[:MAX_PROJECTS_NAMED])
-    extra = len(projects) - MAX_PROJECTS_NAMED
-    return f"{shown} and {extra} more" if extra > 0 else shown
+def _listed(items: Sequence[str], joiner: str = ", ") -> str:
+    """Items for a line of text; a long list is counted, not recited."""
+    extra = len(items) - MAX_PROJECTS_NAMED
+    return joiner.join(items[:MAX_PROJECTS_NAMED]) + (f"{joiner}and {extra} more" if extra > 0 else "")
 
 
 def _not_reached(result: AuditResult) -> List[str]:
@@ -598,13 +532,9 @@ def _not_reached(result: AuditResult) -> List[str]:
     for "none exist": the project and the time its read got back to."""
     if not result.reached:
         return []
-    stops = sorted(result.reached.items(), key=lambda item: result.searched.index(item[0]))
-    named = "; ".join(f"{_clean(project, 60)} before {time_}" for project, time_ in stops[:MAX_PROJECTS_NAMED])
-    extra = len(stops) - MAX_PROJECTS_NAMED
-    return [
-        f"Not searched further back: {named}{f'; and {extra} more' if extra > 0 else ''}. "
-        "Older changes there are unknown, not absent."
-    ]
+    stops = [f"{_clean(project, 60)} before {result.reached[project]}"
+             for project in result.searched if project in result.reached]
+    return [f"Not searched further back: {_listed(stops, '; ')}. Older changes there are unknown, not absent."]
 
 
 def _scope(result: AuditResult) -> str:
@@ -616,7 +546,7 @@ def _scope(result: AuditResult) -> str:
     return scope + ", newest first."
 
 
-def render_data(result: AuditResult, limit: int = MAX_ROWS_IN_PROMPT) -> str:
+def render_data(result: AuditResult) -> str:
     """The audit result as text: what was searched, then one row per change.
 
     This is what the tool returns and the report cites. It has three shapes and
@@ -628,31 +558,27 @@ def render_data(result: AuditResult, limit: int = MAX_ROWS_IN_PROMPT) -> str:
         lines.append(f"Could not read the audit logs: {result.error}.")
         return "\n".join(lines)
     if result.searched:
-        lines.append(f"Projects searched ({len(result.searched)}): {_named(result.searched)}.")
+        names = _listed([_clean(p, 60) for p in result.searched])
+        lines.append(f"Projects searched ({len(result.searched)}): {names}.")
     if result.listing_incomplete:
         lines.append("The list of projects could not be read to its end: "
                      "projects not named here were not searched.")
     if result.unreadable:
-        reasons = sorted(result.unreadable.items())
-        unread = "; ".join(f"{_clean(project, 60)}: {reason}" for project, reason in reasons[:MAX_PROJECTS_NAMED])
-        extra = len(reasons) - MAX_PROJECTS_NAMED
-        lines.append(f"Could not read ({len(reasons)}): {unread}{f'; and {extra} more' if extra > 0 else ''}.")
+        unread = [f"{_clean(project, 60)}: {reason}" for project, reason in sorted(result.unreadable.items())]
+        lines.append(f"Could not read ({len(unread)}): {_listed(unread, '; ')}.")
     if not result.searched:
         return "\n".join(lines)
     if not result.changes:
         lines.append("No configuration changes found in the projects searched.")
         lines.extend(_not_reached(result))
         return "\n".join(lines)
-    # The most relevant are kept, then shown in the order they happened in.
-    shown = sorted(result.changes[:limit], key=lambda change: change.time, reverse=True)
-    count = f"{len(result.changes)} change(s) read"
-    if len(shown) < len(result.changes):
-        count += (f"; the {len(shown)} shown are those that name the affected service, "
-                  "then those a person made, then the newest of the rest")
-    count += f"; the oldest shown is from {shown[-1].time}"
+    count = f"{result.read} change(s) read"
+    if len(result.changes) < result.read:
+        count += f"; the {len(result.changes)} newest are shown"
+    count += f"; the oldest shown is from {result.changes[-1].time}"
     lines.append(count + ". Columns: time | who | service | method | resource | what changed.")
     lines.append(_PEOPLE_NOTE)
     several = len(result.searched) > 1
-    lines.extend(_row(change, name_project=several) for change in shown)
+    lines.extend(_row(change, name_project=several) for change in result.changes)
     lines.extend(_not_reached(result))
     return "\n".join(lines)

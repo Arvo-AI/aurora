@@ -45,7 +45,7 @@ class GcpConfigChangesArgs(BaseModel):
         default=None, description="Only changes at or after this ISO 8601 time. Default: no lower limit.",
     )
     limit: int = Field(
-        default=40, description=f"How many changes to return, {audit.MAX_ROWS_PER_CALL} at most.",
+        default=audit.DEFAULT_ROWS, description=f"How many changes to return, {audit.MAX_ROWS} at most.",
     )
 
 
@@ -71,7 +71,7 @@ def gcp_config_changes(
     resource: Optional[str] = None,
     before: Optional[str] = None,
     after: Optional[str] = None,
-    limit: int = 40,
+    limit: int = audit.DEFAULT_ROWS,
     user_id: Optional[str] = None,
     **kwargs,
 ) -> str:
@@ -87,8 +87,5 @@ def gcp_config_changes(
         return str(exc)
     if since and since >= until:
         return "after must be earlier than before."
-    rows = max(1, min(audit.MAX_ROWS_PER_CALL, limit)) if isinstance(limit, int) and not isinstance(limit, bool) else 40
-    result = audit.fetch_config_changes(
-        user_id, until, project, since=since, resource=wanted, rows_per_project=rows,
-    )
-    return audit.render_data(result, limit=rows)
+    rows = max(1, min(audit.MAX_ROWS, limit)) if type(limit) is int else audit.DEFAULT_ROWS
+    return audit.render_data(audit.fetch_config_changes(user_id, until, project, since, wanted, rows))
