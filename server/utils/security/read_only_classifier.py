@@ -112,6 +112,56 @@ COMMAND_WRAPPERS = frozenset({
 # over-blocks rather than under-blocks -- the safe direction for this gate.
 OPERAND_POSITIONAL_CLIS = frozenset({'kubectl'})
 
+# Boolean switches of one CLI only, where the same letter takes a value in
+# another: `-q` is gcloud's --quiet and grep's, and `grep -q update` must keep
+# reading `update` as the pattern it is.
+CLI_VALUELESS_FLAGS = {
+    'gcloud': frozenset({'-q', '--log-http', '--no-log-http', '--no-user-output-enabled'}),
+}
+
+# Command groups spelled like a write verb. `gcloud run` is Cloud Run, and the
+# operation is what follows it: `run services describe` reads, `run deploy`
+# writes. Without this the group name itself blocked every Cloud Run read. It
+# applies only as the first word after the CLI (and its release track), so
+# `kubectl run` and `gcloud scheduler jobs run` are still the writes they are.
+#
+# Each group lists the words that may stand between it and the read verb. That
+# is an allowlist because the write scan cannot be trusted with what it does
+# not know: `run jobs execute get-report` has no write verb in it, and its
+# operand supplies a read one.
+COMMAND_GROUPS = {
+    'gcloud': {
+        'run': frozenset({
+            'services', 'revisions', 'jobs', 'executions', 'tasks',
+            'domain-mappings', 'regions', 'worker-pools', 'multi-region-services',
+        }),
+    },
+}
+RELEASE_TRACKS = frozenset({'alpha', 'beta'})
+
+# Reads that have no generic read verb. Matched against the leading positionals
+# in order, like the credential exemptions, so the words cannot be supplied from
+# further along the command.
+READ_OPERATIONS = (
+    ('gsutil', 'cat'), ('gsutil', 'du'), ('gsutil', 'stat'),
+    ('gcloud', 'storage', 'cat'), ('gcloud', 'storage', 'du'),
+)
+
+# Options that take exactly one value and may stand between a CLI and a listed
+# read. `gsutil -i <service account>` is what cloud_exec itself inserts for an
+# impersonated connection, so refusing it would refuse every storage read there.
+VALUE_OPTIONS_BEFORE_OPERATION = {'gsutil': frozenset({'-i'})}
+
+# gcloud's global options that take exactly one value. Ahead of a command
+# group the scan has to know what an option does with the next word, and these
+# are the ones it does.
+CLI_VALUE_OPTIONS = {
+    'gcloud': frozenset({
+        '--project', '--account', '--format', '--verbosity', '--configuration',
+        '--impersonate-service-account', '--billing-project',
+    }),
+}
+
 # Subcommand groups of the CLIs above whose operation continues one token
 # further, so the relaxed scan must not stop at the group name. `kubectl config`
 # reads, but `config set-context` / `delete-context` / `unset` rewrite the
@@ -189,6 +239,8 @@ class SegmentFacts(NamedTuple):
     operation: tuple  # positional args in order, for prefix-anchored matching
     words: frozenset  # every operation word, for the CREDENTIAL_READS combos
     credential_words: frozenset  # words the credential rules are matched against
+    group_rejection: str = ''  # why a command group's rules refuse it, see COMMAND_GROUPS
+    listed_read: bool = False  # one of READ_OPERATIONS, typed with no option inside it
 
 
 def split_segments(command: str) -> Optional[list[list[str]]]:
@@ -239,14 +291,24 @@ def _split_segments_or_reason(
     return trimmed, ''
 
 
-def _operation_of(tokens: list[str]) -> list[str]:
-    """Return the positional arguments of one segment, lowercased.
+def _program_of(tokens: list[str]) -> Optional[str]:
+    """The program a segment starts with, before any option is interpreted."""
+    for token in tokens:
+        if token.startswith('-') or _is_assignment(token):
+            continue
+        return token.rsplit('/', 1)[-1].lower()
+    return None
+
+
+def _positionals(tokens: list[str]) -> list[tuple[int, str]]:
+    """The positional arguments of one segment as (index in *tokens*, lowercased).
 
     Option names and their values are dropped so neither can supply the verb.
     """
-    operation: list[str] = []
+    valueless = VALUELESS_FLAGS | CLI_VALUELESS_FLAGS.get(_program_of(tokens), frozenset())
+    positionals: list[tuple[int, str]] = []
     skip_next = False
-    for token in tokens:
+    for index, token in enumerate(tokens):
         # Everything after `--` is passed to the target process, not the CLI.
         if token == '--':
             break
@@ -257,17 +319,26 @@ def _operation_of(tokens: list[str]) -> list[str]:
         # `--flag value` consumes the next token; `--flag=value` and known
         # boolean switches do not.
         if token.startswith('-'):
-            skip_next = '=' not in token and token.lower() not in VALUELESS_FLAGS
+            skip_next = '=' not in token and token.lower() not in valueless
             continue
-        operation.append(token.lower())
-    return operation
+        positionals.append((index, token.lower()))
+    return positionals
+
+
+def _operation_of(tokens: list[str]) -> list[str]:
+    """Return the positional arguments of one segment, lowercased."""
+    return [token for _, token in _positionals(tokens)]
+
+
+def _program_index(operation) -> int:
+    """Index of the program in *operation*, past any `VAR=value`; its length if none."""
+    return next((i for i, token in enumerate(operation) if not _is_assignment(token)), len(operation))
 
 
 def _executable_of(operation: list[str]) -> Optional[str]:
     """The segment's program, with any path and `VAR=value` prefix stripped."""
     for token in operation:
-        # A leading `VAR=value` assignment is not the command.
-        if '=' in token and not token.startswith('/'):
+        if _is_assignment(token):
             continue
         return token.rsplit('/', 1)[-1]
     return None
@@ -351,19 +422,175 @@ def _credential_words_of(operation: list[str], verb_index: int) -> set[str]:
     return found
 
 
+def _command_group_index(operation: list[str], executable: Optional[str]) -> Optional[int]:
+    """Where in *operation* a command group of *executable* is named, or None.
+
+    Only the first word after the CLI and its release track is a group name.
+    Further along, the same word is an operation (`gcloud scheduler jobs run`).
+    """
+    groups = COMMAND_GROUPS.get(executable)
+    if not groups:
+        return None
+    index = _first_word_index(operation)
+    return index if index < len(operation) and operation[index] in groups else None
+
+
+def _group_is_in_plain_sight(tokens: list[str], positionals: list[tuple[int, str]],
+                            executable: str, group_index: int) -> bool:
+    """Whether nothing between the CLI and its command group could have hidden a word.
+
+    An option the scan does not know takes the next word as its value. If that
+    word was a group of its own (`gcloud --some-switch workflows run x`), what
+    is left reads as `gcloud run x`, and a write is judged as a Cloud Run read.
+    So ahead of the group only what the scan understands is accepted: a
+    release track, `--option=value`, switches known to take no value, and
+    options known to take one.
+    """
+    valueless = VALUELESS_FLAGS | CLI_VALUELESS_FLAGS.get(executable, frozenset())
+    takes_value = CLI_VALUE_OPTIONS.get(executable, frozenset())
+    operation = [token for _, token in positionals]
+    start = positionals[_program_index(operation)][0] + 1
+    is_value = False
+    for token in tokens[start:positionals[group_index][0]]:
+        lowered = token.lower()
+        if is_value:
+            is_value = False
+        elif lowered in takes_value:
+            is_value = True
+        elif not (lowered in RELEASE_TRACKS or (token.startswith('-') and ('=' in token or lowered in valueless))):
+            return False
+    return True
+
+
+def _first_word_index(operation) -> int:
+    """Index of the first word after the program and its release track."""
+    index = _program_index(operation) + 1
+    while index < len(operation) and operation[index] in RELEASE_TRACKS:
+        index += 1
+    return index
+
+
+def _hidden_group(tokens: list[str], positionals: list[tuple[int, str]],
+                  executable: Optional[str]) -> Optional[str]:
+    """A command group's name that an option ahead of it took as its value, or None.
+
+    `gcloud --log-http run jobs execute x` would otherwise be judged as
+    `gcloud jobs execute x`, with nothing left to say it is Cloud Run. The same
+    goes for an option after the release track (`gcloud beta --log-http run`).
+    """
+    groups = COMMAND_GROUPS.get(executable)
+    operation = [token for _, token in positionals]
+    program, first_word = _program_index(operation), _first_word_index(operation)
+    if not groups or program >= len(positionals):
+        return None
+    end = positionals[first_word][0] if first_word < len(positionals) else len(tokens)
+    takes_value = CLI_VALUE_OPTIONS.get(executable, frozenset())
+    is_value = False
+    for token in tokens[positionals[program][0] + 1:end]:
+        # The value of an option known to take one is a value and nothing
+        # else: `gcloud --configuration run compute instances list` uses a
+        # configuration called run.
+        if not is_value and token.lower() in groups:
+            return token.lower()
+        is_value = not is_value and token.lower() in takes_value
+    return None
+
+
+def _group_rejection(tokens: list[str], positionals: list[tuple[int, str]], executable: str,
+                     group_index: int, verb: Optional[str], verb_index: int) -> str:
+    """Why a command inside a command group is not one of its reads, or ''.
+
+    A command with no verb at all is left to the default deny.
+    """
+    operation = [token for _, token in positionals]
+    group = operation[group_index]
+    if verb is None:
+        return ''
+    name = '%s %s' % (executable, group)
+    for word in operation[group_index + 1:verb_index]:
+        if word not in COMMAND_GROUPS[executable][group]:
+            return "'%s' is not part of a read-only '%s' command" % (word, name)
+    # An option here takes the next word as its value, and that word can be the
+    # real operation: `run services --async delete get-svc` reads as `get-svc`.
+    between = tokens[positionals[group_index][0] + 1:positionals[verb_index][0]]
+    if any(token.startswith('-') for token in between):
+        return ("it puts an option between '%s' and the operation, where the "
+                "option can hide the operation; put options last" % name)
+    if verb == 'logs' and operation[verb_index + 1:verb_index + 2] != ['read']:
+        return "only 'logs read' reads logs and returns; anything else under 'logs' is not a read"
+    return ''
+
+
 def analyze_segment(tokens: list[str]) -> SegmentFacts:
     """Reduce one shell segment to the facts the deny rules need."""
-    operation = _operation_of(tokens)
-    verb, verb_index = _find_verb(operation)
+    positionals = _positionals(tokens)
+    operation = [token for _, token in positionals]
     executable = _executable_of(operation)
+    group_index = _command_group_index(operation, executable)
+    # The group's name is not a verb here. Blanked rather than removed, so
+    # every index into the operation still means the same token.
+    judged = list(operation)
+    if group_index is not None:
+        judged[group_index] = ''
+    verb, verb_index = _find_verb(judged)
+    hidden = _hidden_group(tokens, positionals, executable)
+    if group_index is not None and not _group_is_in_plain_sight(tokens, positionals, executable, group_index):
+        group_rejection = ("an option ahead of '%s %s' may take the word after it as a value, which "
+                           "hides what the command runs; put options last" % (executable, operation[group_index]))
+    elif group_index is not None:
+        group_rejection = _group_rejection(tokens, positionals, executable, group_index, verb, verb_index)
+    elif hidden:
+        group_rejection = ("an option ahead of '%s' takes it as a value, which hides what the "
+                           "command runs; put options last" % hidden)
+    else:
+        group_rejection = ''
+    listed_read, listed_rejection = _listed_read(tokens, positionals)
     return SegmentFacts(
         executable=executable,
         verb=verb,
-        write_verb=_find_write_verb(operation, executable, verb_index),
+        write_verb=_find_write_verb(judged, executable, verb_index),
         operation=tuple(operation),
         words=frozenset(w for token in operation for w in _split_words(token)),
         credential_words=frozenset(_credential_words_of(operation, verb_index)),
+        group_rejection=group_rejection or listed_rejection,
+        listed_read=listed_read,
     )
+
+
+def _only_known_value_options(between: list[str], executable: str) -> bool:
+    """Whether the tokens are nothing but options known to take one value each."""
+    known = VALUE_OPTIONS_BEFORE_OPERATION.get(executable, frozenset())
+    if len(between) % 2:
+        return False
+    return all(option in known and not value.startswith('-')
+               for option, value in zip(between[::2], between[1::2]))
+
+
+def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple[bool, str]:
+    """Whether the command is one of READ_OPERATIONS, and why not when it only looks like one.
+
+    The words must be next to each other in the command as typed. With an
+    option among them, the option may have taken the real operation as its
+    value: `gsutil -m rm cat` runs `rm`, and only `gsutil cat` is left to judge.
+    An option known to take a value is the exception (`gsutil -i <account> cat`,
+    which is what an impersonated connection runs): its value cannot be the
+    operation.
+    """
+    operation = [token for _, token in positionals]
+    start = _program_index(operation)
+    if start >= len(operation):
+        return False, ''
+    anchored = (operation[start].rsplit('/', 1)[-1],) + tuple(operation[start + 1:])
+    for read in READ_OPERATIONS:
+        if anchored[:len(read)] != read:
+            continue
+        indexes = [index for index, _ in positionals[start:start + len(read)]]
+        between = [token for a, b in zip(indexes, indexes[1:]) for token in tokens[a + 1:b]]
+        if _only_known_value_options(between, read[0]):
+            return True, ''
+        return False, ("it puts an option ahead of '%s', where the option can hide the "
+                       "operation; put options last" % read[-1])
+    return False, ''
 
 
 def _is_kubeconfig_fetch(operation: tuple) -> bool:
@@ -551,6 +778,7 @@ _JUMP_HOP = re.compile(
 
 
 def _is_assignment(token: str) -> bool:
+    """Whether *token* is a leading `VAR=value`, which is not the command."""
     return '=' in token and not token.startswith('/') and not token.startswith('-')
 
 
@@ -985,11 +1213,13 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
 
     for reason in (_credential_rejection(facts, flag_names),
                    _write_rejection(facts),
+                   next((f.group_rejection for f in facts if f.group_rejection), ''),
                    _pipeline_rejection(facts)):
         if reason:
             return reason
 
-    if facts[0].verb in READ_ONLY_VERBS or _is_real_dry_run(segments):
+    if (facts[0].verb in READ_ONLY_VERBS or _is_real_dry_run(segments)
+            or facts[0].listed_read):
         return ''
 
     # Unknown or absent operation.

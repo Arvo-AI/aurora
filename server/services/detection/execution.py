@@ -44,7 +44,10 @@ def read_only_rejection(provider: str, command: str) -> str:
     if _is_laptop(provider):
         from services.laptop import readonly
         return readonly.rejection(command)
-    return describe_rejection(command)
+    # As the executor will run it, CLI name included: the classifier reads
+    # `gcloud run services list` as Cloud Run, and a bare `run services list`
+    # as the verb `run`.
+    return describe_rejection(gated_form(provider, command))
 
 
 def _kubectl_args(command: str) -> str:

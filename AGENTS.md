@@ -87,6 +87,46 @@ and namespace every later read resolves against, so they are writes. `config` is
 in `SUBCOMMAND_GROUPS`, which carries the scan one positional further —
 `config view` / `get-contexts` / `current-context` stay read-only.
 
+**`gcloud run` is a command group, not the verb `run`.** `run` is a write verb
+(`kubectl run`, `gcloud scheduler jobs run`), so every Cloud Run read was refused
+as a write. `COMMAND_GROUPS` names the group and the subgroups a read can sit
+under (`services`, `revisions`, `jobs`, `executions`, …). Inside the group the
+name `run` is not judged as a verb, and three things are refused that the verb
+scan alone would let through:
+
+```
+gcloud run jobs execute get-report            → 'execute' is not part of a read-only 'gcloud run' command
+gcloud run services --async delete get-svc    → it puts an option between 'gcloud run' and the operation, where the option can hide the operation; put options last
+gcloud run services logs tail svc             → only 'logs read' reads logs and returns; anything else under 'logs' is not a read
+gcloud --some-switch workflows run export     → an option ahead of 'gcloud run' may take the word after it as a value, which hides what the command runs; put options last
+```
+
+`execute`, `proxy` and `compose` are not write verbs anywhere else, so a word
+after them that reads like a read (`get-report`) would be taken for the
+operation; the subgroup list is what stops them. The option rule is there
+because the scan cannot tell a boolean option from one that takes a value: it
+treats `delete` as `--async`'s value and reads `get-svc` as the verb. The same
+blindness works ahead of the group: an unknown switch takes `workflows` as its
+value and `gcloud workflows run` is left reading as `gcloud run`. So `run` is
+the group only when it is in plain sight: between the CLI and it there may be a
+release track, `--option=value`, switches known to take no value
+(`CLI_VALUELESS_FLAGS`) and gcloud's own options known to take one
+(`CLI_VALUE_OPTIONS`), nothing else. A check's
+command is stored without its CLI name (`run services list`), so
+`read_only_rejection()` classifies it in the form the executor runs.
+
+**Storage reads are listed whole.** `cat`, `du` and `stat` are not read verbs —
+as a leading program `cat` reads a local file — so `READ_OPERATIONS` lists
+`gsutil cat|du|stat` and `gcloud storage cat|du` as complete operations. They
+are consulted last, after the credential, write, pipeline and redirect checks,
+so `gsutil cat gs://b/x | bash` is still refused. The words must be typed next
+to each other: with an option among them (`gsutil -m rm cat`) the option may
+have taken the real operation as its value, so the command is refused and told
+to put options last. The one exception is `gsutil -i <account>`, which
+`cloud_exec` inserts itself for an impersonated connection and which is known to
+take a value (`VALUE_OPTIONS_BEFORE_OPERATION`). `cat` returns whatever the
+object holds; the org policy templates already allowed `gsutil cat`.
+
 `describe_rejection()` returns why a command was refused, and
 `ensure_cloud_command_allowed()` puts it in the error the agent sees — naming the
 offending token is what lets the agent repair a command instead of retrying it:

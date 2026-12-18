@@ -30,6 +30,8 @@ from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
 
+_SET_ORG = "SET myapp.current_org_id = %s"
+
 # Each process has its own copy. A save clears only the API worker.
 _CACHE_TTL = 30  # seconds
 _CACHE_MAX = 512  # max orgs in cache before LRU eviction
@@ -96,7 +98,7 @@ def _fetch(org_id: str) -> Tuple[List[PolicyRule], List[PolicyRule], ListStates]
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
                 # No RLS needed — org_command_policies uses manual SET org_id
-                cur.execute("SET myapp.current_org_id = %s", (org_id,))
+                cur.execute(_SET_ORG, (org_id,))
                 conn.commit()
                 cur.execute(
                     "SELECT id, mode, pattern, description, priority, scope "
@@ -798,7 +800,7 @@ def apply_yes_always(
     from utils.db.connection_pool import db_pool
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SET myapp.current_org_id = %s", (org_id,))
+            cur.execute(_SET_ORG, (org_id,))
             for ch in changes:
                 if ch.action == "disable_deny_rule" and ch.rule_id is not None:
                     cur.execute(
@@ -933,6 +935,26 @@ _VERCEL_READS = {
     "description": "Vercel read-only operations",
 }
 
+_GSUTIL_READS_PATTERN = r"^gsutil\s+(ls|cat|stat|du|cp\s+gs://|rsync\s+-n)\b"
+
+# `gcloud storage` is the current spelling of the `gsutil` reads. The generic
+# gcloud rule matches on list/describe/get/..., and `ls`, `cat` and `du` are
+# none of those.
+_GCLOUD_STORAGE_READS = {
+    "priority": 166,
+    "pattern": r"^gcloud\s+storage\s+(ls|cat|du)\b",
+    "description": "GCP Storage read operations with gcloud storage (ls, cat, du)",
+}
+
+# An org holds its own copy of the template's rules, made when the template was
+# applied, so a rule added to a template later reaches no existing org. Each
+# entry here is copied once into every org that still holds `beside`, the
+# template rule it extends, and inherits that rule's enabled state and scope.
+_TEMPLATE_RULE_BACKFILLS = (
+    {"id": "gcloud_storage_reads", "beside": _GSUTIL_READS_PATTERN, "rule": _GCLOUD_STORAGE_READS},
+)
+_BACKFILL_PREFERENCE_PREFIX = "command_policy_backfill_"
+
 
 def get_policy_templates() -> List[dict]:
     """Return the library of pre-built policy templates.
@@ -972,8 +994,9 @@ def get_policy_templates() -> List[dict]:
                  "description": "GCP read-only operations (Compute, GKE, Cloud SQL, Cloud Run, IAM, DNS)"},
                 {"priority": 169, "pattern": r"^gcloud\s+(logging|monitoring|asset|projects|organizations|config)\s",
                  "description": "GCP logging, monitoring, asset inventory, and config"},
-                {"priority": 168, "pattern": r"^gsutil\s+(ls|cat|stat|du|cp\s+gs://|rsync\s+-n)\b",
+                {"priority": 168, "pattern": _GSUTIL_READS_PATTERN,
                  "description": "GCP Storage read operations (ls, cat, stat, download)"},
+                _GCLOUD_STORAGE_READS,
                 {"priority": 167, "pattern": r"^bq\s+(ls|show|head|query|mk\s+--dry_run)\b",
                  "description": "BigQuery read-only operations"},
                 # Azure -- Reader role + Log Analytics Reader + Monitoring Reader
@@ -1061,8 +1084,9 @@ def get_policy_templates() -> List[dict]:
                  "description": "GCP read and credential operations"},
                 {"priority": 169, "pattern": r"^gcloud\s+(logging|monitoring|asset|projects|organizations|config|auth)\s",
                  "description": "GCP logging, monitoring, asset inventory, auth, and config"},
-                {"priority": 168, "pattern": r"^gsutil\s+(ls|cat|stat|du|cp\s+gs://|rsync\s+-n)\b",
+                {"priority": 168, "pattern": _GSUTIL_READS_PATTERN,
                  "description": "GCP Storage read operations"},
+                _GCLOUD_STORAGE_READS,
                 {"priority": 167, "pattern": r"^bq\s+(ls|show|head|query|mk\s+--dry_run)\b",
                  "description": "BigQuery operations"},
                 # Azure full read + credentials
@@ -1216,7 +1240,7 @@ def seed_default_command_policy(org_id: str, created_by: str) -> None:
                 if cur.fetchone():
                     return
 
-                cur.execute("SET myapp.current_org_id = %s", (org_id,))
+                cur.execute(_SET_ORG, (org_id,))
                 for mode_key in ("allow", "deny"):
                     for rule in tpl[mode_key]:
                         cur.execute(
@@ -1229,6 +1253,7 @@ def seed_default_command_policy(org_id: str, created_by: str) -> None:
                 store_org_preference(org_id, "command_policy_allowlist", "on", cursor=cur)
                 store_org_preference(org_id, "command_policy_denylist", "on", cursor=cur)
                 store_org_preference(org_id, "command_policy_active_template", tpl["id"], cursor=cur)
+                mark_template_backfills_done(org_id, cur)
             conn.commit()
         logger.info(
             "Seeded default command policy (observability_only) for new org %s", org_id
@@ -1239,3 +1264,73 @@ def seed_default_command_policy(org_id: str, created_by: str) -> None:
         logger.exception(
             "Failed to seed default command policy for org %s; org creation continues", org_id
         )
+
+
+def mark_template_backfills_done(org_id: str, cursor) -> None:
+    """Record that ``org_id`` needs no template backfill.
+
+    Called where an org receives a template in full. Without the record, the
+    next start would put back a backfilled rule an admin had deleted since.
+    The caller owns the RLS context and the commit.
+    """
+    from utils.auth.stateless_auth import store_org_preference
+
+    for backfill in _TEMPLATE_RULE_BACKFILLS:
+        store_org_preference(org_id, _BACKFILL_PREFERENCE_PREFIX + backfill["id"], "done", cursor=cursor)
+
+
+def _backfill_org(cursor, org_id: str, backfill: dict) -> int:
+    """Apply one backfill to one org, once. Returns the number of rules added."""
+    from utils.auth.stateless_auth import _org_pseudo_user_id, store_org_preference
+
+    key = _BACKFILL_PREFERENCE_PREFIX + backfill["id"]
+    cursor.execute(
+        "SELECT 1 FROM user_preferences "
+        "WHERE org_id = %s AND user_id = %s AND preference_key = %s",
+        (org_id, _org_pseudo_user_id(org_id), key),
+    )
+    if cursor.fetchone():
+        return 0
+    rule = backfill["rule"]
+    cursor.execute(
+        "INSERT INTO org_command_policies "
+        "(org_id, mode, pattern, description, priority, updated_by, source, enabled, scope) "
+        "SELECT org_id, 'allow', %s, %s, %s, 'system', 'template', enabled, scope "
+        "FROM org_command_policies "
+        "WHERE org_id = %s AND mode = 'allow' AND source = 'template' AND pattern = %s "
+        # Locked, so an admin's edit or removal of that rule that is under way
+        # finishes first and what is copied is the rule as they left it.
+        "FOR UPDATE "
+        "ON CONFLICT (org_id, mode, pattern, source) DO NOTHING",
+        (rule["pattern"], rule["description"], rule["priority"], org_id, backfill["beside"]),
+    )
+    added = max(cursor.rowcount or 0, 0)
+    store_org_preference(org_id, key, "done", cursor=cursor)
+    return added
+
+
+def backfill_template_rules(cursor, conn) -> int:
+    """Copy rules added to a template since into the orgs that already hold it.
+
+    Runs at start-up on the admin connection. Each org is handled under its own
+    RLS setting and committed on its own, and is recorded as done whether or
+    not it held the template, so the work happens once per org and a rule an
+    admin deletes afterwards stays deleted. Returns the number of rules added.
+    """
+    cursor.execute("SELECT id FROM organizations")
+    org_ids = [row[0] for row in cursor.fetchall()]
+    added = 0
+    try:
+        for org_id in org_ids:
+            cursor.execute(_SET_ORG, (org_id,))
+            added_here = sum(_backfill_org(cursor, org_id, b) for b in _TEMPLATE_RULE_BACKFILLS)
+            conn.commit()
+            if added_here:
+                invalidate_cache(org_id)
+            added += added_here
+    except Exception:
+        conn.rollback()  # RESET below cannot run in a failed transaction
+        raise
+    finally:
+        cursor.execute("RESET myapp.current_org_id")
+    return added

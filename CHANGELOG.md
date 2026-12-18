@@ -73,6 +73,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the report was written. The report
   text itself is not rewritten. Reports written before this release carry
   no report time and get the resolved time only.
+- Ask mode on GCP: Cloud Run reads run (`gcloud run services list`,
+  `describe`, `revisions list`, `jobs executions list`, `services logs
+  read`). `run` is a write verb to the read-only check, and it took the
+  Cloud Run command group for one, so every Cloud Run read was refused.
+  Deploys, updates, deletes, `jobs execute`, `services proxy` and `logs
+  tail` stay refused, and so does an option placed before the operation.
+  Scheduled checks get the same reads.
+- `bq` works in terminal pods. The pod runs the server image, whose
+  `PYTHONPATH=/app` put Aurora's `utils` package ahead of the one `bq`
+  ships, and every `bq` command that reached the API failed on import.
+- Ask mode on GCP: `gcloud storage ls`, `cat` and `du`, and `gsutil cat`,
+  `du` and `stat`, are reads. The Observability Only and Standard
+  Operations policy templates gain a `gcloud storage` read rule beside the
+  `gsutil` one, and orgs that already hold the template's `gsutil` rule
+  receive it once at start-up, with the same enabled state and scope.
+  `cat` returns whatever the object holds.
 
 ## [1.5.38] - 2026-12-15
 
