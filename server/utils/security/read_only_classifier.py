@@ -116,7 +116,7 @@ OPERAND_POSITIONAL_CLIS = frozenset({'kubectl'})
 # another: `-q` is gcloud's --quiet and grep's, and `grep -q update` must keep
 # reading `update` as the pattern it is.
 CLI_VALUELESS_FLAGS = {
-    'gcloud': frozenset({'-q'}),
+    'gcloud': frozenset({'-q', '--log-http', '--no-log-http', '--no-user-output-enabled'}),
 }
 
 # Command groups spelled like a write verb. `gcloud run` is Cloud Run, and the
@@ -151,6 +151,16 @@ READ_OPERATIONS = (
 # read. `gsutil -i <service account>` is what cloud_exec itself inserts for an
 # impersonated connection, so refusing it would refuse every storage read there.
 VALUE_OPTIONS_BEFORE_OPERATION = {'gsutil': frozenset({'-i'})}
+
+# gcloud's global options that take exactly one value. Ahead of a command
+# group the scan has to know what an option does with the next word, and these
+# are the ones it does.
+CLI_VALUE_OPTIONS = {
+    'gcloud': frozenset({
+        '--project', '--account', '--format', '--verbosity', '--configuration',
+        '--impersonate-service-account', '--billing-project',
+    }),
+}
 
 # Subcommand groups of the CLIs above whose operation continues one token
 # further, so the relaxed scan must not stop at the group name. `kubectl config`
@@ -425,6 +435,33 @@ def _command_group_index(operation: list[str], executable: Optional[str]) -> Opt
     return index if index < len(operation) and operation[index] in groups else None
 
 
+def _group_is_in_plain_sight(tokens: list[str], positionals: list[tuple[int, str]],
+                            executable: str, group_index: int) -> bool:
+    """Whether nothing between the CLI and its command group could have hidden a word.
+
+    An option the scan does not know takes the next word as its value. If that
+    word was a group of its own (`gcloud --some-switch workflows run x`), what
+    is left reads as `gcloud run x`, and a write is judged as a Cloud Run read.
+    So ahead of the group only what the scan understands is accepted: a
+    release track, `--option=value`, switches known to take no value, and
+    options known to take one.
+    """
+    valueless = VALUELESS_FLAGS | CLI_VALUELESS_FLAGS.get(executable, frozenset())
+    takes_value = CLI_VALUE_OPTIONS.get(executable, frozenset())
+    operation = [token for _, token in positionals]
+    start = positionals[_program_index(operation)][0] + 1
+    is_value = False
+    for token in tokens[start:positionals[group_index][0]]:
+        lowered = token.lower()
+        if is_value:
+            is_value = False
+        elif lowered in takes_value:
+            is_value = True
+        elif not (lowered in RELEASE_TRACKS or (token.startswith('-') and ('=' in token or lowered in valueless))):
+            return False
+    return True
+
+
 def _first_word_index(operation) -> int:
     """Index of the first word after the program and its release track."""
     index = _program_index(operation) + 1
@@ -491,7 +528,10 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
         judged[group_index] = ''
     verb, verb_index = _find_verb(judged)
     hidden = _hidden_group(tokens, positionals, executable)
-    if group_index is not None:
+    if group_index is not None and not _group_is_in_plain_sight(tokens, positionals, executable, group_index):
+        group_rejection = ("an option ahead of '%s %s' may take the word after it as a value, which "
+                           "hides what the command runs; put options last" % (executable, operation[group_index]))
+    elif group_index is not None:
         group_rejection = _group_rejection(tokens, positionals, executable, group_index, verb, verb_index)
     elif hidden:
         group_rejection = ("an option ahead of '%s' takes it as a value, which hides what the "

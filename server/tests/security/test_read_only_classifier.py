@@ -648,13 +648,13 @@ def test_cloud_run_writes_stay_blocked(is_read_only, command):
     ("gcloud run services --async delete get-svc",
      "it puts an option between 'gcloud run' and the operation, where the option "
      "can hide the operation; put options last"),
-    ("gcloud --log-http run services list",
+    ("gcloud --some-switch run services list",
      "an option ahead of 'run' takes it as a value, which hides what the command "
      "runs; put options last"),
-    ("gcloud beta --log-http run jobs execute get-report",
+    ("gcloud beta --some-switch run jobs execute get-report",
      "an option ahead of 'run' takes it as a value, which hides what the command "
      "runs; put options last"),
-    ("CLOUDSDK_CORE_PROJECT=p gcloud --log-http run jobs execute get-report",
+    ("CLOUDSDK_CORE_PROJECT=p gcloud --some-switch run jobs execute get-report",
      "an option ahead of 'run' takes it as a value, which hides what the command "
      "runs; put options last"),
 ])
@@ -662,10 +662,47 @@ def test_cloud_run_command_that_only_looks_like_a_read_is_blocked(command, expec
     assert describe_rejection(command) == expected, command
 
 
+@pytest.mark.parametrize("command, expected", [
+    # gcloud's own switches take no value, so the group in front of `run` stays
+    # in the command and `run` is the operation it is there.
+    ("gcloud --log-http workflows run export-orders --location us-central1", "'run' is a write operation"),
+    ("gcloud --log-http scheduler --log-http jobs run export-nightly", "'run' is a write operation"),
+    ("gcloud --no-user-output-enabled workflows run export-orders", "'run' is a write operation"),
+    ("gcloud --no-log-http workflows run export-orders", "'run' is a write operation"),
+    # A switch the scan does not know takes `workflows` as its value. What is
+    # left reads `gcloud run ...`, so the group is refused unless it is in plain sight.
+    ("gcloud --some-switch workflows run export-orders",
+     "an option ahead of 'gcloud run' may take the word after it as a value, which hides "
+     "what the command runs; put options last"),
+    ("CLOUDSDK_CORE_PROJECT=p gcloud --some-switch workflows run get-report",
+     "an option ahead of 'gcloud run' may take the word after it as a value, which hides "
+     "what the command runs; put options last"),
+    ("gcloud --project p --some-switch workflows run export-orders",
+     "an option ahead of 'gcloud run' may take the word after it as a value, which hides "
+     "what the command runs; put options last"),
+    # --project does take a value, here `p`; `workflows run` is what is left.
+    ("gcloud --project p workflows run export-orders", "'run' is a write operation"),
+])
+def test_a_group_in_front_of_run_cannot_be_hidden_by_an_option(command, expected):
+    assert not is_read_only_command(command), command
+    assert describe_rejection(command) == expected, command
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud --log-http run services list",
+    "gcloud --project=shop-prod run services list",
+    "gcloud -q beta run services describe checkout",
+    "gcloud run services list --project shop-prod",
+    "gcloud --project shop-prod --format json run services list",
+])
+def test_cloud_run_read_with_options_that_cannot_hide_a_word_is_allowed(command):
+    assert is_read_only_command(command), describe_rejection(command)
+
+
 @pytest.mark.parametrize("command", [
     # The option takes `cp` / `rm` as its value, leaving only `... cat` to judge.
-    "gcloud storage --log-http cp cat gs://bucket/o",
-    "gcloud storage --log-http rm cat",
+    "gcloud storage --some-switch cp cat gs://bucket/o",
+    "gcloud storage --some-switch rm cat",
     "gsutil -m cp cat gs://bucket/o",
     "gsutil -m rm cat",
     "gcloud storage --verbosity debug cat gs://bucket/o",
@@ -679,7 +716,7 @@ def test_storage_read_with_an_option_inside_it_is_blocked(command):
 
 def test_storage_read_whose_group_an_option_took_is_blocked():
     # `storage` is the option's value here, so nothing says this is a storage read.
-    assert not is_read_only_command("gcloud --log-http storage cat gs://bucket/o")
+    assert not is_read_only_command("gcloud --some-switch storage cat gs://bucket/o")
 
 
 @pytest.mark.parametrize("command", [

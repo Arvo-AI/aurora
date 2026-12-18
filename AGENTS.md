@@ -98,13 +98,20 @@ scan alone would let through:
 gcloud run jobs execute get-report            → 'execute' is not part of a read-only 'gcloud run' command
 gcloud run services --async delete get-svc    → it puts an option between 'gcloud run' and the operation, where the option can hide the operation; put options last
 gcloud run services logs tail svc             → only 'logs read' reads logs and returns; anything else under 'logs' is not a read
+gcloud --some-switch workflows run export     → an option ahead of 'gcloud run' may take the word after it as a value, which hides what the command runs; put options last
 ```
 
 `execute`, `proxy` and `compose` are not write verbs anywhere else, so a word
 after them that reads like a read (`get-report`) would be taken for the
 operation; the subgroup list is what stops them. The option rule is there
 because the scan cannot tell a boolean option from one that takes a value: it
-treats `delete` as `--async`'s value and reads `get-svc` as the verb. A check's
+treats `delete` as `--async`'s value and reads `get-svc` as the verb. The same
+blindness works ahead of the group: an unknown switch takes `workflows` as its
+value and `gcloud workflows run` is left reading as `gcloud run`. So `run` is
+the group only when it is in plain sight: between the CLI and it there may be a
+release track, `--option=value`, switches known to take no value
+(`CLI_VALUELESS_FLAGS`) and gcloud's own options known to take one
+(`CLI_VALUE_OPTIONS`), nothing else. A check's
 command is stored without its CLI name (`run services list`), so
 `read_only_rejection()` classifies it in the form the executor runs.
 
