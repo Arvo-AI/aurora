@@ -970,6 +970,19 @@ def test_release_history_reads_are_read_only(command):
     assert is_read_only_command(command), describe_rejection(command)
 
 
+def test_the_fallback_ask_mode_session_policy_lets_codedeploy_reads_through():
+    """A read the classifier allows is still refused by AWS when the session
+    policy Ask mode falls back to does not name its service."""
+    import json
+
+    from utils.aws.aws_session_policies import get_read_only_session_policy
+
+    actions = json.loads(get_read_only_session_policy())["Statement"][0]["Action"]
+    assert {"codedeploy:Get*", "codedeploy:List*", "codedeploy:BatchGet*"} <= set(actions)
+    assert not [action for action in actions if action.endswith(":*")]
+
+
+
 @pytest.mark.parametrize("command, expected", [
     ("gcloud deploy releases promote --release r --delivery-pipeline p", "'promote' is a write operation"),
     ("gcloud deploy releases create r --delivery-pipeline p", "'create' is a write operation"),
