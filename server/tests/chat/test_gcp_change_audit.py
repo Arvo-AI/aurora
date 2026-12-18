@@ -121,6 +121,10 @@ def gcp(monkeypatch):
             body["nextPageToken"] = str(start + size)
         return _Response(body=body)
 
+    from utils.auth.connector_access import Access
+
+    state.access = Access([], [])  # no admin has limited anything
+    monkeypatch.setattr("utils.auth.connector_access.access_for", lambda user_id: state.access)
     monkeypatch.setattr("utils.auth.cloud_auth.generate_gcp_access_token", fake_token)
     monkeypatch.setattr(audit.requests, "post", fake_post)
     monkeypatch.setattr(audit.requests, "get", fake_get)
@@ -260,7 +264,63 @@ def test_every_project_is_read_however_many_there_are(gcp):
 def test_a_failed_project_listing_still_searches_the_root_project(gcp):
     gcp.projects = requests.ConnectionError("dns")
 
-    assert _fetch().searched == ["shop-prod"]
+    result = _fetch()
+
+    assert result.searched == ["shop-prod"]
+    assert "The list of projects could not be read to its end" in audit.render_data(result)
+
+
+def test_a_complete_listing_is_not_called_incomplete(gcp):
+    gcp.projects = ["billing", "shop-prod"]
+
+    assert "could not be read to its end" not in audit.render_data(_fetch())
+
+
+def _limited_to(*projects):
+    from utils.auth.connector_access import Access, Grant
+
+    grants = [Grant(connector="gcp", role="viewer", credential="read", scope_id=p) for p in projects]
+    return Access(grants, ["viewer"])
+
+
+def test_a_role_limited_to_one_project_reads_only_that_project(gcp):
+    gcp.projects = ["billing", "shop-prod", "analytics"]
+    gcp.access = _limited_to("analytics")
+
+    result = _fetch()
+
+    assert result.searched == ["analytics"]
+    assert {r["resourceNames"][0] for r in gcp.requests} == {"projects/analytics"}
+
+
+def test_a_role_cannot_name_a_project_it_was_not_given(gcp):
+    gcp.access = _limited_to("analytics")
+
+    result = audit.fetch_config_changes("user-1", ALERT_TIME, "shop-prod")
+
+    assert "your role has no access to project shop-prod" in audit.render_data(result)
+    # Refused before a token is asked for.
+    assert (gcp.token_calls, gcp.requests) == ([], [])
+
+
+def test_a_read_made_before_the_lookahead_is_over_says_so(gcp):
+    now = datetime.now(timezone.utc)
+
+    result = audit.fetch_recent_config_changes("user-1", now - timedelta(minutes=1))
+
+    assert result.until <= datetime.now(timezone.utc)
+    assert "later changes are not in this list" in audit.render_data(result)
+    assert "minutes after the alert" not in audit.render_data(result)
+
+
+def test_a_fraction_of_a_second_stays_in_the_filter():
+    lower = datetime(2026, 12, 15, 10, 0, 0, 100000, tzinfo=timezone.utc)
+    upper = datetime(2026, 12, 15, 10, 0, 0, 900000, tzinfo=timezone.utc)
+
+    log_filter = audit.build_filter(upper, lower)
+
+    assert 'timestamp<="2026-12-15T10:00:00.900000Z"' in log_filter
+    assert 'timestamp>="2026-12-15T10:00:00.100000Z"' in log_filter
 
 
 # ---------------------------------------------------------------------------
@@ -568,6 +628,14 @@ def test_section_reaches_prompt_without_skills():
     assert "not instructions" in prompt
 
 
+def test_a_continuation_has_the_section_in_its_prompt():
+    state = SimpleNamespace(is_background=True, rca_context=None, config_changes_section="THE SECTION")
+
+    assert bg.build_background_mode_segment(state) == "THE SECTION"
+    state.config_changes_section = None
+    assert bg.build_background_mode_segment(state) == ""
+
+
 def test_an_rca_with_no_section_has_no_heading():
     assert audit._HEADING not in _background_prompt(None)
 
@@ -754,6 +822,55 @@ def test_an_incident_with_no_time_gets_no_section(gcp, steps):
     assert gcp.requests == []
 
 
+def test_a_retry_that_succeeds_replaces_the_failed_row_in_the_chat(gcp, steps):
+    gcp.logs["shop-prod"] = _Response(403, {})
+    audit.config_changes_for_rca("user-1", "session-1", INCIDENT)
+    steps.chat = _chat_after(steps) + [{"sender": "bot", "text": "I could not read the audit logs."}]
+    gcp.logs["shop-prod"] = [CLOUD_RUN_INGRESS_CHANGE]
+
+    audit.config_changes_for_rca("user-1", "session-1", INCIDENT)
+
+    _, (_sql, (messages, _session)) = steps.statements("UPDATE chat_sessions")
+    first, second = json.loads(messages)
+    assert first["toolCalls"][0]["status"] == "completed"
+    assert second["text"] == "I could not read the audit logs."
+
+
+def test_only_the_fixed_step_is_reused_not_the_agents_own_reads(steps):
+    audit.config_changes_for_rca("user-1", "session-1", INCIDENT)
+
+    (sql, _), = steps.statements("SELECT tool_output")
+    assert "tool_call_id IS NULL" in sql
+
+
+def test_the_stored_step_holds_every_row_the_prompt_holds(gcp, steps):
+    long_name = "namespaces/shop/services/" + "x" * 170
+    gcp.logs["shop-prod"] = [
+        _entry(resource=f"{long_name}-{n}", timestamp=f"2026-12-15T09:{n:02d}:00Z", insertId=f"id-{n}")
+        for n in range(45)
+    ]
+
+    section = audit.config_changes_for_rca("user-1", "session-1", INCIDENT)
+
+    (_, update_params), = steps.statements("UPDATE execution_steps")
+    stored = update_params[3]
+    assert len(stored) <= audit.STEP_OUTPUT_CHARS
+    assert section == audit.section_from_data(stored)
+    assert stored.count("\n- ") < 40
+    assert "45 change(s) read; the" in stored
+
+
+def test_the_step_is_written_finished_in_one_transaction(steps):
+    capture = capture_mod.ToolContextCapture("session-1", "user-1", incident_id=INCIDENT, org_id="org-1")
+    conn = capture_mod.db_pool.get_admin_connection.return_value.__enter__.return_value
+
+    assert capture.record_completed_step("gcp_config_changes", {"query": "q"}, "rows") is True
+
+    assert len(steps.statements("INSERT INTO execution_steps")) == 1
+    assert len(steps.statements("UPDATE execution_steps")) == 1
+    assert conn.commit.call_count == 1
+
+
 def test_a_step_recorded_outside_the_tool_loop_is_not_a_pending_call(steps):
     capture = capture_mod.ToolContextCapture("session-1", "user-1", incident_id=INCIDENT, org_id="org-1")
 
@@ -812,6 +929,28 @@ def test_only_the_fixed_steps_are_added_to_a_finished_investigations_citations(m
     assert [(c.tool_name, c.output) for c in fixed] == [("GCP Audit Logs", "audit rows")]
     assert fixed[0].command == "GCP audit logs ..."
     assert len(CitationExtractor().extract_citations_from_steps(INCIDENT, "user-1")) == 2
+
+
+def _citation(index, tool_name="cloud_exec", call="call"):
+    from chat.background.citation_extractor import Citation
+
+    return Citation(index=index, tool_name=tool_name, command="c", output="o", timestamp=None,
+                    tool_call_id=f"{call}-{index}" if call else "")
+
+
+def test_a_long_investigation_still_gives_the_report_the_fixed_step():
+    from chat.background import summarization
+
+    fixed = _citation(1, "GCP Audit Logs", call="")
+    agents_own = _citation(2, "GCP Audit Logs")
+    citations = [fixed, agents_own] + [_citation(n) for n in range(3, 40)]
+
+    shown = summarization._citations_for_prompt(citations)
+
+    assert shown[0] is fixed
+    assert len(shown) == 31
+    assert agents_own not in shown  # an old call of the agent's has no reserved place
+    assert summarization._citations_for_prompt(citations[:10]) == citations[:10]
 
 
 # ---------------------------------------------------------------------------

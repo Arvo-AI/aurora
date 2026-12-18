@@ -64,9 +64,14 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
     if not getattr(state, 'is_background', False):
         return ""
 
+    # Read by Aurora before the first turn of an investigation.
+    config_changes = getattr(state, 'config_changes_section', None)
+
     rca_context = getattr(state, 'rca_context', None)
     if not rca_context:
-        return ""
+        # A continuation has no alert context of its own, and still reasons
+        # from the changes its first run was given.
+        return config_changes or ""
 
     source = rca_context.get('source', '').lower()
     providers = rca_context.get('providers', [])
@@ -102,9 +107,8 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         leading_blank=True,
     )
 
-    # Read by Aurora before the first turn. Placed here, not in a skill, so it
-    # is in the prompt whichever skills the alert loads.
-    config_changes = getattr(state, 'config_changes_section', None)
+    # Placed here, not in a skill, so it is in the prompt whichever skills the
+    # alert loads.
     if config_changes:
         parts.extend(["", config_changes])
 

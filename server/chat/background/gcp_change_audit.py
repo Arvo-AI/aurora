@@ -56,6 +56,9 @@ MAX_PARALLEL_READS = 16
 PROJECT_LIST_PAGE = 500
 
 MAX_ROWS_IN_PROMPT = 40
+# An execution step keeps this much of its output. The fixed step's text is
+# kept under it, so the prompt, the chat and the stored step hold the same rows.
+STEP_OUTPUT_CHARS = 10_000
 MAX_ROWS_PER_CALL = 100
 MAX_PROJECTS_NAMED = 30
 
@@ -131,6 +134,9 @@ class AuditResult:
     # back to: older changes there are unknown, not absent.
     reached: Dict[str, str] = field(default_factory=dict)
     error: str = ""  # nothing could be read at all, and why
+    # The list of projects could not be read to its end: there may be projects
+    # that were never searched.
+    listing_incomplete: bool = False
     alert_time: Optional[datetime] = None  # set by the fixed step, to explain `until`
 
     @property
@@ -144,6 +150,12 @@ class AuditResult:
 
 def _rfc3339(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _exact(moment: datetime) -> str:
+    """A time for a filter, where a fraction of a second is part of the limit."""
+    moment = moment.astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if moment.microsecond else _rfc3339(moment)
 
 
 def _second(stamp: str) -> str:
@@ -167,9 +179,9 @@ def build_filter(until: datetime, since: Optional[datetime] = None, resource: st
     `system:` principals, and leader-election leases alone would fill the page.
     """
     logs = " OR ".join(f'"{name}"' for name in _AUDIT_LOGS)
-    parts = [f"logName:({logs})", f'timestamp<="{_rfc3339(until)}"']
+    parts = [f"logName:({logs})", f'timestamp<="{_exact(until)}"']
     if since is not None:
-        parts.append(f'timestamp>="{_rfc3339(since)}"')
+        parts.append(f'timestamp>="{_exact(since)}"')
     if resource:
         # A change to something is not always logged against it: an IAM grant
         # to a service account is a change to the project's policy, and names
@@ -336,10 +348,11 @@ def _list_entries(access_token: str, project: str, until: datetime, since: Optio
     return read.entries, None
 
 
-def _accessible_projects(access_token: str, deadline: float) -> List[str]:
-    """Every active project the identity can see, page after page. What was
-    listed before a failure or the deadline is kept: the root project is read
-    in any case, so a failure here narrows the search and does not stop it."""
+def _accessible_projects(access_token: str, deadline: float) -> Tuple[List[str], bool]:
+    """Every active project the identity can see, page after page, and whether
+    that is all of them. What was listed before a failure or the deadline is
+    kept: the root project is read in any case, so a failure here narrows the
+    search and does not stop it."""
     found: List[str] = []
     params: Dict[str, Any] = {"filter": "lifecycleState:ACTIVE", "pageSize": PROJECT_LIST_PAGE}
     while time.monotonic() < deadline:
@@ -361,9 +374,9 @@ def _accessible_projects(access_token: str, deadline: float) -> List[str]:
         found.extend(p["projectId"] for p in projects if isinstance(p, dict) and p.get("projectId"))
         token = body.get("nextPageToken")
         if not token:
-            break
+            return found, True
         params = {**params, "pageToken": token}
-    return found
+    return found, False
 
 
 # ---------------------------------------------------------------------------
@@ -430,8 +443,10 @@ def _iam_hints(payload: dict, request: dict) -> List[str]:
     if isinstance(account, str) and account:
         hints.append(f"account={account}")
     deltas = _dig(payload, "serviceData", "policyDelta", "bindingDeltas")
-    for delta in (deltas if isinstance(deltas, list) else [])[:3]:
-        if isinstance(delta, dict):
+    shown = 0
+    for delta in deltas if isinstance(deltas, list) else []:
+        if isinstance(delta, dict) and shown < 3:
+            shown += 1
             hints.append(f"{delta.get('action', '?')} {delta.get('role', '?')} {delta.get('member', '?')}")
     return hints
 
@@ -457,15 +472,18 @@ def normalise_entry(entry: dict, project: str) -> Optional[Change]:
     )
 
 
-def _is_person(principal: str) -> bool:
-    return "gserviceaccount.com" not in principal and not principal.startswith("service-")
+def _is_person(domain: str) -> bool:
+    """Every service account and Google service agent has an address under
+    gserviceaccount.com. Anything else is treated as a person's."""
+    domain = domain.lower()
+    return domain != "gserviceaccount.com" and not domain.endswith(".gserviceaccount.com")
 
 
 def _without_people(text: str) -> str:
     """*text* with each person's address replaced by "a person at <domain>".
     Service accounts are not people and stay as they are."""
     def hide(match: "re.Match[str]") -> str:
-        return match.group(0) if not _is_person(match.group(0)) else f"a person at {match.group(1)}"
+        return match.group(0) if not _is_person(match.group(1)) else f"a person at {match.group(1)}"
     return _EMAIL.sub(hide, text)
 
 
@@ -537,6 +555,14 @@ def fetch_config_changes(
     """
     result = AuditResult(until=_utc(until), since=_utc(since) if since else None, resource=resource)
     deadline = time.monotonic() + BUDGET_SECONDS
+    # An admin can limit a role to some projects. The token below belongs to
+    # the connection, which sees them all, so the limit is applied here.
+    from utils.auth.connector_access import access_for
+
+    access = access_for(user_id)
+    if only_project and not access.may_use("gcp", only_project):
+        result.error = f"your role has no access to project {_clean(only_project, 60)}"
+        return result
     try:
         from utils.auth.cloud_auth import generate_gcp_access_token
 
@@ -552,10 +578,16 @@ def fetch_config_changes(
     accessible: List[str] = []
     if not only_project:
         # Half the budget at most: the rest is for reading what was listed.
-        accessible = _accessible_projects(access_token, time.monotonic() + BUDGET_SECONDS / 2)
-    projects = choose_projects(only_project, token.get("project_id"), accessible)
+        accessible, complete = _accessible_projects(
+            access_token, min(deadline, time.monotonic() + BUDGET_SECONDS / 2),
+        )
+        result.listing_incomplete = not complete
+    projects = [
+        project for project in choose_projects(only_project, token.get("project_id"), accessible)
+        if access.may_use("gcp", project)
+    ]
     if not projects:
-        result.error = "no GCP project is accessible to the connected identity"
+        result.error = "no GCP project is accessible to the connected identity and your role"
         return result
 
     _read_projects(access_token, projects, deadline, result, rows_per_project)
@@ -569,8 +601,10 @@ def fetch_recent_config_changes(
     alert_project: Optional[str] = None,
     affected_services: Sequence[str] = (),
 ) -> AuditResult:
-    """The fixed step's read: the newest changes up to just after the alert."""
-    result = fetch_config_changes(user_id, _utc(alert_time) + LOOKAHEAD, alert_project, affected_services)
+    """The fixed step's read: the newest changes up to just after the alert, or
+    up to now when that is sooner: what has not happened yet was not read."""
+    until = min(_utc(alert_time) + LOOKAHEAD, datetime.now(timezone.utc))
+    result = fetch_config_changes(user_id, until, alert_project, affected_services)
     result.alert_time = _utc(alert_time)
     return result
 
@@ -614,7 +648,10 @@ def _not_reached(result: AuditResult) -> List[str]:
 
 def _scope(result: AuditResult) -> str:
     scope = f"Changes up to {_rfc3339(result.until)}"
-    if result.alert_time:
+    if result.alert_time and result.until < result.alert_time + LOOKAHEAD:
+        scope += (f" (when the logs were read; the alert was at {_rfc3339(result.alert_time)}, "
+                  "and later changes are not in this list)")
+    elif result.alert_time:
         scope += f" ({int(LOOKAHEAD.total_seconds() // 60)} minutes after the alert of {_rfc3339(result.alert_time)})"
     if result.since:
         scope += f", from {_rfc3339(result.since)}"
@@ -636,6 +673,9 @@ def render_data(result: AuditResult, limit: int = MAX_ROWS_IN_PROMPT) -> str:
         return "\n".join(lines)
     if result.searched:
         lines.append(f"Projects searched ({len(result.searched)}): {_named(result.searched)}.")
+    if result.listing_incomplete:
+        lines.append("The list of projects could not be read to its end: "
+                     "projects not named here were not searched.")
     if result.unreadable:
         reasons = sorted(result.unreadable.items())
         unread = "; ".join(f"{_clean(project, 60)}: {reason}" for project, reason in reasons[:MAX_PROJECTS_NAMED])
@@ -660,6 +700,16 @@ def render_data(result: AuditResult, limit: int = MAX_ROWS_IN_PROMPT) -> str:
     lines.extend(_row(change, name_project=several) for change in shown)
     lines.extend(_not_reached(result))
     return "\n".join(lines)
+
+
+def render_for_step(result: AuditResult) -> str:
+    """The fixed step's text, with as many rows as a stored step can hold."""
+    limit = MAX_ROWS_IN_PROMPT
+    data = render_data(result, limit)
+    while len(data) > STEP_OUTPUT_CHARS and limit > 1:
+        limit -= 1
+        data = render_data(result, limit)
+    return data
 
 
 def section_from_data(data: str) -> str:
@@ -691,10 +741,15 @@ def _incident_facts(cursor, incident_id: str) -> Optional[Tuple[datetime, Option
 
 
 def _stored_data(cursor, incident_id: str, session_id: str) -> Optional[str]:
-    """The data an earlier run of this investigation recorded, if it read anything."""
+    """The data an earlier run of this investigation recorded, if it read anything.
+
+    Only the fixed step counts. The agent's own calls of the tool are recorded
+    under the same name, each with its tool call's id, and are narrower reads.
+    """
     cursor.execute(
         "SELECT tool_output FROM execution_steps "
         "WHERE incident_id = %s AND session_id = %s AND tool_name = %s AND status = 'success' "
+        "AND tool_call_id IS NULL "
         "ORDER BY step_index DESC LIMIT 1",
         (incident_id, session_id, TOOL_NAME),
     )
@@ -728,7 +783,7 @@ def config_changes_for_rca(user_id: str, session_id: str, incident_id: str) -> O
     alert_time, alert_project, services = facts
     started_at = datetime.now(timezone.utc)
     result = fetch_recent_config_changes(user_id, alert_time, alert_project, services)
-    data = render_data(result)
+    data = render_for_step(result)
     logger.info(
         "[GcpChangeAudit] incident=%s searched=%d unreadable=%d changes=%d",
         incident_id, len(result.searched), len(result.unreadable), len(result.changes),
@@ -752,6 +807,12 @@ def _outcome(result: AuditResult) -> str:
     if not result.changes:
         return f"no changes in {projects}"
     return f"{len(result.changes)} change{'' if len(result.changes) == 1 else 's'} in {projects}"
+
+
+def _is_fixed_row(message: Any, row: dict) -> bool:
+    calls = message.get("toolCalls") if isinstance(message, dict) else None
+    return (isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
+            and calls[0].get("id") == row["toolCalls"][0]["id"])
 
 
 def _show_in_chat(user_id: str, session_id: str, incident_id: str, result: AuditResult, data: str) -> None:
@@ -789,11 +850,15 @@ def _show_in_chat(user_id: str, session_id: str, incident_id: str, result: Audit
             if found is None:
                 return
             messages = found[0] if isinstance(found[0], list) else []
-            # Ahead of a question that is waiting for its answer: the turn that
-            # answers it looks for that question at the end of the list.
-            waiting = bool(messages) and isinstance(messages[-1], dict) and messages[-1].get("sender") == "user"
-            position = len(messages) - 1 if waiting else len(messages)
-            messages.insert(position, row)
+            earlier = next((i for i, message in enumerate(messages) if _is_fixed_row(message, row)), None)
+            if earlier is not None:
+                # A read that failed and was tried again: one step, one row.
+                messages[earlier] = row
+            else:
+                # Ahead of a question that is waiting for its answer: the turn that
+                # answers it looks for that question at the end of the list.
+                waiting = bool(messages) and isinstance(messages[-1], dict) and messages[-1].get("sender") == "user"
+                messages.insert(len(messages) - 1 if waiting else len(messages), row)
             for number, message in enumerate(messages, start=1):
                 if isinstance(message, dict):
                     message["message_number"] = number

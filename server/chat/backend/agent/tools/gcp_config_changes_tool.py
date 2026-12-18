@@ -83,7 +83,7 @@ def gcp_config_changes(
         wanted = _name(resource, "resource")
     except ValueError as exc:
         return str(exc)
-    if since and since > until:
+    if since and since >= until:
         return "after must be earlier than before."
     rows = max(1, min(audit.MAX_ROWS_PER_CALL, limit)) if isinstance(limit, int) and not isinstance(limit, bool) else 40
     result = audit.fetch_config_changes(

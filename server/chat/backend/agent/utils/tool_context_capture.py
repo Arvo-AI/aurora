@@ -125,8 +125,14 @@ class ToolContextCapture:
             return self._insert_step(*args)
         return _STEP_WRITER.submit(self._insert_step, *args)
 
-    def _insert_step(self, tool_name: str, tool_call_id: str | None, input_json: str, started_at) -> Optional[int]:
-        """INSERT a running execution_step row. Returns the row id or None."""
+    def _insert_step(self, tool_name: str, tool_call_id: str | None, input_json: str, started_at,
+                     finished: Optional[tuple] = None) -> Optional[int]:
+        """INSERT a running execution_step row. Returns the row id or None.
+
+        ``finished`` is (output, is_error, finished_at) for a step that is
+        already over: it is completed in the same transaction, so it is never
+        left as a running row with no output.
+        """
         try:
             with db_pool.get_admin_connection() as conn:
                 with conn.cursor() as cur:
@@ -155,6 +161,8 @@ class ToolContextCapture:
                          tool_name, tool_call_id, input_json, started_at, scope_val),
                     )
                     row_id = cur.fetchone()[0]
+                    if finished is not None:
+                        self._finish_step(cur, row_id, *finished)
                 conn.commit()
             return row_id
         except Exception:
@@ -171,13 +179,12 @@ class ToolContextCapture:
         """
         if not self._persist_steps:
             return False
+        now = datetime.now(timezone.utc)
         step_id = self._insert_step(
-            tool_name, None, _capped_input_json(tool_input), started_at or datetime.now(timezone.utc),
+            tool_name, None, _capped_input_json(tool_input), started_at or now,
+            finished=(output, is_error, now),
         )
-        if step_id is None:
-            return False
-        self._update_step(step_id, output, is_error, datetime.now(timezone.utc))
-        return True
+        return step_id is not None
 
     @staticmethod
     def _output_indicates_error(output: str) -> bool:
@@ -218,32 +225,31 @@ class ToolContextCapture:
         if step_id is None:
             return
         try:
-            truncated_output = output[:10240] if output else ""
-
-            if not is_error:
-                is_error = self._output_indicates_error(output)
-
-            status = "error" if is_error else "success"
-            error_msg = None
-            if is_error:
-                error_msg = (output[:2048] if output else None)
-
             with db_pool.get_admin_connection() as conn:
                 with conn.cursor() as cur:
                     set_rls_context(cur, conn, self.user_id, log_prefix="[ToolCapture:end]")
-                    cur.execute(
-                        """UPDATE execution_steps
-                           SET status = %s,
-                               completed_at = %s,
-                               duration_ms = (EXTRACT(EPOCH FROM (%s - started_at)) * 1000)::int,
-                               tool_output = %s,
-                               error_message = %s
-                           WHERE id = %s""",
-                        (status, finished_at, finished_at, truncated_output, error_msg, step_id),
-                    )
+                    self._finish_step(cur, step_id, output, is_error, finished_at)
                 conn.commit()
         except Exception:
             logger.exception("Failed to record execution_step end")
+
+    def _finish_step(self, cur, step_id: int, output: str, is_error: bool, finished_at) -> None:
+        """Write a step's result on *cur*; the caller commits."""
+        truncated_output = output[:10240] if output else ""
+        if not is_error:
+            is_error = self._output_indicates_error(output)
+        error_msg = output[:2048] if is_error and output else None
+        cur.execute(
+            """UPDATE execution_steps
+               SET status = %s,
+                   completed_at = %s,
+                   duration_ms = (EXTRACT(EPOCH FROM (%s - started_at)) * 1000)::int,
+                   tool_output = %s,
+                   error_message = %s
+               WHERE id = %s""",
+            ("error" if is_error else "success", finished_at, finished_at, truncated_output,
+             error_msg, step_id),
+        )
 
     def capture_tool_start(self, tool_name: str, tool_input: Any, tool_call_id: Optional[str] = None) -> str:
         """Capture the start of a tool execution with improved ID management."""    
