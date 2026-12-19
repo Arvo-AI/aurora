@@ -32,7 +32,7 @@ _CHANNEL_ID = re.compile(CHANNEL_ID_PATTERN)
 
 def channel_id(value: Any) -> Optional[str]:
     """`value` when it is a Slack channel id, else None."""
-    return value if isinstance(value, str) and _CHANNEL_ID.match(value) else None
+    return value if isinstance(value, str) and _CHANNEL_ID.fullmatch(value) else None
 # incident.io posts the incident in its channel as it creates the channel.
 _OPENING_POSTS_SECONDS = 900
 _PROGRESS_KEY = "rca:incident-opening:v1:"

@@ -374,6 +374,7 @@ PLACEHOLDER = "not_created_yet"
 @pytest.mark.parametrize("value, expected", [
     (CHANNEL, CHANNEL), ("G0PRIVATE", "G0PRIVATE"),
     (PLACEHOLDER, None), ("", None), (None, None), ("c0lower", None), ("D0DIRECT", None),
+    (CHANNEL + "\n", None),
 ])
 def test_only_a_slack_channel_id_counts_as_a_channel(value, expected):
     assert incident_channel.channel_id(value) == expected
