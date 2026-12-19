@@ -1,7 +1,7 @@
 // Backend prefixes that have a catch-all browser route. Any sub-path under one is forwarded.
 const bases = [
   '/aws', '/users', '/workspaces', '/azure', '/cloudflare_api/cloudflare', '/gitlab', '/bitbucket',
-  '/flyio_api/flyio', '/ovh_api/ovh', '/scaleway_api/scaleway', '/api/memory', '/api/rca-emails',
+  '/flyio_api/flyio', '/ovh_api/ovh', '/scaleway_api/scaleway', '/oci_api/oci', '/api/memory', '/api/rca-emails',
   '/api/rca-phones', '/api/onboarding', '/api/org/teams', '/api/org/connector-access', '/mcp/servers',
   '/slack/channels', '/teams/channels', '/coroot', '/thousandeyes', '/rabbitmq', '/spinnaker',
   '/api/kubeconfig',

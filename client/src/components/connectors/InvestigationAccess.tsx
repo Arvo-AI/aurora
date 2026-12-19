@@ -74,19 +74,20 @@ function NotReady({ children }: Readonly<{ children: React.ReactNode }>) {
 
 // Another connector gives the access: nothing to save here, only to say where it stands.
 function ConnectorAccess({ source, state }: Readonly<{ source: InvestigatedSource; state: InvestigationState }>) {
+  const connector = connectorOf(source);
   if (state.ready) {
-    return <Ready>Google Cloud is connected, so an investigation reads {source.investigation.reads}.</Ready>;
+    return <Ready>{connector.name} is connected, so an investigation reads {source.investigation.reads}.</Ready>;
   }
   return (
     <div className="space-y-4">
       <NotReady>
-        <span className="font-medium">Google Cloud is not connected.</span> {source.investigation.without}
+        <span className="font-medium">{connector.name} is not connected.</span> {source.investigation.without}
       </NotReady>
       <p className="text-sm">
-        Google Cloud is a separate connector. Connect it with access to the project named in the alerts.
+        {connector.name} is a separate connector. Connect it with access to {connector.scope}.
       </p>
-      <Link href="/gcp/auth" className={buttonVariants()}>
-        Connect Google Cloud
+      <Link href={connector.href} className={buttonVariants()}>
+        Connect {connector.name}
       </Link>
     </div>
   );
@@ -373,7 +374,12 @@ function investigating(source: InvestigatedSource, state: InvestigationState): [
   // An optional token that was never saved is a choice, not a fault.
   return source.investigation.access === "token"
     ? ["off", "No token saved (optional)"]
-    : ["todo", "No: Google Cloud is not connected"];
+    : ["todo", `No: ${connectorOf(source).name} is not connected`];
+}
+
+function connectorOf(source: InvestigatedSource) {
+  // Every source with access 'connector' names one; the fallback only keeps the page readable.
+  return source.investigation.connector ?? { name: "The cloud connector", href: "/connectors", scope: "the account named in the alerts" };
 }
 
 const RECEIVING: Record<ConnectionPhase, [keyof typeof DOT, string]> = {
@@ -440,7 +446,7 @@ export function InvestigationAccess({ source, state, service, onChange }: Readon
         <CardDescription>
           Separate from receiving alerts. The alert says what fired; to find out why, an investigation reads{" "}
           {source.investigation.reads}
-          {byToken ? " with an access token." : " through the Google Cloud connector."}
+          {byToken ? " with an access token." : ` through the ${connectorOf(source).name} connector.`}
           {byToken && !state.ready && !state.blockedByPolicy && ` ${source.investigation.without}`}
         </CardDescription>
       </CardHeader>

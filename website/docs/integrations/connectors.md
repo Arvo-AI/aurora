@@ -388,6 +388,20 @@ OVH_US_REDIRECT_URI=https://abc123.ngrok-free.app/ovh_api/ovh/oauth2/callback
 
 ---
 
+### Oracle Cloud (OCI)
+
+Read-only access to an Oracle Cloud Infrastructure tenancy with an OCI API signing key. Always available; no server-side configuration.
+
+- **In Oracle Cloud:** create a group and a user for Aurora, a policy granting the group `inspect` on the tenancy plus `read` on the resource types an investigation needs, and an API key (RSA, 2048 bits or more, PEM) on the user.
+- **In Aurora:** **Connectors → Oracle Cloud**, then paste the configuration preview Oracle shows after adding the key, and the private key. Aurora computes and checks the fingerprint, verifies the key with Oracle, and stores it in Vault. The passphrase of an encrypted key is not stored.
+- **Read-only in every mode:** Aurora refuses `oci` commands that create, change or delete anything, return credentials, or switch identity or endpoint, whatever the IAM policy allows. It reads a fixed list of services (the setup guide names them), and secret values that come back inside an ordinary result are removed before the agent sees them. That covers the fields and shapes the setup guide lists, not a secret someone typed into a description or a tag.
+- **OKE:** the connector shows clusters, node pools and node state. For pods, events and logs, use the [kubectl agent](#installing-the-kubectl-agent).
+- **Revoking:** disconnect in Aurora **and** delete the API key from the user in Oracle; disconnecting alone does not revoke the key.
+
+One tenancy per organization. See the [Oracle Cloud setup guide](./oracle-cloud.md) for the exact policy statements, what each grants, a compartment-scoped variant, and troubleshooting.
+
+---
+
 ## Communication Tools
 
 ### GitHub
@@ -1388,9 +1402,9 @@ See the [ServiceNow integration guide](./servicenow.md) for the Business Rule sc
 
 ---
 
-### Google Cloud Monitoring and Vercel
+### Google Cloud Monitoring, Oracle Cloud Monitoring and Vercel
 
-Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring is checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes; Vercel alerts stay open until resolved in Aurora.
+Alerts straight from the platform, by webhook. Aurora opens an incident for each alert and investigates it. Google Cloud Monitoring and Oracle Cloud Monitoring are checked by a basic-auth password and Vercel by its request signature. Google Cloud Monitoring incidents resolve when the alert closes, and Oracle Cloud alarms when they return to OK; Oracle events and Vercel alerts stay open until resolved in Aurora.
 
 See the [platform alerts guide](./platform-alerts.md) for setup on each platform.
 

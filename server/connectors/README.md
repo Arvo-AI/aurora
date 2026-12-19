@@ -11,6 +11,7 @@ Backend configuration guides for Aurora connectors.
 | **Azure** | Service Principal | [Setup](./azure_connector/README.md) |
 | **OVH** | OAuth 2.0 (multi-region) | [Setup](./ovh_connector/README.md) |
 | **Cloudflare** | API Token | [Setup](./cloudflare_connector/README.md) |
+| **Oracle Cloud (OCI)** | API signing key (read-only) | [Setup](../../website/docs/integrations/oracle-cloud.md) |
 
 ## Source Control & Collaboration
 

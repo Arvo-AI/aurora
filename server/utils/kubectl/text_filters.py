@@ -29,6 +29,14 @@ MAX_INPUT_CHARS = 30_000_000
 # The whole filter step, so one pattern that backtracks badly cannot hold a worker.
 TIME_BUDGET_SECONDS = 10.0
 MAX_PATTERN_CHARS = 1000
+# A count such as `{500}` is compiled by repetition and nested counts multiply,
+# so `((a{999}){999}){999}` is twenty characters and gigabytes to compile, with
+# no time limit to stop it. _compile_cost bounds that work and it is held to this.
+MAX_COMPILE_COST = 1_000_000
+_COUNT = regex.compile(r"(\)?)\{(\d*),?(\d*)\}")
+# Under the verbose flag a count may hold spaces and comments, which _COUNT does not
+# read. Every way of turning it on has this shape: `(?x)`, `(?ix:`, `(?x-i)`.
+_VERBOSE_FLAG = regex.compile(r"\(\?[A-Za-z0-9]*x[A-Za-z0-9]*(?:-[A-Za-z0-9]*)?[):]")
 
 # Outside quotes these mean something to a shell, and no shell runs here.
 _NEVER = {";": "';'", "&": "'&'", "<": "'<'", ">": "'>'", "`": "a backtick", "\n": "a new line",
@@ -172,7 +180,7 @@ def _parse_grep(argv: List[str]) -> Filter:
             raise FilterError("grep needs a pattern")
         f.patterns.append(words.pop(0))
     if words:
-        raise FilterError("grep reads what kubectl printed: it takes no file names (%s)" % " ".join(words))
+        raise FilterError("grep reads the command's output: it takes no file names (%s)" % " ".join(words))
     if sum(len(p) for p in f.patterns) > MAX_PATTERN_CHARS:
         raise FilterError("the grep pattern is longer than %d characters" % MAX_PATTERN_CHARS)
     f.compiled = _compile(f)
@@ -211,6 +219,24 @@ def _to_python(f: Filter, pattern: str) -> str:
     return pattern
 
 
+def _compile_cost(body: str) -> int:
+    """An upper bound on the work of compiling *body*.
+
+    Only a count on a group can multiply what is inside it, so those multiply
+    together. Counts on single items add up: an IPv6 address is eight `{4}`.
+    """
+    if _VERBOSE_FLAG.search(body):
+        raise FilterError("the grep pattern cannot use the (?x) flag")
+    items, groups = 1, 1
+    for group, low, high in _COUNT.findall(body):
+        count = max(1, int(low or 0), int(high or 0))
+        if group:
+            groups *= count
+        else:
+            items += count
+    return len(body) * items * groups
+
+
 def _compile(f: Filter):
     parts = [_to_python(f, p) for p in f.patterns]
     body = "|".join("(?:%s)" % p for p in parts)
@@ -218,6 +244,8 @@ def _compile(f: Filter):
         body = r"(?<![\w])(?:%s)(?![\w])" % body
     if f.line:
         body = r"^(?:%s)$" % body
+    if not f.fixed and _compile_cost(body) > MAX_COMPILE_COST:
+        raise FilterError("the grep pattern repeats too much: use smaller {n} counts")
     try:
         return regex.compile(body, regex.IGNORECASE if f.ignore_case else 0)
     except regex.error as bad:
@@ -388,7 +416,7 @@ def apply(filters: List[Filter], output: str) -> str:
     if not filters:
         return output
     if len(output) > MAX_INPUT_CHARS:
-        raise FilterError("kubectl printed more than %d MB; narrow it first with --since, --tail or -l"
+        raise FilterError("the output is larger than %d MB; narrow the command first (a time range, a limit, a selector)"
                           % (MAX_INPUT_CHARS // 1_000_000))
     deadline = time.monotonic() + TIME_BUDGET_SECONDS
     lines = _lines(output)

@@ -989,6 +989,7 @@ PROVIDER_CHECKERS = {
     "azure": _check_credentials_only,
     # Connected after the first request that passes the secret check
     "gcpmonitoring": _check_webhook_alert_source("gcpmonitoring"),
+    "ocimonitoring": _check_webhook_alert_source("ocimonitoring"),
     "vercel": _check_webhook_alert_source("vercel"),
 }
 

@@ -36,6 +36,8 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "netdata",
     "newrelic",
     "notion",
+    "oci",
+    "ocimonitoring",
     "opsgenie",
     "ovh",
     "pagerduty",

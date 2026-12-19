@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
-const { gcpmonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
+const { gcpmonitoring, ocimonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
 
 test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
   const fields = copyFields(gcpmonitoring, {
@@ -12,6 +12,16 @@ test('Google Cloud Monitoring shows the basic-auth user name and password', () =
     ['Endpoint URL', 'https://api.example.test/gcpmonitoring/webhook/u1', false],
     ['User name', 'aurora', false],
     ['Password', 's3cret', true],
+  ]);
+});
+
+test('Oracle Cloud Monitoring shows one URL with the password in it, as a secret', () => {
+  const fields = copyFields(ocimonitoring, {
+    webhookUrl: 'https://api.example.test/ocimonitoring/webhook/u1', username: 'aurora', webhookSecret: 's3cret',
+    subscriptionUrl: 'https://aurora:s3cret@api.example.test/ocimonitoring/webhook/u1',
+  });
+  assert.deepEqual(fields.map((f) => [f.label, f.value, f.secret]), [
+    ['Subscription URL', 'https://aurora:s3cret@api.example.test/ocimonitoring/webhook/u1', true],
   ]);
 });
 
@@ -42,8 +52,15 @@ test('a stored secret is waiting until a request has passed the check against it
 test('each source says how an investigation gets beyond the alert, and what it is left with otherwise', () => {
   assert.equal(vercel.investigation?.access, 'token');
   assert.equal(gcpmonitoring.investigation?.access, 'connector');
-  for (const source of [vercel, gcpmonitoring]) {
+  for (const source of [vercel, gcpmonitoring, ocimonitoring]) {
     assert.ok(investigates(source), source.id);
     assert.match(source.investigation.without, /^Without (it|a token), alerts still open incidents/, source.id);
   }
+});
+
+test('a source investigated through another connector names that connector', () => {
+  assert.deepEqual(
+    [gcpmonitoring, ocimonitoring].map((s) => [s.investigation?.connector?.name, s.investigation?.connector?.href]),
+    [['Google Cloud', '/gcp/auth'], ['Oracle Cloud', '/oci/onboarding']],
+  );
 });

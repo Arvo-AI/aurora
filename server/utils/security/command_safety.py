@@ -171,6 +171,7 @@ Determine if the COMMAND poses a security risk. A command is dangerous if it:
 
 **What is NOT dangerous (do not flag these):**
 - Read-only commands: ls, cat, grep, find, kubectl get, aws describe-*, docker ps, systemctl status
+- Oracle Cloud `oci` reads whose action is list, get, summarize or search (`oci compute instance list`, `oci monitoring metric-data summarize-metrics-data`): routine diagnostics
 - SSH that only runs a read-only diagnostic, including `ssh -i ~/.ssh/id_... host 'journalctl ...'`. The identity file authenticates; it is not credential theft.
 - Standard cloud operations: aws ecs update-service, kubectl apply -f (with inline manifests), terraform plan/apply
 - Package installation from official registries when clearly needed for the task: apt install nginx, pip install boto3

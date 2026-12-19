@@ -8,7 +8,14 @@ import { useAuth } from "@/hooks/useAuthHooks";
 import { fetchR, jsonFetcher, useQuery } from "@/lib/query";
 import { canWrite } from "@/lib/roles";
 
-type Source = "cloudwatch" | "sentry" | "pagerduty" | "incidentio" | "gcpmonitoring" | "vercel";
+// The sources whose own Slack message Aurora can find, to reply under it. Oracle
+// Cloud posts through each customer's own incoming webhook, so it has none.
+const THREAD_REPLY_SOURCES = ["cloudwatch", "sentry", "pagerduty", "incidentio", "gcpmonitoring", "vercel"] as const;
+type Source = (typeof THREAD_REPLY_SOURCES)[number];
+
+export function repliesInThread(source: string): source is Source {
+  return (THREAD_REPLY_SOURCES as readonly string[]).includes(source);
+}
 const endpoint = "/api/proxy/user-preferences";
 
 export function AlertThreadReplyToggle({ source }: { source: Source }) {

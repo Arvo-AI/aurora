@@ -698,7 +698,7 @@ def get_incident(user_id, incident_id: str):
                             logger.debug("[INCIDENTS] Found jenkins/cloudbees payload for alert")
                     except (ValueError, TypeError):
                         logger.debug("[INCIDENTS] Skipping payload fetch for jenkins/cloudbees alert (invalid ID)")
-                elif source_type in ("gcpmonitoring", "vercel"):
+                elif source_type in ("gcpmonitoring", "ocimonitoring", "vercel"):
                     # Stored under the connection owner's user_id; scoped by org,
                     # like the incident, so org-mates see the payload.
                     try:

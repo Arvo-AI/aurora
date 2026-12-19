@@ -34,11 +34,11 @@ ALERT_PROVIDERS = {
     "pagerduty", "opsgenie", "incidentio", "servicenow", "bigpanda",
     "datadog", "grafana", "newrelic", "dynatrace", "sentry", "splunk",
     "elastic", "coroot", "netdata", "cloudwatch", "thousandeyes",
-    "gcpmonitoring", "vercel",
+    "gcpmonitoring", "ocimonitoring", "vercel",
 }
 ROOT_CAUSE_PROVIDERS = {
     "aws", "gcp", "azure", "kubectl", "onprem", "github", "gitlab",
-    "bitbucket", "cloudflare", "flyio", "ovh", "scaleway",
+    "bitbucket", "cloudflare", "flyio", "ovh", "scaleway", "oci",
 }
 
 _DEMO_REQUEST_RE = re.compile(
@@ -199,10 +199,12 @@ _PROVIDER_LABELS = {
     "grafana": "Grafana", "newrelic": "New Relic", "dynatrace": "Dynatrace",
     "sentry": "Sentry", "splunk": "Splunk", "elastic": "Elastic", "coroot": "Coroot",
     "netdata": "Netdata", "cloudwatch": "CloudWatch", "thousandeyes": "ThousandEyes",
-    "gcpmonitoring": "Google Cloud Monitoring", "vercel": "Vercel",
+    "gcpmonitoring": "Google Cloud Monitoring", "ocimonitoring": "Oracle Cloud Monitoring",
+    "vercel": "Vercel",
     "aws": "AWS", "gcp": "Google Cloud", "azure": "Azure", "kubectl": "Kubernetes",
     "onprem": "On-prem", "github": "GitHub", "gitlab": "GitLab", "bitbucket": "Bitbucket",
     "cloudflare": "Cloudflare", "flyio": "Fly.io", "ovh": "OVH", "scaleway": "Scaleway",
+    "oci": "Oracle Cloud",
 }
 
 

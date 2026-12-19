@@ -108,6 +108,7 @@ const logos = {
       onError={(e) => console.error('Failed to load Scaleway logo:', e)}
     />
   ),
+  oci: <img src="/oci.png" className="w-4 h-4 min-w-4 min-h-4 object-contain" alt="Oracle Cloud" />,
   tailscale: (
     <img
       src="/tailscale.svg"
@@ -436,6 +437,11 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
   // Fly.io - check provider prop (cloud_exec passes provider)
   if (prov === 'flyio' || tool.includes('flyio') || cmd.startsWith('fly ') || cmd.startsWith('flyctl ')) {
     return 'flyio'
+  }
+
+  // Oracle Cloud: match the CLI as the first word only; includes('oci') would match "associate".
+  if (prov === 'oci' || cmd === 'oci' || cmd.startsWith('oci ')) {
+    return 'oci'
   }
 
   // Load skill tool

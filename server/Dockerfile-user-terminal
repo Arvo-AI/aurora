@@ -176,6 +176,20 @@ RUN useradd -m -s /bin/bash -u 10000 appuser && \
     chmod 700 /home/appuser/.ssh && \
     chown -R appuser:appuser /home/appuser
 
+# Oracle Cloud CLI (oci) in its own venv, from wheels only so that no package's
+# setup script runs, with bytecode compiled at build time because appuser cannot
+# write .pyc files there. Keep OCI_CLI_VERSION in step with Dockerfile
+# (tests/architectural/test_oci_cli_pin.py checks). Same wrapper as Dockerfile:
+# `-I` stops a PYTHONPATH from shadowing oci-cli's top-level `services` package.
+ARG OCI_CLI_VERSION=3.99.0
+RUN python3 -m venv /opt/oci-cli && \
+    /opt/oci-cli/bin/pip install --no-cache-dir --compile --disable-pip-version-check \
+        --only-binary :all: "oci-cli==${OCI_CLI_VERSION}" && \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/oci-cli/bin/python -I /opt/oci-cli/bin/oci "$@"' \
+        > /usr/local/bin/oci && \
+    chmod 0755 /usr/local/bin/oci && \
+    oci --version
+
 # Copy Tailscale init script
 COPY utils/terminal/tailscale-init.sh /home/appuser/tailscale-init.sh
 RUN chmod +x /home/appuser/tailscale-init.sh && chown appuser:appuser /home/appuser/tailscale-init.sh

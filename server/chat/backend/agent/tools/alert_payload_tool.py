@@ -30,6 +30,7 @@ _SOURCE_TABLE_MAP = {
     "incidentio": "incidentio_alerts",
     "servicenow": "servicenow_events",
     "gcpmonitoring": "webhook_alert_events",
+    "ocimonitoring": "webhook_alert_events",
     "vercel": "webhook_alert_events",
     "jenkins": "jenkins_deployment_events",
     "cloudbees": "jenkins_deployment_events",

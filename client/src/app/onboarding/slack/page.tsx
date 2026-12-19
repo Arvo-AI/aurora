@@ -23,8 +23,8 @@ const TILE_HREFS: Record<string, string> = {
   gitlab: "/gitlab/connect",
   github: "/connectors?highlight=GitHub&connect=github",
 }
-const ALL_ALERT_IDS = new Set([...ALERT_IDS, "servicenow", "bigpanda", "dynatrace", "sentry", "splunk", "elastic", "coroot", "netdata", "cloudwatch", "thousandeyes", "gcpmonitoring", "vercel"])
-const ALL_ROOT_CAUSE_IDS = new Set([...ROOT_CAUSE_IDS, "onprem", "bitbucket", "cloudflare", "flyio", "ovh", "scaleway"])
+const ALL_ALERT_IDS = new Set([...ALERT_IDS, "servicenow", "bigpanda", "dynatrace", "sentry", "splunk", "elastic", "coroot", "netdata", "cloudwatch", "thousandeyes", "gcpmonitoring", "ocimonitoring", "vercel"])
+const ALL_ROOT_CAUSE_IDS = new Set([...ROOT_CAUSE_IDS, "onprem", "bitbucket", "cloudflare", "flyio", "ovh", "scaleway", "oci"])
 
 const GREEN = "#2eb67d"
 const EASE = [0.22, 1, 0.36, 1] as const

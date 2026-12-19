@@ -10,6 +10,7 @@ the caller passes ``trusted=True`` for known-safe internal operations.
 import logging
 import os
 from utils.terminal.isolation import pod_isolation_enabled
+from utils.terminal.stdin_env import STDIN_ONLY, split_env
 import re
 import shlex
 import subprocess
@@ -120,6 +121,10 @@ def _terminal_run(
         else:
             cmd = args
         
+        if env and STDIN_ONLY.intersection(env):
+            # Same as in a pod: a command holding a secret gets no stdin to read.
+            kwargs.setdefault("stdin", subprocess.DEVNULL)
+
         try:
             # Use subprocess.run() directly
             result = subprocess.run(
@@ -188,6 +193,8 @@ def _terminal_run(
         raise RuntimeError(f"Cannot execute command: tool executor unavailable: {e}") from e
     
     # Setup environment variables if provided
+    # A long-lived key in it goes over stdin, never into the command line.
+    env, stdin_env = split_env(env or {})
     if env:
         env_setup_commands = []
         for key, value in env.items():
@@ -208,13 +215,17 @@ def _terminal_run(
 
     # Execute command in terminal pod
     logger.info(f"Executing command in terminal pod for user {user_id}, session {session_id}: {redacted_command[:100]}")
+    # Passed only when there is something to send, so every other caller's
+    # exec is exactly what it was before the stdin channel existed.
+    stdin_kwargs = {"stdin_env": stdin_env} if stdin_env else {}
     try:
         returncode, stdout, stderr = executor.execute_command(
             user_id=user_id,
             session_id=session_id,
             command=command,
             timeout=timeout or 300,
-            working_dir=cwd
+            working_dir=cwd,
+            **stdin_kwargs
         )
     except Exception as e:
         logger.error(f"Terminal pod execution failed for user {user_id}, session {session_id}: {e}")

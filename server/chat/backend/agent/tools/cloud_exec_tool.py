@@ -30,6 +30,9 @@ from utils.auth.cloud_auth import generate_contextual_access_token
 from utils.auth.cloud_auth import generate_azure_access_token
 from utils.cloud import azure_login_cache
 from utils.secrets.secret_ref_utils import get_user_token_data, get_token_owner_id
+from connectors.oci_connector.exec_env import (
+    OciRefused, build_oci_env, finish_oci_result, join_continued_lines, parse_oci_command,
+)
 from .bq_exec import bq_command_timeout, bq_query_location, bq_query_project, explain_bq_timeout, prepare_bq_exec
 from .output_sanitizer import sanitize_command_output, filter_error_messages, truncate_json_fields
 from .cloud_provider_utils import determine_target_provider_from_context
@@ -82,6 +85,8 @@ def _normalize_cloud_exec_provider(raw: Optional[str]) -> str:
         return "flyio"
     if p == "vc":
         return "vercel"
+    if p in ("oracle", "oraclecloud"):
+        return "oci"
     return p
 
 
@@ -1326,6 +1331,11 @@ def get_command_timeout(command: str, user_timeout: int = None) -> int:
     if bq_timeout is not None:
         return bq_timeout
 
+    # Oracle Cloud reads only. A listing with --all pages through the tenancy,
+    # and the CLI waits between retries when Oracle throttles it.
+    if command.lstrip().startswith("oci "):
+        return 180
+
     # Very long-running operations (20 minutes) - based on typical cloud provider timings:
     # - Kubernetes clusters (GKE: 3-6min create/delete, EKS: 10-20min, AKS: 10-18min)
     # - Database instances (Cloud SQL: 5-30min, RDS: 5-45min, Azure SQL: 5-20min)
@@ -1496,6 +1506,7 @@ _PROVIDER_CLIS = {
     "flyio": ("fly", ("fly", "flyctl")),
     "vercel": ("vercel", ("vercel", "vc")),
     "tailscale": ("tailscale", ("tailscale",)),
+    "oci": ("oci", ("oci",)),
 }
 
 
@@ -2101,6 +2112,25 @@ Security & Compliance
             if refused:
                 logger.warning("cloud_exec refused a Vercel command that is not a read")
                 return refused
+
+        # Oracle Cloud is read-only in every mode, so it is judged here, before
+        # the guardrail and before any credential is read. No shell reads its
+        # commands: these words are executed as they are, minus the options
+        # that shape the output. Aurora removes secret values from the result,
+        # then applies that shaping and the filters after a pipe in Python.
+        oci_argv, oci_output = None, None
+        if provider == 'oci':
+            # One line from here on: the guardrail's rules and Ask mode's check
+            # read a backslash-newline as the end of the command, and would refuse
+            # a read written over two lines. original_command stays as written.
+            gated_cmd = join_continued_lines(gated_cmd)
+            command = gated_cmd
+            try:
+                oci_argv, oci_output = parse_oci_command(gated_cmd)
+            except OciRefused as refused:
+                logger.warning("cloud_exec refused an oci command")
+                return json.dumps({"success": False, "error": str(refused), "code": "READ_ONLY_CONNECTOR",
+                                   "final_command": gated_cmd, "provider": "oci"})
         from utils.auth.command_gate import gate_command
         gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd)
         if not gate.allowed:
@@ -2239,6 +2269,15 @@ Security & Compliance
             if not success:
                 return _credential_setup_failure(f"Failed to setup Scaleway environment with {provider_preference} authentication. Please connect your Scaleway account first.", command, requires_connection=True)
             resource_id = project_id
+        elif normalized_provider == 'oci':
+            # Explicit: the bare `else` below is GCP and would run with GCP credentials.
+            from utils.auth.token_management import get_token_data
+            try:
+                isolated_env = build_oci_env(get_token_data(user_id, "oci"), os.environ)
+            except OciRefused as refused:
+                return _credential_setup_failure(str(refused), command, requires_connection=True)
+            # The region the request goes to: the command's own --region, when it names one.
+            resource_id, auth_method = oci_output.region or isolated_env["OCI_CLI_REGION"], "api_key"
         elif normalized_provider == 'tailscale':
             # Tailscale isolated setup - uses REST API, not CLI
             success, tailnet, auth_method, isolated_env = setup_tailscale_environment_isolated(user_id, selected_project_id)
@@ -2358,6 +2397,9 @@ Security & Compliance
                     resource_name = f"Scaleway {region} - {resource_id}" if region else f"Scaleway - {resource_id}"
                 else:
                     resource_name = f"Scaleway {region}" if region else "Scaleway"
+
+            elif provider.lower() == 'oci':
+                resource_name = f"Oracle Cloud - {resource_id}"
 
             elif provider.lower() == 'tailscale':
                 # Use tailnet name as resource name
@@ -2707,6 +2749,9 @@ Security & Compliance
             # The command's --project_id can differ from the connected project
             bq_project = bq_query_project(prepared.argv, bq_project)
 
+        if oci_argv:
+            exec_command = oci_argv  # the words that were judged, without the output options and filters
+
         # The gate judged gated_cmd; the flags added since then changed the
         # string, so without this terminal_run judges the command again.
         from utils.auth.command_gate import carry_guardrails_approval, release_guardrails_approval
@@ -2803,9 +2848,15 @@ Security & Compliance
         finally:
             # Live through the Azure relogin retry above, gone once the command has run.
             release_guardrails_approval(carried_approval)
+
+        if oci_argv:
+            result.returncode, result.stdout, result.stderr = finish_oci_result(
+                oci_output, result.returncode, result.stdout, result.stderr)
         
-        # Add debug logging for specific commands and failed Scaleway commands
-        if any(keyword in command for keyword in ["compute instances", "ec2 describe-instances", "ecs list-clusters"]):
+        # Add debug logging for specific commands and failed Scaleway commands.
+        # Never for Oracle Cloud: its output can hold what redaction does not
+        # recognise, and belongs in the tool result only.
+        if not oci_argv and any(keyword in command for keyword in ["compute instances", "ec2 describe-instances", "ecs list-clusters"]):
             logger.info(f"Cloud command executed - Return Code: {result.returncode}")
             logger.info(f"STDOUT: {result.stdout}")
             logger.info(f"STDERR: {result.stderr}")
@@ -3117,6 +3168,10 @@ Security & Compliance
                 response["output"] = sanitize_command_output(result.stdout)
         else:
             response["error"] = sanitize_command_output(filter_error_messages(result.stderr) or result.stdout)
+
+        if oci_argv and result.returncode != 0 and (result.stderr or result.stdout):
+            # The CLI's error is a JSON document, which the line filter above cuts into fragments.
+            response["chat_output"] = response["error"] = sanitize_command_output(result.stderr or result.stdout)
             
         # Soft limit: Log warning for large responses but DON'T block - LLM sees full output
         # Frontend truncation is handled by send_tool_completion() via WebSocket

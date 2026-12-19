@@ -18,6 +18,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'jenkins',
   'jira',
   'netdata',
+  'ocimonitoring',
   'opsgenie',
   'rabbitmq',
   'sentry',
@@ -40,6 +41,7 @@ const DISCONNECT_TIMEOUT_MS: Record<string, number> = {
 // Backend route is not /{provider}/disconnect.
 const CUSTOM_DISCONNECTS: Record<string, { method: 'DELETE' | 'POST'; path: string }> = {
   google_chat: { method: 'DELETE', path: '/google-chat' },
+  oci: { method: 'POST', path: '/oci_api/oci/disconnect' },
   ovh: { method: 'POST', path: '/ovh_api/ovh/disconnect' },
   scaleway: { method: 'POST', path: '/scaleway_api/scaleway/disconnect' },
   slack: { method: 'DELETE', path: '/slack' },

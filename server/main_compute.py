@@ -277,6 +277,7 @@ _OPEN_PREFIXES = (
     # Webhook alert sources (services/alert_sources): each delivery is checked
     # against a per-connection secret or the platform's signature, not a session.
     "/gcpmonitoring/webhook/",
+    "/ocimonitoring/webhook/",
     "/vercel/webhook/",
     "/ovh_api/ovh/oauth2/callback",
     "/azure/setup-script",
@@ -540,9 +541,12 @@ from routes.dynatrace import bp as dynatrace_bp  # noqa: F401
 import routes.dynatrace.tasks  # noqa: F401
 app.register_blueprint(dynatrace_bp, url_prefix="/dynatrace")
 
-# --- Webhook alert sources: Google Cloud Monitoring, Vercel ---
+# --- Webhook alert sources: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel ---
 from routes.gcpmonitoring import bp as gcpmonitoring_bp  # noqa: F401
 app.register_blueprint(gcpmonitoring_bp, url_prefix="/gcpmonitoring")
+
+from routes.ocimonitoring import bp as ocimonitoring_bp  # noqa: F401
+app.register_blueprint(ocimonitoring_bp, url_prefix="/ocimonitoring")
 
 from routes.vercel import bp as vercel_bp  # noqa: F401
 app.register_blueprint(vercel_bp, url_prefix="/vercel")
@@ -731,6 +735,10 @@ app.register_blueprint(cloudflare_bp, url_prefix="/cloudflare_api")
 # --- Fly.io Routes ---
 from routes.flyio import flyio_bp
 app.register_blueprint(flyio_bp, url_prefix="/flyio_api")
+
+# --- Oracle Cloud (OCI) Routes ---
+from routes.oci import oci_bp
+app.register_blueprint(oci_bp, url_prefix="/oci_api")
 
 from routes.terraform import terraform_workspace_bp
 app.register_blueprint(terraform_workspace_bp)

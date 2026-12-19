@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Oracle Cloud (OCI) connector. Connect one tenancy per organization with an
+  API signing key on an IAM user you create for Aurora; paste the
+  configuration preview Oracle shows after adding the key to fill the form.
+  Aurora checks the key's fingerprint, stores the key in Vault and never
+  stores the passphrase. The agent can read OKE clusters and node pools,
+  compute, Autonomous Database state and metrics, load balancers, networking,
+  storage metadata, Monitoring, Logging search and Audit events, and the
+  state of Oracle Integration, GoldenGate, Connector Hub and Full Stack
+  Disaster Recovery, in every subscribed region. It is read-only in every mode: Aurora refuses `oci`
+  commands that create, change or delete anything, return credentials, or
+  switch identity or endpoint, whatever the IAM policy allows. It reads a
+  fixed list of 46 services, and removes secret values (a CHAP secret, a BGP
+  key, function configuration, instance metadata) from the results of the
+  reads it runs. When an admin connects,
+  Aurora adds a read-only `oci` allow rule to Settings → Security; anyone else
+  is told an admin has to add it. Pods on OKE are reached
+  through the kubectl agent. The setup guide gives a narrow IAM policy, a
+  broad one, and a compartment-scoped variant.
+- Alerts from Oracle Cloud Monitoring. An Oracle Notifications topic sends
+  alarms and Events rule events to Aurora over an HTTPS subscription whose URL
+  carries a password; Aurora asks for it with a basic-auth challenge, as
+  Oracle requires, and confirms the subscription itself after checking that
+  the confirmation link is Oracle's. A firing alarm opens an incident and an
+  investigation, which reads the tenancy through the Oracle Cloud connector;
+  the incident resolves when the alarm returns to OK or is reset, and the
+  alarm's next firing opens a new one. Events open incidents that stay open
+  until resolved in Aurora; informational events are kept for investigations.
 - Alerts straight from Google Cloud Monitoring and Vercel. Each sends its
   alerts to a webhook; Aurora opens an incident, folds related alerts into it
   and starts an investigation. Every request is checked before it is read: a
@@ -42,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alert, and to confirm or rule out a change that precedes it.
 
 ### Fixed
+- A `grep` pattern after a pipe in a kubectl agent command is refused when its
+  repeat counts (`{n}`) would take gigabytes of memory to compile.
 - Investigations: a command whose whole output was a bare number or string
   (for example `0`) ended the investigation with an error while its messages
   were being consolidated.

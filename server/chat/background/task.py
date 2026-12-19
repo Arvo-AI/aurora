@@ -325,7 +325,7 @@ def _ensure_llm_context_history(
 
 
 # RCA sources that use rca_context in system prompt
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'vercel', 'action', 'text',
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action', 'text',
                 # A monitor asked for on the Monitoring page: it investigates with
                 # everything an RCA has (services/detection/requests.py).
                 'monitor_request',
@@ -443,7 +443,7 @@ def _build_rca_context(
 
     # Build verified providers list: cloud providers (role-based auth) +
     # SkillRegistry-validated integrations. Never show unverified providers.
-    _cloud_providers = {'aws', 'gcp', 'azure', 'ovh', 'scaleway'}
+    _cloud_providers = {'aws', 'gcp', 'azure', 'ovh', 'scaleway', 'oci'}
     verified_cloud = []
     if not provider_preference:
         try:

@@ -102,6 +102,10 @@ DOWNSTREAM_FILTERS = frozenset({
 COMMAND_WRAPPERS = frozenset({
     'sudo', 'doas', 'su', 'env', 'xargs', 'nohup', 'setsid', 'timeout',
     'watch', 'time', 'nice', 'ionice', 'stdbuf', 'script',
+    # Shell builtins and launchers that run their argument as the command.
+    'command', 'builtin', 'flock', 'chroot', 'nsenter', 'unshare', 'setpriv',
+    'runuser', 'taskset', 'chrt', 'strace', 'ltrace', 'unbuffer', 'parallel',
+    'busybox', 'systemd-run', 'prlimit', 'firejail',
 })
 
 # CLIs that take their operands as positional arguments after the verb, so the
@@ -1268,6 +1272,14 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     # destination must not be scanned (`ssh update.example` is a hostname).
     if facts[0].executable == 'ssh':
         return _ssh_segments_rejection(segments, facts, _ssh_depth)
+
+    # `oci` puts its action last and names services after read verbs, so the
+    # verb scan below misreads it. It has its own grammar; what follows a pipe
+    # is held to the same rules as for any other command.
+    if facts[0].executable == 'oci':
+        from utils.security.oci_cli_grammar import oci_read_rejection
+        return (_pipeline_rejection(facts) or _write_rejection(facts[1:])
+                or oci_read_rejection(segments[0]))
 
     # Flag names gate the command (`--with-decryption`, `--dry-run`) but must
     # never provide a read-only verb, so they are collected separately.

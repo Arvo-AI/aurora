@@ -75,8 +75,10 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "incidentio",  # incident.io connector tokens
     "servicenow",  # ServiceNow connector tokens
     "gcpmonitoring",  # Google Cloud Monitoring webhook secret
+    "ocimonitoring",  # Oracle Cloud Monitoring webhook secret
     "vercel",    # Vercel webhook signing secret
     "flyio",    # Fly.io connector tokens
+    "oci",      # Oracle Cloud Infrastructure API signing key
     "kubeconfig", # Kubernetes kubeconfig uploads
     "mcp",      # Customer-registered MCP servers (list of servers in one blob)
 }
@@ -452,7 +454,7 @@ def get_user_token_data(
     return secret_manager.get_user_token_data(user_id, provider, raise_on_error=raise_on_error)
 
 
-def get_token_owner_id(user_id: str, provider: str) -> str:
+def get_token_owner_id(user_id: str, provider: str, *, org_id: Optional[str] = None) -> str:
     """Return the user_id of the row that owns the provider token visible to user_id.
 
     When credentials are shared within an org the stored row belongs to the
@@ -462,22 +464,32 @@ def get_token_owner_id(user_id: str, provider: str) -> str:
     using the owner's user_id, not the requester's.
 
     Falls back to the requesting user_id if no row is found or the lookup fails.
+
+    A caller about to store a secret under the owner's name passes ``org_id``,
+    the org its request was authorized for. The lookup then runs in that org
+    (the cached one can lag a move between orgs), also finds a row whose secret
+    was lost, and a failure raises instead: such a caller must not take
+    "unknown" for "nobody".
     """
     provider_base = provider.lower().split('_')[0]
-    org_id = resolve_org(user_id)
+    pinned_org = org_id
+    org_id = pinned_org or resolve_org(user_id)
     predicate, pred_params = org_read_predicate(user_id, org_id)
     conn = None
     cursor = None
     try:
         conn = connect_to_db_as_admin()
         cursor = conn.cursor()
-        set_rls_context(cursor, conn, user_id, log_prefix="[SecretRef:tokenOwner]")
+        set_rls_context(cursor, conn, user_id, org_id=pinned_org, log_prefix="[SecretRef:tokenOwner]")
+        # A writer wants the row's owner even when its secret was lost and the
+        # row deactivated: the upsert keeps that owner, so the new secret has to
+        # be stored under that owner's name too.
+        live_only = "" if pinned_org else "AND secret_ref IS NOT NULL AND is_active = TRUE"
         cursor.execute(
             f"""SELECT user_id FROM user_tokens
                WHERE {predicate}
                  AND provider = %s
-                 AND secret_ref IS NOT NULL
-                 AND is_active = TRUE
+                 {live_only}
                ORDER BY (org_id IS NOT NULL) DESC, timestamp DESC
                LIMIT 1""",
             (*pred_params, provider_base),
@@ -486,6 +498,8 @@ def get_token_owner_id(user_id: str, provider: str) -> str:
         return row[0] if row else user_id
     except Exception as e:
         logger.debug("get_token_owner_id lookup failed for provider %s: %s", safe_provider(provider), e)
+        if pinned_org:
+            raise
         return user_id
     finally:
         if cursor:
