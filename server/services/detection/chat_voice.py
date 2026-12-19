@@ -57,19 +57,23 @@ LEVEL_MEANS = {
     LEVEL_FREE: "I reply here when I can help: problems, questions, and what I checked.",
 }
 
-_MENTION = re.compile(r"<[!@][^>]*>")
+# Broadcasts notify a whole channel or workspace, so an unprompted reply never
+# carries one. People (<@U123>) and user groups (<!subteam^S123>) stay: a reply
+# may tag the owner or on-call group it is about.
+_BROADCAST_TOKEN = re.compile(r"<!(channel|here|everyone)(\|[^>]*)?>", re.IGNORECASE)
 _BROADCAST = re.compile(r"@(channel|here|everyone)\b", re.IGNORECASE)
 
 
 def clean_reply(value: Any) -> str:
-    """The reply as it may be posted: no mention, no broadcast, capped."""
+    """The reply as it may be posted: no broadcast, capped. Tags of people and
+    user groups are kept."""
     if not isinstance(value, str):
         return ""
     text, before = value.replace("\x00", ""), None
     # Until nothing changes: "<<!here>!here>" is a mention again once the inner one is gone.
     while text != before:
         before = text
-        text = _BROADCAST.sub("", _MENTION.sub("", text))
+        text = _BROADCAST.sub("", _BROADCAST_TOKEN.sub("", text))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text[:REPLY_MAX_CHARS]
 
