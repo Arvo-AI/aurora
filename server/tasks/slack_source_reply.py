@@ -406,16 +406,17 @@ _JOIN_LOOKUPS = 50
 
 def _resolve_recent_channels(user_id, org, channel):
     """Incidents that finished before incident.io had opened their channel have none
-    on record: ask again now that Aurora was invited to `channel`, newest first, until
+    on record (or a placeholder stored before placeholders were refused): ask again now that Aurora was invited to `channel`, newest first, until
     one of them turns out to be that channel's incident."""
     from utils.notifications.dispatcher import _get_incident_data
 
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         set_rls_context(cur, conn, user_id)
         cur.execute("""SELECT user_id, id FROM incidents WHERE org_id=%s AND source_type='incidentio'
-                       AND slack_incident_channel IS NULL AND slack_source_reply_ts IS NULL
+                       AND (slack_incident_channel IS NULL OR slack_incident_channel !~ %s)
+                       AND slack_source_reply_ts IS NULL
                        AND created_at > NOW() - %s::interval ORDER BY created_at DESC LIMIT %s""",
-                    (org, _JOIN_LOOKBACK, _JOIN_LOOKUPS))
+                    (org, incident_channel.CHANNEL_ID_PATTERN, _JOIN_LOOKBACK, _JOIN_LOOKUPS))
         unresolved = cur.fetchall()
     for owner, incident in unresolved:
         data = _get_incident_data(str(incident), owner)
