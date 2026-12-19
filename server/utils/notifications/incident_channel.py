@@ -7,6 +7,7 @@ that it is investigating, for workspaces that turned that on.
 """
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -23,6 +24,15 @@ REPLY_IN_THREAD = "slack_rca_reply_in_thread"            # default on
 PIN = "slack_rca_pin_in_incident_channel"                # default on
 ANNOUNCE = "slack_incident_channel_announcements"        # default off
 _INCIDENTIO_APP = "A01DEGPUHHC"
+# A Slack channel id. Until it has opened the channel, incident.io sends the text
+# "not_created_yet" in its place, which must never be taken for a channel.
+CHANNEL_ID_PATTERN = "^[CG][A-Z0-9]+$"
+_CHANNEL_ID = re.compile(CHANNEL_ID_PATTERN)
+
+
+def channel_id(value: Any) -> Optional[str]:
+    """`value` when it is a Slack channel id, else None."""
+    return value if isinstance(value, str) and _CHANNEL_ID.fullmatch(value) else None
 # incident.io posts the incident in its channel as it creates the channel.
 _OPENING_POSTS_SECONDS = 900
 _PROGRESS_KEY = "rca:incident-opening:v1:"
@@ -58,7 +68,7 @@ def _from_incidentio(user_id: str, meta: Dict[str, Any]) -> Optional[str]:
         if not object_id:
             return None
     incident = (client.get_incident(str(object_id)) or {}).get("incident") or {}
-    return incident.get("slack_channel_id") or None
+    return channel_id(incident.get("slack_channel_id"))
 
 
 def resolve(user_id: str, data: Dict[str, Any]) -> Optional[str]:
@@ -66,10 +76,10 @@ def resolve(user_id: str, data: Dict[str, Any]) -> Optional[str]:
     once known, so a later invitation to that channel can be tied back to it."""
     if data.get("source_type") != "incidentio":
         return None
-    if data.get("slack_incident_channel"):
+    if channel_id(data.get("slack_incident_channel")):
         return data["slack_incident_channel"]
     meta = data.get("alert_metadata") or {}
-    channel = meta.get("slackChannelId")
+    channel = channel_id(meta.get("slackChannelId"))
     if not channel:
         try:
             channel = _from_incidentio(user_id, meta)

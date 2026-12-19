@@ -367,6 +367,44 @@ def test_channel_missing_from_the_webhook_is_read_from_incidentio_and_remembered
     assert saved == [(CHANNEL, incident.data["incident_id"], "org")]
 
 
+# incident.io sends this until it has opened the incident's channel.
+PLACEHOLDER = "not_created_yet"
+
+
+@pytest.mark.parametrize("value, expected", [
+    (CHANNEL, CHANNEL), ("G0PRIVATE", "G0PRIVATE"),
+    (PLACEHOLDER, None), ("", None), (None, None), ("c0lower", None), ("D0DIRECT", None),
+    (CHANNEL + "\n", None),
+])
+def test_only_a_slack_channel_id_counts_as_a_channel(value, expected):
+    assert incident_channel.channel_id(value) == expected
+
+
+def test_placeholder_from_the_webhook_is_not_taken_for_the_channel(incident, slack, monkeypatch):
+    incident.data["slack_incident_channel"] = None
+    incident.data["alert_metadata"]["slackChannelId"] = PLACEHOLDER
+    monkeypatch.setattr(incident_channel, "_from_incidentio", lambda user_id, meta: CHANNEL)
+    reply, _, _, _ = _deliver(incident)
+    assert reply
+    assert slack.posts[0]["channel"] == CHANNEL
+
+
+def test_placeholder_already_on_record_is_looked_up_again(incident, slack, monkeypatch):
+    incident.data["slack_incident_channel"] = PLACEHOLDER
+    monkeypatch.setattr(incident_channel, "_from_incidentio", lambda user_id, meta: CHANNEL)
+    assert incident_channel.resolve("user", incident.data) == CHANNEL
+    saved = [call.args[1] for call in incident.cur.execute.call_args_list
+             if call.args[0].startswith("UPDATE incidents SET slack_incident_channel")]
+    assert saved == [(CHANNEL, incident.data["incident_id"], "org")]
+
+
+def test_placeholder_from_incidentio_is_not_remembered(incident, monkeypatch):
+    incident.data["slack_incident_channel"] = None
+    monkeypatch.setattr(incident_channel, "_from_incidentio", lambda user_id, meta: None)
+    assert incident_channel.resolve("user", incident.data) is None
+    incident.cur.execute.assert_not_called()
+
+
 def test_reply_in_thread_off_also_holds_for_an_alert_in_a_shared_channel(incident, slack, monkeypatch):
     incident.data["source_type"] = "sentry"
     incident.settings["slack_rca_reply_in_thread"] = False
@@ -575,8 +613,8 @@ def test_update_webhook_that_names_the_channel_records_it(monkeypatch):
     assert incidentio._record_slack_channel(cur, "org", UPDATE_FIELDS) == "recorded"
     [(sql, args)] = [call.args for call in cur.execute.call_args_list]
     assert sql.lstrip().startswith("UPDATE")
-    assert "slack_incident_channel IS NULL" in sql  # a channel on record is never replaced
-    assert args == (CHANNEL, "org", "01INC")
+    assert "slack_incident_channel IS NULL" in sql  # a channel on record is never replaced,
+    assert args == (CHANNEL, "org", "01INC", incident_channel.CHANNEL_ID_PATTERN)  # a placeholder is
 
 
 def test_update_webhook_for_a_known_channel_with_no_rca_yet_reads_and_does_not_rewrite():
@@ -599,6 +637,24 @@ def test_update_webhook_for_an_incident_with_nothing_owed_queues_nothing():
     cur.rowcount = 0
     cur.fetchone.return_value = None  # its RCA is in Slack, or another channel is on record
     assert incidentio._record_slack_channel(cur, "org", UPDATE_FIELDS) is None
+
+
+def test_incidentio_placeholder_is_dropped_from_the_webhook_fields():
+    from routes.incidentio import tasks as incidentio
+
+    payload = {"event_type": "public_incident.incident_created_v2",
+               "public_incident.incident_created_v2": {"id": "01INC", "slack_channel_id": PLACEHOLDER}}
+    fields = incidentio._extract_incident_fields(payload)
+    assert fields["slack_channel_id"] == ""
+    assert "slackChannelId" not in incidentio._build_alert_metadata(fields, payload["event_type"])
+
+
+def test_invitation_looks_again_at_incidents_with_a_placeholder_on_record(incident, monkeypatch):
+    incident.cur.fetchall.side_effect = [[], []]
+    worker._bot_joined_channel("user", CHANNEL)
+    sql, args = incident.cur.execute.call_args_list[0].args
+    assert "slack_incident_channel !~ %s" in sql
+    assert incident_channel.CHANNEL_ID_PATTERN in args
 
 
 @pytest.mark.parametrize("fields", [

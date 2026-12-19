@@ -11,6 +11,7 @@ from celery_config import celery_app
 from chat.background.rca_prompt_builder import build_rca_prompt
 from services.correlation.alert_correlator import AlertCorrelator
 from services.correlation import apply_correlation_outcome
+from utils.notifications.incident_channel import CHANNEL_ID_PATTERN, channel_id
 
 logger = logging.getLogger(__name__)
 
@@ -586,8 +587,9 @@ def _extract_incident_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
         "roles": incident.get("incident_role_assignments") or [],
         "is_alert": False,
         # The incident's own Slack channel. Often absent on the created event:
-        # incident.io opens the channel just after (see utils.notifications.incident_channel).
-        "slack_channel_id": incident.get("slack_channel_id") or "",
+        # incident.io opens the channel just after (see utils.notifications.incident_channel),
+        # and sends "not_created_yet" until then.
+        "slack_channel_id": channel_id(incident.get("slack_channel_id")) or "",
     }
 
 
@@ -948,7 +950,8 @@ def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> Option
     """Note the incident's own Slack channel when a later webhook of an incident
     (an update) names it: incident.io opens the channel after the created event.
     A later invitation to that channel is then tied to the incident without asking
-    incident.io. A channel already on record is never replaced.
+    incident.io. A channel already on record is never replaced, but a placeholder
+    stored before this check existed (incident.io's "not_created_yet") is.
 
     "recorded" when this webhook put the channel on record, "known" when it was on
     record already and the incident's RCA is still not in Slack, else None. Every
@@ -960,8 +963,9 @@ def _record_slack_channel(cursor, org_id: str, fields: Dict[str, Any]) -> Option
     cursor.execute(
         """UPDATE incidents SET slack_incident_channel = %s
            WHERE org_id = %s AND source_type = 'incidentio'
-           AND alert_metadata->>'incidentId' = %s AND slack_incident_channel IS NULL""",
-        (channel, *params),
+           AND alert_metadata->>'incidentId' = %s
+           AND (slack_incident_channel IS NULL OR slack_incident_channel !~ %s)""",
+        (channel, *params, CHANNEL_ID_PATTERN),
     )
     if cursor.rowcount > 0:
         return "recorded"
