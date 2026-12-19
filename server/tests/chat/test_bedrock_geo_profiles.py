@@ -169,3 +169,42 @@ class TestInferenceProfileIds:
     def test_non_anthropic_model_passes_through(self, bedrock_module):
         provider = _provider(bedrock_module, "us-east-1")
         assert provider.get_native_model_name("meta/llama-3") == "meta/llama-3"
+
+
+class TestOutputLimit:
+    """Native mode sends an explicit output-token limit: without one, Bedrock Converse
+    stops every reply at 4096 output tokens whatever the model can do."""
+
+    @staticmethod
+    def _built_config(bedrock_module, monkeypatch, **kwargs):
+        captured = {}
+
+        class _Recorder:
+            def __init__(self, **config):
+                captured.update(config)
+
+        monkeypatch.setattr(bedrock_module, "_adaptive_bedrock_converse", lambda: _Recorder)
+        provider = _provider(bedrock_module, "us-west-2")
+        provider.access_key = provider.secret_key = provider.session_token = provider.profile = None
+        provider.get_chat_model("anthropic/claude-haiku-5.5", **kwargs)
+        return captured
+
+    def test_default_limit_is_sent(self, bedrock_module, monkeypatch):
+        monkeypatch.delenv("BEDROCK_MAX_OUTPUT_TOKENS", raising=False)
+        assert self._built_config(bedrock_module, monkeypatch)["max_tokens"] == 32000
+
+    def test_env_overrides_the_default(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MAX_OUTPUT_TOKENS", "8000")
+        assert self._built_config(bedrock_module, monkeypatch)["max_tokens"] == 8000
+
+    def test_zero_sends_no_limit(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MAX_OUTPUT_TOKENS", "0")
+        assert "max_tokens" not in self._built_config(bedrock_module, monkeypatch)
+
+    def test_non_numeric_env_falls_back_to_the_default(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MAX_OUTPUT_TOKENS", "lots")
+        assert self._built_config(bedrock_module, monkeypatch)["max_tokens"] == 32000
+
+    def test_callers_own_limit_wins(self, bedrock_module, monkeypatch):
+        monkeypatch.delenv("BEDROCK_MAX_OUTPUT_TOKENS", raising=False)
+        assert self._built_config(bedrock_module, monkeypatch, max_tokens=1234)["max_tokens"] == 1234
