@@ -6,6 +6,19 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def was_guardrail_blocked(wf, state=None) -> bool:
+    """True when the input check blocked this turn.
+
+    The agent records the block on the workflow's last state, not on the state
+    that was passed in, so read both. Every place that asks this question should
+    call this, so none of them reads only one of the two.
+    """
+    if getattr(state, "guardrail_blocked", False):
+        return True
+    last = getattr(wf, "_last_state", None)
+    return bool(last and wf._get_state_attr(last, "guardrail_blocked"))
+
+
 async def say_guardrail_block(wf, state, websocket, user_id, send) -> None:
     """When the input check blocked the message, tell the person in the web chat
     and keep the reply in the chat, instead of ending the turn with no answer.
@@ -18,10 +31,7 @@ async def say_guardrail_block(wf, state, websocket, user_id, send) -> None:
 
     if isinstance(websocket, BackgroundWebSocket):
         return
-    blocked = getattr(state, "guardrail_blocked", False) or bool(
-        getattr(wf, "_last_state", None) and wf._get_state_attr(wf._last_state, "guardrail_blocked")
-    )
-    if not blocked:
+    if not was_guardrail_blocked(wf, state):
         return
     from chat.background.task import _GUARDRAIL_USER_MSG, _append_block_message
 

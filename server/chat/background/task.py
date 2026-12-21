@@ -24,6 +24,7 @@ from connectors.google_chat_connector.client import get_chat_app_client
 from connectors.slack_connector.client import get_slack_client_for_user
 from utils.db.connection_pool import db_pool
 from chat.intake_limit import background_chat_has_room, consume_background_chat_slot
+from chat.guardrail_block import was_guardrail_blocked
 from chat.investigation_timeout import (
     investigation_soft_timeout_seconds,
     investigation_stale_after_seconds,
@@ -1794,7 +1795,7 @@ async def _execute_background_chat(
             if (trigger_metadata or {}).get("alert_delivery"):
                 if not succeeded:
                     raise RuntimeError("Alert investigation workflow did not complete")
-                if wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked"):
+                if was_guardrail_blocked(wf, state):
                     raise RuntimeError("Alert investigation was blocked by the input guardrail")
 
             # CRITICAL: Wait for any ongoing tool calls to complete before marking as done
@@ -1821,14 +1822,10 @@ async def _execute_background_chat(
             raise RuntimeError(f"The investigation agent stopped on an error: {_agent_error}")
         # A continuation the input rail stopped never ran: the investigation is
         # still unfinished, and its earlier report stands.
-        if (incident_id and is_continuation(trigger_metadata) and wf._last_state
-                and wf._get_state_attr(wf._last_state, "guardrail_blocked")):
+        if incident_id and is_continuation(trigger_metadata) and was_guardrail_blocked(wf, state):
             raise ContinuationBlocked("The continuation was blocked by the input guardrail")
 
-        # The agent records the block on the workflow's state, not on the one
-        # passed in, so read both.
-        guardrail_blocked = bool(getattr(state, "guardrail_blocked", False) or (
-            wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked")))
+        guardrail_blocked = was_guardrail_blocked(wf, state)
 
         # Send Slack response immediately — don't wait for post-processing.
         # Not for a blocked turn: its newest bot message is the previous answer,
