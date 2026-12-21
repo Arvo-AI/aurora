@@ -41,6 +41,8 @@ function toRow(a: ActionItem): Question {
     last_run_at: a.last_run_at,
     running,
     session_id: a.last_run_session_id ?? null,
+    maker: a.created_by_name ?? null,
+    notify_maker: a.trigger_config?.notify_maker === true,
   };
 }
 

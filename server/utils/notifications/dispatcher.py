@@ -84,6 +84,23 @@ def _has_google_chat_connected(user_id: str) -> bool:
         return False
 
 
+def _monitor_of(cursor: Any, incident_id: str, source_type: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The monitor that opened this incident (monitor_incidents.monitor_of), or None.
+
+    A monitor's incident is opened through trigger_rca, which gives it source
+    "chat"; every other incident skips the lookup. A failed lookup is None, so
+    the incident is treated as today.
+    """
+    if source_type != 'chat':
+        return None
+    try:
+        from services.actions.monitor_incidents import monitor_of
+        return monitor_of(cursor, incident_id)
+    except Exception:
+        logger.warning("[Dispatcher] Could not tell whether a monitor opened incident %s", incident_id, exc_info=True)
+        return None
+
+
 def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any]]:
     """Fetch incident data from database.
 
@@ -135,6 +152,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                 )
                 result = cursor.fetchone()
                 if result:
+                    monitor = _monitor_of(cursor, str(result[0]), result[2])
                     alert_metadata = result[20] or {}
                     if isinstance(alert_metadata, str):
                         try:
@@ -170,6 +188,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                         'unfinished_reason': result[25],
                         'continuations': result[26] or 0,
                         'slack_incident_channel': result[27],
+                        'monitor': monitor,
                     }
         return None
     except Exception:
@@ -476,7 +495,11 @@ def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], cho
             from utils.notifications import text_routing
             if text_routing.park(org_id, incident_data.get('incident_id'), body):
                 return True
-        _send_texts(org_id, body)
+        if _send_texts(org_id, body) and builder == 'investigation_completed_text':
+            from utils.notifications import notified, text_recipients
+            notified.add(org_id, str(incident_data.get('incident_id')), {
+                "via": "text", "kind": "cause", "people": [p["user_id"] for p in text_recipients.org_people(org_id)],
+                "by": "code"})
     except Exception:
         logger.exception("[Dispatcher] Incident text failed")
     return False
@@ -637,6 +660,13 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         if concluded and not refresh_only:
             text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
             laptop_parked = _hold_laptop_finding(user_id, org_id, incident_id)
+            if incident_data.get('monitor'):
+                # The person who set up the monitor, when it asks for that (monitor_notice.py).
+                try:
+                    from utils.notifications import monitor_notice
+                    monitor_notice.concluded(user_id, org_id, incident_data)
+                except Exception:
+                    logger.exception("[Dispatcher] Could not send the monitor's maker the cause")
 
         # The completed RCA belongs in the original alert thread when one can be matched.
         if not refresh_only and _has_slack_connected(user_id):
@@ -811,8 +841,15 @@ def notify_investigation_failed(user_id: str, incident_id: str, error_message: O
         logger.exception("[Dispatcher] Error in notify_investigation_failed")
 
 
+def _monitor_run(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
+    """A monitor's runs post no cards: a monitor tells people through the incident it opens."""
+    return bool(trigger_metadata and trigger_metadata.get('monitor'))
+
+
 def notify_action_started(user_id: str, trigger_metadata: Dict[str, Any], session_id: str) -> None:
     """Send notifications for action started event to email and Slack."""
+    if _monitor_run(trigger_metadata):
+        return
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -856,6 +893,8 @@ def notify_action_started(user_id: str, trigger_metadata: Dict[str, Any], sessio
 def notify_action_completed(user_id: str, trigger_metadata: Dict[str, Any], session_id: str,
                             status: str = 'success', error_message: Optional[str] = None) -> None:
     """Send notifications for action completed event to email and Slack."""
+    if _monitor_run(trigger_metadata):
+        return
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:

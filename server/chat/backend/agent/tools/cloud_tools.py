@@ -1474,6 +1474,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         from .slack_tool import (
             list_slack_channels,
             list_slack_users,
+            list_slack_user_groups,
             get_channel_history,
             get_thread_replies,
             get_connected_slack_channels,
@@ -1483,6 +1484,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         if _safe_connected(is_slack_connected, "Slack") and _open("slack"):
             tool_functions.append((list_slack_channels, "list_slack_channels"))
             tool_functions.append((list_slack_users, "list_slack_users"))
+            tool_functions.append((list_slack_user_groups, "list_slack_user_groups"))
             tool_functions.append((get_channel_history, "get_channel_history"))
             tool_functions.append((get_thread_replies, "get_thread_replies"))
             tool_functions.append((get_connected_slack_channels, "get_connected_slack_channels"))
@@ -1884,6 +1886,18 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "mention exactly; a plain @name does not notify."
                 ),
                 args_schema=ListSlackUsersArgs,
+            )
+        elif name == 'list_slack_user_groups':
+            from .slack_tool import ListSlackUserGroupsArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "List the Slack workspace's user groups (such as @dba-team) with the "
+                    "<!subteam^ID> token that notifies everyone in the group. Use it when a "
+                    "rule names a group to tell. Copy the mention exactly."
+                ),
+                args_schema=ListSlackUserGroupsArgs,
             )
         elif name == 'get_channel_history':
             from .slack_tool import GetChannelHistoryArgs

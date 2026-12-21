@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
@@ -47,6 +48,11 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState('');
   const [runError, setRunError] = useState('');
+  // The Slack message switch: what was saved, shown until the list has it too.
+  const [notifySaved, setNotifySaved] = useState<boolean | null>(null);
+  const [notifySaving, setNotifySaving] = useState(false);
+  useEffect(() => setNotifySaved(null), [q.notify_maker]);
+  const notifyOn = notifySaved ?? q.notify_maker;
 
   const busy = q.running || asking;
   const live = q.state !== 'retired';
@@ -84,6 +90,29 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
       setRunError('could not run');
     } finally {
       setAsking(false);
+    }
+  };
+
+  const saveNotify = async (next: boolean) => {
+    setNotifySaving(true);
+    setProblem('');
+    try {
+      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trigger_config: { interval_seconds: q.interval_seconds, monitor: true, notify_maker: next },
+        }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const saved = await res.json().catch(() => null);
+      setNotifySaved(saved?.action?.trigger_config?.notify_maker === true);
+      onChanged();
+    } catch {
+      setProblem('Could not save the Slack message setting.');
+    } finally {
+      setNotifySaving(false);
     }
   };
 
@@ -175,6 +204,18 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                   </Link>
                 </>
               )}
+            </Field>
+            <Field label="Set up by">{q.maker ?? 'Unknown'}</Field>
+            <Field label="Slack message to the person who set it up">
+              <span className="flex items-center gap-2">
+                <Switch
+                  aria-label="Slack message to the person who set it up"
+                  checked={notifyOn}
+                  onCheckedChange={(v) => void saveNotify(v)}
+                  disabled={!canEdit || !live || notifySaving}
+                />
+                <span>{notifyOn ? 'When it finds a problem, and when the cause is known' : 'Off'}</span>
+              </span>
             </Field>
           </div>
 

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Monitors tell people when they find a problem. The incidents channel gets a
+  post at once naming the monitor, what it found and who set it up; the
+  switch "When a monitor finds a problem" on the Slack manage page turns it
+  off for an organization that only wants the root cause. The person who set
+  up a monitor can choose a Slack direct message when it finds a problem and
+  again with the cause (a checkbox when creating the monitor, a switch on its
+  row). When the investigation ends, the routing run posts the cause in the
+  team's channel, or in the incidents channel when no team channel fits, and
+  mentions at most three people who should act, plus at most one Slack group
+  when a rule in the Slack memory names one. It never uses @channel, @here or
+  @everyone. Each
+  incident keeps a record of every message, text and laptop notice sent about
+  it. Monitor runs no longer post "Action Started" / "Action Complete" cards.
+  Mentioning a Slack group needs the new `usergroups:read` bot scope: add it
+  to your Slack app and reinstall it. Until then groups are not mentioned and
+  everything else works.
+
 ## [1.5.39] - 2026-12-21
 
 ### Added

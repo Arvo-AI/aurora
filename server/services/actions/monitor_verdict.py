@@ -10,6 +10,9 @@ _VERDICTS = ("OK", "PROBLEM", "UNSURE")
 # A monitor only reads: it is saved and run in this mode, whatever mode was sent.
 MONITOR_MODE = "ask"
 
+# A monitor's one option (trigger_config): Slack direct messages to the person who set it up.
+NOTIFY_MAKER = "notify_maker"
+
 
 def monitors_are_actions() -> bool:
     """Whether this install's Monitoring is the one where a monitor is an Action."""

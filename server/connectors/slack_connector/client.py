@@ -86,6 +86,10 @@ class SlackClient:
         expected = (
             (error == 'name_taken' and endpoint == 'conversations.create')
             or (error == 'thread_not_found' and endpoint == 'conversations.replies')
+            # A workspace that has not approved usergroups:read yet (list_slack_user_groups).
+            or (error == 'missing_scope' and endpoint == 'usergroups.list')
+            # A person who is not in the workspace (text_routing._slack_id).
+            or (error == 'users_not_found' and endpoint == 'users.lookupByEmail')
         )
         if not expected:
             logger.error("Slack API error on %s: %s", endpoint, error)

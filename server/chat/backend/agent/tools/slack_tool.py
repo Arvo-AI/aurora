@@ -16,6 +16,7 @@ with a handful of tools, the indirection decreases readability for little benefi
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -34,6 +35,64 @@ _USER_LIST_MAX_RESULTS = 20
 # Slack hard-caps a single message's text; keep well under it so a post never
 # fails wholesale on an over-long body (the agent should be terse anyway).
 _MAX_POST_CHARS = 3000
+
+# What Slack notifies on: a broadcast (<!here>), a group (<!subteam^S1>, <!subteam^S1|@dba>)
+# and a person (<@U1>, <@U1|ada>).
+_BROADCAST = re.compile(r"<!(channel|here|everyone)\b", re.IGNORECASE)
+_GROUP = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>", re.IGNORECASE)
+_PERSON = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
+# A routing post may mention one group, counted apart from the people.
+_MAX_ROUTING_GROUPS = 1
+
+
+def _routing_trigger() -> dict:
+    """The run's trigger when it is a team-routing run, else {}."""
+    try:
+        from services.memory import TEAM_ROUTING_SOURCE
+        from utils.cloud.cloud_utils import get_state_context
+
+        trigger = getattr(get_state_context(), "trigger_metadata", None) or {}
+    except Exception:
+        return {}
+    return trigger if trigger.get("source") == TEAM_ROUTING_SOURCE else {}
+
+
+def _mention_refusal(text: str, routing: dict) -> Optional[str]:
+    """Why a monitor's routing post may not go out as written, or None (and None for any other run)."""
+    from utils.notifications.team_routing import MAX_ROUTING_MENTIONS
+
+    if not routing.get("monitor"):
+        return None
+    if _BROADCAST.search(text):
+        return ("Broadcast mentions are not allowed here. Mention the people who should act, "
+                f"at most {MAX_ROUTING_MENTIONS}.")
+    groups = set(_GROUP.findall(text))
+    if len(groups) > _MAX_ROUTING_GROUPS:
+        return f"At most one Slack group can be mentioned. You mentioned {len(groups)}."
+    people = set(_PERSON.findall(text))
+    if len(people) > MAX_ROUTING_MENTIONS:
+        return f"At most {MAX_ROUTING_MENTIONS} people can be mentioned. You mentioned {len(people)}."
+    return None
+
+
+def _record_routing_post(user_id: str, trigger: dict, channel_id: str, ts: Optional[str], text: str) -> None:
+    """Put a routing run's post on its incident's record (utils/notifications/notified.py).
+
+    Nothing for a post outside a routing run (trigger is {})."""
+    if not trigger:
+        return
+    try:
+        from utils.auth.stateless_auth import get_org_id_for_user
+        from utils.notifications import notified
+
+        org_id = get_org_id_for_user(user_id)
+        if org_id and trigger.get("incident_id"):
+            notified.add(org_id, str(trigger["incident_id"]), {
+                "via": "slack", "kind": "cause", "channel_id": channel_id, "ts": ts,
+                "people": sorted(set(_PERSON.findall(text)) | set(_GROUP.findall(text))), "by": "routing",
+            })
+    except Exception:
+        logger.warning("[SlackTool] Could not record a routing post", exc_info=True)
 
 
 class ListSlackChannelsArgs(BaseModel):
@@ -194,6 +253,46 @@ def _is_taggable_person(member: dict) -> bool:
     if member.get("deleted") or member.get("is_bot"):
         return False
     return bool(member.get("id")) and member.get("id") != "USLACKBOT"
+
+
+class ListSlackUserGroupsArgs(BaseModel):
+    """list_slack_user_groups takes no arguments."""
+
+
+_NO_GROUPS = "Groups are not available in this workspace."
+
+
+def list_slack_user_groups(user_id: str | None = None, **kwargs) -> str:
+    """The workspace's user groups (@dba-team), each with the mention token Slack notifies on.
+
+    Needs the usergroups:read scope. A workspace whose admin has not approved it
+    yet gets an empty list and a note, not an error: groups are optional.
+    """
+    if not user_id:
+        return json.dumps({"error": _ERR_NO_USER})
+    client = get_slack_client_for_user(user_id)
+    if not client:
+        return json.dumps({"error": _ERR_NOT_CONNECTED})
+    try:
+        result = client._make_request("GET", "usergroups.list", {}) or {}
+    except SlackAPIError as e:
+        if e.error == "missing_scope":
+            return json.dumps({"status": "ok", "groups": [], "note": _NO_GROUPS})
+        return json.dumps({"error": f"Slack API error: {e}"})
+    except Exception as e:
+        logger.info("[SlackTool] Failed to list user groups: %s", type(e).__name__)
+        return json.dumps({"error": f"Failed to list Slack user groups: {e}"})
+    groups = [
+        {
+            "handle": group.get("handle", ""),
+            "name": group.get("name", ""),
+            "description": group.get("description", ""),
+            "mention": f"<!subteam^{group['id']}>",
+        }
+        for group in result.get("usergroups") or []
+        if group.get("id") and not group.get("date_delete")
+    ]
+    return json.dumps({"status": "ok", "groups": groups})
 
 
 def list_slack_users(name: str = "", user_id: str | None = None, **kwargs) -> str:
@@ -448,6 +547,11 @@ def post_slack_message(
     if len(text) > _MAX_POST_CHARS:
         text = text[: _MAX_POST_CHARS - 3] + "..."
 
+    routing = _routing_trigger()
+    refusal = _mention_refusal(text, routing)
+    if refusal:
+        return json.dumps({"error": refusal, "code": "mentions_refused"})
+
     is_member = _is_member_channel(user_id, channel_id)
     if is_member is None:
         # Lookup failed: still refuse (fail closed), but say so — this is not
@@ -493,6 +597,7 @@ def post_slack_message(
         return json.dumps({"error": f"Failed to post message: {e}"})
 
     message_ts = (response or {}).get("ts")
+    _record_routing_post(user_id, routing, channel_id, message_ts, text)
     return json.dumps({
         "status": "posted",
         "channel_id": channel_id,

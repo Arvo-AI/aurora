@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -27,6 +28,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
   const [text, setText] = useState(initialText);
   const [every, setEvery] = useState('1');
   const [unit, setUnit] = useState<Unit>('hours');
+  const [notifyMe, setNotifyMe] = useState(false);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState('');
 
@@ -36,6 +38,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
       setProblem('');
       setEvery('1');
       setUnit('hours');
+      setNotifyMe(false);
     }
   }, [open, initialText]);
 
@@ -56,7 +59,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
           name: wanted.slice(0, NAME_CHARS),
           instructions: wanted,
           trigger_type: 'on_schedule',
-          trigger_config: { interval_seconds: seconds, monitor: true },
+          trigger_config: { interval_seconds: seconds, monitor: true, ...(notifyMe ? { notify_maker: true } : {}) },
           mode: 'ask',
         }),
       });
@@ -108,6 +111,16 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
                 {(Object.keys(UNIT_SECONDS) as Unit[]).map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+          <div className="mt-3 flex items-start gap-2">
+            <Checkbox
+              id="monitor-notify-me" checked={notifyMe}
+              onCheckedChange={(v) => setNotifyMe(v === true)}
+              className="mt-0.5"
+            />
+            <label htmlFor="monitor-notify-me" className="text-xs text-zinc-400">
+              Message me on Slack when it finds a problem, and again when Aurora knows the cause
+            </label>
           </div>
           {problem && <p className="mt-2 text-xs text-red-400">{problem}</p>}
         </div>

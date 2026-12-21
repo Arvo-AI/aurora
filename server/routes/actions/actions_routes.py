@@ -9,7 +9,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
 from services.actions.monitor_verdict import (
-    MONITOR_MODE, is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages,
+    MONITOR_MODE, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages,
 )
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
@@ -53,37 +53,48 @@ def _validate_trigger_config(body):
 
 
 def _schedule_config(tc, interval):
-    """Schedule config: the interval, plus "monitor": true when the Action is a monitor."""
+    """Schedule config: the interval, plus "monitor": true when the Action is a monitor.
+
+    A monitor keeps one option: notify_maker, a Slack direct message to the person
+    who set it up when it finds a problem and when the cause is known.
+    """
     config = {"interval_seconds": int(interval)}
     if is_monitor(tc):
         config["monitor"] = True
+        if tc.get(NOTIFY_MAKER) is True:
+            config[NOTIFY_MAKER] = True
     return config
 
 
-def _saved_monitor_mark(action_id):
-    """Whether the saved Action carries the monitor mark. None when there is no such Action."""
+def _saved_trigger_config(action_id):
+    """The saved Action's trigger_config ({} when it has none). None when there is no such Action."""
     with db_pool.get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT trigger_config FROM actions WHERE id = %s", (action_id,))
             row = cur.fetchone()
     if not row:
         return None
-    return isinstance(row[0], dict) and marked_monitor(row[0])
+    return row[0] if isinstance(row[0], dict) else {}
 
 
-def _keep_saved_mark(tc, saved_mark):
+def _keep_saved_mark(tc, saved):
     """The trigger_config an update sent, carrying the monitor mark the saved Action has.
 
     The mark is given when an Action is created. An update neither drops it (the monitor
-    would keep running and be on no page) nor adds it (to a built-in Action, say).
+    would keep running and be on no page) nor adds it (to a built-in Action, say). A
+    monitor's notify_maker is kept too unless the update sets it: the Actions page edits
+    a monitor's schedule without knowing the option.
     """
+    mark = marked_monitor(saved)
     if tc is None:
-        return {"monitor": True} if saved_mark else None
+        tc = {} if mark else None
     if not isinstance(tc, dict):
-        return tc  # refused by the validation that follows
+        return tc  # None, or refused by the validation that follows
     kept = {key: value for key, value in tc.items() if key != "monitor"}
-    if saved_mark:
+    if mark:
         kept["monitor"] = True
+        if NOTIFY_MAKER not in kept and saved.get(NOTIFY_MAKER) is True:
+            kept[NOTIFY_MAKER] = True
     return kept
 
 
@@ -237,10 +248,12 @@ def list_actions(user_id):
                            COUNT(r.id) AS run_count,
                            MAX(r.started_at) AS last_run_at,
                            (SELECT r2.status FROM action_runs r2
-                            WHERE r2.action_id = a.id ORDER BY r2.started_at DESC LIMIT 1) AS last_run_status
+                            WHERE r2.action_id = a.id ORDER BY r2.started_at DESC LIMIT 1) AS last_run_status,
+                           COALESCE(NULLIF(u.name, ''), u.email) AS created_by_name
                     FROM actions a
                     LEFT JOIN action_runs r ON r.action_id = a.id
-                    GROUP BY a.id
+                    LEFT JOIN users u ON u.id = a.created_by
+                    GROUP BY a.id, u.name, u.email
                     ORDER BY a.is_system DESC, a.created_at DESC
                 """)
                 cols = [d[0] for d in cur.description]
@@ -398,10 +411,10 @@ def update_action(user_id, action_id):
     body = request.get_json(silent=True) or {}
 
     if "trigger_config" in body:
-        saved_mark = _saved_monitor_mark(action_id)
-        if saved_mark is None:
+        saved = _saved_trigger_config(action_id)
+        if saved is None:
             return jsonify({"error": _ERR_NOT_FOUND}), 404
-        body = {**body, "trigger_config": _keep_saved_mark(body["trigger_config"], saved_mark)}
+        body = {**body, "trigger_config": _keep_saved_mark(body["trigger_config"], saved)}
 
     columns, vals, err = _parse_update_fields(body)
     if err:

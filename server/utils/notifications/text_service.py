@@ -282,8 +282,9 @@ def _assemble(headline: str, middle: str, incident_id: Any) -> str:
 
 def investigation_completed_text(incident: Dict[str, Any]) -> str:
     """The cause Aurora found, cut to fit a text, with the link to the full report."""
+    # A monitor's title ends with its summary sentence, so it may already end with a period.
     return _assemble(
-        _headline(incident) + ".", _summary_body(incident.get("aurora_summary")),
+        _headline(incident).rstrip(".") + ".", _summary_body(incident.get("aurora_summary")),
         incident.get("incident_id"),
     )
 

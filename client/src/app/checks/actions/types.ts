@@ -9,7 +9,7 @@ export interface ActionItem {
   name: string;
   instructions: string;
   trigger_type: string;
-  trigger_config: { interval_seconds?: number; monitor?: boolean } | null;
+  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: boolean } | null;
   enabled: boolean;
   created_at: string | null;
   is_system: boolean;
@@ -19,6 +19,8 @@ export interface ActionItem {
   last_verdict?: 'ok' | 'problem' | 'unsure' | null;
   last_summary?: string | null;
   last_run_session_id?: string | null;
+  /** The name (or email) of the person who set it up. */
+  created_by_name?: string | null;
 }
 
 /** A monitor as a row shows it. */
@@ -38,6 +40,10 @@ export interface Question {
   last_run_at: string | null;
   running: boolean;
   session_id: string | null;
+  /** Who set it up, or null when that person is gone. */
+  maker: string | null;
+  /** Whether the person who set it up gets a Slack message when it finds a problem. */
+  notify_maker: boolean;
 }
 
 export interface ChecksResponse {

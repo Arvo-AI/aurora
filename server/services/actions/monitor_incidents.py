@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 from services.actions.monitor_study import study_title
-from services.actions.monitor_verdict import final_assistant_text, is_monitor, parse_verdict
+from services.actions.monitor_verdict import NOTIFY_MAKER, final_assistant_text, is_monitor, parse_verdict
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -181,6 +181,44 @@ _OPEN_SQL = """
 """
 
 
+_MONITOR_OF_SQL = """
+    SELECT a.id, a.name, a.instructions, a.created_by, u.name, u.email,
+           u.slack_team_id, u.slack_user_id, a.trigger_config
+    FROM action_runs r
+    JOIN actions a ON a.id = r.action_id AND a.org_id = r.org_id
+    LEFT JOIN users u ON u.id = a.created_by
+    WHERE r.incident_id = %s AND r.""" + _IS_OPENER + """
+    LIMIT 1
+"""
+
+
+def monitor_of(cur, incident_id: str) -> Optional[Dict[str, Any]]:
+    """The monitor that opened this incident and who made it, or None.
+
+    None for an incident an alert or a person opened, and for one a monitor run
+    was only added to. cur must already have the incident's org set (row security).
+    """
+    cur.execute(_MONITOR_OF_SQL, (incident_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    config = _json(row[8]) or {}
+    return {
+        "action_id": str(row[0]),
+        "name": row[1],
+        "instructions": row[2] or "",
+        "maker_id": row[3],
+        # The email when the name is empty.
+        "maker_name": row[4] or row[5] or "",
+        # What _slack_id (text_routing.py) needs to find the maker's Slack account.
+        "maker_email": row[5] or "",
+        "maker_slack_team_id": row[6] or "",
+        "maker_slack_user_id": row[7] or "",
+        # The monitor's option: the person who set it up is sent a Slack direct message.
+        "notify_maker": isinstance(config, dict) and config.get(NOTIFY_MAKER) is True,
+    }
+
+
 def _open_incident(cur, org_id: str, action_id: str) -> Optional[Tuple[str, str]]:
     """(id, status) of the open incident this monitor opened, or None."""
     cur.execute(_OPEN_SQL, (action_id, org_id, org_id))
@@ -241,6 +279,12 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
             )
         conn.commit()
     logger.info("%s Monitor %s: run %s incident %s", _LOG, sanitize(action["id"]), what, sanitize(incident_id))
+    if what == OPENED:
+        try:
+            from utils.notifications import monitor_notice
+            monitor_notice.found(user_id, incident_id, summary)
+        except Exception:
+            logger.exception("%s Could not tell anyone that monitor %s found a problem", _LOG, sanitize(action["id"]))
     return what, incident_id
 
 
