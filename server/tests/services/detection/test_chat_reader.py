@@ -201,6 +201,25 @@ def test_a_reply_cannot_broadcast():
     assert "<!here>" not in clean_reply("<<!here>!here> hi")
 
 
+def test_only_a_standalone_broadcast_is_removed():
+    from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
+
+    assert clean_reply("<@U123|@here> ok") == "<@U123|@here> ok"
+    assert clean_reply("<!subteam^S1|@here-team> ok") == "<!subteam^S1|@here-team> ok"
+    assert clean_reply("mail bob@here.com now") == "mail bob@here.com now"
+    assert clean_reply("(@here) down, @channel!") == "() down, !"
+    # The cap cannot leave a broadcast behind.
+    capped = clean_reply("x" * (REPLY_MAX_CHARS - 6) + " @hereX")
+    assert "@here" not in capped and len(capped) <= REPLY_MAX_CHARS
+
+
+def test_the_look_is_told_which_channel_the_report_came_from():
+    from services.detection.chat_intake import verification_prompt
+
+    report = {"id": "r1", "claim": "checkout is slow", "asset": "checkout", "channel_name": "payments"}
+    assert "It was said in #payments." in verification_prompt(report, [], "sure")
+
+
 def test_a_reply_keeps_people_and_group_tags():
     from services.detection.chat_voice import clean_reply
 
