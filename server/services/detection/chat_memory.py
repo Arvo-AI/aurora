@@ -145,12 +145,6 @@ def _entry(cursor, org_id: str, lock: bool = False) -> Optional[tuple]:
     return (str(row[0]), row[1] or "") if row else None
 
 
-def content(cursor, org_id: str) -> str:
-    """The Slack memory as written, or "" when there is none."""
-    entry = _entry(cursor, org_id)
-    return entry[1] if entry else ""
-
-
 def _write(cursor, org_id: str, user_id: str, artifact_id: str, content: str) -> None:
     from services.artifacts.store import create_version
 

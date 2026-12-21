@@ -18,7 +18,7 @@ import logging
 
 from pydantic import BaseModel, Field
 
-from services.detection import chat_intake_enabled, chat_memory, chat_proof, chat_signals, chat_voice
+from services.detection import chat_intake_enabled, chat_proof, chat_signals, chat_voice
 from services.detection.chat_reader import KIND_QUESTION, clean_asset, clean_claim
 from utils.validation import is_valid_uuid
 from utils.auth.stateless_auth import set_rls_context
@@ -98,36 +98,6 @@ def _record(cursor, org_id: str, user_id: str, session_id: str, finding: dict):
 _NOT_THIS_SESSION = "This session is not investigating a report with that id."
 
 
-def _looked_up(outputs: list) -> list:
-    """The people in list_slack_users results: only its "users" field, never its other text."""
-    people = []
-    for output in outputs:
-        try:
-            payload = json.loads(output)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(payload, dict) and isinstance(payload.get("users"), list):
-            people.extend(payload["users"])
-    return people
-
-
-def _known_tags(user_id: str, org_id: str, session_id: str) -> set:
-    """Who the reply may tag: see chat_voice.known_tags. Empty when the memory cannot be read.
-
-    Not what else the session read: chat it fetched is written by whoever is in
-    the channel, and a tag there is theirs to choose.
-    """
-    try:
-        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
-            memory = chat_memory.content(cursor, org_id)
-        outputs = chat_proof.tool_outputs(user_id, org_id, session_id, chat_voice.SLACK_USERS_TOOL)
-    except Exception:
-        logger.exception("%s Could not read who a reply may tag; its tags are removed", _LOG)
-        return set()
-    return chat_voice.known_tags(memory, _looked_up(outputs))
-
-
 def _hold_to_evidence(user_id: str, org_id: str, session_id: str, finding: dict) -> str | None:
     """Hold the finding against what this session's commands returned.
 
@@ -141,9 +111,6 @@ def _hold_to_evidence(user_id: str, org_id: str, session_id: str, finding: dict)
             "You have not run anything that returned a result, so nothing confirms this. Look at "
             "the system with your read-only tools, then call conclude_chat_report again."
         )
-    if finding["reply"]:
-        finding["reply"] = chat_voice.keep_known_tags(finding["reply"],
-                                                      _known_tags(user_id, org_id, session_id))
     if not finding["reply"]:
         return None
     missing = chat_proof.unsupported(finding["reply"], seen, user_id)

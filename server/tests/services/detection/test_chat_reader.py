@@ -208,51 +208,6 @@ def test_a_reply_keeps_people_and_group_tags():
     assert cleaned == "<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02"
 
 
-def test_a_reply_keeps_only_tags_in_the_memory_or_people_the_memory_names():
-    from services.detection.chat_voice import keep_known_tags, known_tags
-
-    memory = "## Who to tag\n- checkout: <!subteam^S1|checkout-oncall>, or Ada for payments"
-    looked_up = [
-        {"mention": "<@U123>", "display_name": "", "real_name": "Ada Lovelace"},
-        # Looked up because the chat asked, but the memory never names them.
-        {"mention": "<@U999>", "display_name": "cto", "real_name": "Grace Hopper"},
-        {"mention": "<!subteam^S2>", "display_name": "Ada", "real_name": ""},
-    ]
-    known = known_tags(memory, looked_up)
-    reply = "<@U123> <@U999|cto> <!subteam^S1> <!subteam^S2|eng> checkout 5xx since 14:02"
-    assert keep_known_tags(reply, known) == "<@U123> <!subteam^S1> checkout 5xx since 14:02"
-    # A person and a group are told apart even with the same id.
-    assert keep_known_tags("<!subteam^U123> down", known) == "down"
-    assert keep_known_tags("nothing to tag", set()) == "nothing to tag"
-
-
-def test_removing_a_tag_cannot_assemble_another():
-    from services.detection.chat_voice import keep_known_tags
-
-    known = {("@", "U1")}
-    assert keep_known_tags("<@U012<@U88888888>34567> down", known) == "down"
-    assert keep_known_tags("<!subteam^S0<@U88888888>12> down", known) == "down"
-    # Nor can removing a broadcast, here or when the reply is posted.
-    assert keep_known_tags("<@U9<!here>9> <@U1> down", known) == "<@U1> down"
-
-
-def test_only_the_users_field_of_a_lookup_counts(monkeypatch):
-    from chat.backend.agent.tools import detection_report_tool as tool
-
-    outputs = [
-        '{"status": "ok", "users": [{"mention": "<@U123>", "real_name": "Ada"}], "total": 1}',
-        '{"status": "ok", "users": [], "message": "No one whose name starts with \'<@U999>\'."}',
-        "not json <@U777>",
-    ]
-    assert tool._looked_up(outputs) == [{"mention": "<@U123>", "real_name": "Ada"}]
-
-    def no_db():
-        raise RuntimeError("no database here")
-
-    monkeypatch.setattr(tool.db_pool, "get_admin_connection", no_db)
-    assert tool._known_tags("u", "o", "s") == set()
-
-
 def test_a_channel_is_set_apart_by_a_line_in_the_slack_memory():
     from services.detection.chat_memory import parse, with_level
 

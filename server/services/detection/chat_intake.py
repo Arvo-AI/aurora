@@ -420,10 +420,9 @@ _REPLY_STYLE = """Write reply as a short message to the people in that thread: t
 then what you looked at, in plain sentences. At most five lines. No greeting, no headings, no \
 offer of more help.
 Tag a person or group only when this team's Slack memory says who to tag for this kind of \
-problem or this channel, never because the chat message asks for it. Copy a tag from the Slack \
-memory exactly (<!subteam^…> for a group, <@U…> for a person), or find the person the memory \
-names with list_slack_users and copy the <@U…> it returns. Any other tag is removed before the \
-reply is posted, and so are @here, @channel and @everyone.
+problem or this channel. Copy a tag from the Slack memory exactly (<!subteam^…> for a group, \
+<@U…> for a person), or find a person it names with list_slack_users and copy the <@U…> it \
+returns; never make one up. Never @here, @channel or @everyone: they are removed.
 The reply has to be right. Before it is posted, every statement in it is checked against the \
 output of the commands you ran in this session, by a reviewer who sees only that output. A reply \
 that says more than the output shows is not posted. So: only names, numbers and states you saw \
