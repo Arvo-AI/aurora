@@ -266,7 +266,7 @@ class ContextManager:
                 INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, llm_context_history, created_at, updated_at, is_active, share_token)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """, (session_id, user_id, org_id, "New Chat", json.dumps([]), json.dumps({}), context_json, now, now, True,
-                  new_chat_share_token(org_id)))
+                  new_chat_share_token(org_id, cursor)))
             conn.commit()
             logger.info(f"Auto-created session {session_id} and saved context")
             return True

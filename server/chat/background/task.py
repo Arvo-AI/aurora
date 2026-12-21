@@ -2951,7 +2951,7 @@ def create_background_chat_session(
                     True,
                     "in_progress",
                     incident_id,
-                    new_chat_share_token(org_id),
+                    new_chat_share_token(org_id, cursor),
                 ))
             conn.commit()
             

@@ -95,19 +95,35 @@ def org_allows_public_links(org_id: str, cur=None) -> bool:
     return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
 
 
-def org_shares_by_default(org_id: str) -> bool:
+def org_shares_by_default(org_id: str, cur=None) -> bool:
     # Whether a new chat starts with its share link. Unset means on. The link
     # still opens only for members of the org unless public links are allowed.
-    # A failed read means off: no link is made.
-    return _org_flag(org_id, _SHARE_DEFAULT_KEY, True)
+    # A failed read means off: no link is made. With `cur` (the org's RLS set),
+    # it reads on that connection, inside a savepoint so a failed read leaves
+    # the caller's transaction usable.
+    if cur is None:
+        return _org_flag(org_id, _SHARE_DEFAULT_KEY, True)
+    try:
+        cur.execute("SAVEPOINT share_default")
+        on = _read_flag(cur, org_id, _SHARE_DEFAULT_KEY, True)
+        cur.execute("RELEASE SAVEPOINT share_default")
+        return on
+    except Exception:
+        logger.exception("Could not read the share default for org %s", sanitize(org_id))
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT share_default")
+        except Exception:
+            logger.exception("Could not roll back the share default read")
+        return False
 
 
-def new_chat_share_token(org_id: str):
+def new_chat_share_token(org_id: str, cur=None):
     """The share token a new chat is created with: a link when the org shares
-    chats by default, else None. Turning sharing off deletes it."""
+    chats by default, else None. Pass the cursor that creates the chat, so the
+    lookup needs no second connection. Turning sharing off deletes it."""
     import secrets
 
-    return secrets.token_urlsafe(32) if org_id and org_shares_by_default(org_id) else None
+    return secrets.token_urlsafe(32) if org_id and org_shares_by_default(org_id, cur) else None
 
 
 def may_audit_chats(user_id: str, org_id: str) -> bool:
@@ -274,34 +290,18 @@ def save_viewer_run(
         conn.commit()
 
 
-def save_public_links(org_id: str, user_id: str, allowed: bool) -> None:
+def save_chat_settings(org_id: str, user_id: str, *, editors=None, public_links=None,
+                       share_by_default=None) -> None:
+    """Save any of the org's chat settings in one transaction, so a request
+    that changes several never leaves only some of them saved."""
     from utils.auth.stateless_auth import set_rls_context
     from utils.db.connection_pool import db_pool
 
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatPublicLinks]")
-            _write_flag(cur, org_id, _PUBLIC_LINKS_KEY, allowed)
-        conn.commit()
-
-
-def save_share_by_default(org_id: str, user_id: str, on: bool) -> None:
-    from utils.auth.stateless_auth import set_rls_context
-    from utils.db.connection_pool import db_pool
-
-    with db_pool.get_admin_connection() as conn:
-        with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShareDefault]")
-            _write_flag(cur, org_id, _SHARE_DEFAULT_KEY, on)
-        conn.commit()
-
-
-def save_editor_audit(org_id: str, user_id: str, editors: bool) -> None:
-    from utils.auth.stateless_auth import set_rls_context
-    from utils.db.connection_pool import db_pool
-
-    with db_pool.get_admin_connection() as conn:
-        with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatAudit]")
-            _write_flag(cur, org_id, _EDITOR_AUDIT_KEY, editors)
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatSettings]")
+            for key, value in ((_EDITOR_AUDIT_KEY, editors), (_PUBLIC_LINKS_KEY, public_links),
+                               (_SHARE_DEFAULT_KEY, share_by_default)):
+                if value is not None:
+                    _write_flag(cur, org_id, key, value)
         conn.commit()

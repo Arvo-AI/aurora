@@ -196,7 +196,7 @@ def create_chat_session(user_id):
             INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, share_token)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (session_id, user_id, org_id, title, json.dumps(messages), json.dumps(ui_state), now, now,
-              new_chat_share_token(org_id)))
+              new_chat_share_token(org_id, cursor)))
 
         conn.commit()
 
@@ -591,9 +591,6 @@ def _share(user_id, session_id):
             if not row or (row[0] != user_id and not may_audit_chats(user_id, org_id)):
                 return jsonify({'error': 'Chat not found'}), 404
             token = row[1]
-            # Read before any commit: a failed read rolls back and answers 500,
-            # rather than labelling a public link "members only".
-            public = org_allows_public_links(org_id, cur)
             if request.method == 'PUT' and shared != bool(token):
                 token = secrets.token_urlsafe(32) if shared else None
                 cur.execute(
@@ -602,10 +599,20 @@ def _share(user_id, session_id):
                 )
                 conn.commit()
                 changed = True
+            # Read after the change is saved, so a failed read can't block
+            # turning a link off. On this connection a failure raises, so the
+            # reply is 500 rather than a public link labelled "members only".
+            try:
+                public = org_allows_public_links(org_id, cur)
+            except Exception:
+                logging.exception("[ChatShare] Could not read the public-links setting")
+                public = None
         # After the connection is back in the pool: the audit takes its own.
         if changed:
             record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
                                "chat_session", session_id, {}, request)
+        if public is None:
+            return jsonify({'error': 'Failed to read sharing'}), 500
         path = f"/share/{org_id}/{token}" if token else None
         return jsonify({'path': path, 'public': public}), 200
     except Exception:

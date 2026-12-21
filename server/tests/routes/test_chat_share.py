@@ -77,8 +77,21 @@ def test_the_owner_turns_the_link_on_and_off(env):
     body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(TOKEN), "PUT", {"shared": False})
     assert status == 200 and body["path"] is None
     assert cur.executed[-1][1][0] is None  # turning it off deletes the link
+
     assert env["audits"] == ["share_chat", "unshare_chat"]
 
+
+def test_a_failed_public_links_read_does_not_block_turning_a_link_off(env, monkeypatch):
+    import routes.chat_routes as chat_routes
+
+    def fail(org, cur=None):
+        raise RuntimeError("read failed")
+    monkeypatch.setattr(chat_routes, "org_allows_public_links", fail)
+    _, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(TOKEN), "PUT", {"shared": False})
+    # The link is already deleted when the read fails; the reply is 500 so the
+    # button re-reads rather than mislabel it.
+    assert status == 500 and any(sql.startswith("UPDATE") for sql, _ in cur.executed)
+    assert env["audits"] == ["unshare_chat"]
 
 def test_an_admin_shares_someone_elses_chat(env):
     env["auditors"] = {"admin"}
@@ -112,12 +125,45 @@ def test_reading_the_link_changes_nothing(env):
 def test_a_new_chat_gets_a_link_only_when_the_org_shares_by_default(monkeypatch):
     from utils.auth import viewer_run
 
-    monkeypatch.setattr(viewer_run, "org_shares_by_default", lambda org: True)
+    monkeypatch.setattr(viewer_run, "org_shares_by_default", lambda org, cur=None: True)
     token = viewer_run.new_chat_share_token("org-1")
     assert token and len(token) >= 32 and token != viewer_run.new_chat_share_token("org-1")
-    monkeypatch.setattr(viewer_run, "org_shares_by_default", lambda org: False)
+    monkeypatch.setattr(viewer_run, "org_shares_by_default", lambda org, cur=None: False)
     assert viewer_run.new_chat_share_token("org-1") is None
     assert viewer_run.new_chat_share_token(None) is None
+
+
+class PrefCursor:
+    """A cursor holding the org's preference row, or failing the read."""
+
+    def __init__(self, value=None, fail=False):
+        self.value, self.fail, self.executed = value, fail, []
+
+    def execute(self, sql, params=None):
+        self.executed.append(" ".join(sql.split()))
+        if self.fail and "user_preferences" in sql:
+            raise RuntimeError("read failed")
+
+    def fetchone(self):
+        return (self.value,) if self.value is not None else None
+
+
+@pytest.mark.parametrize("value,on", [(None, True), ("true", True), ("false", False)])
+def test_the_share_default_is_read_on_the_creating_connection(value, on):
+    from utils.auth.viewer_run import org_shares_by_default
+
+    cur = PrefCursor(value)
+    assert org_shares_by_default("org-1", cur) is on
+    assert cur.executed[0] == "SAVEPOINT share_default" and cur.executed[-1] == "RELEASE SAVEPOINT share_default"
+
+
+def test_a_failed_share_default_read_makes_no_link_and_keeps_the_transaction():
+    from utils.auth.viewer_run import new_chat_share_token
+
+    cur = PrefCursor(fail=True)
+    assert new_chat_share_token("org-1", cur) is None
+    # Rolled back to the savepoint, so the chat's insert can still run.
+    assert cur.executed[-1] == "ROLLBACK TO SAVEPOINT share_default"
 
 
 @pytest.mark.parametrize("payload", [{"shared": "yes"}, ["invalid"], None])
