@@ -207,10 +207,25 @@ def test_only_a_standalone_broadcast_is_removed():
     assert clean_reply("<@U123|@here> ok") == "<@U123|@here> ok"
     assert clean_reply("<!subteam^S1|@here-team> ok") == "<!subteam^S1|@here-team> ok"
     assert clean_reply("mail bob@here.com now") == "mail bob@here.com now"
+    assert clean_reply("<@U123|page @here> ok") == "<@U123|page @here> ok"
+    assert clean_reply("<!subteam^S1|team @here> ok") == "<!subteam^S1|team @here> ok"
     assert clean_reply("(@here) down, @channel!") == "() down, !"
+    assert clean_reply("Check failed @here.") == "Check failed ."
+    assert clean_reply("@channel... down") == "... down"
     # The cap cannot leave a broadcast behind.
     capped = clean_reply("x" * (REPLY_MAX_CHARS - 6) + " @hereX")
-    assert "@here" not in capped and len(capped) <= REPLY_MAX_CHARS
+    assert "@here" not in capped
+    assert len(capped) <= REPLY_MAX_CHARS
+
+
+def test_the_cap_does_not_leave_half_a_tag():
+    from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
+
+    for tag in ("<@U0123456789>", "<!subteam^S0123456789|oncall>"):
+        cut = clean_reply("x" * (REPLY_MAX_CHARS - 5) + " " + tag)
+        assert cut == "x" * (REPLY_MAX_CHARS - 5)
+    kept = clean_reply("x" * 10 + " <@U1>")
+    assert kept.endswith("<@U1>")
 
 
 def test_the_look_is_told_which_channel_the_report_came_from():

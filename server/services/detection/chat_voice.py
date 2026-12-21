@@ -62,8 +62,13 @@ LEVEL_MEANS = {
 # carries one. People (<@U123>) and user groups (<!subteam^S123>) stay: a reply
 # may tag the owner or on-call group it is about.
 _BROADCAST_TOKEN = re.compile(r"<!(channel|here|everyone)(\|[^>]*)?>", re.IGNORECASE)
-# A bare broadcast is a word of its own: not "bob@here.com", "@here-team" or a tag's label.
-_BROADCAST = re.compile(r"(?<![\w|.+-])@(channel|here|everyone)(?![\w.-])", re.IGNORECASE)
+# A bare broadcast is a word of its own: not "bob@here.com" or "@here-team".
+# "@here." at the end of a sentence still is one.
+_BROADCAST = re.compile(r"(?<![\w|.+-])@(channel|here|everyone)(?![\w-]|\.\w)", re.IGNORECASE)
+# A person or group tag, whose label is left as written.
+_TAG = re.compile(r"<(?:@|!subteam\^)[A-Z0-9]+(?:\|[^<>]*)?>")
+# A tag the cap cut in two.
+_CUT_TAG = re.compile(r"<[@!][^<>]*$")
 
 
 def clean_reply(value: Any) -> str:
@@ -73,8 +78,17 @@ def clean_reply(value: Any) -> str:
         return ""
     text = _without_broadcasts(value.replace("\x00", ""))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    text = _CUT_TAG.sub("", text[:REPLY_MAX_CHARS])
     # Again after the cap: cutting "@hereX" short leaves "@here".
-    return _without_broadcasts(text[:REPLY_MAX_CHARS]).rstrip()
+    return _without_broadcasts(text).rstrip()
+
+
+def _bare_outside_tags(text: str) -> str:
+    parts, last = [], 0
+    for tag in _TAG.finditer(text):
+        parts += [_BROADCAST.sub("", text[last:tag.start()]), tag.group(0)]
+        last = tag.end()
+    return "".join(parts) + _BROADCAST.sub("", text[last:])
 
 
 def _without_broadcasts(text: str) -> str:
@@ -82,7 +96,7 @@ def _without_broadcasts(text: str) -> str:
     # Until nothing changes: "<<!here>!here>" is a mention again once the inner one is gone.
     while text != before:
         before = text
-        text = _BROADCAST.sub("", _BROADCAST_TOKEN.sub("", text))
+        text = _bare_outside_tags(_BROADCAST_TOKEN.sub("", text))
     return text
 
 
