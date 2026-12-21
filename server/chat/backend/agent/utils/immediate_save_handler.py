@@ -42,6 +42,17 @@ def handle_immediate_save(session_id: str, user_id: str, question: str) -> bool:
         return False
 
 
+def _release(conn) -> None:
+    """Roll back and close after a failed save, so its row lock isn't held."""
+    if conn is None:
+        return
+    try:
+        conn.rollback()
+        conn.close()
+    except Exception:
+        logger.debug("Could not close the connection after a failed save")
+
+
 def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, Any]]) -> bool:
     """Save UI-formatted message to database.
     
@@ -53,6 +64,7 @@ def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, 
     Returns:
         bool: True if save was successful
     """
+    conn = None
     try:
         from utils.db.db_utils import connect_to_db_as_user
         from utils.auth.stateless_auth import set_rls_context
@@ -66,6 +78,7 @@ def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, 
         cursor.execute("""
             SELECT messages FROM chat_sessions 
             WHERE id = %s AND user_id = %s AND is_active = true
+            FOR UPDATE
         """, (session_id, user_id))
         
         result = cursor.fetchone()
@@ -126,4 +139,5 @@ def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, 
         
     except Exception as ui_save_error:
         logger.warning(f"Failed to immediately save UI message: {ui_save_error}")
+        _release(conn)
         return False
