@@ -54,3 +54,16 @@ def test_error_without_any_detail_keeps_the_fallback():
     result = _result(content=[], isError=True)
 
     assert flatten_content(result) == "Tool reported an error: no detail provided"
+
+
+def test_structured_content_wins_over_a_binary_placeholder():
+    blob = SimpleNamespace(resource=SimpleNamespace(text=None, blob="AAAA"))
+    result = _result(content=[blob], structuredContent={"ok": True})
+
+    assert flatten_content(result) == json.dumps({"ok": True})
+
+
+def test_binary_placeholder_is_kept_when_nothing_else_is_returned():
+    blob = SimpleNamespace(resource=SimpleNamespace(text=None, blob="AAAA"))
+
+    assert flatten_content(_result(content=[blob])) == "[binary content omitted]"
