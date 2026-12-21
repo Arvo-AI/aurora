@@ -53,13 +53,15 @@ def test_the_block_is_also_read_from_the_workflows_last_state(chatbot):
     main_chatbot, _, saved = chatbot
     state = SimpleNamespace(session_id="sess-1", guardrail_blocked=False)
     wf = FakeWorkflow(SimpleNamespace(guardrail_blocked=True))
-    assert len(run(main_chatbot, state, object(), wf)) == 1 and len(saved) == 1
+    assert len(run(main_chatbot, state, object(), wf)) == 1
+    assert len(saved) == 1
 
 
 def test_an_answered_message_gets_nothing_extra(chatbot):
     main_chatbot, _, saved = chatbot
     state = SimpleNamespace(session_id="sess-1", guardrail_blocked=False)
-    assert run(main_chatbot, state, object()) == [] and saved == []
+    assert run(main_chatbot, state, object()) == []
+    assert saved == []
 
 
 def test_background_chats_are_left_to_their_own_reply(chatbot):
@@ -67,7 +69,8 @@ def test_background_chats_are_left_to_their_own_reply(chatbot):
     from chat.background.background_websocket import BackgroundWebSocket
 
     state = SimpleNamespace(session_id="sess-1", guardrail_blocked=True)
-    assert run(main_chatbot, state, BackgroundWebSocket()) == [] and saved == []
+    assert run(main_chatbot, state, BackgroundWebSocket()) == []
+    assert saved == []
 
 
 def test_a_failed_send_still_saves_the_reply(chatbot):
