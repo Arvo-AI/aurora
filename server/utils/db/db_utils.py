@@ -3192,8 +3192,8 @@ def initialize_tables():
                 logging.warning(f"Error adding pending_turn column: {e}")
                 conn.rollback()
 
-            # Migration: share_token. Set while the owner shares the chat by
-            # link (/share/<org>/<token>); NULL, the default, means not shared.
+            # Migration: share_token. Set while the chat is shared by link
+            # (/share/<org>/<token>); NULL means not shared.
             try:
                 cursor.execute("""
                     ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);
