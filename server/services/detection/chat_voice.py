@@ -18,14 +18,17 @@ to Aurora's Slack memory (services/detection/chat_memory.py).
 When a look finds that two public channels are on the same thing, each thread
 gets a pointer to the other. A private channel is never pointed at or from.
 
-The reply text is written by a model that read untrusted chat, so it is cleaned
-of anything Slack would turn into a notification before it is posted.
+The reply text is written by a model that read untrusted chat. A broadcast
+(@here, @channel, @everyone) is always removed. A person or user-group tag stays
+only when the look found it in the team's Slack memory or in what
+list_slack_users returned (chat/backend/agent/tools/detection_report_tool.py),
+so a message in the channel cannot get someone of its choosing paged.
 """
 
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from services.detection import chat_memory, chat_signals
 from services.detection.chat_signals import (
@@ -62,6 +65,9 @@ LEVEL_MEANS = {
 # may tag the owner or on-call group it is about.
 _BROADCAST_TOKEN = re.compile(r"<!(channel|here|everyone)(\|[^>]*)?>", re.IGNORECASE)
 _BROADCAST = re.compile(r"@(channel|here|everyone)\b", re.IGNORECASE)
+# A person (<@U123>, <@W123|ada>) or a user group (<!subteam^S123|oncall>).
+SLACK_USERS_TOOL = "list_slack_users"
+_TAG = re.compile(r"<(@|!subteam\^)([A-Z0-9]+)(?:\|[^>]*)?>")
 
 
 def clean_reply(value: Any) -> str:
@@ -76,6 +82,18 @@ def clean_reply(value: Any) -> str:
         text = _BROADCAST.sub("", _BROADCAST_TOKEN.sub("", text))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text[:REPLY_MAX_CHARS]
+
+
+def keep_known_tags(text: str, sources: Iterable[str]) -> str:
+    """*text* without the tags that appear in none of *sources*.
+
+    A tag is kept only when the same person or group is tagged in one of the
+    sources (the Slack memory, list_slack_users output), so the look can only
+    notify someone it was told about or looked up, not someone the chat named.
+    """
+    known = {match.groups() for source in sources for match in _TAG.finditer(source or "")}
+    kept = _TAG.sub(lambda m: m.group(0) if m.groups() in known else "", text or "")
+    return re.sub(r"[ \t]{2,}", " ", kept).strip() if kept != text else kept
 
 
 def thread_link(channel_id: str, ts: str) -> str:

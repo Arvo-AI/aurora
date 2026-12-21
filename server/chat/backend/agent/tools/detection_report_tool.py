@@ -18,7 +18,7 @@ import logging
 
 from pydantic import BaseModel, Field
 
-from services.detection import chat_intake_enabled, chat_proof, chat_signals, chat_voice
+from services.detection import chat_intake_enabled, chat_memory, chat_proof, chat_signals, chat_voice
 from services.detection.chat_reader import KIND_QUESTION, clean_asset, clean_claim
 from utils.validation import is_valid_uuid
 from utils.auth.stateless_auth import set_rls_context
@@ -98,6 +98,24 @@ def _record(cursor, org_id: str, user_id: str, session_id: str, finding: dict):
 _NOT_THIS_SESSION = "This session is not investigating a report with that id."
 
 
+def _tag_sources(user_id: str, org_id: str, seen: list) -> list:
+    """Where a tag in the reply may come from: the Slack memory and this session's user lookups.
+
+    Not the rest of what the session read: chat it fetched is written by
+    whoever is in the channel, and a tag there is theirs to choose.
+    """
+    sources = [step["output"] for step in seen
+               if step["command"].startswith(chat_voice.SLACK_USERS_TOOL + ":")]
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG)
+            sources.append(chat_memory.content(cursor, org_id))
+    except Exception:
+        # Without the memory, only looked-up people can be tagged.
+        logger.exception("%s Could not read the Slack memory for a reply's tags", _LOG)
+    return sources
+
+
 def _hold_to_evidence(user_id: str, org_id: str, session_id: str, finding: dict) -> str | None:
     """Hold the finding against what this session's commands returned.
 
@@ -111,6 +129,8 @@ def _hold_to_evidence(user_id: str, org_id: str, session_id: str, finding: dict)
             "You have not run anything that returned a result, so nothing confirms this. Look at "
             "the system with your read-only tools, then call conclude_chat_report again."
         )
+    if finding["reply"]:
+        finding["reply"] = chat_voice.keep_known_tags(finding["reply"], _tag_sources(user_id, org_id, seen))
     if not finding["reply"]:
         return None
     missing = chat_proof.unsupported(finding["reply"], seen, user_id)

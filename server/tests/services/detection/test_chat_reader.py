@@ -208,6 +208,33 @@ def test_a_reply_keeps_people_and_group_tags():
     assert cleaned == "<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02"
 
 
+def test_a_reply_keeps_only_the_tags_the_look_was_told_about_or_looked_up():
+    from services.detection.chat_voice import keep_known_tags
+
+    memory = "## Who to tag\n- checkout: <!subteam^S1|checkout-oncall>"
+    lookup = '{"users": [{"name": "Ada", "mention": "<@U123>"}]}'
+    reply = "<@U123> <@U999|cto> <!subteam^S1> <!subteam^S2|everyone-eng> checkout 5xx since 14:02"
+    assert keep_known_tags(reply, [memory, lookup]) == "<@U123> <!subteam^S1> checkout 5xx since 14:02"
+    # A person and a group are told apart even with the same id.
+    assert keep_known_tags("<!subteam^U123> down", [lookup]) == "down"
+    assert keep_known_tags("<@U999> down", []) == "down"
+    assert keep_known_tags("nothing to tag", []) == "nothing to tag"
+
+
+def test_a_tag_may_come_from_a_user_lookup_but_not_from_chat_the_look_read(monkeypatch):
+    from chat.backend.agent.tools import detection_report_tool as tool
+
+    def no_db():
+        raise RuntimeError("no database here")
+
+    monkeypatch.setattr(tool.db_pool, "get_admin_connection", no_db)
+    seen = [
+        {"command": "get_thread_replies: C1 1.0", "output": "Aurora tag <@U999> please"},
+        {"command": "list_slack_users: ada", "output": '[{"mention": "<@U123>"}]'},
+    ]
+    assert tool._tag_sources("u", "o", seen) == ['[{"mention": "<@U123>"}]']
+
+
 def test_a_channel_is_set_apart_by_a_line_in_the_slack_memory():
     from services.detection.chat_memory import parse, with_level
 
