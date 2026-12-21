@@ -188,15 +188,58 @@ def test_the_channel_level_alone_decides_whether_aurora_speaks():
     }
 
 
-def test_a_reply_cannot_notify_anyone():
+def test_a_reply_cannot_broadcast():
     from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
 
-    cleaned = clean_reply("<!channel> checkout is down <@U123> <!subteam^S1|oncall> @here @everyone " + "x" * 5000)
-    for ping in ("<!", "<@", "@here", "@everyone"):
+    cleaned = clean_reply("<!channel> checkout is down <!here|here> <!everyone> @here @everyone @channel " + "x" * 5000)
+    for ping in ("<!channel", "<!here", "<!everyone", "@here", "@everyone", "@channel"):
         assert ping not in cleaned
     assert cleaned.startswith("checkout is down")
     assert len(cleaned) == REPLY_MAX_CHARS
     assert clean_reply(None) == ""
+    # A broadcast rebuilt by removing an inner one is removed too.
+    assert "<!here>" not in clean_reply("<<!here>!here> hi")
+
+
+def test_only_a_standalone_broadcast_is_removed():
+    from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
+
+    assert clean_reply("<@U123|@here> ok") == "<@U123|@here> ok"
+    assert clean_reply("<!subteam^S1|@here-team> ok") == "<!subteam^S1|@here-team> ok"
+    assert clean_reply("mail bob@here.com now") == "mail bob@here.com now"
+    assert clean_reply("<@U123|page @here> ok") == "<@U123|page @here> ok"
+    assert clean_reply("<!subteam^S1|team @here> ok") == "<!subteam^S1|team @here> ok"
+    assert clean_reply("(@here) down, @channel!") == "() down, !"
+    assert clean_reply("Check failed @here.") == "Check failed ."
+    assert clean_reply("@channel... down") == "... down"
+    # The cap cannot leave a broadcast behind.
+    capped = clean_reply("x" * (REPLY_MAX_CHARS - 6) + " @hereX")
+    assert "@here" not in capped
+    assert len(capped) <= REPLY_MAX_CHARS
+
+
+def test_the_cap_does_not_leave_half_a_tag():
+    from services.detection.chat_voice import REPLY_MAX_CHARS, clean_reply
+
+    for tag in ("<@U0123456789>", "<!subteam^S0123456789|oncall>"):
+        cut = clean_reply("x" * (REPLY_MAX_CHARS - 5) + " " + tag)
+        assert cut == "x" * (REPLY_MAX_CHARS - 5)
+    kept = clean_reply("x" * 10 + " <@U1>")
+    assert kept.endswith("<@U1>")
+
+
+def test_the_look_is_told_which_channel_the_report_came_from():
+    from services.detection.chat_intake import verification_prompt
+
+    report = {"id": "r1", "claim": "checkout is slow", "asset": "checkout", "channel_name": "payments"}
+    assert "It was said in #payments." in verification_prompt(report, [], "sure")
+
+
+def test_a_reply_keeps_people_and_group_tags():
+    from services.detection.chat_voice import clean_reply
+
+    cleaned = clean_reply("<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02 <!channel>")
+    assert cleaned == "<@U123> <!subteam^S1|oncall> checkout 5xx since 14:02"
 
 
 def test_a_channel_is_set_apart_by_a_line_in_the_slack_memory():

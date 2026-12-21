@@ -418,7 +418,11 @@ channel."""
 
 _REPLY_STYLE = """Write reply as a short message to the people in that thread: the finding first, \
 then what you looked at, in plain sentences. At most five lines. No greeting, no headings, no \
-mentions, no offer of more help.
+offer of more help.
+Tag a person or group only when this team's Slack memory says who to tag for this kind of \
+problem or this channel. Copy a tag from the Slack memory exactly (<!subteam^…> for a group, \
+<@U…> for a person), or find a person it names with list_slack_users and copy the <@U…> it \
+returns; never make one up. Never @here, @channel or @everyone: they are removed.
 The reply has to be right. Before it is posted, every statement in it is checked against the \
 output of the commands you ran in this session, by a reviewer who sees only that output. A reply \
 that says more than the output shows is not posted. So: only names, numbers and states you saw \
@@ -467,6 +471,9 @@ def verification_prompt(report: Dict[str, Any], checks: List[Dict[str, Any]],
                         related: Optional[List[Dict[str, Any]]] = None) -> str:
     """What the look is asked, for a problem report or a question."""
     reply = _REPLY_BY_LEVEL.get(level, _REPLY_BY_LEVEL[chat_signals.LEVEL_LISTEN])
+    if report.get("channel_name"):
+        # The Slack memory says who to tag by channel, so the look needs to know which one.
+        reply += "\nIt was said in #%s." % report["channel_name"]
     if report.get("kind") == chat_reader.KIND_QUESTION:
         return ANSWER_PROMPT.format(
             claim=report["claim"], related=_related_lines(related or []),
@@ -513,6 +520,7 @@ def _start_verifications(user_id: str, org_id: str, team_id: str, company: str) 
                                 if report["asset"] and _has_checks() else [])
             channel = chat_signals.channel_level(cur, org_id, team_id, report["channel_id"], company)
             report["level"] = channel["level"] if channel else chat_signals.LEVEL_LISTEN
+            report["channel_name"] = channel["name"] if channel else ""
             report["related"] = chat_signals.related_reports(cur, org_id, team_id, report)
         conn.commit()
 

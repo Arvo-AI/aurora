@@ -18,8 +18,9 @@ to Aurora's Slack memory (services/detection/chat_memory.py).
 When a look finds that two public channels are on the same thing, each thread
 gets a pointer to the other. A private channel is never pointed at or from.
 
-The reply text is written by a model that read untrusted chat, so it is cleaned
-of anything Slack would turn into a notification before it is posted.
+The reply text is written by a model that read untrusted chat, so every
+broadcast (@here, @channel, @everyone) is removed before it is posted. Tags of
+people and user groups are kept, as they are in replies to an @mention.
 """
 
 import logging
@@ -57,21 +58,46 @@ LEVEL_MEANS = {
     LEVEL_FREE: "I reply here when I can help: problems, questions, and what I checked.",
 }
 
-_MENTION = re.compile(r"<[!@][^>]*>")
-_BROADCAST = re.compile(r"@(channel|here|everyone)\b", re.IGNORECASE)
+# Broadcasts notify a whole channel or workspace, so an unprompted reply never
+# carries one. People (<@U123>) and user groups (<!subteam^S123>) stay: a reply
+# may tag the owner or on-call group it is about.
+_BROADCAST_TOKEN = re.compile(r"<!(channel|here|everyone)(\|[^>]*)?>", re.IGNORECASE)
+# A bare broadcast is a word of its own: not "bob@here.com" or "@here-team".
+# "@here." at the end of a sentence still is one.
+_BROADCAST = re.compile(r"(?<![\w|.+-])@(channel|here|everyone)(?![\w-]|\.\w)", re.IGNORECASE)
+# A person or group tag, whose label is left as written.
+_TAG = re.compile(r"<(?:@|!subteam\^)[A-Z0-9]+(?:\|[^<>]*)?>")
+# A tag the cap cut in two.
+_CUT_TAG = re.compile(r"<[@!][^<>]*$")
 
 
 def clean_reply(value: Any) -> str:
-    """The reply as it may be posted: no mention, no broadcast, capped."""
+    """The reply as it may be posted: no broadcast, capped. Tags of people and
+    user groups are kept."""
     if not isinstance(value, str):
         return ""
-    text, before = value.replace("\x00", ""), None
+    text = _without_broadcasts(value.replace("\x00", ""))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    text = _CUT_TAG.sub("", text[:REPLY_MAX_CHARS])
+    # Again after the cap: cutting "@hereX" short leaves "@here".
+    return _without_broadcasts(text).rstrip()
+
+
+def _bare_outside_tags(text: str) -> str:
+    parts, last = [], 0
+    for tag in _TAG.finditer(text):
+        parts += [_BROADCAST.sub("", text[last:tag.start()]), tag.group(0)]
+        last = tag.end()
+    return "".join(parts) + _BROADCAST.sub("", text[last:])
+
+
+def _without_broadcasts(text: str) -> str:
+    before = None
     # Until nothing changes: "<<!here>!here>" is a mention again once the inner one is gone.
     while text != before:
         before = text
-        text = _BROADCAST.sub("", _MENTION.sub("", text))
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text[:REPLY_MAX_CHARS]
+        text = _bare_outside_tags(_BROADCAST_TOKEN.sub("", text))
+    return text
 
 
 def thread_link(channel_id: str, ts: str) -> str:
