@@ -169,7 +169,7 @@ export default function ChatTranscript({
             )}
           </ChartPanel>
 
-          {/* Renders for anyone who may open the chat. */}
+          {/* Renders for the chat's owner and admins. */}
           <ShareChatButton sessionId={sessionId} panel={content => <ChartPanel title="Sharing">{content}</ChartPanel>} />
         </div>
       </div>

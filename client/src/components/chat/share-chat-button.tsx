@@ -12,7 +12,7 @@ interface Share { path: string | null; public: boolean }
 
 /**
  * Share a chat by link: a read-only, redacted copy at /share/<org>/<token>.
- * Shown to anyone who may open the chat (the backend answers 404 to anyone
+ * Shown to the chat's owner and to admins (the backend answers 404 to anyone
  * else), as a button with a popover, or in place with `panel`.
  */
 export function ShareChatButton({ sessionId, panel }: {

@@ -462,7 +462,7 @@ function ViewerRunTable({
           <div className="min-w-0">
             <span className="font-medium">Share chats by default</span>
             <p className="text-xs text-muted-foreground">
-              Every chat has a link to copy until someone turns it off. Anyone who can open a chat can share it.
+              New chats start with a link to copy. The chat's owner or an admin can turn it off.
             </p>
           </div>
         </div>

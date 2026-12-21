@@ -412,22 +412,22 @@ def put_chat_audit(user_id: str):
         return jsonify({"error": "`editors`, `publicLinks` and `shareByDefault` must be booleans"}), 400
     from utils.auth.viewer_run import save_editor_audit, save_public_links, save_share_by_default
 
+    # Each change is audited as soon as it's saved, so a later failure can't
+    # leave an earlier saved change unrecorded.
     try:
         if "editors" in values:
             save_editor_audit(org_id, user_id, values["editors"])
         if "publicLinks" in values:
             save_public_links(org_id, user_id, values["publicLinks"])
+            record_audit_event(org_id, user_id, "change_public_chat_links", "org", org_id,
+                               {"allowed": values["publicLinks"]}, request)
         if "shareByDefault" in values:
             save_share_by_default(org_id, user_id, values["shareByDefault"])
+            record_audit_event(org_id, user_id, "change_chat_share_default", "org", org_id,
+                               {"on": values["shareByDefault"]}, request)
     except Exception:
         logger.exception("Failed to save chat audit setting")
         return jsonify({"error": "Could not save"}), 500
-    if "publicLinks" in values:
-        record_audit_event(org_id, user_id, "change_public_chat_links", "org", org_id,
-                           {"allowed": values["publicLinks"]}, request)
-    if "shareByDefault" in values:
-        record_audit_event(org_id, user_id, "change_chat_share_default", "org", org_id,
-                           {"on": values["shareByDefault"]}, request)
     logger.info("Conversation audit setting updated by user %s", sanitize(user_id))
     return jsonify(values)
 

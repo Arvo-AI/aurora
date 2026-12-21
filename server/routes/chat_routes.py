@@ -14,8 +14,8 @@ from utils.text.text_utils import TITLE_MAX_LENGTH as _TITLE_COLUMN_WIDTH, fit_t
 from utils.db.connection_pool import db_pool
 from routes.audit_routes import record_audit_event
 from utils.auth.viewer_run import (
-    CHAT_ACCESS_DENIED, CHAT_SCOPE_SQL, may_audit_chats, may_read_chat, org_allows_public_links,
-    org_shares_by_default,
+    CHAT_ACCESS_DENIED, CHAT_SCOPE_SQL, may_audit_chats, may_read_chat, new_chat_share_token,
+    org_allows_public_links,
 )
 
 
@@ -193,9 +193,10 @@ def create_chat_session(user_id):
         set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
 
         cursor.execute("""
-            INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """, (session_id, user_id, org_id, title, json.dumps(messages), json.dumps(ui_state), now, now))
+            INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, share_token)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (session_id, user_id, org_id, title, json.dumps(messages), json.dumps(ui_state), now, now,
+              new_chat_share_token(org_id)))
 
         conn.commit()
 
@@ -540,12 +541,13 @@ def delete_chat_session(user_id, session_id):
             conn.close() 
 
 # ---------------------------------------------------------------------------
-# Sharing by link. Anyone who may open the chat (its owner, an admin, someone
-# its incident or action lets in) can turn the link on or off. Unless the org
-# turns it off, a chat has its link until someone turns it off. The link opens
-# a read-only, redacted transcript at /share/<org>/<token>, never the chat
-# itself. Signed-in members of the chat's org can open it; anyone else only
-# when the org allows public links.
+# Sharing by link. The chat's owner, or anyone the org lets read other people's
+# chats (admins, and editors if allowed), turns the link on or off. A new chat
+# starts with its link unless the org turned "Share chats by default" off;
+# turning sharing off deletes the link. The link opens a read-only, redacted
+# transcript at /share/<org>/<token>, never the chat itself. Signed-in members
+# of the chat's org can open it; anyone else only when the org allows public
+# links.
 # ---------------------------------------------------------------------------
 
 _SHARE_PART = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -554,14 +556,14 @@ _SHARE_PART = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 @chat_bp.route('/sessions/<session_id>/share', methods=['GET'])
 @require_permission("chat", "read")
 def share_chat(user_id, session_id):
-    """The chat's link, if shared. For anyone who may open the chat."""
+    """The chat's link, if shared. For the owner and chat auditors."""
     return _share(user_id, session_id)
 
 
 @chat_bp.route('/sessions/<session_id>/share', methods=['PUT'])
 @require_permission("chat", "write")
 def set_chat_share(user_id, session_id):
-    """``{"shared": bool}`` turns the link on or off. For anyone who may open the chat."""
+    """``{"shared": bool}`` turns the link on or off. For the owner and chat auditors."""
     return _share(user_id, session_id)
 
 
@@ -573,45 +575,39 @@ def _share(user_id, session_id):
         return jsonify({'error': '`shared` must be a boolean'}), 400
     if not org_id:
         return jsonify({'error': 'Chat not found'}), 404
-    event = None
+    changed = False
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShare]")
-            # Locked on reads too: a first read may make the default link, and
-            # two of them must not make two.
             cur.execute(
-                f"""SELECT cs.user_id, cs.share_token, cs.share_link_off, {CHAT_SCOPE_SQL}
-                    FROM chat_sessions cs
-                    WHERE cs.id = %s AND cs.org_id = %s AND cs.is_active = true
-                    FOR UPDATE OF cs""",
+                """SELECT user_id, share_token FROM chat_sessions
+                   WHERE id = %s AND org_id = %s AND is_active = true"""
+                + (" FOR UPDATE" if request.method == 'PUT' else ""),  # two enables can't mint two tokens
                 (session_id, org_id),
             )
             row = cur.fetchone()
-            # 404, not 403: the Share control is simply not shown.
-            if not row or not may_read_chat(user_id, org_id, row[0], row[3], row[4]):
+            # Seeing a chat through its incident or action isn't enough to hand
+            # it on. 404, not 403: the Share control is simply not shown.
+            if not row or (row[0] != user_id and not may_audit_chats(user_id, org_id)):
                 return jsonify({'error': 'Chat not found'}), 404
-            token, link_off = row[1], bool(row[2])
-            if request.method == 'PUT':
-                want, off = shared, not shared
-            elif not token and not link_off and org_shares_by_default(org_id, cur):
-                want, off = True, False
-            else:
-                want, off = bool(token), link_off
-            if want != bool(token) or off != link_off:
-                if want != bool(token):
-                    token = secrets.token_urlsafe(32) if want else None
-                    event = ("share_chat" if want else "unshare_chat",
-                             {} if request.method == 'PUT' else {"by_default": True})
+            token = row[1]
+            # Read before any commit: a failed read rolls back and answers 500,
+            # rather than labelling a public link "members only".
+            public = org_allows_public_links(org_id, cur)
+            if request.method == 'PUT' and shared != bool(token):
+                token = secrets.token_urlsafe(32) if shared else None
                 cur.execute(
-                    "UPDATE chat_sessions SET share_token = %s, share_link_off = %s WHERE id = %s AND org_id = %s",
-                    (token, off, session_id, org_id),
+                    "UPDATE chat_sessions SET share_token = %s WHERE id = %s AND org_id = %s",
+                    (token, session_id, org_id),
                 )
                 conn.commit()
+                changed = True
         # After the connection is back in the pool: the audit takes its own.
-        if event:
-            record_audit_event(org_id, user_id, event[0], "chat_session", session_id, event[1], request)
+        if changed:
+            record_audit_event(org_id, user_id, "share_chat" if shared else "unshare_chat",
+                               "chat_session", session_id, {}, request)
         path = f"/share/{org_id}/{token}" if token else None
-        return jsonify({'path': path, 'public': org_allows_public_links(org_id)}), 200
+        return jsonify({'path': path, 'public': public}), 200
     except Exception:
         logging.exception("[ChatShare] Share request failed")
         return jsonify({'error': 'Failed to change sharing'}), 500

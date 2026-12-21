@@ -95,13 +95,19 @@ def org_allows_public_links(org_id: str, cur=None) -> bool:
     return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
 
 
-def org_shares_by_default(org_id: str, cur=None) -> bool:
-    # Whether a chat has its share link until someone turns it off. Unset means
-    # on. The link still opens only for members of the org unless public links
-    # are allowed. A failed read means off: no link is made.
-    if cur is not None:
-        return _read_flag(cur, org_id, _SHARE_DEFAULT_KEY, True)
+def org_shares_by_default(org_id: str) -> bool:
+    # Whether a new chat starts with its share link. Unset means on. The link
+    # still opens only for members of the org unless public links are allowed.
+    # A failed read means off: no link is made.
     return _org_flag(org_id, _SHARE_DEFAULT_KEY, True)
+
+
+def new_chat_share_token(org_id: str):
+    """The share token a new chat is created with: a link when the org shares
+    chats by default, else None. Turning sharing off deletes it."""
+    import secrets
+
+    return secrets.token_urlsafe(32) if org_id and org_shares_by_default(org_id) else None
 
 
 def may_audit_chats(user_id: str, org_id: str) -> bool:
