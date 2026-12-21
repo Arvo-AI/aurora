@@ -1,6 +1,7 @@
-"""Sharing a chat by link: only the owner turns it on or off; the link opens a
-redacted transcript for members of the chat's org, and for anyone only when
-the org allows public links."""
+"""Sharing a chat by link: anyone who may open the chat turns it on or off, and
+unless the org turns it off a chat has its link until someone turns it off.
+The link opens a redacted transcript for members of the chat's org, and for
+anyone only when the org allows public links."""
 
 from contextlib import contextmanager
 from unittest.mock import MagicMock
@@ -27,10 +28,14 @@ def env(monkeypatch):
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     import routes.chat_routes as chat_routes
 
-    state = {"public": False, "reader_org": "org-1", "audits": []}
+    state = {"public": False, "reader_org": "org-1", "audits": [], "by_default": False,
+             "readers": {"owner"}}
     monkeypatch.setattr(chat_routes, "set_rls_context", lambda *a, **k: None)
     monkeypatch.setattr(chat_routes, "get_org_id_from_request", lambda: state["reader_org"])
     monkeypatch.setattr(chat_routes, "org_allows_public_links", lambda org, cur=None: state["public"])
+    monkeypatch.setattr(chat_routes, "org_shares_by_default", lambda org, cur=None: state["by_default"])
+    monkeypatch.setattr(chat_routes, "may_read_chat",
+                        lambda user, org, owner, incident, action: user in state["readers"])
     monkeypatch.setattr(chat_routes, "record_audit_event", lambda *a, **k: state["audits"].append(a[2]))
     monkeypatch.setattr("utils.auth.stateless_auth._set_org_rls", lambda cur, org: None)
     monkeypatch.setattr("services.monitor.chat_audit.get_transcript", lambda cur, org, sid: {
@@ -62,26 +67,74 @@ def env(monkeypatch):
     return state
 
 
+def share_row(token=None, off=False):
+    # owner, share_token, share_link_off, incident_linked, action_run
+    return ("owner", token, off, False, False)
+
+
 def test_the_owner_turns_the_link_on_and_off(env):
-    body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), (None,), "PUT", {"shared": True})
+    body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(), "PUT", {"shared": True})
     assert status == 200 and body["path"].startswith("/share/org-1/") and len(body["path"]) >= 13 + 32
     # The row is locked before deciding, so two enables can't mint two tokens.
-    assert cur.executed[0][0].rstrip().endswith("FOR UPDATE")
-    # Only the owner's own row is read or written.
-    assert all("user_id = %s" in sql and "owner" in params for sql, params in cur.executed)
-    body, status, _ = env["call"]("set_chat_share", ("owner", "sess-1"), (TOKEN,), "PUT", {"shared": False})
+    assert cur.executed[0][0].rstrip().endswith("FOR UPDATE OF cs")
+    assert cur.executed[1][1][1] is False  # turning it on clears share_link_off
+    body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(TOKEN), "PUT", {"shared": False})
     assert status == 200 and body["path"] is None
+    assert cur.executed[1][1][:2] == (None, True)  # remembered as turned off
     assert env["audits"] == ["share_chat", "unshare_chat"]
 
 
-def test_someone_elses_chat_is_404(env):
-    _, status, cur = env["call"]("set_chat_share", ("other", "sess-1"), None, "PUT", {"shared": True})
+def test_an_admin_shares_someone_elses_chat(env):
+    env["readers"] = {"owner", "admin"}
+    body, status, cur = env["call"]("set_chat_share", ("admin", "sess-1"), share_row(), "PUT", {"shared": True})
+    assert status == 200 and body["path"].startswith("/share/org-1/")
+    # Written by the chat's id, not the caller's: the row isn't the admin's.
+    assert not any("user_id = %s" in sql for sql, _ in cur.executed)
+
+
+def test_someone_who_cannot_open_the_chat_gets_404(env):
+    _, status, cur = env["call"]("set_chat_share", ("other", "sess-1"), share_row(), "PUT", {"shared": True})
     assert status == 404 and not any(sql.startswith("UPDATE") for sql, _ in cur.executed)
+    _, status, _ = env["call"]("share_chat", ("other", "sess-1"), share_row(TOKEN))
+    assert status == 404
+
+
+def test_a_missing_chat_is_404(env):
+    _, status, _ = env["call"]("share_chat", ("owner", "sess-1"), None)
+    assert status == 404
+
+
+def test_by_default_the_first_read_makes_the_link(env):
+    env["by_default"] = True
+    body, status, cur = env["call"]("share_chat", ("owner", "sess-1"), share_row())
+    assert status == 200 and body["path"].startswith("/share/org-1/")
+    assert any(sql.startswith("UPDATE") for sql, _ in cur.executed)
+    assert env["audits"] == ["share_chat"]
+
+
+def test_by_default_a_link_turned_off_stays_off(env):
+    env["by_default"] = True
+    body, status, cur = env["call"]("share_chat", ("owner", "sess-1"), share_row(off=True))
+    assert status == 200 and body["path"] is None
+    assert not any(sql.startswith("UPDATE") for sql, _ in cur.executed)
+
+
+def test_without_the_default_a_read_makes_no_link(env):
+    body, status, cur = env["call"]("share_chat", ("owner", "sess-1"), share_row())
+    assert status == 200 and body["path"] is None
+    assert not any(sql.startswith("UPDATE") for sql, _ in cur.executed) and env["audits"] == []
+
+
+def test_turning_off_a_link_that_was_never_made_is_remembered(env):
+    env["by_default"] = True
+    body, status, cur = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(), "PUT", {"shared": False})
+    assert status == 200 and body["path"] is None
+    assert cur.executed[1][1][:2] == (None, True) and env["audits"] == []
 
 
 @pytest.mark.parametrize("payload", [{"shared": "yes"}, ["invalid"], None])
 def test_bad_body_is_400(env, payload):
-    _, status, _ = env["call"]("set_chat_share", ("owner", "sess-1"), (None,), "PUT", payload)
+    _, status, _ = env["call"]("set_chat_share", ("owner", "sess-1"), share_row(), "PUT", payload)
     assert status == 400
 
 

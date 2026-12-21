@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Check, Globe, Loader2, MessageSquare, MessagesSquare, Minus } from "lucide-react";
+import { Brain, Check, Globe, Link2, Loader2, MessageSquare, MessagesSquare, Minus } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -348,6 +348,7 @@ function LockedOff() {
 
 function ViewerRunTable({
   run, disabled, onChange, auditEditors, auditDisabled, onAuditChange, publicLinks, onPublicLinksChange,
+  shareByDefault, onShareByDefaultChange,
 }: {
   run: ViewerRun;
   disabled: boolean;
@@ -357,6 +358,8 @@ function ViewerRunTable({
   onAuditChange: (editors: boolean) => void;
   publicLinks: boolean;
   onPublicLinksChange: (on: boolean) => void;
+  shareByDefault: boolean;
+  onShareByDefaultChange: (on: boolean) => void;
 }) {
   return (
     <div className="text-sm">
@@ -451,6 +454,27 @@ function ViewerRunTable({
           />
         </div>
       </div>
+      <div className={`${GRID} px-1 py-1.5 border-b border-border/30`}>
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border border-border/40 bg-muted">
+            <Link2 className="h-3.5 w-3.5 text-foreground" />
+          </div>
+          <div className="min-w-0">
+            <span className="font-medium">Share chats by default</span>
+            <p className="text-xs text-muted-foreground">
+              Every chat has a link to copy until someone turns it off. Anyone who can open a chat can share it.
+            </p>
+          </div>
+        </div>
+        <div className="col-span-3 flex justify-end pr-8">
+          <Switch
+            checked={shareByDefault}
+            disabled={auditDisabled}
+            aria-label="Chats are shared by link by default"
+            onCheckedChange={onShareByDefaultChange}
+          />
+        </div>
+      </div>
     </div>
   );
 }
@@ -466,6 +490,7 @@ export default function ConnectorAccess() {
   // Chat history audit: false = admins only (default), true = admins and editors.
   const [auditEditors, setAuditEditors] = useState(false);
   const [publicLinks, setPublicLinks] = useState(false);
+  const [shareByDefault, setShareByDefault] = useState(true);
   const [savingAudit, setSavingAudit] = useState(false);
   const audienceRef = useRef(audience);
   audienceRef.current = audience;
@@ -503,6 +528,7 @@ export default function ConnectorAccess() {
         if (!still()) return;
         setAuditEditors(audit.editors === true);
         setPublicLinks(audit.publicLinks === true);
+        setShareByDefault(audit.shareByDefault !== false);
       }
       if (teamsRes.ok) {
         const teamData = await teamsRes.json();
@@ -593,10 +619,11 @@ export default function ConnectorAccess() {
     }
   }
 
-  async function saveAudit(change: { editors?: boolean; publicLinks?: boolean }) {
+  async function saveAudit(change: { editors?: boolean; publicLinks?: boolean; shareByDefault?: boolean }) {
     setSavingAudit(true);
     if (change.editors !== undefined) setAuditEditors(change.editors);
     if (change.publicLinks !== undefined) setPublicLinks(change.publicLinks);
+    if (change.shareByDefault !== undefined) setShareByDefault(change.shareByDefault);
     try {
       const res = await fetch("/api/org/chat-audit", {
         method: "PUT",
@@ -608,7 +635,9 @@ export default function ConnectorAccess() {
       void refreshChatAudit();
     } catch {
       toast({
-        title: change.publicLinks !== undefined ? "Could not update public chat links" : "Could not update chat history access",
+        title: change.publicLinks !== undefined ? "Could not update public chat links"
+          : change.shareByDefault !== undefined ? "Could not update chat sharing"
+          : "Could not update chat history access",
         variant: "destructive",
       });
       await load();
@@ -677,6 +706,7 @@ export default function ConnectorAccess() {
               run={viewerRun} disabled={savingRun} onChange={saveRun}
               auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={(editors) => saveAudit({ editors })}
               publicLinks={publicLinks} onPublicLinksChange={(on) => saveAudit({ publicLinks: on })}
+              shareByDefault={shareByDefault} onShareByDefaultChange={(on) => saveAudit({ shareByDefault: on })}
             />
           )}
           <p className="text-sm text-muted-foreground">No connectors are connected yet.</p>
@@ -688,6 +718,7 @@ export default function ConnectorAccess() {
               run={viewerRun} disabled={savingRun} onChange={saveRun}
               auditEditors={auditEditors} auditDisabled={savingAudit} onAuditChange={(editors) => saveAudit({ editors })}
               publicLinks={publicLinks} onPublicLinksChange={(on) => saveAudit({ publicLinks: on })}
+              shareByDefault={shareByDefault} onShareByDefaultChange={(on) => saveAudit({ shareByDefault: on })}
             />
           )}
       <p className="text-sm text-muted-foreground">

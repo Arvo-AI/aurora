@@ -24,6 +24,7 @@ _MEMORY_KEY = "viewer_can_edit_memory"
 _EDITOR_MEMORY_KEY = "editor_can_edit_memory"
 _EDITOR_AUDIT_KEY = "editor_can_audit_chats"
 _PUBLIC_LINKS_KEY = "chat_public_links"
+_SHARE_DEFAULT_KEY = "chat_share_by_default"
 _DEFAULT = False
 
 
@@ -92,6 +93,15 @@ def org_allows_public_links(org_id: str, cur=None) -> bool:
     if cur is not None:
         return _read_flag(cur, org_id, _PUBLIC_LINKS_KEY, False)
     return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
+
+
+def org_shares_by_default(org_id: str, cur=None) -> bool:
+    # Whether a chat has its share link until someone turns it off. Unset means
+    # on. The link still opens only for members of the org unless public links
+    # are allowed. A failed read means off: no link is made.
+    if cur is not None:
+        return _read_flag(cur, org_id, _SHARE_DEFAULT_KEY, True)
+    return _org_flag(org_id, _SHARE_DEFAULT_KEY, True)
 
 
 def may_audit_chats(user_id: str, org_id: str) -> bool:
@@ -266,6 +276,17 @@ def save_public_links(org_id: str, user_id: str, allowed: bool) -> None:
         with conn.cursor() as cur:
             set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatPublicLinks]")
             _write_flag(cur, org_id, _PUBLIC_LINKS_KEY, allowed)
+        conn.commit()
+
+
+def save_share_by_default(org_id: str, user_id: str, on: bool) -> None:
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    with db_pool.get_admin_connection() as conn:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatShareDefault]")
+            _write_flag(cur, org_id, _SHARE_DEFAULT_KEY, on)
         conn.commit()
 
 

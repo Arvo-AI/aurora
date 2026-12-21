@@ -3205,6 +3205,17 @@ def initialize_tables():
                 logging.warning(f"Error adding share_token column: {e}")
                 conn.rollback()
 
+            # Migration: share_link_off. True once someone turns a chat's link
+            # off, so the org's share-by-default setting doesn't make it again.
+            try:
+                cursor.execute("""
+                    ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS share_link_off BOOLEAN NOT NULL DEFAULT false;
+                """)
+                conn.commit()
+            except Exception as e:
+                logging.warning(f"Error adding share_link_off column: {e}")
+                conn.rollback()
+
             # Migration: Add security_tainted column. When NeMo's input rail
             # blocks the opening user message in a foreground chat, we mark
             # the session tainted instead of hard-failing; every subsequent
