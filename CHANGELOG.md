@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.40] - 2026-12-21
+
 ### Upgrade notes
 - **Slack: add the `usergroups:read` bot scope and reinstall the Slack app.**
   A monitor's incident can mention the Slack group the Slack memory names
@@ -28,10 +30,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "When a monitor finds a problem" on the Slack manage page posts in the
   incidents channel as soon as a monitor finds a problem, naming the monitor
   and who set it up. Off by default.
+- Slack replies Aurora posts on its own can tag a person or a Slack group
+  when the Slack memory says to, or when someone in the thread owns the
+  problem. @here, @channel and @everyone are still removed.
+- Admins (and editors, where the org lets them read other people's chats) can
+  share any chat, not only their own.
+- Settings → Organization → Access → **Share chats by default**: on unless an
+  admin turns it off. New chats are created with their share link. Chats made
+  before this release have no link until someone turns sharing on.
 
 ### Changed
 - Monitor runs no longer post "Action Started" / "Action Complete" cards,
   except a run that fails.
+
+### Fixed
+- A message the input guardrail blocks now gets a reply ("Your message was
+  blocked by our safety system…") in the web chat, Slack, Google Chat and
+  Teams, and the reply is saved with the chat. The web chat used to end the
+  turn with no answer, and Slack answered "Sorry — I hit an error". A blocked
+  action or monitor run is now marked as an error instead of a success.
+- When memory editing is refused, the agent says which role was refused and
+  which Access-tab switch allows it, instead of calling it a workspace-wide
+  setting. The memory page, the memory collector and the chat use one rule
+  for who may edit memory.
 
 ## [1.5.39] - 2026-12-21
 
