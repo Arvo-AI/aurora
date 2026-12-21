@@ -266,6 +266,24 @@ def test_each_address_is_tried_until_one_answers(fake_pyodbc, monkeypatch):
     assert len(tried) == 2
 
 
+def test_azure_sql_is_reached_by_name_after_its_address_is_checked(fake_pyodbc, resolved):
+    strings = []
+
+    class Conn:
+        timeout = 0
+
+    def accept(text, **_kwargs):
+        strings.append(text)
+        return Conn()
+
+    fake_pyodbc.connect = accept
+    azure = client.Target(**{**TARGET.__dict__, "host": "orders.database.windows.net"})
+    client.connect(azure, 30)
+    assert resolved[0][0] == "orders.database.windows.net"
+    assert "SERVER={tcp:orders.database.windows.net,1433};" in strings[0]
+    assert "HostNameInCertificate" not in strings[0]
+
+
 def test_a_failed_login_is_not_tried_on_the_next_address(fake_pyodbc, monkeypatch):
     monkeypatch.setattr(client, "checked_addresses", lambda *_a, **_k: ["10.0.0.5", "10.1.0.5"])
     tried = []

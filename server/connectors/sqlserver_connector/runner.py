@@ -22,7 +22,7 @@ DELETED_ACTION = "sql_query_deleted"
 LOG_ACTIONS = (AUDIT_ACTION, SAVED_ACTION, DELETED_ACTION)
 # What ran and with which values: shown to admins on the SQL Server page only.
 # The general audit log, which every viewer can read, leaves these out.
-PRIVATE_DETAIL = ("sql", "params", "error")
+PRIVATE_DETAIL = ("sql", "params", "error", "database")
 AUDIT_RESOURCE = "sqlserver_database"
 
 

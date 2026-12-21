@@ -31,6 +31,11 @@ LOGIN_TIMEOUT_SECONDS = 10
 COMPILE_TIMEOUT_SECONDS = 10
 MAX_CELL_CHARS = 2_000
 MAX_PARAM_CHARS = 4_000
+# Azure SQL Database, Managed Instance, Synapse and Fabric, in each Azure cloud.
+_ROUTED_BY_NAME = (
+    ".database.windows.net", ".database.usgovcloudapi.net", ".database.chinacloudapi.cn",
+    ".sql.azuresynapse.net", ".datawarehouse.fabric.microsoft.com", ".database.fabric.microsoft.com",
+)
 # TEXTSIZE counts bytes. A character takes up to four in UTF-8 and UTF-16, and one
 # more character than a cell keeps lets the cut show.
 _TEXTSIZE = (MAX_CELL_CHARS + 1) * 4
@@ -173,7 +178,12 @@ def _open(pyodbc, target: Target):
     """Connect to the first address that answers. An availability group listener
     across subnets has an address in each, and only one of them answers. Anything
     but an unreachable address is reported at once."""
-    addresses = _addresses(target)
+    addresses: List[Optional[str]] = list(_addresses(target))
+    if target.host.lower().rstrip(".").endswith(_ROUTED_BY_NAME):
+        # Azure SQL's gateway finds the server by the name the login carries, and
+        # refuses an address. Microsoft runs these zones, so nobody else can point
+        # the name somewhere else once it has been checked.
+        addresses = [None]
     for address in addresses:
         try:
             return pyodbc.connect(connection_string(target, address), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)

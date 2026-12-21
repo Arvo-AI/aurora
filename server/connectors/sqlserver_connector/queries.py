@@ -20,6 +20,15 @@ from utils.db.connection_pool import db_pool
 # What ends or disables the transaction each run is rolled back in. ANSI_DEFAULTS
 # OFF turns implicit transactions off too.
 _KEEPS_CHANGES = re.compile(r"\b(?:commit|implicit_transactions|ansi_defaults)\b")
+# SQL built at run time: EXEC(...) with anything but one literal, EXEC @variable
+# (not EXEC @status = proc), and sp_executesql given anything but a literal. A
+# parameter could otherwise carry SQL nobody approved. Read on _code_only's text,
+# where each literal is ''.
+_RUNS_BUILT_SQL = re.compile(
+    r"\bexec(?:ute)?\s*\((?!\s*n?''\s*\))"
+    r"|\bexec(?:ute)?\s+@\w+\b(?!\s*=)"
+    r"|\bsp_(?:executesql|sqlexec)\b(?!\s+n?''(?!\s*\+))"
+)
 _CLOSES = {"'": "'", '"': '"', "[": "]", "--": "\n", "/*": "*/"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
@@ -46,8 +55,8 @@ _ESCAPED_BY_DOUBLING = ("'", '"', "[")
 
 
 def _code_only(sql: str) -> str:
-    """The SQL with string literals, comments and quoted names blanked out, so a
-    word inside them is not taken for a statement. Reads forward only.
+    """The SQL with each string literal turned into '' and comments and quoted names
+    blanked out, so a word inside them is not taken for a statement. Reads forward only.
 
     It reads them as SQL Server does, and refuses what it would have to guess at:
     one left open, or a comment inside a comment (SQL Server nests them)."""
@@ -60,7 +69,7 @@ def _code_only(sql: str) -> str:
             i += 1
             continue
         i = _past(sql, opening, i)
-        kept.append(" ")
+        kept.append("''" if opening == "'" else " ")
     return "".join(kept)
 
 
@@ -101,7 +110,13 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
     # Each run is rolled back so that it keeps no change. This catches the plain ways
     # of keeping one; SQL built as a string can still do it, which is why the page
     # asks for a read-only login.
-    if _KEEPS_CHANGES.search(_code_only(lowered)):
+    code = _code_only(lowered)
+    if _RUNS_BUILT_SQL.search(code):
+        raise InvalidInput(
+            "SQL: an approved query cannot run SQL built at run time (EXEC(...), EXEC @variable, "
+            "sp_executesql with a variable). Approve the statement itself"
+        )
+    if _KEEPS_CHANGES.search(code):
         raise InvalidInput(
             "SQL: an approved query cannot COMMIT or change IMPLICIT_TRANSACTIONS or ANSI_DEFAULTS. "
             "Aurora rolls every run back, so nothing it changes is kept"
