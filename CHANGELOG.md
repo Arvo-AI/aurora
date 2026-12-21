@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replies Aurora posts in Slack on its own (the `sure` and `free` dynamic
   alerting levels) keep tags of people and user groups, so a reply can notify
   the owner or on-call group it is about. Before, every tag was removed.
-  A tag is kept only when it is in the team's Slack memory or Aurora looked
-  the person up, so a message in the channel cannot choose who gets paged.
+  A tag is kept only when the team's Slack memory has it or names the person,
+  so a message in the channel cannot choose who gets paged.
   `@here`, `@channel` and `@everyone` are still removed from these replies.
 
 ## [1.5.36] - 2026-12-11

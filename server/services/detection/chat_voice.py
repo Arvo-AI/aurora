@@ -20,9 +20,9 @@ gets a pointer to the other. A private channel is never pointed at or from.
 
 The reply text is written by a model that read untrusted chat. A broadcast
 (@here, @channel, @everyone) is always removed. A person or user-group tag stays
-only when the look found it in the team's Slack memory or in what
-list_slack_users returned (chat/backend/agent/tools/detection_report_tool.py),
-so a message in the channel cannot get someone of its choosing paged.
+only when it is written in the team's Slack memory, or is a person the memory
+names whom the look found with list_slack_users (known_tags), so a message in
+the channel cannot get someone of its choosing paged.
 """
 
 import logging
@@ -84,16 +84,48 @@ def clean_reply(value: Any) -> str:
     return text[:REPLY_MAX_CHARS]
 
 
-def keep_known_tags(text: str, sources: Iterable[str]) -> str:
-    """*text* without the tags that appear in none of *sources*.
+def _named_in(memory: str, name: Any) -> bool:
+    name = name.strip() if isinstance(name, str) else ""
+    return len(name) >= 2 and re.search(
+        r"(?<!\w)%s(?!\w)" % re.escape(name), memory, re.IGNORECASE) is not None
 
-    A tag is kept only when the same person or group is tagged in one of the
-    sources (the Slack memory, list_slack_users output), so the look can only
-    notify someone it was told about or looked up, not someone the chat named.
+
+def known_tags(memory: str, looked_up: Iterable[Any]) -> set:
+    """The people and groups an unprompted reply may tag.
+
+    Every tag written in the Slack memory, and each person list_slack_users
+    returned whose display name, full name or first name the memory names. A
+    lookup alone is not enough: the look can be asked by the chat to look
+    anyone up, and only the team decides who gets notified.
     """
-    known = {match.groups() for source in sources for match in _TAG.finditer(source or "")}
-    kept = _TAG.sub(lambda m: m.group(0) if m.groups() in known else "", text or "")
-    return re.sub(r"[ \t]{2,}", " ", kept).strip() if kept != text else kept
+    memory = memory or ""
+    known = {m.groups() for m in _TAG.finditer(memory)}
+    for person in looked_up:
+        if not isinstance(person, dict) or not isinstance(person.get("mention"), str):
+            continue
+        tag = _TAG.fullmatch(person["mention"])
+        if tag is None or tag.group(1) != "@":
+            continue
+        real = person.get("real_name") if isinstance(person.get("real_name"), str) else ""
+        names = (person.get("display_name"), real, (real.split() or [""])[0])
+        if any(_named_in(memory, name) for name in names):
+            known.add(tag.groups())
+    return known
+
+
+def keep_known_tags(text: str, known: set) -> str:
+    """*text* with only the tags in *known* (from known_tags) and no broadcast.
+
+    Repeated until nothing changes: removing "<@U88888888>" from
+    "<@U012<@U88888888>34567>" leaves a new tag that has to be judged too, and
+    so does removing a broadcast from around one.
+    """
+    text, before = text or "", None
+    while text != before:
+        before = text
+        text = _TAG.sub(lambda m: m.group(0) if m.groups() in known else "", text)
+        text = _BROADCAST.sub("", _BROADCAST_TOKEN.sub("", text))
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
 def thread_link(channel_id: str, ts: str) -> str:
