@@ -139,6 +139,24 @@ def test_an_unexpected_failure_is_still_logged_and_says_nothing_of_its_cause(wor
     assert "secret" not in detail["error"]
 
 
+def test_a_value_is_measured_as_sql_server_measures_it(world):
+    # 2,001 emoji are 4,002 UTF-16 code units: past nvarchar(4000).
+    body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "\U0001F600" * 2001})
+    assert body["code"] == "BAD_PARAMS"
+    assert world["runs"] == []
+
+
+def test_a_failed_lookup_of_the_approved_queries_is_logged(world, monkeypatch):
+    def broken(user_id, name):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(queries, "get_query", broken)
+    body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "1"})
+    assert body["code"] == "ERROR"
+    assert world["audit"][0][1]["outcome"] == "error"
+    assert world["runs"] == []
+
+
 def test_a_cut_result_carries_a_note_and_the_log_says_so(world):
     world["result"] = {"columns": ["id"], "rows": [[1]] * 500, "row_count": 500, "truncated": True}
     body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "1"})

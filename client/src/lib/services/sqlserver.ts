@@ -28,14 +28,14 @@ export interface SQLServerStatus {
 export interface SQLServerConnectPayload {
   name?: string;
   host: string;
-  port?: number;
+  port?: number | string;
   database: string;
   username: string;
   /** Blank keeps the stored password of the same database. */
   password?: string;
   trustServerCertificate: boolean;
-  timeoutSeconds?: number;
-  rowLimit?: number;
+  timeoutSeconds?: number | string;
+  rowLimit?: number | string;
 }
 
 export interface ApprovedQuery {
@@ -56,7 +56,8 @@ export interface QueryLogEvent {
   query?: string | null;
   database?: string | null;
   sql?: string | null;
-  params: Record<string, string>;
+  /** Values by name for a run; the declared names for a saved or deleted query. */
+  params: Record<string, string> | string[];
   outcome?: string | null;
   rows?: number | null;
   truncated: boolean;

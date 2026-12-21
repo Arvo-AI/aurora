@@ -2,6 +2,9 @@
 
 An admin saves each one with a name. The agent runs one by name and supplies
 only parameter values, never SQL text.
+
+Routes pass the org their request was authorized for (``org_id``); without it the
+org comes from the user's record, which is what a chat run has.
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise InvalidInput("SQL is required")
     if len(sql) > MAX_SQL:
         raise InvalidInput(f"SQL: up to {MAX_SQL} characters")
+    # The compile check runs a query under SET NOEXEC ON. SQL that switches it off
+    # would run, unapproved, while it is being checked. Any spelling contains the word.
+    if "noexec" in sql.lower():
+        raise InvalidInput("SQL: an approved query cannot change NOEXEC")
     return {"name": name, "description": description.strip(), "sql": sql, "params": _params(payload.get("params"))}
 
 
@@ -57,17 +64,19 @@ def _params(raw_params: Any) -> List[str]:
     if not isinstance(raw_params, list) or not all(isinstance(p, str) for p in raw_params):
         raise InvalidInput("Parameters must be a list of names")
     params: List[str] = []
+    seen = set()
     for raw in raw_params:
         param = raw.strip().lstrip("@")
         if not param:
             continue
+        if len(params) == MAX_PARAMS:
+            raise InvalidInput(f"Up to {MAX_PARAMS} parameters")
         if not PARAM_NAME.match(param):
             raise InvalidInput(f"Parameter {raw}: letters, digits and underscores, not starting with a digit")
-        if param.lower() in (p.lower() for p in params):
+        if param.lower() in seen:
             raise InvalidInput(f"Parameter {param} is listed twice")
+        seen.add(param.lower())
         params.append(param)
-    if len(params) > MAX_PARAMS:
-        raise InvalidInput(f"Up to {MAX_PARAMS} parameters")
     return params
 
 
@@ -84,9 +93,9 @@ def _row(row) -> Dict[str, Any]:
     }
 
 
-def list_queries(user_id: str) -> List[Dict[str, Any]]:
+def list_queries(user_id: str, org_id: Optional[str] = None) -> List[Dict[str, Any]]:
     with db_pool.get_connection() as conn, conn.cursor() as cur:
-        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        org_id = set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG)
         if not org_id:
             return []
         cur.execute(
@@ -96,9 +105,9 @@ def list_queries(user_id: str) -> List[Dict[str, Any]]:
         return [_row(r) for r in cur.fetchall()]
 
 
-def get_query(user_id: str, name: str) -> Optional[Dict[str, Any]]:
+def get_query(user_id: str, name: str, org_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     with db_pool.get_connection() as conn, conn.cursor() as cur:
-        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        org_id = set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG)
         if not org_id:
             return None
         cur.execute(
@@ -109,12 +118,14 @@ def get_query(user_id: str, name: str) -> Optional[Dict[str, Any]]:
         return _row(row) if row else None
 
 
-def save_query(user_id: str, query_id: Optional[int], fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def save_query(
+    user_id: str, query_id: Optional[int], fields: Dict[str, Any], org_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """Insert, or update query_id. None when query_id is not this org's."""
     import psycopg2
 
     with db_pool.get_connection() as conn, conn.cursor() as cur:
-        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        org_id = set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG)
         if not org_id:
             return None
         values = (fields["name"], fields["description"], fields["sql"], json.dumps(fields["params"]), user_id)
@@ -142,10 +153,10 @@ def save_query(user_id: str, query_id: Optional[int], fields: Dict[str, Any]) ->
         return _row(row) if row else None
 
 
-def delete_query(user_id: str, query_id: int) -> Optional[Dict[str, Any]]:
+def delete_query(user_id: str, query_id: int, org_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The deleted query, or None when it is not this org's."""
     with db_pool.get_connection() as conn, conn.cursor() as cur:
-        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        org_id = set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG)
         if not org_id:
             return None
         cur.execute(

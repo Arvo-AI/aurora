@@ -60,7 +60,10 @@ export function SQLServerQueryLog({
           <ul className="divide-y border rounded-lg">
             {events.map((event) => {
               const line = summary(event);
-              const params = Object.entries(event.params ?? {});
+              // A run records values by name; a saved or deleted query lists the names it takes.
+              const params = Array.isArray(event.params)
+                ? event.params.map((name) => `@${name}`)
+                : Object.entries(event.params ?? {}).map(([k, v]) => `@${k} = ${String(v)}`);
               return (
                 <li key={event.id}>
                   <details className="p-3">
@@ -76,7 +79,7 @@ export function SQLServerQueryLog({
                       {event.error && <p className="text-red-700 dark:text-red-400">{event.error}</p>}
                       {params.length > 0 && (
                         <p className="text-muted-foreground">
-                          Parameters: {params.map(([k, v]) => `@${k} = ${String(v)}`).join(", ")}
+                          Parameters: {params.join(", ")}
                         </p>
                       )}
                       {event.sql && (

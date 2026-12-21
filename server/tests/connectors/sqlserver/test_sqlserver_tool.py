@@ -1,0 +1,32 @@
+"""The agent tool keeps a result inside the size its answer can hold."""
+
+import json
+
+from chat.backend.agent.tools import sqlserver_tool
+
+
+def _body(columns, rows):
+    return {"database": "orders-prod", "query": "q", "columns": columns, "rows": rows,
+            "row_count": len(rows), "truncated": False}
+
+
+def test_a_small_result_is_returned_whole():
+    body = _body(["id"], [[1], [2]])
+    assert json.loads(sqlserver_tool._fit(body)) == body
+
+
+def test_rows_are_dropped_until_the_result_fits_and_it_says_so():
+    rows = [["x" * 1000] for _ in range(200)]
+    out = sqlserver_tool._fit(_body(["wide"], rows))
+    assert len(out) <= sqlserver_tool.MAX_OUTPUT_CHARS
+    fitted = json.loads(out)
+    assert 0 < fitted["row_count"] < 200
+    assert fitted["truncated"] is True
+    assert "returned rows fit" in fitted["note"]
+
+
+def test_columns_alone_too_wide_still_fit():
+    columns = ["c" * 128 + str(i) for i in range(600)]
+    out = sqlserver_tool._fit(_body(columns, []))
+    assert len(out) <= sqlserver_tool.MAX_OUTPUT_CHARS
+    assert "too wide" in json.loads(out)["note"]

@@ -242,9 +242,9 @@ def databases_lock(user_id: str) -> Iterator[None]:
 
     client = get_redis_client()
     if client is None:
-        logger.warning("SQL Server database list changed without a lock: Redis unavailable")
-        yield
-        return
+        # Refused rather than risk losing another admin's change. Runs still work.
+        logger.warning("SQL Server database list not changed: Redis unavailable for the lock")
+        raise DatabasesBusyError("Redis unavailable")
     lock = client.lock(
         f"sqlserver:databases:{resolve_org(user_id) or f'user:{user_id}'}",
         timeout=_LOCK_TTL_SECONDS,

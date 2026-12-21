@@ -197,7 +197,11 @@ def _statement(sql: str, params: Dict[str, str]) -> tuple:
 
 
 def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any]:
-    """The first result set that has columns, cut at row_limit rows."""
+    """The first result set that has columns, cut at row_limit rows.
+
+    Statements after it still run, and an error in one fails the run. A cut result
+    cancels the rest of the batch instead, so a later error is not seen there.
+    """
     import pyodbc
 
     statement, values = _statement(sql, params)
@@ -214,9 +218,15 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
                     return {"columns": [], "rows": [], "row_count": 0, "truncated": False}
             columns = [col[0] for col in cursor.description]
             fetched = cursor.fetchmany(row_limit + 1)
+            truncated = len(fetched) > row_limit
+            if not truncated:
+                # A later statement's error only arrives when its result is reached:
+                # without this, "SELECT 1; THROW ..." would be reported as a success.
+                more = cursor.nextset()
+                while more:
+                    more = cursor.nextset()
         except pyodbc.Error as exc:
             raise _query_error(exc) from None
-        truncated = len(fetched) > row_limit
         if truncated:
             fetched = fetched[:row_limit]
             # Stop the server producing rows nobody reads.

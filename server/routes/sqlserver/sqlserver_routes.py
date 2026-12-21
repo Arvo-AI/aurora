@@ -7,7 +7,8 @@ Prefix: /sqlserver
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -81,13 +82,14 @@ def _incoming(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def _listing(user_id: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
     items = []
-    for record in records:
+    for index, record in enumerate(records):
         if databases.allowed(user_id, record["account_id"]):
             items.append({**databases.summary(record), "allowed": True})
         else:
-            # Enough to know it exists, nothing about where it is.
+            # Enough to know it exists, nothing about where it is: the account id
+            # is host:port/database, so it is replaced by a key for the list.
             items.append({
-                "accountId": record["account_id"],
+                "accountId": f"not-granted-{index}",
                 "displayName": record.get("name") or "A database your team was not granted",
                 "allowed": False,
             })
@@ -245,13 +247,18 @@ def _remove_databases(user_id: str, selector: Optional[str]):
 def list_queries(user_id):
     if not databases.allowed(user_id):
         return _denied()
-    return jsonify({"queries": queries.list_queries(user_id)})
+    return jsonify({"queries": queries.list_queries(user_id, get_org_id_from_request())})
+
+
+# Under the proxy's 45 s, so the answer reaches the person who is waiting for it.
+_COMPILE_DEADLINE_SECONDS = 30
 
 
 def _compile_problem(user_id: str, fields: Dict[str, Any]) -> Optional[str]:
     """Why this query cannot be saved, or None once it compiles on one of the caller's databases.
 
     One database is enough: a query written for one schema need not compile on another.
+    So the first success ends the check, and the others are not waited for.
     """
     records = [r for r in databases.list_databases(user_id) if databases.allowed(user_id, r["account_id"])]
     if not records:
@@ -263,10 +270,25 @@ def _compile_problem(user_id: str, fields: Dict[str, Any]) -> Optional[str]:
         except client.SQLServerError as exc:
             return record, None, exc.message
 
-    with ThreadPoolExecutor(max_workers=min(4, len(records))) as pool:
-        results = list(pool.map(check, records))
-    if any(error is None and unreachable is None for _r, error, unreachable in results):
-        return None
+    pool = ThreadPoolExecutor(max_workers=min(4, len(records)))
+    results = []
+    try:
+        for future in as_completed([pool.submit(check, r) for r in records], timeout=_COMPILE_DEADLINE_SECONDS):
+            result = future.result()
+            if result[1] is None and result[2] is None:
+                return None
+            results.append(result)
+    except FuturesTimeout:
+        logger.info("[SQLServer] Compile check ran out of time for user %s", hash_for_log(user_id))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return _compile_failure(results)
+
+
+def _compile_failure(results: List[tuple]) -> str:
+    """The message for a query that compiled nowhere, from (record, error, unreachable) results."""
+    if not results:
+        return "Could not check it: no database answered in time. Try again in a moment."
     compiled = [(r, e) for r, e, unreachable in results if unreachable is None]
     if compiled:
         record, error = compiled[0]
@@ -275,19 +297,22 @@ def _compile_problem(user_id: str, fields: Dict[str, Any]) -> Optional[str]:
     return f"Could not check it: {databases.display_name(record)} did not answer. {unreachable}"
 
 
-def _audit_query(user_id: str, action: str, query: Dict[str, Any]) -> None:
+def _audit_query(user_id: str, org_id: str, action: str, query: Dict[str, Any]) -> None:
     record_audit_event(
-        get_org_id_from_request() or "", user_id, action, "sqlserver_query", str(query["id"]),
+        org_id, user_id, action, "sqlserver_query", str(query["id"]),
         {"name": query["name"], "sql": query["sql"], "params": query["params"]}, request,
     )
 
 
 @sqlserver_bp.route("/queries", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")
 def save_query(user_id):
-    """Add an approved query, or change one (``id`` in the body). It must compile first."""
+    """Add an approved query, or change one (``id`` in the body). Admins only. It must compile first."""
     if not databases.allowed(user_id):
         return _denied()
+    org_id = get_org_id_from_request()
+    if not org_id:
+        return jsonify({"error": "No org context"}), 400
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Expected a JSON object"}), 400
@@ -302,24 +327,28 @@ def save_query(user_id):
     if problem:
         return jsonify({"error": problem, "code": "DOES_NOT_COMPILE"}), 400
     try:
-        saved = queries.save_query(user_id, query_id, fields)
+        saved = queries.save_query(user_id, query_id, fields, org_id)
     except queries.QueryNameTaken:
         return jsonify({"error": "Another approved query already has that name"}), 409
     if saved is None:
         return jsonify({"error": "No such query"}), 404
-    _audit_query(user_id, "sql_query_saved", saved)
+    _audit_query(user_id, org_id, "sql_query_saved", saved)
     return jsonify({"query": saved})
 
 
 @sqlserver_bp.route("/queries/<int:query_id>", methods=["DELETE"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")
 def delete_query(user_id, query_id):
+    """Remove an approved query. Admins only."""
     if not databases.allowed(user_id):
         return _denied()
-    deleted = queries.delete_query(user_id, query_id)
+    org_id = get_org_id_from_request()
+    if not org_id:
+        return jsonify({"error": "No org context"}), 400
+    deleted = queries.delete_query(user_id, query_id, org_id)
     if deleted is None:
         return jsonify({"error": "No such query"}), 404
-    _audit_query(user_id, "sql_query_deleted", deleted)
+    _audit_query(user_id, org_id, "sql_query_deleted", deleted)
     return jsonify({"success": True})
 
 

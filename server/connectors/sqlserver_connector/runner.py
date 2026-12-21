@@ -52,7 +52,8 @@ def _check_params(query: Dict[str, Any], given: Dict[str, Any]) -> tuple:
         if value is None:
             return None, f"Parameter {name} has no value"
         text = value if isinstance(value, str) else str(value)
-        if len(text) > client.MAX_PARAM_CHARS:
+        # nvarchar counts UTF-16 code units: a character outside the BMP takes two.
+        if len(text.encode("utf-16-le")) // 2 > client.MAX_PARAM_CHARS:
             return None, f"Parameter {name} is longer than {client.MAX_PARAM_CHARS} characters"
         values[name] = text
     if by_lower:
@@ -76,6 +77,15 @@ def _execute(record: Dict[str, Any], sql: str, values: Dict[str, str]) -> tuple:
         return None, client.SQLServerError("error", "The query could not be run")
 
 
+def _approved(user_id: str, query_name: str) -> tuple:
+    """(the approved query, None), or (None, why it cannot run)."""
+    query = queries.get_query(user_id, query_name)
+    if query is not None:
+        return query, None
+    names = ", ".join(q["name"] for q in queries.list_queries(user_id)) or "none yet"
+    return None, f"{query_name} is not an approved query. Only approved queries run. Approved: {names}"
+
+
 def run_approved_query(
     user_id: str,
     query_name: str,
@@ -95,13 +105,15 @@ def run_approved_query(
         return _refused(user_id, None, detail, exc.code, exc.message)
     detail["database"] = databases.display_name(record)
 
-    query = queries.get_query(user_id, query_name)
-    if query is None:
-        names = ", ".join(q["name"] for q in queries.list_queries(user_id)) or "none yet"
-        return _refused(
-            user_id, record, detail, "NOT_APPROVED",
-            f"{query_name} is not an approved query. Only approved queries run. Approved: {names}",
-        )
+    try:
+        query, refusal = _approved(user_id, query_name)
+    except Exception:
+        logger.exception("[SQLServer] Could not read the approved queries")
+        message = "Could not read the approved queries. Try again in a moment."
+        _audit(user_id, record, {**detail, "outcome": "error", "error": message})
+        return {"error": message, "code": "ERROR"}
+    if refusal:
+        return _refused(user_id, record, detail, "NOT_APPROVED", refusal)
     detail["query"] = query["name"]
     detail["sql"] = query["sql"]
 

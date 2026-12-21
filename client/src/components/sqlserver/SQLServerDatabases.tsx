@@ -49,7 +49,14 @@ function fromDatabase(db: SQLServerDatabase): FormState {
 }
 
 function toPayload(form: FormState): SQLServerConnectPayload {
-  const number = (value: string) => (value.trim() ? Number(value) : undefined);
+  // Text that is not a whole number goes as typed, so the server refuses it with
+  // the allowed range rather than taking it for blank and saving its default.
+  const number = (value: string) => {
+    const text = value.trim();
+    if (!text) return undefined;
+    const parsed = Number(text);
+    return Number.isInteger(parsed) ? parsed : text;
+  };
   return {
     name: form.name.trim() || undefined,
     host: form.host.trim(),

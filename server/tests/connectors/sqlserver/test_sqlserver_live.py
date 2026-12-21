@@ -46,3 +46,13 @@ def test_the_timeout_stops_a_slow_query(target):
 
 def test_the_read_only_login_is_reported_as_read_only(target):
     assert client.probe(target)["can_write"] is False
+
+
+def test_an_error_after_the_rows_fails_the_run(target):
+    conn = client.connect(target, 5)
+    try:
+        with pytest.raises(client.SQLServerError) as raised:
+            client.run(conn, "SELECT 1 AS value; THROW 50000, 'failed after the rows', 1;", {}, 10)
+    finally:
+        conn.close()
+    assert raised.value.message == "failed after the rows"

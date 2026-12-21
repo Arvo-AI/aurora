@@ -75,9 +75,11 @@ function QueryEditor({
 }
 
 export function SQLServerQueries({
-  queries, onSave, onDelete,
+  queries, canEdit, onSave, onDelete,
 }: Readonly<{
   queries: ApprovedQuery[];
+  /** Approving a query is an admin's decision; others see the list. */
+  canEdit: boolean;
   /** Resolves to an error message, or null once saved. */
   onSave: (query: Omit<ApprovedQuery, "id"> & { id?: number }) => Promise<string | null>;
   onDelete: (query: ApprovedQuery) => Promise<void>;
@@ -104,7 +106,7 @@ export function SQLServerQueries({
         <CardTitle>Approved queries</CardTitle>
         <CardDescription>
           The only SQL Aurora runs. People ask in chat or Slack, Aurora picks one of these and fills in its
-          parameters, and anything else is refused.
+          parameters, and anything else is refused.{canEdit ? "" : " Only an admin can add or change them."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -131,7 +133,7 @@ export function SQLServerQueries({
                     {query.sql.split("\n").find((line) => line.trim()) ?? ""}
                   </p>
                 </div>
-                <div className="flex gap-2 shrink-0">
+                {canEdit && <div className="flex gap-2 shrink-0">
                   <Button variant="outline" size="sm" disabled={busy || editing !== null}
                     onClick={(event) => { event.preventDefault(); setError(null); setEditing(toDraft(query)); }}>
                     Edit
@@ -140,7 +142,7 @@ export function SQLServerQueries({
                     onClick={(event) => { event.preventDefault(); void onDelete(query); }}>
                     Delete
                   </Button>
-                </div>
+                </div>}
               </summary>
               <pre className="mt-3 rounded bg-muted/60 border p-2 overflow-auto text-[11px] leading-snug font-mono">{query.sql}</pre>
             </details>
@@ -150,7 +152,7 @@ export function SQLServerQueries({
           <QueryEditor initial={editing} busy={busy} error={error} onSave={save}
             onCancel={() => { setEditing(null); setError(null); }} />
         )}
-        {!editing && (
+        {canEdit && !editing && (
           <Button variant="outline" onClick={() => { setError(null); setEditing(BLANK); }}>Add a query</Button>
         )}
       </CardContent>

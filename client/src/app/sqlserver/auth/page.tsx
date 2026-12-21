@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useToast } from "@/hooks/use-toast";
 import { useUser } from "@/hooks/useAuthHooks";
@@ -48,32 +48,38 @@ export default function SQLServerAuthPage() {
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<ApprovedQuery | null>(null);
 
+  // Bumped by every change to the list, so a load that started earlier cannot undo it.
+  const queriesVersion = useRef(0);
+
   const granted = status.databases.some((db) => db.allowed);
 
+  // On failure the last list stays: an empty one would claim there are none.
   const loadQueries = useCallback(async () => {
+    const version = ++queriesVersion.current;
     try {
-      setQueries(await sqlserverService.listQueries());
-    } catch {
-      // A caller outside the team is refused; the page says so below.
-      setQueries([]);
+      const next = await sqlserverService.listQueries();
+      if (version === queriesVersion.current) setQueries(next);
+    } catch (error) {
+      toast({ title: "Could not load the approved queries", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
     }
-  }, []);
+  }, [toast]);
 
   const loadLog = useCallback(async () => {
     setLogLoading(true);
     try {
       setLog(await sqlserverService.queryLog());
-    } catch {
-      setLog([]);
+    } catch (error) {
+      toast({ title: "Could not load the query log", description: apiErrorMessage(error, "Use Refresh to try again."), variant: "destructive" });
     } finally {
       setLogLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     void (async () => {
+      let next: SQLServerStatus | null = null;
       try {
-        const next = await sqlserverService.getStatus();
+        next = await sqlserverService.getStatus();
         setStatus(next);
         announce(next.connected);
       } catch (error) {
@@ -81,7 +87,8 @@ export default function SQLServerAuthPage() {
       } finally {
         setLoaded(true);
       }
-      await loadQueries();
+      // Someone outside the granted teams would only be refused.
+      if (next?.databases.some((db) => db.allowed)) await loadQueries();
     })();
   }, [toast, loadQueries]);
 
@@ -100,7 +107,7 @@ export default function SQLServerAuthPage() {
         title: result.replaced ? "Database updated" : "Database added",
         description: `${payload.database} on ${payload.host} accepted the login.`,
       });
-      await loadQueries();
+      if (result.databases?.some((db) => db.allowed)) await loadQueries();
       return null;
     } catch (error) {
       // Shown in the form, where it stays: the fix is often a field in that form.
@@ -127,6 +134,7 @@ export default function SQLServerAuthPage() {
   const saveQuery = async (query: Omit<ApprovedQuery, "id"> & { id?: number }): Promise<string | null> => {
     try {
       const saved = await sqlserverService.saveQuery(query);
+      queriesVersion.current++;
       setQueries((prev) =>
         [...prev.filter((q) => q.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)),
       );
@@ -144,6 +152,7 @@ export default function SQLServerAuthPage() {
     if (!query) return;
     try {
       await sqlserverService.deleteQuery(query.id);
+      queriesVersion.current++;
       setQueries((prev) => prev.filter((q) => q.id !== query.id));
       toast({ title: "Query removed", description: query.name });
       if (admin) void loadLog();
@@ -163,6 +172,8 @@ export default function SQLServerAuthPage() {
           </p>
         </div>
 
+        {!loaded && <p className="text-sm text-muted-foreground">Loading…</p>}
+
         {loaded && (
           <SQLServerDatabases databases={status.databases} busy={busy} onSave={saveDatabase} onRemove={removeDatabase} />
         )}
@@ -181,7 +192,7 @@ export default function SQLServerAuthPage() {
         )}
 
         {status.connected && granted && (
-          <SQLServerQueries queries={queries} onSave={saveQuery}
+          <SQLServerQueries queries={queries} canEdit={admin} onSave={saveQuery}
             onDelete={async (query) => setDeleting(query)} />
         )}
         {status.connected && !granted && (
@@ -195,7 +206,8 @@ export default function SQLServerAuthPage() {
           </p>
         )}
 
-        {admin && status.connected && (
+        {/* Past runs stay readable after the last database is removed. */}
+        {admin && loaded && (
           <SQLServerQueryLog events={log} loading={logLoading} onRefresh={() => void loadLog()} />
         )}
       </div>

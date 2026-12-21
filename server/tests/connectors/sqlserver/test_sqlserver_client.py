@@ -17,10 +17,12 @@ class FakeError(Exception):
 
 
 class FakeCursor:
-    def __init__(self, sets=None, error=None):
+    def __init__(self, sets=None, error=None, later_error=None):
         # Each result set is (description or None, rows).
         self.sets = list(sets or [])
         self.error = error
+        # Raised on reaching the next result, as the driver reports a later statement's error.
+        self.later_error = later_error
         self.executed = []
         self.cancelled = False
         self.closed = False
@@ -36,6 +38,8 @@ class FakeCursor:
         return self.sets[0][0] if self.sets else None
 
     def nextset(self):
+        if self.later_error:
+            raise self.later_error
         self.sets.pop(0)
         return bool(self.sets)
 
@@ -138,6 +142,15 @@ def test_the_driver_timeout_is_reported_as_a_timeout():
     with pytest.raises(client.SQLServerError) as raised:
         client.run(conn, "WAITFOR DELAY '00:01:00'", {}, 10)
     assert raised.value.kind == "timeout"
+
+
+def test_an_error_after_the_rows_fails_the_run():
+    error = FakeError("42000", "[42000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]failed (50000) (SQLMoreResults)")
+    cursor = FakeCursor(sets=[([("value",)], [(1,)])], later_error=error)
+    conn = FakeConn(cursor)
+    with pytest.raises(client.SQLServerError) as raised:
+        client.run(conn, "SELECT 1 AS value; THROW 50000, 'failed', 1;", {}, 10)
+    assert raised.value.message == "failed"
 
 
 def test_a_sql_error_shows_sql_servers_own_message():

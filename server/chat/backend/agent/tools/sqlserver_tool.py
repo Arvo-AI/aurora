@@ -25,11 +25,20 @@ def is_sqlserver_connected(user_id: str) -> bool:
     return any(databases.allowed(user_id, r["account_id"]) for r in databases.list_databases(user_id))
 
 
+def _too_wide(body: Dict[str, Any]) -> str:
+    return json.dumps({
+        "database": body.get("database"), "query": body.get("query"), "rows": [], "row_count": 0, "truncated": True,
+        "note": "The result was too wide to show. Ask an admin for a query that returns fewer columns.",
+    }, default=str)
+
+
 def _fit(body: Dict[str, Any]) -> str:
     text = json.dumps(body, default=str)
-    rows = body.get("rows")
-    if len(text) <= MAX_OUTPUT_CHARS or not rows:
+    if len(text) <= MAX_OUTPUT_CHARS:
         return text
+    rows = body.get("rows")
+    if not rows:
+        return _too_wide(body)
     keep = len(rows)
     while keep > 0:
         keep = keep // 2 if keep > 8 else keep - 1
@@ -43,8 +52,7 @@ def _fit(body: Dict[str, Any]) -> str:
         text = json.dumps(trimmed, default=str)
         if len(text) <= MAX_OUTPUT_CHARS:
             return text
-    return json.dumps({**body, "rows": [], "row_count": 0, "truncated": True,
-                       "note": "The rows were too wide to show. Ask for a query that returns fewer columns."})
+    return _too_wide(body)
 
 
 class SQLServerListQueriesArgs(BaseModel):
