@@ -87,11 +87,10 @@ def _has_google_chat_connected(user_id: str) -> bool:
 def _monitor_of(cursor: Any, incident_id: str, source_type: Optional[str]) -> Optional[Dict[str, Any]]:
     """The monitor that opened this incident (monitor_incidents.monitor_of), or None.
 
-    A monitor's incident is opened through trigger_rca, which gives it source
-    "chat"; every other incident skips the lookup. A failed lookup is None, so
-    the incident is treated as today.
+    Only an incident a monitor opened (source "monitor") is looked up. A failed
+    lookup is None, so the incident is treated as any other.
     """
-    if source_type != 'chat':
+    if source_type != 'monitor':
         return None
     try:
         from services.actions.monitor_incidents import monitor_of
@@ -495,11 +494,7 @@ def _text_incident(org_id: str, builder: str, incident_data: Dict[str, Any], cho
             from utils.notifications import text_routing
             if text_routing.park(org_id, incident_data.get('incident_id'), body):
                 return True
-        if _send_texts(org_id, body) and builder == 'investigation_completed_text':
-            from utils.notifications import notified, text_recipients
-            notified.add(org_id, str(incident_data.get('incident_id')), {
-                "via": "text", "kind": "cause", "people": [p["user_id"] for p in text_recipients.org_people(org_id)],
-                "by": "code"})
+        _send_texts(org_id, body)
     except Exception:
         logger.exception("[Dispatcher] Incident text failed")
     return False
@@ -664,7 +659,7 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
                 # The person who set up the monitor, when it asks for that (monitor_notice.py).
                 try:
                     from utils.notifications import monitor_notice
-                    told = monitor_notice.concluded(user_id, org_id, incident_data)
+                    told = monitor_notice.concluded(user_id, incident_data)
                     # The routing run mentions the maker unless the cause reached them.
                     incident_data['monitor'] = {**incident_data['monitor'], 'maker_told': told}
                 except Exception:

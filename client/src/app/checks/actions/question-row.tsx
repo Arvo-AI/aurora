@@ -4,12 +4,12 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
 import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
-import type { Question } from './types';
+import { NOTIFY_MAKER_HELP, NOTIFY_MAKER_OPTIONS, notifyMakerOf, type NotifyMaker, type Question } from './types';
 
 /** The health a monitor counts as in the Status filter and in sorting. */
 export function questionHealth(q: Question): Health {
@@ -48,11 +48,11 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState('');
   const [runError, setRunError] = useState('');
-  // The Slack message switch: what was saved, shown until the list has it too.
-  const [notifySaved, setNotifySaved] = useState<boolean | null>(null);
+  // The Slack message option: what was saved, shown until the list has it too.
+  const [notifySaved, setNotifySaved] = useState<NotifyMaker | null>(null);
   const [notifySaving, setNotifySaving] = useState(false);
   useEffect(() => setNotifySaved(null), [q.notify_maker]);
-  const notifyOn = notifySaved ?? q.notify_maker;
+  const notify = notifySaved ?? q.notify_maker;
 
   const busy = q.running || asking;
   const live = q.state !== 'retired';
@@ -93,7 +93,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
     }
   };
 
-  const saveNotify = async (next: boolean) => {
+  const saveNotify = async (next: NotifyMaker) => {
     setNotifySaving(true);
     setProblem('');
     try {
@@ -108,7 +108,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
       });
       if (!res.ok) throw new Error(String(res.status));
       const saved = await res.json().catch(() => null);
-      setNotifySaved(saved?.action?.trigger_config?.notify_maker === true);
+      setNotifySaved(notifyMakerOf(saved?.action?.trigger_config?.notify_maker));
       onChanged();
     } catch {
       setProblem('Could not save the Slack message setting.');
@@ -208,15 +208,19 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             </Field>
             <Field label="Set up by">{q.maker ?? 'Unknown'}</Field>
             <Field label="Slack message to the person who set it up">
-              <span className="flex items-center gap-2">
-                <Switch
-                  aria-label="Slack message to the person who set it up"
-                  checked={notifyOn}
-                  onCheckedChange={(v) => void saveNotify(v)}
-                  disabled={!canEdit || !live || notifySaving}
-                />
-                <span>{notifyOn ? 'When it finds a problem, and when the cause is known' : 'Off'}</span>
-              </span>
+              <Select
+                value={notify}
+                onValueChange={(v) => void saveNotify(v as NotifyMaker)}
+                disabled={!canEdit || !live || notifySaving}
+              >
+                <SelectTrigger className="h-8 w-auto text-sm" aria-label="Slack message to the person who set it up">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NOTIFY_MAKER_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <span className="mt-1 block text-xs text-zinc-500">{NOTIFY_MAKER_HELP}</span>
             </Field>
           </div>
 

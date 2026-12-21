@@ -11,7 +11,18 @@ _VERDICTS = ("OK", "PROBLEM", "UNSURE")
 MONITOR_MODE = "ask"
 
 # A monitor's one option (trigger_config): Slack direct messages to the person who set it up.
+# Absent means none; "cause" is one when the cause is known; "found_and_cause" adds one when
+# the monitor finds a problem.
 NOTIFY_MAKER = "notify_maker"
+NOTIFY_CAUSE = "cause"
+NOTIFY_FOUND_AND_CAUSE = "found_and_cause"
+NOTIFY_MAKER_VALUES = (NOTIFY_CAUSE, NOTIFY_FOUND_AND_CAUSE)
+
+
+def notify_maker(trigger_config: Any) -> str:
+    """The monitor's option: NOTIFY_CAUSE, NOTIFY_FOUND_AND_CAUSE, or '' for none."""
+    value = trigger_config.get(NOTIFY_MAKER) if isinstance(trigger_config, dict) else None
+    return value if value in NOTIFY_MAKER_VALUES else ""
 
 
 def monitors_are_actions() -> bool:

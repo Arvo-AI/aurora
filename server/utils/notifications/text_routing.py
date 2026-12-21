@@ -21,7 +21,7 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-from utils.notifications import notified, text_recipients as store
+from utils.notifications import text_recipients as store
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +101,6 @@ def text_people(incident_id: Any, person_ids: List[str]) -> Dict[str, Any]:
     # turn "these three" into "everyone" when the run ends.
     store.remember(_DECIDED % incident_id, parked["round"], _KEEP_SECONDS)
     reached = _send(incident_id, parked, chosen)
-    if reached:
-        notified.add(parked["org_id"], str(incident_id),
-                     {"via": "text", "kind": "cause", "people": [p["user_id"] for p in chosen], "by": "routing"})
     logger.info("[TextRouting] Incident %s: text to %d of %d people (%d numbers reached)",
                 incident_id, len(chosen), len(people), reached)
     return {
@@ -122,9 +119,6 @@ def finish(incident_id: Any) -> None:
         store.remember(_DECIDED % incident_id, parked["round"], _KEEP_SECONDS)
         everyone = store.org_people(parked["org_id"])
         reached = _send(incident_id, parked, everyone)
-        if reached:
-            notified.add(parked["org_id"], str(incident_id),
-                         {"via": "text", "kind": "cause", "people": [p["user_id"] for p in everyone], "by": "code"})
         logger.warning("[TextRouting] Incident %s: no choice was made, text to everyone (%d numbers reached)",
                        incident_id, reached)
     except Exception:

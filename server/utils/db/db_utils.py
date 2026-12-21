@@ -905,8 +905,6 @@ def initialize_tables():
                          ADD COLUMN IF NOT EXISTS slack_started_ts VARCHAR(50);
                      CREATE INDEX IF NOT EXISTS idx_incidents_slack_incident_channel
                          ON incidents(org_id, slack_incident_channel) WHERE slack_incident_channel IS NOT NULL;
-                     -- Every message that told someone about this incident (utils/notifications/notified.py).
-                     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS notified JSONB DEFAULT '[]';
                      CREATE INDEX IF NOT EXISTS idx_incidents_user_id ON incidents(user_id, started_at DESC);
                      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                      CREATE INDEX IF NOT EXISTS idx_incidents_source ON incidents(source_type, source_alert_id);
@@ -1849,8 +1847,6 @@ def initialize_tables():
                     );
                     CREATE INDEX IF NOT EXISTS idx_action_runs_action ON action_runs(action_id);
                     CREATE INDEX IF NOT EXISTS idx_action_runs_status ON action_runs(org_id, status);
-                    -- Which monitor opened an incident (monitor_incidents.monitor_of), asked on every notification.
-                    CREATE INDEX IF NOT EXISTS idx_action_runs_incident ON action_runs(incident_id) WHERE incident_id IS NOT NULL;
                 """,
                 # Detection memory (services/detection). A check is a read-only command
                 # plus an assertion on its output, run on a schedule with no model.

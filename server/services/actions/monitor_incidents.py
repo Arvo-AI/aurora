@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 from services.actions.monitor_study import study_title
-from services.actions.monitor_verdict import NOTIFY_MAKER, final_assistant_text, is_monitor, parse_verdict
+from services.actions.monitor_verdict import final_assistant_text, is_monitor, notify_maker, parse_verdict
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -38,6 +38,9 @@ _SAID_CHARS = 3000
 _FOUND_CHARS = 1500
 
 OPENED, ADDED, CLOSED = "opened", "added", "closed"
+
+# The source_type of an incident a monitor opens: what tells it apart from one a person declared.
+MONITOR_SOURCE = "monitor"
 
 # On the run that opened an incident (action_runs.trigger_context).
 _OPENER = "opened_incident"
@@ -209,14 +212,14 @@ def monitor_of(cur, incident_id: str) -> Optional[Dict[str, Any]]:
         "name": row[1],
         "instructions": row[2] or "",
         "maker_id": row[3],
-        # The email when the name is empty.
-        "maker_name": row[4] or row[5] or "",
+        # Empty when they have no name: their email is not shown to anyone.
+        "maker_name": row[4] or "",
         # What _slack_id (text_routing.py) needs to find the maker's Slack account.
         "maker_email": row[5] or "",
         "maker_slack_team_id": row[6] or "",
         "maker_slack_user_id": row[7] or "",
-        # The monitor's option: the person who set it up is sent a Slack direct message.
-        "notify_maker": isinstance(config, dict) and config.get(NOTIFY_MAKER) is True,
+        # The monitor's option: which Slack direct messages the person who set it up gets.
+        "notify_maker": notify_maker(config),
     }
 
 
@@ -257,6 +260,7 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
                 user_id=user_id,
                 session_id=session_id,
                 expected_org_id=org_id,
+                source_type=MONITOR_SOURCE,
                 # Stable, so a retry of this run finds the incident it already opened.
                 dedupe_key="monitor-run:%s" % run_id,
             ))

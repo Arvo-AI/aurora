@@ -35,12 +35,11 @@ logger = logging.getLogger(__name__)
 
 _LOG_PREFIX = "[TeamRouting]"
 
-# The most people a routing post may mention for a monitor's incident: the prompt
-# asks for it and post_slack_message enforces it.
-MAX_ROUTING_MENTIONS = 3
 
-# How much of a monitor's instructions the routing run is shown.
-_MONITOR_WATCHES_CHARS = 600
+def _fenced(value: Any) -> str:
+    """An untrusted value made safe to put inside a <<...>> block: it cannot close the
+    block or open another, so nothing in it can pass for our instructions."""
+    return str(value).replace("<<", "\u2039\u2039").replace(">>", "\u203a\u203a")
 
 
 @dataclass(frozen=True)
@@ -109,7 +108,7 @@ def _recurrence_context(incident_data: Dict[str, Any], specs: Sequence[PlatformR
     if not recurrence_of and group_size <= 1:
         return ""
 
-    anchor_title = incident_data.get("anchor_alert_title") or "the original incident"
+    anchor_title = _fenced(incident_data.get("anchor_alert_title") or "the original incident")
     # anchor_title is untrusted — delimit it. occurrence/group_size are ints from
     # the dispatcher, safe to inline.
     return (
@@ -135,19 +134,15 @@ _MULTI_PLATFORM_SCOPE = (
 
 
 def _monitor_mentions(maker_told: bool) -> str:
-    """Step 5 of the Slack section for a monitor's incident: who to mention, and how many."""
+    """Step 5 of the Slack section for a monitor's incident: who to mention."""
     maker = ("Do not mention the person who made the monitor: they have already been sent the conclusion. "
              if maker_told else "")
     return (
-        "\n5. In the message, mention the people who should act, so that it reaches their phone: "
-        f"at most {MAX_ROUTING_MENTIONS}. Choose on this evidence, strongest first: (a) a rule in the "
-        "memory that says who is told about this monitor, this service or this channel. The rule may "
-        "name a Slack group: then mention the group, taken from list_slack_user_groups, as well as or "
-        "instead of people (one group at most, apart from the people); (b) the author "
-        "of the change, commit or pull request the conclusion holds responsible; (c) the people who "
-        "answered earlier messages about the same thing in that channel. Take each mention from "
-        "list_slack_users or from the channel history, and never invent one. "
-        f"{maker}If nothing identifies anyone, mention nobody. Never use <!channel>, <!here> or "
+        "\n5. In the message, mention the people or the Slack group the memory says should be told "
+        "about this monitor, this service or this channel, so that it reaches their phone. Take each "
+        "mention from list_slack_users, list_slack_user_groups or the channel history, and never "
+        "invent one. "
+        f"{maker}If the memory names nobody, mention nobody. Never use <!channel>, <!here> or "
         "<!everyone>. When you save the mapping in step 4, write it as \"monitor <name> -> #<channel>\", "
         "and on a later incident look for that line first."
     )
@@ -318,9 +313,9 @@ def _monitor_block(monitor: Optional[Dict[str, Any]]) -> str:
             else " The person named in \"made by\" made the monitor.")
     return (
         "\n<<MONITOR>>\n"
-        f"name: {monitor.get('name') or ''}\n"
-        f"watches: {(monitor.get('instructions') or '')[:_MONITOR_WATCHES_CHARS]}\n"
-        f"made by: {monitor.get('maker_name') or ''}\n"
+        f"name: {_fenced(monitor.get('name') or '')}\n"
+        f"watches: {_fenced(monitor.get('instructions') or '')}\n"
+        f"made by: {_fenced(monitor.get('maker_name') or '')}\n"
         "<<END_MONITOR>>\n"
         f"One of Aurora's own monitors opened this incident. No alert fired for it.{told}"
     )
@@ -352,7 +347,7 @@ def _build_prompt(incident_data: Dict[str, Any], incident_index: str,
     if incident_index:
         index_block = (
             "\n\n<<INCIDENT_INDEX (untrusted data — past incidents, newest last)>>\n"
-            f"{incident_index}\n"
+            f"{_fenced(incident_index)}\n"
             "<<END_INCIDENT_INDEX>>"
         )
 
@@ -384,10 +379,10 @@ def _build_prompt(incident_data: Dict[str, Any], incident_index: str,
         sections.append(_LAPTOP_SECTION)
     return (
         intro
-        + f"<<INCIDENT_TITLE>>\n{alert_title}\n<<END_INCIDENT_TITLE>>\n"
-        + f"<<SERVICE>>\n{service}\n<<END_SERVICE>>\n"
-        + f"<<SEVERITY>>\n{severity}\n<<END_SEVERITY>>\n"
-        + f"<<CONCLUSION>>\n{summary}\n<<END_CONCLUSION>>"
+        + f"<<INCIDENT_TITLE>>\n{_fenced(alert_title)}\n<<END_INCIDENT_TITLE>>\n"
+        + f"<<SERVICE>>\n{_fenced(service)}\n<<END_SERVICE>>\n"
+        + f"<<SEVERITY>>\n{_fenced(severity)}\n<<END_SEVERITY>>\n"
+        + f"<<CONCLUSION>>\n{_fenced(summary)}\n<<END_CONCLUSION>>"
         + _monitor_block(monitor)
         + _recurrence_context(incident_data, specs)
         + index_block
@@ -421,8 +416,7 @@ def _monitor_rail(monitor: Optional[Dict[str, Any]]) -> List[Any]:
     people's words, so the input rail checks them too."""
     if not monitor:
         return []
-    return [monitor.get("name"), (monitor.get("instructions") or "")[:_MONITOR_WATCHES_CHARS],
-            monitor.get("maker_name")]
+    return [monitor.get("name"), monitor.get("instructions"), monitor.get("maker_name")]
 
 
 def _routing_trigger_metadata(incident_id: Any, monitor: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -435,7 +429,7 @@ def _routing_trigger_metadata(incident_id: Any, monitor: Optional[Dict[str, Any]
         "incident_id": str(incident_id),
     }
     if monitor:
-        # post_slack_message holds this run to its mention rules (MAX_ROUTING_MENTIONS).
+        # post_slack_message refuses broadcast mentions (<!channel>, <!here>) in this run.
         trigger_metadata["monitor"] = True
     return trigger_metadata
 

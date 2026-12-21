@@ -9,7 +9,7 @@ export interface ActionItem {
   name: string;
   instructions: string;
   trigger_type: string;
-  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: boolean } | null;
+  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: string } | null;
   enabled: boolean;
   created_at: string | null;
   is_system: boolean;
@@ -19,7 +19,7 @@ export interface ActionItem {
   last_verdict?: 'ok' | 'problem' | 'unsure' | null;
   last_summary?: string | null;
   last_run_session_id?: string | null;
-  /** The name (or email) of the person who set it up. */
+  /** The name of the person who set it up. */
   created_by_name?: string | null;
 }
 
@@ -42,9 +42,25 @@ export interface Question {
   session_id: string | null;
   /** Who set it up, or null when that person is gone. */
   maker: string | null;
-  /** Whether the person who set it up gets a Slack message when it finds a problem. */
-  notify_maker: boolean;
+  /** When the person who set it up gets a Slack message. */
+  notify_maker: NotifyMaker;
 }
+
+/** When the person who set up a monitor gets a Slack message: the server's notify_maker. */
+export const NOTIFY_MAKER_OPTIONS = [
+  { value: 'off', label: 'Off' },
+  { value: 'cause', label: 'Only when the cause is known' },
+  { value: 'found_and_cause', label: 'When it finds a problem and when the cause is known' },
+] as const;
+export type NotifyMaker = typeof NOTIFY_MAKER_OPTIONS[number]['value'];
+
+/** Anything the server has not saved as an option reads as off, as the server reads it. */
+export function notifyMakerOf(value: unknown): NotifyMaker {
+  return value === 'cause' || value === 'found_and_cause' ? value : 'off';
+}
+
+/** Under each place the option is set: what it does not cover. */
+export const NOTIFY_MAKER_HELP = 'This only sets the direct messages. The team is told in Slack either way.';
 
 export interface ChecksResponse {
   questions: Question[];

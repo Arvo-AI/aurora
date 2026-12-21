@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { NOTIFY_MAKER_HELP, NOTIFY_MAKER_OPTIONS, type NotifyMaker } from './types';
 
 const MAX_CHARS = 500;
 const MIN_CHARS = 5;
@@ -28,7 +28,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
   const [text, setText] = useState(initialText);
   const [every, setEvery] = useState('1');
   const [unit, setUnit] = useState<Unit>('hours');
-  const [notifyMe, setNotifyMe] = useState(false);
+  const [notifyMe, setNotifyMe] = useState<NotifyMaker>('off');
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState('');
 
@@ -38,7 +38,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
       setProblem('');
       setEvery('1');
       setUnit('hours');
-      setNotifyMe(false);
+      setNotifyMe('off');
     }
   }, [open, initialText]);
 
@@ -59,7 +59,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
           name: wanted.slice(0, NAME_CHARS),
           instructions: wanted,
           trigger_type: 'on_schedule',
-          trigger_config: { interval_seconds: seconds, monitor: true, ...(notifyMe ? { notify_maker: true } : {}) },
+          trigger_config: { interval_seconds: seconds, monitor: true, ...(notifyMe === 'off' ? {} : { notify_maker: notifyMe }) },
           mode: 'ask',
         }),
       });
@@ -112,15 +112,17 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
               </SelectContent>
             </Select>
           </div>
-          <div className="mt-3 flex items-start gap-2">
-            <Checkbox
-              id="monitor-notify-me" checked={notifyMe}
-              onCheckedChange={(v) => setNotifyMe(v === true)}
-              className="mt-0.5"
-            />
-            <label htmlFor="monitor-notify-me" className="text-xs text-zinc-400">
-              Message me on Slack when it finds a problem, and again when Aurora knows the cause
-            </label>
+          <div className="mt-3">
+            <div className="flex items-center gap-2">
+              <span id="monitor-notify-me" className="text-xs font-medium text-zinc-400">Message me on Slack</span>
+              <Select value={notifyMe} onValueChange={(v) => setNotifyMe(v as NotifyMaker)}>
+                <SelectTrigger className="h-8 w-auto text-sm" aria-labelledby="monitor-notify-me"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {NOTIFY_MAKER_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">{NOTIFY_MAKER_HELP}</p>
           </div>
           {problem && <p className="mt-2 text-xs text-red-400">{problem}</p>}
         </div>

@@ -9,7 +9,8 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
 from services.actions.monitor_verdict import (
-    MONITOR_MODE, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions, verdict_from_messages,
+    MONITOR_MODE, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions, notify_maker,
+    verdict_from_messages,
 )
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
@@ -55,14 +56,14 @@ def _validate_trigger_config(body):
 def _schedule_config(tc, interval):
     """Schedule config: the interval, plus "monitor": true when the Action is a monitor.
 
-    A monitor keeps one option: notify_maker, a Slack direct message to the person
-    who set it up when it finds a problem and when the cause is known.
+    A monitor keeps one option: notify_maker, which Slack direct messages the person
+    who set it up gets (monitor_verdict.NOTIFY_MAKER_VALUES). Any other value means none.
     """
     config = {"interval_seconds": int(interval)}
     if is_monitor(tc):
         config["monitor"] = True
-        if tc.get(NOTIFY_MAKER) is True:
-            config[NOTIFY_MAKER] = True
+        if notify_maker(tc):
+            config[NOTIFY_MAKER] = notify_maker(tc)
     return config
 
 
@@ -251,7 +252,7 @@ def list_actions(user_id):
                            MAX(r.started_at) AS last_run_at,
                            (SELECT r2.status FROM action_runs r2
                             WHERE r2.action_id = a.id ORDER BY r2.started_at DESC LIMIT 1) AS last_run_status,
-                           COALESCE(NULLIF(u.name, ''), u.email) AS created_by_name
+                           NULLIF(u.name, '') AS created_by_name
                     FROM actions a
                     LEFT JOIN action_runs r ON r.action_id = a.id
                     LEFT JOIN users u ON u.id = a.created_by AND u.org_id = a.org_id

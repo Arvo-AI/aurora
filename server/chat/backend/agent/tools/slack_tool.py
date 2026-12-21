@@ -36,13 +36,8 @@ _USER_LIST_MAX_RESULTS = 20
 # fails wholesale on an over-long body (the agent should be terse anyway).
 _MAX_POST_CHARS = 3000
 
-# What Slack notifies on: a broadcast (<!here>), a group (<!subteam^S1>, <!subteam^S1|@dba>)
-# and a person (<@U1>, <@U1|ada>).
+# A broadcast notifies everyone in the channel (<!here>, <!channel>, <!everyone>).
 _BROADCAST = re.compile(r"<!(channel|here|everyone)\b", re.IGNORECASE)
-_GROUP = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>", re.IGNORECASE)
-_PERSON = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
-# A routing post may mention one group, counted apart from the people.
-_MAX_ROUTING_GROUPS = 1
 
 
 def _routing_trigger() -> dict:
@@ -58,41 +53,13 @@ def _routing_trigger() -> dict:
 
 
 def _mention_refusal(text: str, routing: dict) -> Optional[str]:
-    """Why a monitor's routing post may not go out as written, or None (and None for any other run)."""
-    from utils.notifications.team_routing import MAX_ROUTING_MENTIONS
+    """Why a monitor's routing post may not go out as written, or None (and None for any other run).
 
-    if not routing.get("monitor"):
-        return None
-    if _BROADCAST.search(text):
-        return ("Broadcast mentions are not allowed here. Mention the people who should act, "
-                f"at most {MAX_ROUTING_MENTIONS}.")
-    groups = set(_GROUP.findall(text))
-    if len(groups) > _MAX_ROUTING_GROUPS:
-        return f"At most one Slack group can be mentioned. You mentioned {len(groups)}."
-    people = set(_PERSON.findall(text))
-    if len(people) > MAX_ROUTING_MENTIONS:
-        return f"At most {MAX_ROUTING_MENTIONS} people can be mentioned. You mentioned {len(people)}."
+    Who is mentioned, and how many, is the Slack memory's call; a broadcast never is.
+    """
+    if routing.get("monitor") and _BROADCAST.search(text):
+        return "Broadcast mentions are not allowed here. Mention the people who should act."
     return None
-
-
-def _record_routing_post(user_id: str, trigger: dict, channel_id: str, ts: Optional[str], text: str) -> None:
-    """Put a routing run's post on its incident's record (utils/notifications/notified.py).
-
-    Nothing for a post outside a routing run (trigger is {})."""
-    if not trigger:
-        return
-    try:
-        from utils.auth.stateless_auth import get_org_id_for_user
-        from utils.notifications import notified
-
-        org_id = get_org_id_for_user(user_id)
-        if org_id and trigger.get("incident_id"):
-            notified.add(org_id, str(trigger["incident_id"]), {
-                "via": "slack", "kind": "cause", "channel_id": channel_id, "ts": ts,
-                "people": sorted(set(_PERSON.findall(text)) | set(_GROUP.findall(text))), "by": "routing",
-            })
-    except Exception:
-        logger.warning("[SlackTool] Could not record a routing post", exc_info=True)
 
 
 class ListSlackChannelsArgs(BaseModel):
@@ -547,8 +514,7 @@ def post_slack_message(
     if len(text) > _MAX_POST_CHARS:
         text = text[: _MAX_POST_CHARS - 3] + "..."
 
-    routing = _routing_trigger()
-    refusal = _mention_refusal(text, routing)
+    refusal = _mention_refusal(text, _routing_trigger())
     if refusal:
         return json.dumps({"error": refusal, "code": "mentions_refused"})
 
@@ -597,7 +563,6 @@ def post_slack_message(
         return json.dumps({"error": f"Failed to post message: {e}"})
 
     message_ts = (response or {}).get("ts")
-    _record_routing_post(user_id, routing, channel_id, message_ts, text)
     return json.dumps({
         "status": "posted",
         "channel_id": channel_id,

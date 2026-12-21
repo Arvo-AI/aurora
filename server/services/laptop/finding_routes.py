@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional
 
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
-from utils.notifications import notified
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +71,6 @@ def _open_org(cursor, incident_id: Any) -> Optional[str]:
     return row[0] if row else None
 
 
-def _record(org_id: str, incident_id: Any, people: List[Dict[str, Any]], by: str) -> None:
-    """Put whose laptop is told on the incident's record (notified.py)."""
-    notified.add(org_id, str(incident_id),
-                 {"via": "laptop", "kind": "cause", "people": [p["user_id"] for p in people], "by": by})
-
-
 def open_choice(user_id: str, org_id: str, incident_id: Any) -> bool:
     """Hold the incident's finding for the routing run. True when the run has a choice to make.
 
@@ -103,13 +96,10 @@ def open_choice(user_id: str, org_id: str, incident_id: Any) -> bool:
                 (str(incident_id), org_id, choose),
             )
             # A choice already on record (the incident was announced before) stands.
-            held = cur.rowcount == 1
+            return choose and cur.rowcount == 1
     except Exception:
         logger.exception("[LaptopRouting] Could not hold the finding of incident %s", incident_id)
         return False
-    if held and not choose:
-        _record(org_id, incident_id, people, "code")  # after the commit, so a rollback leaves no entry
-    return choose and held
 
 
 def is_open(user_id: str, incident_id: Any) -> bool:
@@ -173,7 +163,6 @@ def choose(incident_id: Any, user_id: str, person_ids: List[str]) -> Dict[str, A
         settled = cur.rowcount == 1
     if not settled:
         return {"error": "No finding is waiting for this incident."}
-    _record(org_id, incident_id, [people[person_id] for person_id in wanted], "routing")
     logger.info("[LaptopRouting] Incident %s: finding to the laptops of %d of %d people",
                 incident_id, len(wanted), len(people))
     return {
@@ -190,19 +179,13 @@ def finish(user_id: str, incident_id: Any) -> None:
         with _cursor(user_id) as cur:
             if cur is None:
                 return
-            org_id = _open_org(cur, incident_id)
             cur.execute(
                 "UPDATE laptop_finding_routes SET user_ids = NULL, decided_at = NOW() "
                 "WHERE incident_id = %s AND decided_at IS NULL",
                 (str(incident_id),),
             )
-            settled = cur.rowcount
-            people = _people(cur, org_id) if settled and org_id else []
-            if settled:
+            if cur.rowcount:
                 logger.warning("[LaptopRouting] Incident %s: no choice was made, finding to every laptop",
                                incident_id)
     except Exception:
         logger.exception("[LaptopRouting] Could not finish the finding of incident %s", incident_id)
-        return
-    if people:
-        _record(org_id, incident_id, people, "code")  # after the commit
