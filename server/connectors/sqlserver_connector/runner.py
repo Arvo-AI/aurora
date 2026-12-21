@@ -53,7 +53,8 @@ def _check_params(query: Dict[str, Any], given: Dict[str, Any]) -> tuple:
             return None, f"Parameter {name} has no value"
         text = value if isinstance(value, str) else str(value)
         # nvarchar counts UTF-16 code units: a character outside the BMP takes two.
-        if len(text.encode("utf-16-le")) // 2 > client.MAX_PARAM_CHARS:
+        # surrogatepass: a lone surrogate still counts, rather than raising here.
+        if len(text.encode("utf-16-le", "surrogatepass")) // 2 > client.MAX_PARAM_CHARS:
             return None, f"Parameter {name} is longer than {client.MAX_PARAM_CHARS} characters"
         values[name] = text
     if by_lower:

@@ -42,6 +42,9 @@ export default function SQLServerAuthPage() {
   const admin = checkAdmin(user?.role);
   const [status, setStatus] = useState<SQLServerStatus>({ connected: false, databases: [] });
   const [queries, setQueries] = useState<ApprovedQuery[]>([]);
+  // The editor waits for the first full list: a save merged into an empty one would hide the rest.
+  const [queriesLoaded, setQueriesLoaded] = useState(false);
+  const [queriesFailed, setQueriesFailed] = useState(false);
   const [log, setLog] = useState<QueryLogEvent[]>([]);
   const [logLoading, setLogLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -56,10 +59,15 @@ export default function SQLServerAuthPage() {
   // On failure the last list stays: an empty one would claim there are none.
   const loadQueries = useCallback(async () => {
     const version = ++queriesVersion.current;
+    setQueriesFailed(false);
     try {
       const next = await sqlserverService.listQueries();
-      if (version === queriesVersion.current) setQueries(next);
+      if (version === queriesVersion.current) {
+        setQueries(next);
+        setQueriesLoaded(true);
+      }
     } catch (error) {
+      setQueriesFailed(true);
       toast({ title: "Could not load the approved queries", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
     }
   }, [toast]);
@@ -191,7 +199,17 @@ export default function SQLServerAuthPage() {
           </div>
         )}
 
-        {status.connected && granted && (
+        {status.connected && granted && !queriesLoaded && (
+          <p className="text-sm text-muted-foreground">
+            {queriesFailed ? "Could not load the approved queries. " : "Loading the approved queries…"}
+            {queriesFailed && (
+              <button type="button" className="text-blue-600 hover:underline" onClick={() => void loadQueries()}>
+                Try again
+              </button>
+            )}
+          </p>
+        )}
+        {status.connected && granted && queriesLoaded && (
           <SQLServerQueries queries={queries} canEdit={admin} onSave={saveQuery}
             onDelete={async (query) => setDeleting(query)} />
         )}

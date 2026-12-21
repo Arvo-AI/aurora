@@ -36,6 +36,10 @@ def _fit(body: Dict[str, Any]) -> str:
     text = json.dumps(body, default=str)
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
+    if "error" in body:
+        # A refusal keeps its code: the agent decides what to do next by it.
+        cut = MAX_OUTPUT_CHARS // 2
+        return json.dumps({**body, "error": str(body["error"])[:cut] + " …"}, default=str)
     rows = body.get("rows")
     if not rows:
         return _too_wide(body)

@@ -146,6 +146,11 @@ def test_a_value_is_measured_as_sql_server_measures_it(world):
     assert world["runs"] == []
 
 
+def test_a_lone_surrogate_is_measured_without_raising(world):
+    body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "\ud800"})
+    assert body["rows"] == [[53]]
+
+
 def test_a_failed_lookup_of_the_approved_queries_is_logged(world, monkeypatch):
     def broken(user_id, name):
         raise RuntimeError("database down")
