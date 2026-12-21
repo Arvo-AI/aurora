@@ -45,10 +45,10 @@ def _require_memory_edit(fn):
     @require_permission("memory", "read")
     @wraps(fn)
     def wrapper(user_id, *args, **kwargs):
-        from utils.auth.viewer_run import viewer_may_edit_memory
+        from utils.auth.viewer_run import memory_edit_refusal
 
         org_id = get_org_id_from_request()
-        if not org_id or not viewer_may_edit_memory(user_id, org_id):
+        if not org_id or memory_edit_refusal(user_id, org_id):
             return jsonify({"error": "Forbidden"}), 403
         return fn(user_id, *args, **kwargs)
     return wrapper

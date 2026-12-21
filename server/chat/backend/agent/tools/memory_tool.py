@@ -84,8 +84,9 @@ def _reject_edit(user_id: str | None) -> str | None:
 
     org_id = get_org_id_for_user(user_id)
     # Missing org fails closed. The helper applies the Access-tab switches.
-    if reason := memory_edit_refusal(user_id, org_id):
-        return json.dumps({"error": reason, "code": "memory_edit_not_allowed"})
+    if refusal := memory_edit_refusal(user_id, org_id):
+        code, reason = refusal
+        return json.dumps({"error": reason, "code": code})
     return None
 
 

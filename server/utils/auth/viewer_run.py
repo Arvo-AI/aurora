@@ -196,29 +196,23 @@ def _memory_role(user_id: str, org_id: str) -> tuple[str | None, bool]:
     return None, pinned is not None
 
 
-def viewer_may_edit_memory(user_id: str, org_id: str) -> bool:
-    """True when this person's role may modify memory under the org's switches."""
-    if not user_id or not org_id:
-        return False
-    role, _ = _memory_role(user_id, org_id)
-    # Admins stay allowed so an org cannot lock itself out of memory.
-    if role == ROLE_ADMIN:
-        return True
-    # Editors follow their own switch. Viewers follow the other one.
-    if role == ROLE_EDITOR:
-        return org_allows_editor_memory_edits(org_id)
-    if role == ROLE_VIEWER:
-        return org_allows_memory_edits(org_id)
-    return False
-
-
 _SWITCHES = {ROLE_EDITOR: "Editors can modify memories", ROLE_VIEWER: "Viewers can modify memories"}
 
 
-def memory_edit_refusal(user_id: str, org_id: str) -> str | None:
-    """Why this person may not modify memory, or None when they may.
+# Codes a memory refusal carries. Only MEMORY_EDIT_DENIED is a permission
+# refusal; the other two are failures to check, and a retry can succeed.
+MEMORY_EDIT_DENIED = "MEMORY_EDIT_DENIED"
+MEMORY_ORG_UNKNOWN = "MEMORY_ORG_UNKNOWN"
+MEMORY_SETTING_UNREADABLE = "MEMORY_SETTING_UNREADABLE"
 
-    The agent repeats this to the user, so each cause gets its own wording: a
+
+def memory_edit_refusal(user_id: str, org_id: str) -> tuple[str, str] | None:
+    """(code, reason) when this person may not modify memory, or None when they may.
+
+    The one rule for memory edits: the memory page, the memory collector and the
+    chat's memory tool all call it, so they never disagree on who may write.
+
+    The agent repeats the reason to the user, so each cause gets its own wording: a
     role the org switch excludes, no role, an unknown organization, or a switch
     that could not be read. A bare "not allowed" reads as an org-wide setting.
     """
@@ -226,7 +220,7 @@ def memory_edit_refusal(user_id: str, org_id: str) -> str | None:
 
     if not user_id or not org_id:
         # The org lookup returns nothing both when it is missing and when it fails.
-        return (
+        return MEMORY_ORG_UNKNOWN, (
             "Aurora could not determine this person's organization, so memory was not "
             "modified. Try again. If it keeps failing, check that their account belongs "
             "to an organization."
@@ -236,7 +230,7 @@ def memory_edit_refusal(user_id: str, org_id: str) -> str | None:
     if role == ROLE_ADMIN:
         return None
     if role not in _SWITCHES:
-        return (
+        return MEMORY_EDIT_DENIED, (
             "You don't have access to modify memories because you have no role in this "
             "organization. Ask an admin to assign you one in org Settings."
         )
@@ -245,13 +239,13 @@ def memory_edit_refusal(user_id: str, org_id: str) -> str | None:
         return None
     switch = _SWITCHES[role]
     if allowed is None:
-        return (
+        return MEMORY_SETTING_UNREADABLE, (
             f"Aurora could not read the '{switch}' setting, so memory was not modified. "
             "This is a temporary read failure, not a permission change. Try again shortly."
         )
     # Same wording as a refused connector, so every Access-tab refusal reads alike.
     audience = "general viewer" if guest and role == ROLE_VIEWER else role
-    return f"{denial_message('modify memories', audience)} The switch is '{switch}'."
+    return MEMORY_EDIT_DENIED, f"{denial_message('modify memories', audience)} The switch is '{switch}'."
 
 
 def message_starts_chat(question, data: dict) -> bool:
