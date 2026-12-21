@@ -946,12 +946,14 @@ def run_background_chat(
                 _chat_reply_sent = True
             else:
                 try:
-                    slack_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                    # A blocked turn posts the block reply itself. The newest saved
+                    # answer can belong to another turn of the same session.
+                    slack_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                     # Only treat as sent if a message was actually posted — a False
                     # return (e.g. no assistant text + no fallback) must still let the
                     # finally-block fallback fire so "Thinking…" isn't orphaned.
                     _chat_reply_sent = bool(_send_response_to_slack(
-                        user_id, session_id, trigger_metadata, fallback_text=slack_fallback,
+                        user_id, session_id, trigger_metadata, force_text=slack_block,
                     ))
                 except Exception as e:
                     logger.error(f"[BackgroundChat] Failed to send response to Slack: {e}", exc_info=True)
@@ -959,21 +961,21 @@ def run_background_chat(
         # Send response back to Google Chat if this was triggered from Google Chat
         if trigger_metadata and trigger_metadata.get('source') in ['google_chat', 'google_chat_button']:
             try:
-                gchat_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                gchat_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                 # Only treat as sent when a message was actually posted/updated, so
                 # the finally-block fallback still fires (resolving "Thinking…") if
                 # delivery was skipped (no space / no text / no client).
                 _chat_reply_sent = bool(_send_response_to_google_chat(
-                    user_id, session_id, trigger_metadata, fallback_text=gchat_fallback,
+                    user_id, session_id, trigger_metadata, force_text=gchat_block,
                 ))
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to send response to Google Chat: {e}", exc_info=True)
 
         if trigger_metadata and trigger_metadata.get('source') == 'teams':
             try:
-                teams_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                teams_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                 _chat_reply_sent = bool(_send_response_to_teams(
-                    user_id, session_id, trigger_metadata, fallback_text=teams_fallback,
+                    user_id, session_id, trigger_metadata, force_text=teams_block,
                 ))
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to send response to Teams: {e}", exc_info=True)
@@ -2016,8 +2018,12 @@ async def _execute_background_chat(
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
-def _append_block_message(session_id: str, user_id: str, text: str) -> None:
-    """Append a visible bot message to the session so the chat isn't empty."""
+def _append_block_message(session_id: str, user_id: str, text: str) -> bool:
+    """Append a visible bot message to the session so the chat isn't empty.
+
+    True only when the message was saved: the session row existed and the
+    write committed.
+    """
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
@@ -2037,9 +2043,14 @@ def _append_block_message(session_id: str, user_id: str, text: str) -> None:
                     "UPDATE chat_sessions SET messages = %s::jsonb, updated_at = %s WHERE id = %s",
                     (json.dumps(messages), datetime.now(), session_id),
                 )
+                saved = row is not None and cursor.rowcount == 1
             conn.commit()
+        if not saved:
+            logger.error("[BackgroundChat] Block message not saved: session %s not found", session_id)
+        return saved
     except Exception as e:
         logger.error(f"[BackgroundChat] Failed to append block message: {e}")
+        return False
 
 
 def _update_session_status(session_id: str, status: str, user_id: str) -> None:

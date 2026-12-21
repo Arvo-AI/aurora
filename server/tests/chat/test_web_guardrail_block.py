@@ -18,7 +18,12 @@ def chatbot(monkeypatch):
     task = importlib.import_module("chat.background.task")
 
     saved = []
-    monkeypatch.setattr(task, "_append_block_message", lambda sid, uid, text: saved.append((sid, uid, text)))
+
+    def _save(sid, uid, text):
+        saved.append((sid, uid, text))
+        return True
+
+    monkeypatch.setattr(task, "_append_block_message", _save)
     return guardrail_block, task, saved
 
 
@@ -82,3 +87,12 @@ def test_a_failed_send_still_saves_the_reply(chatbot):
     state = SimpleNamespace(session_id="sess-1", guardrail_blocked=True)
     asyncio.run(main_chatbot.say_guardrail_block(FakeWorkflow(), state, object(), "user-1", send))
     assert len(saved) == 1
+
+
+def test_a_failed_save_is_tried_again_and_the_reply_still_goes_out(chatbot, monkeypatch):
+    main_chatbot, task, _ = chatbot
+    tries = []
+    monkeypatch.setattr(task, "_append_block_message", lambda *a: tries.append(a) and False)
+    state = SimpleNamespace(session_id="sess-1", guardrail_blocked=True)
+    assert len(run(main_chatbot, state, object())) == 1
+    assert len(tries) == 2

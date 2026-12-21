@@ -42,7 +42,12 @@ async def say_guardrail_block(wf, state, websocket, user_id, send) -> None:
     if session_id and user_id:
         # Saved before the reply goes out: once the browser has it, the user can
         # send the next message, which must come after this one in the chat.
-        await asyncio.to_thread(_append_block_message, session_id, user_id, _GUARDRAIL_USER_MSG)
+        saved = await asyncio.to_thread(_append_block_message, session_id, user_id, _GUARDRAIL_USER_MSG)
+        if not saved:
+            saved = await asyncio.to_thread(_append_block_message, session_id, user_id, _GUARDRAIL_USER_MSG)
+        if not saved:
+            # Still tell the person: a reply missing from History beats a silent turn.
+            logger.error("[GuardrailBlock] Block reply not saved to session %s", session_id)
     try:
         await send(reply)
     except Exception:
