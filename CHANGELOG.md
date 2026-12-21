@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.39] - 2026-12-21
+
 ### Added
+- Custom MCP servers can sign each user in with Microsoft Entra (`entra`
+  auth type). The server keeps only the Entra app settings; each user links
+  their own Microsoft account once, and every chat calls the server with that
+  user's own access token, so a server that authorizes by Entra roles sees
+  the real user.
+- `MCP_MAX_SERVERS` sets the per-organization cap on custom MCP servers
+  (default 10, the previous fixed value).
+- Activity → History: a chat's transcript has an **Open chat** link for its
+  owner, so a past chat can be continued.
 - Oracle Cloud (OCI) connector. Connect one tenancy per organization with an
   API signing key on an IAM user you create for Aurora; paste the
   configuration preview Oracle shows after adding the key to fill the form.
@@ -69,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alert, and to confirm or rule out a change that precedes it.
 
 ### Fixed
+- incident.io: the RCA and the "investigating" notice go to the incident's
+  Slack channel again. Until it has opened the channel, incident.io sends
+  `not_created_yet` as the channel id; Aurora stored it as the channel and
+  then ignored the update that named the real one. Only a real Slack channel
+  id is now accepted.
 - A `grep` pattern after a pipe in a kubectl agent command is refused when its
   repeat counts (`{n}`) would take gigabytes of memory to compile.
 - Investigations: a command whose whole output was a bare number or string
