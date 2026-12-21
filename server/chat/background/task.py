@@ -1928,7 +1928,10 @@ async def _execute_background_chat(
         # Mark action run as success INSIDE the async function. asyncio.run() may
         # never return to the caller (worker process exits during event loop teardown
         # due to MCP subprocess cleanup), so this must happen before we return.
-        guardrail_blocked = getattr(state, "guardrail_blocked", False)
+        # The agent records the block on the workflow's state, not on the one
+        # passed in, so read both.
+        guardrail_blocked = bool(getattr(state, "guardrail_blocked", False) or (
+            wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked")))
         if guardrail_blocked:
             # Streaming copies are stripped at end of workflow; persist a real bot
             # message so Slack/Google Chat can replace the "Thinking..." placeholder.
