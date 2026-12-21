@@ -42,6 +42,17 @@ def handle_immediate_save(session_id: str, user_id: str, question: str) -> bool:
         return False
 
 
+def _release(conn) -> None:
+    """Roll back and close after a failed save, so its row lock isn't held."""
+    if conn is None:
+        return
+    try:
+        conn.rollback()
+        conn.close()
+    except Exception:
+        logger.debug("Could not close the connection after a failed save")
+
+
 def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, Any]]) -> bool:
     """Save UI-formatted message to database.
     
@@ -128,11 +139,5 @@ def _save_ui_message(session_id: str, user_id: str, ui_messages: List[Dict[str, 
         
     except Exception as ui_save_error:
         logger.warning(f"Failed to immediately save UI message: {ui_save_error}")
-        # Release the row lock taken above.
-        if conn is not None:
-            try:
-                conn.rollback()
-                conn.close()
-            except Exception:
-                logger.debug("Could not close the connection after a failed save")
+        _release(conn)
         return False
