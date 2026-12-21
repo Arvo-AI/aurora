@@ -479,6 +479,12 @@ function ViewerRunTable({
   );
 }
 
+function auditErrorTitle(change: { publicLinks?: boolean; shareByDefault?: boolean }): string {
+  if (change.publicLinks !== undefined) return "Could not update public chat links";
+  if (change.shareByDefault !== undefined) return "Could not update chat sharing";
+  return "Could not update chat history access";
+}
+
 export default function ConnectorAccess() {
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [teams, setTeams] = useState<AudienceTeam[]>([]);
@@ -635,9 +641,7 @@ export default function ConnectorAccess() {
       void refreshChatAudit();
     } catch {
       toast({
-        title: change.publicLinks !== undefined ? "Could not update public chat links"
-          : change.shareByDefault !== undefined ? "Could not update chat sharing"
-          : "Could not update chat history access",
+        title: auditErrorTitle(change),
         variant: "destructive",
       });
       await load();
