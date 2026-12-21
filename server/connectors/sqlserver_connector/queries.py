@@ -20,18 +20,23 @@ from utils.db.connection_pool import db_pool
 # What ends or disables the transaction each run is rolled back in. ANSI_DEFAULTS
 # OFF turns implicit transactions off too.
 _KEEPS_CHANGES = re.compile(r"\b(?:commit|implicit_transactions|ansi_defaults)\b")
+# Procedures that run SQL passed to them as text, or a statement prepared that way.
+_RUNS_SQL_TEXT = (
+    "sp_executesql", "sp_sqlexec", "sp_prepare", "sp_prepexec", "sp_execute", "sp_unprepare",
+    "sp_cursoropen", "sp_cursorprepare", "sp_cursorprepexec", "sp_cursorexecute",
+)
+_RUNS_SQL_TEXT_PATTERN = "|".join(name[3:] for name in _RUNS_SQL_TEXT)
 # SQL run from a string or a variable: EXEC(...), EXEC @variable (not EXEC @status =
-# proc), and a call of sp_executesql or sp_sqlexec, with EXEC or as the first
+# proc), and a call of one of the procedures above, with EXEC or as the first
 # statement, where a call may leave EXEC out. A parameter could otherwise carry SQL
 # nobody approved, and a literal could carry a COMMIT this check cannot see. Read on
 # _code_only's text with quoted names kept, so [sp_executesql] is seen too.
 _RUNS_BUILT_SQL = re.compile(
     r"\bexec(?:ute)?\s*\("
     r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?@\w+\b(?!\s*=)"
-    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?(?:\w*\s*\.\s*){0,3}sp_(?:executesql|sqlexec)\b"
+    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?(?:\w*\s*\.\s*){0,3}sp_(?:" + _RUNS_SQL_TEXT_PATTERN + r")\b"
 )
 _TOKEN = re.compile(r"\w+|\S")
-_RUNS_SQL_TEXT = ("sp_executesql", "sp_sqlexec")
 _CLOSES = {"'": "'", '"': '"', "[": "]", "--": "\n", "/*": "*/"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
@@ -98,7 +103,7 @@ def _past(sql: str, opening: str, start: int) -> int:
 
 
 def _first_call_runs_sql_text(named: str) -> bool:
-    """Whether the first statement calls sp_executesql or sp_sqlexec. A first
+    """Whether the first statement calls a procedure that runs SQL text. A first
     statement may call a procedure without EXEC (sys . sp_executesql @x)."""
     # Comments are blanked to spaces, so a long one ahead of the call is stripped here.
     tokens = _TOKEN.findall(named.lstrip(), 0, 400)

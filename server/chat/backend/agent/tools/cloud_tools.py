@@ -3425,9 +3425,10 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     except Exception as e:
         logging.warning(f"Failed to add RabbitMQ tools (treating as not connected): {e}")
 
-    # SQL Server: approved queries only. No tool takes SQL text.
+    # SQL Server: approved queries only. No tool takes SQL text. Not in PR reviews:
+    # the pull request's text steers that agent, and its summary is posted back.
     try:
-        if sqlserver_connected and _open("sqlserver"):
+        if sqlserver_connected and _open("sqlserver") and not is_pr_review:
             _sqlserver_tools = [
                 (sqlserver_list_queries, "sqlserver_list_queries", SQLServerListQueriesArgs,
                  ("List the SQL Server databases this user may query and the approved queries, with each "
