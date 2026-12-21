@@ -59,6 +59,11 @@ needs_write = pytest.mark.skipif(_MODE != "write", reason="needs a login that ca
 def test_the_login_is_reported_as_what_it_is(target):
     assert _MODE in ("read", "write")
     assert client.probe(target)["can_write"] is (_MODE == "write")
+    conn = client.connect(target, 5)
+    try:
+        assert client.login_can_write(conn) is (_MODE == "write")
+    finally:
+        conn.close()
 
 
 def _count(target, sql):

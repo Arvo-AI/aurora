@@ -84,8 +84,10 @@ export const sqlserverService = {
     });
   },
 
-  async remove(accountId: string): Promise<SQLServerStatus> {
-    return apiRequest(`/api/connected-accounts/sqlserver?account=${encodeURIComponent(accountId)}`, {
+  /** validatedAt is the registration the page showed: a newer one is not removed. */
+  async remove(accountId: string, validatedAt?: string | null): Promise<SQLServerStatus> {
+    const validated = validatedAt ? `&validated=${encodeURIComponent(validatedAt)}` : '';
+    return apiRequest(`/api/connected-accounts/sqlserver?account=${encodeURIComponent(accountId)}${validated}`, {
       method: 'DELETE',
       cache: 'no-store',
       retries: 0,

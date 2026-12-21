@@ -11,6 +11,7 @@ import {
   type ApprovedQuery,
   type QueryLogEvent,
   type SQLServerConnectPayload,
+  type SQLServerDatabase,
   type SQLServerStatus,
 } from "@/lib/services/sqlserver";
 import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
@@ -125,15 +126,22 @@ export default function SQLServerAuthPage() {
     }
   };
 
-  const removeDatabase = async (accountId: string) => {
+  const removeDatabase = async (db: SQLServerDatabase) => {
     setBusy(true);
     try {
-      const result = await sqlserverService.remove(accountId);
+      const result = await sqlserverService.remove(db.accountId, db.validatedAt);
       setStatus({ connected: result.connected, databases: result.databases ?? [] });
       announce(result.connected);
       toast({ title: "Database removed" });
     } catch (error) {
       toast({ title: "Could not remove it", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
+      // It may have changed since the page loaded: show what is there now.
+      try {
+        const next = await sqlserverService.getStatus();
+        setStatus(next);
+      } catch {
+        // The toast above already says it failed.
+      }
     } finally {
       setBusy(false);
     }
@@ -176,9 +184,8 @@ export default function SQLServerAuthPage() {
           <h1 className="text-3xl font-bold">SQL Server</h1>
           <p className="text-muted-foreground mt-1">
             People ask in chat or Slack and Aurora runs one of the queries you approved, within the time and row limits
-            you set. Nothing else runs, and every run is logged. Each run is rolled back when it ends, so changes it
-            makes in the database are not kept. A rollback cannot undo mail sent or a program started, so connect
-            with a login that can only read, and grant it no procedure that acts outside the database.
+            you set. Nothing else runs, and every run is logged. Aurora connects only with a login that can only
+            read, and rolls each run back as well; grant that login no procedure that acts outside the database.
           </p>
         </div>
 

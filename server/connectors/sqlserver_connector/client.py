@@ -357,6 +357,34 @@ def compile_error(target: Target, sql: str, param_names: List[str]) -> Optional[
     return error
 
 
+# Whether this login may change the database. Aurora connects only with one that
+# cannot: a rollback cannot undo a procedure that commits or acts outside it.
+_CAN_WRITE = (
+    "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT')"
+    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE')"
+    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE')"
+    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER')"
+)
+WRITE_LOGIN_MESSAGE = (
+    "This login can change the database, so Aurora does not use it. Connect with a login "
+    "that can only read: the SQL under Create a read-only login for Aurora sets one up."
+)
+
+
+def login_can_write(conn) -> bool:
+    """Asked before every run, since a login's permissions can change after it was saved."""
+    import pyodbc
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(f"SELECT {_CAN_WRITE}")
+        return bool(cursor.fetchone()[0])
+    except pyodbc.Error as exc:
+        raise _query_error(exc) from None
+    finally:
+        cursor.close()
+
+
 def probe(target: Target) -> Dict[str, Any]:
     """Sign in and describe the server and what this login may do."""
     import pyodbc
@@ -367,11 +395,7 @@ def probe(target: Target) -> Dict[str, Any]:
         try:
             cursor.execute(
                 "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)),"
-                " CAST(SERVERPROPERTY('Edition') AS nvarchar(128)),"
-                " HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT')"
-                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE')"
-                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE')"
-                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER')"
+                f" CAST(SERVERPROPERTY('Edition') AS nvarchar(128)), {_CAN_WRITE}"
             )
             version, edition, can_write = cursor.fetchone()
         except pyodbc.Error as exc:

@@ -123,12 +123,22 @@ def list_databases(user_id: str, *, raise_on_error: bool = False) -> List[Dict[s
 
 def store_databases(user_id: str, records: List[Dict[str, Any]]) -> None:
     from utils.auth.token_management import store_tokens_in_db
+    from utils.db.org_scope import resolve_org
 
     clean = [r for r in (_normalize(item) for item in records) if r]
     if not clean:
         raise ValueError("no SQL Server databases")
+    org_id = resolve_org(user_id)
+    if not org_id:
+        raise RuntimeError("SQL Server databases belong to an organization")
+    # The list is the org's: one secret named after the org, whoever saves it, so
+    # a save by another admin replaces it instead of leaving a copy behind.
+    safe_org = "".join(c for c in org_id if c.isalnum() or c in "-_")
     # Nothing to discover: a database is only ever read through approved queries.
-    store_tokens_in_db(user_id, {"databases": clean}, PROVIDER, schedule_prediscovery=False)
+    store_tokens_in_db(
+        user_id, {"databases": clean}, PROVIDER, org_id=org_id, schedule_prediscovery=False,
+        secret_name=f"aurora-dev-org-{safe_org}-{PROVIDER}-token",
+    )
     sync_connections(user_id, clean)
 
 

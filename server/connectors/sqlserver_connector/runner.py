@@ -86,6 +86,8 @@ def _execute(record: Dict[str, Any], sql: str, values: Dict[str, str]) -> tuple:
     try:
         conn = client.connect(client.Target.from_record(record), record["timeout_seconds"])
         try:
+            if client.login_can_write(conn):
+                return None, client.SQLServerError("login_can_write", client.WRITE_LOGIN_MESSAGE)
             return client.run(conn, sql, values, record["row_limit"]), None
         finally:
             conn.close()
@@ -142,6 +144,8 @@ def run_approved_query(
 
     started = time.monotonic()
     result, exc = _execute(record, query["sql"], values)
+    if exc is not None and exc.kind == "login_can_write":
+        return _refused(user_id, record, detail, "LOGIN_CAN_WRITE", exc.message)
     if exc is not None:
         duration_ms = int((time.monotonic() - started) * 1000)
         outcome = "timeout" if exc.kind == "timeout" else "error"

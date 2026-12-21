@@ -19,7 +19,7 @@ BLOCKING = {"id": 1, "name": "blocking-sessions", "description": "Who blocks who
 @pytest.fixture
 def world(monkeypatch):
     state = {"records": [PROD], "granted": {PROD["account_id"]}, "queries": [BLOCKING],
-             "audit": [], "runs": [], "result": None, "error": None}
+             "audit": [], "runs": [], "result": None, "error": None, "can_write": False}
 
     monkeypatch.setattr(databases, "list_databases", lambda user_id: state["records"])
     monkeypatch.setattr(databases, "allowed", lambda user_id, account_id="": account_id in state["granted"])
@@ -45,6 +45,7 @@ def world(monkeypatch):
             raise state["error"]
         return state["result"] or {"columns": ["session_id"], "rows": [[53]], "row_count": 1, "truncated": False}
 
+    monkeypatch.setattr(client, "login_can_write", lambda conn: state["can_write"])
     monkeypatch.setattr(client, "connect", fake_connect)
     monkeypatch.setattr(client, "run", fake_run)
     return state
@@ -185,3 +186,11 @@ def test_the_catalog_lists_only_databases_the_caller_may_use(world):
     assert listing["queries"][0]["params"] == ["min_wait_ms"]
     world["granted"] = set()
     assert runner.catalog("u1")["code"] == "NOT_CONNECTED"
+
+
+def test_a_login_that_can_write_is_not_used(world):
+    world["can_write"] = True
+    body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "1"})
+    assert body["code"] == "LOGIN_CAN_WRITE"
+    assert "sql" not in world["runs"][0]
+    assert world["audit"][0][1]["outcome"] == "refused"

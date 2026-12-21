@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 sqlserver_bp = Blueprint("sqlserver", __name__)
 
+_CHANGED = "This database was registered again since the page loaded. Reload and check it before removing it."
 _BUSY = "Another change to SQL Server databases is in progress. Try again in a moment."
 _NOT_GRANTED = "Your role or team was not granted SQL Server. Ask an admin to change it on the Access tab."
 _LOAD_FAILED = "Failed to load SQL Server databases"
@@ -166,6 +167,8 @@ def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str):
     except client.SQLServerError as exc:
         logger.info("[SQLServer] Connect check failed (%s) for user %s", exc.kind, hash_for_log(user_id))
         return (jsonify({"error": exc.message}), 400), False
+    if facts["can_write"]:
+        return (jsonify({"error": client.WRITE_LOGIN_MESSAGE}), 400), False
 
     record = {
         **incoming,
@@ -187,13 +190,17 @@ def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str):
 @sqlserver_bp.route("/disconnect", methods=["DELETE"])
 @require_permission("connectors", "write")
 def disconnect(user_id):
-    """Remove one database (?account=id), or every database the caller was granted."""
+    """Remove one database (?account=id), or every database the caller was granted.
+
+    ?validated= is when the page saw it registered: a retry made after someone else
+    registered it again is refused, rather than removing the newer registration."""
     selector = request.args.get("account")
+    expected = request.args.get("validated")
     if selector is not None and not selector.strip():
         return jsonify({"error": "Name a database, or leave the selector out to remove all of yours"}), 400
     try:
         with databases.databases_lock(user_id):
-            failure, remaining = _remove_databases(user_id, selector)
+            failure, remaining = _remove_databases(user_id, selector, expected)
         if failure:
             return failure
     except databases.DatabasesBusyError:
@@ -207,7 +214,7 @@ def disconnect(user_id):
     return jsonify(body)
 
 
-def _removal(user_id: str, records: List[Dict[str, Any]], selector: Optional[str]):
+def _removal(user_id: str, records: List[Dict[str, Any]], selector: Optional[str], expected: Optional[str] = None):
     """(account ids to remove, None), or (None, error response)."""
     granted = [r for r in records if databases.allowed(user_id, r["account_id"])]
     if not selector:
@@ -219,15 +226,17 @@ def _removal(user_id: str, records: List[Dict[str, Any]], selector: Optional[str
         return None, (jsonify({"error": "No connected database has that id"}), 404)
     if match not in granted:
         return None, _denied()
+    if expected is not None and match.get("validated_at") != expected:
+        return None, (jsonify({"error": _CHANGED}), 409)
     return {match["account_id"]}, None
 
 
-def _remove_databases(user_id: str, selector: Optional[str]):
+def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[str] = None):
     """(error response or None, the databases left). Runs under the lock."""
     records, failure = _load_for_change(user_id)
     if failure:
         return failure, []
-    removed, failure = _removal(user_id, records, selector)
+    removed, failure = _removal(user_id, records, selector, expected)
     if failure:
         return failure, []
     remaining = [r for r in records if r["account_id"] not in removed]
