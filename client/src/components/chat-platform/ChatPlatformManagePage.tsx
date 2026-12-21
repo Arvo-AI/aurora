@@ -667,9 +667,10 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
     : activeChannels;
   // Only surface the card-channel picker when the card is actually posted for
   // something — if both event groups are "never", there's nothing to route.
+  // A monitor's "found a problem" post goes to the card channel too.
   const anyCardEventEnabled = notificationGroups.some(
     (g) => modeFromBooleans(preferences[g.startKey], preferences[g.endKey]) !== "never",
-  );
+  ) || (config.id === "slack" && preferences.slack_monitor_found_notifications);
   const activateQ = activateQuery.trim().toLowerCase();
   const activateMatches = activateQ
     ? inactiveChannels.filter((c) => (c.channel_name || c.channel_id).toLowerCase().includes(activateQ))
@@ -905,6 +906,23 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                     saveSlackSwitch("slack_incident_channel_announcements", enabled, "Couldn't save the announcement setting")}
                   disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_incident_channel_announcements || !canWrite
                     || !preferences.slack_investigation_complete_notifications}
+                />
+              </div>
+            )}
+            {config.id === "slack" && (
+              <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div>
+                  <h4 className="font-medium text-sm">When a monitor finds a problem</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Post in the card channel right away, naming the monitor and who set it up. Off: people hear once, when the root cause is known.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="When a monitor finds a problem"
+                  checked={preferences.slack_monitor_found_notifications}
+                  onCheckedChange={(enabled) =>
+                    saveSlackSwitch("slack_monitor_found_notifications", enabled, "Couldn't save the monitor setting")}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_monitor_found_notifications || !canWrite}
                 />
               </div>
             )}

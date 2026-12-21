@@ -28,6 +28,7 @@ OAuth 2.0 authentication for Slack workspaces.
    - `im:write`, `im:history` — direct messages
    - `mpim:write`, `mpim:history` — group direct messages
    - `users:read`, `users:read.email` — read user info / email
+   - `usergroups:read` — list user groups, so a routing post can mention one (@dba-team)
 5. Go to **Event Subscriptions** and toggle **Enable Events** on
    - **Request URL**: `https://xxxx.ngrok-free.app/slack/events`
      (Slack sends a one-time `url_verification` challenge; the server must be

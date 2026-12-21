@@ -35,6 +35,7 @@ SLACK_SCOPES = [
     "mpim:history",         # Read group direct message history
     "users:read",           # Read user info
     "users:read.email",     # Read user email addresses
+    "usergroups:read",      # List user groups (@dba-team), so a routing post can mention one
 ]
 
 def get_auth_url(state: str) -> str:

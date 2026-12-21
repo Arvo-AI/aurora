@@ -78,7 +78,8 @@ def incident_time(cursor, org_id: str, incident_id: str) -> Optional[datetime]:
     """When the incident began, or None when it cannot stand as evidence for a check.
 
     None for another org's incident, for one a check opened, and for an
-    investigation someone started by hand that nobody has resolved: the same
+    investigation someone started by hand or a monitor opened that nobody has
+    resolved: the same
     incidents grading does not count (record._independent_incident). A replay
     over one of those would credit a check with a hit nothing independent
     confirmed.
@@ -87,7 +88,7 @@ def incident_time(cursor, org_id: str, incident_id: str) -> Optional[datetime]:
         """SELECT COALESCE(i.alert_fired_at, i.started_at, i.created_at)::timestamptz
            FROM incidents i
            WHERE i.id = %s AND i.org_id = %s
-             AND (i.source_type <> 'chat' OR i.status = 'resolved')
+             AND (i.source_type NOT IN ('chat', 'monitor') OR i.status = 'resolved')
              AND NOT EXISTS (
                  SELECT 1 FROM detection_check_fires f
                  WHERE f.incident_id = i.id AND f.opened_incident

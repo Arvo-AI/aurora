@@ -65,7 +65,7 @@ def test_an_update_that_changes_the_schedule_keeps_the_mark(cur, body):
 
 
 def test_an_update_that_sends_no_config_at_all_keeps_the_mark(cur):
-    assert _saved_config(cur, MONITOR, {"trigger_config": None}) == {"monitor": True}
+    assert _saved_config(cur, MONITOR, {"trigger_config": None}) == MONITOR
 
 
 # --- nothing else becomes one -----------------------------------------------
@@ -100,3 +100,29 @@ def test_a_config_that_is_not_an_object_is_still_refused(cur):
     cur.fetchone.side_effect = [(MONITOR,)]
     _, status = _call({"trigger_config": "every hour"})
     assert status == 400
+
+
+# --- the maker's Slack option survives an edit that does not know it ---------
+
+def test_an_edit_from_the_actions_page_keeps_the_makers_option(cur):
+    saved = {**MONITOR, "notify_maker": "cause"}
+    body = {"trigger_type": "on_schedule", "trigger_config": {"interval_seconds": 900}}
+    assert _saved_config(cur, saved, body) == {"interval_seconds": 900, "monitor": True, "notify_maker": "cause"}
+
+
+def test_the_monitor_row_turns_the_option_off(cur):
+    saved = {**MONITOR, "notify_maker": "cause"}
+    body = {"trigger_config": {"interval_seconds": 600, "monitor": True, "notify_maker": "off"}}
+    assert _saved_config(cur, saved, body) == {"interval_seconds": 600, "monitor": True}
+
+
+def test_an_action_that_is_not_a_monitor_gets_no_option(cur):
+    body = {"trigger_type": "on_schedule", "trigger_config": {"interval_seconds": 900, "notify_maker": "cause"}}
+    assert _saved_config(cur, {"interval_seconds": 600, "notify_maker": "cause"}, body) == {"interval_seconds": 900}
+
+
+def test_the_row_sends_the_option_alone_and_keeps_the_saved_interval(cur):
+    # The row may show an older interval than the one saved since: it must not write it back.
+    body = {"trigger_config": {"notify_maker": "cause"}}
+    assert _saved_config(cur, {"interval_seconds": 3600, "monitor": True}, body) == \
+        {"interval_seconds": 3600, "monitor": True, "notify_maker": "cause"}

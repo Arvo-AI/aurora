@@ -265,8 +265,8 @@ def _independent_incident(cursor, org_id: str, asset: str, fired_at, until) -> O
 
     Incidents Aurora opened from a check are excluded: a check's own case is
     never evidence that the check was right. So is an investigation someone
-    started by hand that nobody has resolved: it may be a person looking into
-    this very failure, which confirms nothing. An incident raised by an alert
+    started by hand, or one of Aurora's monitors opened, that nobody has
+    resolved: it may be a look into this very failure, which confirms nothing. An incident raised by an alert
     source counts as it stands.
     """
     cursor.execute(
@@ -275,7 +275,7 @@ def _independent_incident(cursor, org_id: str, asset: str, fired_at, until) -> O
            WHERE i.org_id = %s
              AND i.created_at >= %s::timestamptz - %s * INTERVAL '1 hour'
              AND i.created_at <= %s::timestamptz
-             AND (i.source_type <> 'chat' OR i.status = 'resolved')
+             AND (i.source_type NOT IN ('chat', 'monitor') OR i.status = 'resolved')
              AND NOT EXISTS (
                  SELECT 1 FROM detection_check_fires f
                  WHERE f.incident_id = i.id AND f.opened_incident

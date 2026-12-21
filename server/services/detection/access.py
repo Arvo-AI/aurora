@@ -8,7 +8,7 @@ who connected Slack.
 """
 
 import logging
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from services.detection import STATE_RETIRED, STATUS_ERROR
 
@@ -128,6 +128,24 @@ def tell_installer(user_id: str, provider: str, checks: int, detail: str) -> Opt
     return message_installer(user_id, blind_message(provider, checks, detail))
 
 
+def message_slack_user(user_id: str, slack_id: str, text: str) -> Optional[Dict[str, Any]]:
+    """Send one person a Slack direct message with the org's bot. Slack's answer, or None.
+
+    *user_id* is any user of the org. Aurora's one way of messaging a person on
+    Slack: the installer here, a monitor's maker in utils/notifications/monitor_notice.py.
+    """
+    try:
+        from connectors.slack_connector.client import get_slack_client_for_user
+
+        client = get_slack_client_for_user(user_id)
+        if not client or not slack_id:
+            return None
+        return client.send_message(channel=slack_id, text=text) or {}
+    except Exception:
+        logger.exception("[DetectionAccess] Could not send a Slack direct message")
+        return None
+
+
 def message_installer(user_id: str, text: str) -> Optional[str]:
     """Message whoever connected Slack. Returns the Slack id messaged, or None.
 
@@ -135,16 +153,12 @@ def message_installer(user_id: str, text: str) -> Optional[str]:
     Slack id are stored once per org.
     """
     try:
-        from connectors.slack_connector.client import get_slack_client_for_user
         from utils.auth.stateless_auth import get_credentials_from_db
 
-        client = get_slack_client_for_user(user_id)
-        credentials = get_credentials_from_db(user_id, "slack") or {}
-        installer = credentials.get("user_id")
-        if not client or not installer:
-            return None
-        client.send_message(channel=installer, text=text)
-        return installer
+        installer = (get_credentials_from_db(user_id, "slack") or {}).get("user_id")
     except Exception:
-        logger.exception("[DetectionAccess] Could not message the Slack installer")
+        logger.exception("[DetectionAccess] Could not read the Slack installer")
         return None
+    if installer and message_slack_user(user_id, installer, text) is not None:
+        return installer
+    return None

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { NOTIFY_MAKER_OPTIONS, notifyMakerHelp, type NotifyMaker } from './types';
 
 const MAX_CHARS = 500;
 const MIN_CHARS = 5;
@@ -27,6 +28,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
   const [text, setText] = useState(initialText);
   const [every, setEvery] = useState('1');
   const [unit, setUnit] = useState<Unit>('hours');
+  const [notifyMe, setNotifyMe] = useState<NotifyMaker>('off');
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState('');
 
@@ -36,6 +38,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
       setProblem('');
       setEvery('1');
       setUnit('hours');
+      setNotifyMe('off');
     }
   }, [open, initialText]);
 
@@ -56,7 +59,7 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
           name: wanted.slice(0, NAME_CHARS),
           instructions: wanted,
           trigger_type: 'on_schedule',
-          trigger_config: { interval_seconds: seconds, monitor: true },
+          trigger_config: { interval_seconds: seconds, monitor: true, ...(notifyMe === 'off' ? {} : { notify_maker: notifyMe }) },
           mode: 'ask',
         }),
       });
@@ -108,6 +111,18 @@ export function CreateMonitorDialog({ open, initialText, onClose, onRequested }:
                 {(Object.keys(UNIT_SECONDS) as Unit[]).map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+          <div className="mt-3">
+            <div className="flex flex-col items-start gap-1.5">
+              <span id="monitor-notify-me" className="text-xs font-medium text-zinc-400">Message me on Slack (you, the creator of this monitor)</span>
+              <Select value={notifyMe} onValueChange={(v) => setNotifyMe(v as NotifyMaker)}>
+                <SelectTrigger className="h-8 w-auto text-sm" aria-labelledby="monitor-notify-me"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {NOTIFY_MAKER_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">{notifyMakerHelp(notifyMe, 'you')}</p>
           </div>
           {problem && <p className="mt-2 text-xs text-red-400">{problem}</p>}
         </div>
