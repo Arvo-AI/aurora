@@ -113,10 +113,15 @@ def found(user_id: str, incident_id: str, summary: Optional[str]) -> None:
         client = get_slack_client_for_user(user_id)
         if client is None:
             return
-        post_found = bool(get_org_preference(org_id, FOUND_PREFERENCE, default=True))
     except Exception:
         logger.exception("%s Could not prepare the notice for incident %s", _LOG, sanitize(incident_id))
         return
+    try:
+        # Strict: an org that turned the post off must not get it because the read failed.
+        post_found = bool(get_org_preference(org_id, FOUND_PREFERENCE, default=True, strict=True))
+    except Exception:
+        logger.exception("%s Could not read whether to post incident %s", _LOG, sanitize(incident_id))
+        post_found = False
 
     if post_found:
         try:
@@ -130,21 +135,30 @@ def found(user_id: str, incident_id: str, summary: Optional[str]) -> None:
             logger.exception("%s Could not message the maker about incident %s", _LOG, sanitize(incident_id))
 
 
-def concluded(user_id: str, org_id: str, incident_data: Dict[str, Any]) -> None:
-    """The incident's RCA concluded: the maker is sent the cause, when the monitor asks for it. Never raises."""
+def concluded(user_id: str, org_id: str, incident_data: Dict[str, Any]) -> bool:
+    """The incident's RCA concluded: the maker is sent the cause, when the monitor asks for it.
+
+    Returns whether the maker has the cause by direct message, now or from an earlier
+    conclusion: the routing run mentions them otherwise. Never raises.
+    """
     monitor = incident_data.get("monitor")
     if not monitor or not monitor.get("notify_maker"):
-        return
+        return False
     incident_id = incident_data["incident_id"]
     try:
-        if any(e.get("via") == "dm" and e.get("kind") == "cause" for e in notified.entries(org_id, incident_id)):
-            return  # already sent: a second conclusion sends nothing
+        record = notified.entries(org_id, incident_id)
+        if record is None:
+            return False  # unreadable: sending could repeat a message already sent
+        if any(e.get("via") == "dm" and e.get("kind") == "cause" for e in record):
+            return True  # already sent: a second conclusion sends nothing
         from connectors.slack_connector.client import get_slack_client_for_user
         from utils.notifications.text_service import investigation_completed_text
 
         client = get_slack_client_for_user(user_id)
         if client is None:
-            return
-        _dm(client, org_id, incident_id, monitor, escape_mrkdwn(investigation_completed_text(incident_data)), "cause")
+            return False
+        return _dm(client, org_id, incident_id, monitor,
+                   escape_mrkdwn(investigation_completed_text(incident_data)), "cause")
     except Exception:
         logger.exception("%s Could not send the maker the cause of incident %s", _LOG, sanitize(incident_id))
+        return False

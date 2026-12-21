@@ -39,15 +39,20 @@ def world(monkeypatch):
     import utils.notifications.slack_notification_service as sns
     import utils.notifications.text_routing as text_routing
 
-    state = {"monitor": _monitor(), "client": FakeClient(), "prefs": {}, "records": [], "slack_id": "U1"}
+    state = {"monitor": _monitor(), "client": FakeClient(), "prefs": {}, "records": [], "slack_id": "U1",
+             "unreadable": False}
     monkeypatch.setattr(monitor_notice, "_lookup", lambda user_id, incident_id: ("org-1", state["monitor"]))
     monkeypatch.setattr(slack_client, "get_slack_client_for_user", lambda user_id: state["client"])
     monkeypatch.setattr(sns, "_get_incidents_channel_id", lambda user_id, client: "C-INC")
     monkeypatch.setattr(text_routing, "_slack_id", lambda client, person: state["slack_id"])
-    monkeypatch.setattr(monitor_notice, "get_org_preference",
-                        lambda org_id, key, default=None: state["prefs"].get(key, default))
+    def preference(org_id, key, default=None, strict=False):
+        if state["prefs"] is None:
+            raise RuntimeError("database down")
+        return state["prefs"].get(key, default)
+    monkeypatch.setattr(monitor_notice, "get_org_preference", preference)
     monkeypatch.setattr(notified, "add", lambda org_id, incident_id, entry: state["records"].append(entry) or True)
-    monkeypatch.setattr(notified, "entries", lambda org_id, incident_id: list(state["records"]))
+    monkeypatch.setattr(notified, "entries",
+                        lambda org_id, incident_id: None if state["unreadable"] else list(state["records"]))
     monkeypatch.setenv("FRONTEND_URL", "https://aurora.example.com")
     return state
 
@@ -81,6 +86,13 @@ def test_an_org_that_only_wants_the_rca_gets_no_channel_post(world):
     world["monitor"] = _monitor(notify_maker=True)
     monitor_notice.found("u1", INCIDENT, "slow.")
     assert [c for c, _ in world["client"].sent] == ["U1"]
+
+
+def test_an_unreadable_switch_skips_the_channel_post_but_not_the_makers_message(world):
+    world["prefs"] = None
+    world["monitor"] = _monitor(notify_maker=True)
+    monitor_notice.found("u1", INCIDENT, "the disk is full.")
+    assert [channel for channel, _ in world["client"].sent] == ["U1"]
 
 
 def test_names_and_summaries_cannot_mention_anyone(world):
@@ -146,8 +158,9 @@ def _incident(monitor):
 
 
 def test_the_maker_is_sent_the_cause_once(world):
-    monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True)))
-    monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True)))
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is True
+    # The second conclusion sends nothing, and the maker still has the cause.
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is True
     [(channel, text)] = world["client"].sent
     assert channel == "U1"
     assert "The WAL archive filled the disk." in text
@@ -156,9 +169,20 @@ def test_the_maker_is_sent_the_cause_once(world):
 
 
 def test_the_cause_is_not_sent_when_the_option_is_off_or_no_monitor_opened_it(world):
-    monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=False)))
-    monitor_notice.concluded("u1", "org-1", _incident(None))
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=False))) is False
+    assert monitor_notice.concluded("u1", "org-1", _incident(None)) is False
     assert world["client"].sent == []
+
+
+def test_an_unreadable_record_sends_no_cause_that_might_repeat_one(world):
+    world["unreadable"] = True
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is False
+    assert world["client"].sent == []
+
+
+def test_a_maker_the_cause_did_not_reach_is_not_counted_as_told(world):
+    world["slack_id"] = None
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is False
 
 
 @pytest.fixture
@@ -177,19 +201,23 @@ def completing(monkeypatch):
     monkeypatch.setattr(dispatcher, "_finish_continue_notice", lambda *a: None)
     import utils.notifications.team_routing as team_routing
 
-    def route(*a, **k):
+    def route(user_id, incident_data, *a, **k):
         calls["routing"] += 1
+        calls["routed"] = incident_data
         return True
     monkeypatch.setattr(team_routing, "trigger_team_routing_agent", route)
     return calls
 
 
-def test_the_dispatcher_sends_the_cause_to_the_maker_and_still_routes(completing, monkeypatch):
+@pytest.mark.parametrize("told", [True, False])
+def test_the_dispatcher_sends_the_cause_to_the_maker_and_tells_routing_whether_it_arrived(
+        completing, monkeypatch, told):
     monkeypatch.setattr(monitor_notice, "concluded",
-                        lambda user_id, org_id, data: completing["concluded"].append(data["incident_id"]))
+                        lambda user_id, org_id, data: completing["concluded"].append(data["incident_id"]) or told)
     dispatcher.notify_investigation_completed("u1", INCIDENT)
     assert completing["concluded"] == [INCIDENT]
     assert completing["routing"] == 1
+    assert completing["routed"]["monitor"]["maker_told"] is told
 
 
 def test_a_broken_maker_message_does_not_stop_the_routing_run(completing, monkeypatch):

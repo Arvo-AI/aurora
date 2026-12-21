@@ -140,9 +140,10 @@ def test_entries_reads_the_list(notified_db):
     assert notified.entries("org-1", INCIDENT) == []
 
 
-def test_entries_never_raises(notified_db):
+def test_a_failed_read_is_none_not_an_empty_record(notified_db):
+    # concluded() must tell "nothing sent yet" from "could not tell": the second must not send.
     notified_db.cursor.execute.side_effect = RuntimeError("db down")
-    assert notified.entries("org-1", INCIDENT) == []
+    assert notified.entries("org-1", INCIDENT) is None
 
 
 # --- cards ----------------------------------------------------------------------------------------
@@ -182,3 +183,17 @@ def test_a_plain_action_still_sends_both(cards):
         "send_slack_action_started_notification", "send_teams_action_started_notification",
         "send_slack_action_completed_notification", "send_teams_action_completed_notification",
     ]
+
+
+def test_a_maker_who_left_the_org_is_not_named_or_messaged():
+    from services.actions.monitor_incidents import _MONITOR_OF_SQL
+
+    assert "u.org_id = a.org_id" in " ".join(_MONITOR_OF_SQL.split())
+
+
+def test_a_monitor_run_that_failed_still_reports_it(cards):
+    # It opened no incident, so without the card nobody would learn the monitor is broken.
+    meta = {"source": "action", "action_id": "a1", "run_id": "r1", "monitor": True}
+    dispatcher.notify_action_started("u1", meta, "s1")
+    dispatcher.notify_action_completed("u1", meta, "s1", status="error", error_message="no credentials")
+    assert cards == ["send_slack_action_completed_notification", "send_teams_action_completed_notification"]

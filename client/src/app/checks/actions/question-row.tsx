@@ -102,7 +102,8 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          trigger_config: { interval_seconds: q.interval_seconds, monitor: true, notify_maker: next },
+          // The option alone: the server keeps the saved interval, which may be newer than this row's.
+          trigger_config: { notify_maker: next },
         }),
       });
       if (!res.ok) throw new Error(String(res.status));

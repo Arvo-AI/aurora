@@ -5,14 +5,15 @@ An entry is {"at", "via", "kind", "channel_id", "ts", "people", "by"}:
   kind    opened (the problem was found) or cause (the RCA concluded)
   people  Aurora user ids, or Slack ids for people with no Aurora account
   by      code, or routing (the routing agent chose)
-No phone number and no message text is stored.
+No phone number and no message text is stored. An entry says who Aurora sent the
+message to (for a laptop, whose laptop it was routed to), not that it was read or delivered.
 
 Neither function raises: a failed record must never stop a message.
 """
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from utils.auth.stateless_auth import _set_org_rls
 from utils.db.connection_pool import db_pool
@@ -43,8 +44,8 @@ def add(org_id: str, incident_id: str, entry: Dict[str, Any]) -> bool:
         return False
 
 
-def entries(org_id: str, incident_id: str) -> List[Dict[str, Any]]:
-    """Every entry for the incident, oldest first; [] when there are none or the read fails."""
+def entries(org_id: str, incident_id: str) -> Optional[List[Dict[str, Any]]]:
+    """Every entry for the incident, oldest first; [] when there are none, None when the read fails."""
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
             _set_org_rls(cur, org_id)
@@ -52,11 +53,11 @@ def entries(org_id: str, incident_id: str) -> List[Dict[str, Any]]:
             found = cur.fetchone()
     except Exception:
         logger.warning("[Notified] Could not read who was told about incident %s", incident_id, exc_info=True)
-        return []
+        return None
     value = found[0] if found else None
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
-            return []
+            return None
     return value if isinstance(value, list) else []

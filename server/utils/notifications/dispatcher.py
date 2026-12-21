@@ -664,7 +664,9 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
                 # The person who set up the monitor, when it asks for that (monitor_notice.py).
                 try:
                     from utils.notifications import monitor_notice
-                    monitor_notice.concluded(user_id, org_id, incident_data)
+                    told = monitor_notice.concluded(user_id, org_id, incident_data)
+                    # The routing run mentions the maker unless the cause reached them.
+                    incident_data['monitor'] = {**incident_data['monitor'], 'maker_told': told}
                 except Exception:
                     logger.exception("[Dispatcher] Could not send the monitor's maker the cause")
 
@@ -841,14 +843,18 @@ def notify_investigation_failed(user_id: str, incident_id: str, error_message: O
         logger.exception("[Dispatcher] Error in notify_investigation_failed")
 
 
-def _monitor_run(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
-    """A monitor's runs post no cards: a monitor tells people through the incident it opens."""
-    return bool(trigger_metadata and trigger_metadata.get('monitor'))
+def _quiet_monitor_run(trigger_metadata: Optional[Dict[str, Any]], status: str = 'success') -> bool:
+    """A monitor's runs post no cards: a monitor tells people through the incident it opens.
+
+    A run that failed still reports it, as before monitors were quiet: a monitor that
+    cannot run opens no incident, and would otherwise fail unseen.
+    """
+    return bool(trigger_metadata and trigger_metadata.get('monitor')) and status == 'success'
 
 
 def notify_action_started(user_id: str, trigger_metadata: Dict[str, Any], session_id: str) -> None:
     """Send notifications for action started event to email and Slack."""
-    if _monitor_run(trigger_metadata):
+    if _quiet_monitor_run(trigger_metadata):
         return
     try:
         org_id = get_org_id_for_user(user_id)
@@ -893,7 +899,7 @@ def notify_action_started(user_id: str, trigger_metadata: Dict[str, Any], sessio
 def notify_action_completed(user_id: str, trigger_metadata: Dict[str, Any], session_id: str,
                             status: str = 'success', error_message: Optional[str] = None) -> None:
     """Send notifications for action completed event to email and Slack."""
-    if _monitor_run(trigger_metadata):
+    if _quiet_monitor_run(trigger_metadata, status):
         return
     try:
         org_id = get_org_id_for_user(user_id)

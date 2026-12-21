@@ -65,7 +65,7 @@ def test_an_update_that_changes_the_schedule_keeps_the_mark(cur, body):
 
 
 def test_an_update_that_sends_no_config_at_all_keeps_the_mark(cur):
-    assert _saved_config(cur, MONITOR, {"trigger_config": None}) == {"monitor": True}
+    assert _saved_config(cur, MONITOR, {"trigger_config": None}) == MONITOR
 
 
 # --- nothing else becomes one -----------------------------------------------
@@ -119,3 +119,10 @@ def test_the_switch_on_the_monitor_row_turns_the_option_off(cur):
 def test_an_action_that_is_not_a_monitor_gets_no_option(cur):
     body = {"trigger_type": "on_schedule", "trigger_config": {"interval_seconds": 900, "notify_maker": True}}
     assert _saved_config(cur, {"interval_seconds": 600, "notify_maker": True}, body) == {"interval_seconds": 900}
+
+
+def test_the_switch_sends_the_option_alone_and_keeps_the_saved_interval(cur):
+    # The row may show an older interval than the one saved since: it must not write it back.
+    body = {"trigger_config": {"notify_maker": True}}
+    assert _saved_config(cur, {"interval_seconds": 3600, "monitor": True}, body) == \
+        {"interval_seconds": 3600, "monitor": True, "notify_maker": True}

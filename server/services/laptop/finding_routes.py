@@ -103,12 +103,13 @@ def open_choice(user_id: str, org_id: str, incident_id: Any) -> bool:
                 (str(incident_id), org_id, choose),
             )
             # A choice already on record (the incident was announced before) stands.
-            if not choose and cur.rowcount == 1:
-                _record(org_id, incident_id, people, "code")
-            return choose and cur.rowcount == 1
+            held = cur.rowcount == 1
     except Exception:
         logger.exception("[LaptopRouting] Could not hold the finding of incident %s", incident_id)
         return False
+    if held and not choose:
+        _record(org_id, incident_id, people, "code")  # after the commit, so a rollback leaves no entry
+    return choose and held
 
 
 def is_open(user_id: str, incident_id: Any) -> bool:
@@ -195,10 +196,13 @@ def finish(user_id: str, incident_id: Any) -> None:
                 "WHERE incident_id = %s AND decided_at IS NULL",
                 (str(incident_id),),
             )
-            if cur.rowcount and org_id:
-                _record(org_id, incident_id, _people(cur, org_id), "code")
-            if cur.rowcount:
+            settled = cur.rowcount
+            people = _people(cur, org_id) if settled and org_id else []
+            if settled:
                 logger.warning("[LaptopRouting] Incident %s: no choice was made, finding to every laptop",
                                incident_id)
     except Exception:
         logger.exception("[LaptopRouting] Could not finish the finding of incident %s", incident_id)
+        return
+    if people:
+        _record(org_id, incident_id, people, "code")  # after the commit

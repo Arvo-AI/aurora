@@ -82,8 +82,9 @@ def _keep_saved_mark(tc, saved):
 
     The mark is given when an Action is created. An update neither drops it (the monitor
     would keep running and be on no page) nor adds it (to a built-in Action, say). A
-    monitor's notify_maker is kept too unless the update sets it: the Actions page edits
-    a monitor's schedule without knowing the option.
+    monitor's interval and notify_maker are kept too unless the update sets them: the
+    Actions page edits the schedule without knowing the option, and the switch on a
+    monitor's row sends the option alone.
     """
     mark = marked_monitor(saved)
     if tc is None:
@@ -93,8 +94,9 @@ def _keep_saved_mark(tc, saved):
     kept = {key: value for key, value in tc.items() if key != "monitor"}
     if mark:
         kept["monitor"] = True
-        if NOTIFY_MAKER not in kept and saved.get(NOTIFY_MAKER) is True:
-            kept[NOTIFY_MAKER] = True
+        for key in ("interval_seconds", NOTIFY_MAKER):
+            if key not in kept and key in saved:
+                kept[key] = saved[key]
     return kept
 
 
@@ -252,7 +254,7 @@ def list_actions(user_id):
                            COALESCE(NULLIF(u.name, ''), u.email) AS created_by_name
                     FROM actions a
                     LEFT JOIN action_runs r ON r.action_id = a.id
-                    LEFT JOIN users u ON u.id = a.created_by
+                    LEFT JOIN users u ON u.id = a.created_by AND u.org_id = a.org_id
                     GROUP BY a.id, u.name, u.email
                     ORDER BY a.is_system DESC, a.created_at DESC
                 """)

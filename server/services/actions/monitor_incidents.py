@@ -186,7 +186,7 @@ _MONITOR_OF_SQL = """
            u.slack_team_id, u.slack_user_id, a.trigger_config
     FROM action_runs r
     JOIN actions a ON a.id = r.action_id AND a.org_id = r.org_id
-    LEFT JOIN users u ON u.id = a.created_by
+    LEFT JOIN users u ON u.id = a.created_by AND u.org_id = a.org_id
     WHERE r.incident_id = %s AND r.""" + _IS_OPENER + """
     LIMIT 1
 """
@@ -197,6 +197,7 @@ def monitor_of(cur, incident_id: str) -> Optional[Dict[str, Any]]:
 
     None for an incident an alert or a person opened, and for one a monitor run
     was only added to. cur must already have the incident's org set (row security).
+    A maker who has left the org is not named, and has no Slack account to be sent to.
     """
     cur.execute(_MONITOR_OF_SQL, (incident_id,))
     row = cur.fetchone()

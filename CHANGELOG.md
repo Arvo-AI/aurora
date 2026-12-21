@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when a rule in the Slack memory names one. It never uses @channel, @here or
   @everyone. Each
   incident keeps a record of every message, text and laptop notice sent about
-  it. Monitor runs no longer post "Action Started" / "Action Complete" cards.
+  it. Monitor runs no longer post "Action Started" / "Action Complete" cards,
+  except a run that fails.
   Mentioning a Slack group needs the new `usergroups:read` bot scope: add it
   to your Slack app and reinstall it. Until then groups are not mentioned and
   everything else works.

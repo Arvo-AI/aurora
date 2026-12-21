@@ -21,10 +21,12 @@ SLACK = tr.SPECS["slack"]
 TEAMS = tr.SPECS["teams"]
 
 
-def _monitor(notify_maker=False):
+def _monitor(notify_maker=False, maker_told=None):
     return {"action_id": "a1", "name": "Orders DB disk", "instructions": "Watch the orders database disk. " * 40,
             "maker_id": "maker-1", "maker_name": "Sam Lee", "maker_email": "sam@example.com",
-            "maker_slack_team_id": "T1", "maker_slack_user_id": "U1", "notify_maker": notify_maker}
+            "maker_slack_team_id": "T1", "maker_slack_user_id": "U1", "notify_maker": notify_maker,
+            # What the dispatcher adds: whether the cause reached the maker by direct message.
+            "maker_told": notify_maker if maker_told is None else maker_told}
 
 
 def _incident(monitor):
@@ -74,6 +76,12 @@ def test_what_it_says_of_the_maker_follows_the_monitors_option():
     assert "Do not mention the person who made the monitor" not in off
     assert on.count(tr._MAKER_ON_LIST) == 2  # after the text section and the laptop section
     assert tr._MAKER_ON_LIST not in off
+
+
+def test_a_maker_the_cause_did_not_reach_may_be_mentioned():
+    prompt = tr._build_prompt(_incident(_monitor(notify_maker=True, maker_told=False)), "", [SLACK])
+    assert "Do not mention the person who made the monitor" not in prompt
+    assert "has already been sent the conclusion directly." not in prompt
 
 
 def test_teams_keeps_its_own_section_for_a_monitors_incident():

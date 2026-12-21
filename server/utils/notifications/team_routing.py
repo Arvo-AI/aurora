@@ -171,7 +171,7 @@ def _policy_section(spec: PlatformRoutingSpec, source_type: str,
         where = " (%s)" % incidents_channel if incidents_channel else ""
         none_relevant = (f"If no team channel is relevant, use the main incidents channel{where}. "
                          "Post nothing only when the memory says to stay quiet.")
-        mentions = _monitor_mentions(bool(monitor.get("notify_maker")))
+        mentions = _monitor_mentions(bool(monitor.get("maker_told")))
         channel_rule = (
             "No provider alert exists for this incident, so there is nothing to reply under. "
             "Post one new message. In the main incidents channel it may be a new top-level message."
@@ -317,7 +317,7 @@ def _monitor_block(monitor: Optional[Dict[str, Any]]) -> str:
     if not monitor:
         return ""
     told = (" The person named in \"made by\" made the monitor and has already been sent the "
-            "conclusion directly." if monitor.get("notify_maker")
+            "conclusion directly." if monitor.get("maker_told")
             else " The person named in \"made by\" made the monitor.")
     return (
         "\n<<MONITOR>>\n"
