@@ -1,0 +1,367 @@
+"""SQL Server connector: databases, and the approved queries that may run on them.
+
+Blueprint: sqlserver_bp
+Prefix: /sqlserver
+"""
+
+from __future__ import annotations
+
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from flask import Blueprint, jsonify, request
+
+from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
+from connectors.sqlserver_connector import client, databases, queries
+from routes.audit_routes import record_audit_event
+from utils.auth.rbac_decorators import require_permission
+from utils.auth.stateless_auth import get_org_id_from_request
+from utils.log_sanitizer import hash_for_log
+from utils.secrets.secret_ref_utils import delete_user_secret
+
+logger = logging.getLogger(__name__)
+
+sqlserver_bp = Blueprint("sqlserver", __name__)
+
+_BUSY = "Another change to SQL Server databases is in progress. Try again in a moment."
+_NOT_GRANTED = "Your role or team was not granted SQL Server. Ask an admin to change it on the Access tab."
+_LOAD_FAILED = "Failed to load SQL Server databases"
+
+
+def _denied():
+    return jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403
+
+
+def _text(payload: Dict[str, Any], key: str, label: str, limit: int = 256) -> str:
+    value = payload.get(key)
+    value = value.strip() if isinstance(value, str) else ""
+    if not value or len(value) > limit or any(ord(ch) < 32 for ch in value):
+        raise queries.InvalidInput(f"{label} is required")
+    return value
+
+
+def _incoming(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The form's fields, checked. The password may be blank when updating a database."""
+    host = _text(payload, "host", "Host")
+    if not client.valid_host(host):
+        raise queries.InvalidInput("Host: a host name or IP address, with no port or instance name")
+    try:
+        port = databases.clamp(payload.get("port"), 1433, 1, 65535)
+        timeout = databases.clamp(
+            payload.get("timeoutSeconds"), databases.DEFAULT_TIMEOUT_SECONDS, 1, databases.MAX_TIMEOUT_SECONDS,
+        )
+        row_limit = databases.clamp(payload.get("rowLimit"), databases.DEFAULT_ROW_LIMIT, 1, databases.MAX_ROW_LIMIT)
+    except (TypeError, ValueError):
+        raise queries.InvalidInput(
+            f"Port 1-65535, timeout 1-{databases.MAX_TIMEOUT_SECONDS} seconds, "
+            f"row limit 1-{databases.MAX_ROW_LIMIT}"
+        ) from None
+    password = payload.get("password")
+    # Not stripped: spaces can be part of a password.
+    if password is not None and (not isinstance(password, str) or len(password) > 500):
+        raise queries.InvalidInput("Password is invalid")
+    name = payload.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if len(name) > databases.MAX_NAME_LENGTH or any(ord(ch) < 32 for ch in name):
+        raise queries.InvalidInput("Name is invalid")
+    return {
+        "name": name or None,
+        "host": host,
+        "port": port,
+        "database": _text(payload, "database", "Database", 128),
+        "username": _text(payload, "username", "Login", 128),
+        "password": password or "",
+        "trust_server_certificate": bool(payload.get("trustServerCertificate")),
+        "timeout_seconds": timeout,
+        "row_limit": row_limit,
+    }
+
+
+def _listing(user_id: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    items = []
+    for record in records:
+        if databases.allowed(user_id, record["account_id"]):
+            items.append({**databases.summary(record), "allowed": True})
+        else:
+            # Enough to know it exists, nothing about where it is.
+            items.append({
+                "accountId": record["account_id"],
+                "displayName": record.get("name") or "A database your team was not granted",
+                "allowed": False,
+            })
+    return {"connected": bool(records), "databases": items}
+
+
+@sqlserver_bp.route("/status", methods=["GET"])
+@require_permission("connectors", "read")
+def status(user_id):
+    return jsonify(_listing(user_id, databases.list_databases(user_id)))
+
+
+@sqlserver_bp.route("/connect", methods=["POST"])
+@require_permission("connectors", "write")
+def connect(user_id):
+    """Add a database, or update one with the same host, port and database name."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
+    try:
+        incoming = _incoming(payload)
+    except queries.InvalidInput as exc:
+        return jsonify({"error": exc.message}), 400
+    account_id = databases.account_id_for(incoming["host"], incoming["port"], incoming["database"])
+
+    try:
+        with databases.databases_lock(user_id):
+            failure, replaced = _store_database(user_id, incoming, account_id)
+    except databases.DatabasesBusyError:
+        return jsonify({"error": _BUSY}), 409
+    if failure:
+        return failure
+
+    clear_credentials_cache(user_id)
+    body = _listing(user_id, databases.list_databases(user_id))
+    body.update({"success": True, "replaced": replaced, "accountId": account_id})
+    return jsonify(body)
+
+
+def _load_for_change(user_id: str):
+    """(records, None), or (None, error response) when Vault cannot be read: never taken for 'none yet'."""
+    try:
+        return databases.list_databases(user_id, raise_on_error=True), None
+    except Exception:
+        logger.exception("[SQLServer] Failed to load databases for user %s", hash_for_log(user_id))
+        return None, (jsonify({"error": _LOAD_FAILED}), 500)
+
+
+def _name_taken(existing: List[Dict[str, Any]], name: Optional[str], account_id: str) -> bool:
+    wanted = (name or "").lower()
+    return bool(wanted) and any(
+        (r.get("name") or "").lower() == wanted and r["account_id"] != account_id for r in existing
+    )
+
+
+def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str):
+    """(error response or None, whether an existing database was replaced). Runs under the lock."""
+    existing, failure = _load_for_change(user_id)
+    if failure:
+        return failure, False
+    current = next((r for r in existing if r["account_id"] == account_id), None)
+    # Updating a database is managing it: the caller must be granted it.
+    if current is not None and not databases.allowed(user_id, account_id):
+        return _denied(), False
+    if not incoming["password"]:
+        if current is None:
+            return (jsonify({"error": "Password is required"}), 400), False
+        incoming["password"] = current["password"]
+    if _name_taken(existing, incoming["name"], account_id):
+        return (jsonify({"error": "Another database already uses that name"}), 409), False
+
+    try:
+        facts = client.probe(client.Target.from_record({**incoming, "account_id": account_id}))
+    except client.SQLServerError as exc:
+        logger.info("[SQLServer] Connect check failed (%s) for user %s", exc.kind, hash_for_log(user_id))
+        return (jsonify({"error": exc.message}), 400), False
+
+    record = {
+        **incoming,
+        "name": incoming["name"] or (current or {}).get("name"),
+        **facts,
+        "validated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    records = [record if r["account_id"] == account_id else r for r in existing]
+    if current is None:
+        records.append(record)
+    try:
+        databases.store_databases(user_id, records)
+    except Exception:
+        logger.exception("[SQLServer] Failed to store databases for user %s", hash_for_log(user_id))
+        return (jsonify({"error": "Failed to store the SQL Server login"}), 500), False
+    return None, current is not None
+
+
+@sqlserver_bp.route("/disconnect", methods=["DELETE"])
+@require_permission("connectors", "write")
+def disconnect(user_id):
+    """Remove one database (?account=id), or every database the caller was granted."""
+    selector = request.args.get("account")
+    if selector is not None and not selector.strip():
+        return jsonify({"error": "Name a database, or leave the selector out to remove all of yours"}), 400
+    try:
+        with databases.databases_lock(user_id):
+            failure, remaining = _remove_databases(user_id, selector)
+        if failure:
+            return failure
+    except databases.DatabasesBusyError:
+        return jsonify({"error": _BUSY}), 409
+    except Exception:
+        logger.exception("[SQLServer] Failed to disconnect for user %s", hash_for_log(user_id))
+        return jsonify({"error": "Failed to disconnect SQL Server"}), 500
+    clear_credentials_cache(user_id)
+    body = _listing(user_id, remaining)
+    body["success"] = True
+    return jsonify(body)
+
+
+def _removal(user_id: str, records: List[Dict[str, Any]], selector: Optional[str]):
+    """(account ids to remove, None), or (None, error response)."""
+    granted = [r for r in records if databases.allowed(user_id, r["account_id"])]
+    if not selector:
+        if records and not granted:
+            return None, _denied()
+        return {r["account_id"] for r in granted}, None
+    match = databases.find(records, selector)
+    if match is None:
+        return None, (jsonify({"error": "No connected database has that id"}), 404)
+    if match not in granted:
+        return None, _denied()
+    return {match["account_id"]}, None
+
+
+def _remove_databases(user_id: str, selector: Optional[str]):
+    """(error response or None, the databases left). Runs under the lock."""
+    records, failure = _load_for_change(user_id)
+    if failure:
+        return failure, []
+    removed, failure = _removal(user_id, records, selector)
+    if failure:
+        return failure, []
+    remaining = [r for r in records if r["account_id"] not in removed]
+    if remaining:
+        databases.store_databases(user_id, remaining)
+        return None, remaining
+    databases.retire_connections(user_id)
+    vault_ok, rows = delete_user_secret(user_id, databases.PROVIDER)
+    if not vault_ok and rows == 0:
+        logger.error("[SQLServer] Disconnect failed for user %s", hash_for_log(user_id))
+        return (jsonify({"error": "Failed to disconnect SQL Server"}), 500), []
+    return None, []
+
+
+@sqlserver_bp.route("/queries", methods=["GET"])
+@require_permission("connectors", "read")
+def list_queries(user_id):
+    if not databases.allowed(user_id):
+        return _denied()
+    return jsonify({"queries": queries.list_queries(user_id)})
+
+
+def _compile_problem(user_id: str, fields: Dict[str, Any]) -> Optional[str]:
+    """Why this query cannot be saved, or None once it compiles on one of the caller's databases.
+
+    One database is enough: a query written for one schema need not compile on another.
+    """
+    records = [r for r in databases.list_databases(user_id) if databases.allowed(user_id, r["account_id"])]
+    if not records:
+        return "Connect a database first, so the query can be checked before it is saved"
+
+    def check(record):
+        try:
+            return record, client.compile_error(client.Target.from_record(record), fields["sql"], fields["params"]), None
+        except client.SQLServerError as exc:
+            return record, None, exc.message
+
+    with ThreadPoolExecutor(max_workers=min(4, len(records))) as pool:
+        results = list(pool.map(check, records))
+    if any(error is None and unreachable is None for _r, error, unreachable in results):
+        return None
+    compiled = [(r, e) for r, e, unreachable in results if unreachable is None]
+    if compiled:
+        record, error = compiled[0]
+        return f"It does not compile on {databases.display_name(record)}: {error}"
+    record, _e, unreachable = results[0]
+    return f"Could not check it: {databases.display_name(record)} did not answer. {unreachable}"
+
+
+def _audit_query(user_id: str, action: str, query: Dict[str, Any]) -> None:
+    record_audit_event(
+        get_org_id_from_request() or "", user_id, action, "sqlserver_query", str(query["id"]),
+        {"name": query["name"], "sql": query["sql"], "params": query["params"]}, request,
+    )
+
+
+@sqlserver_bp.route("/queries", methods=["POST"])
+@require_permission("connectors", "write")
+def save_query(user_id):
+    """Add an approved query, or change one (``id`` in the body). It must compile first."""
+    if not databases.allowed(user_id):
+        return _denied()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
+    query_id = payload.get("id")
+    if query_id is not None and (not isinstance(query_id, int) or isinstance(query_id, bool)):
+        return jsonify({"error": "id must be a number"}), 400
+    try:
+        fields = queries.clean(payload)
+    except queries.InvalidInput as exc:
+        return jsonify({"error": exc.message}), 400
+    problem = _compile_problem(user_id, fields)
+    if problem:
+        return jsonify({"error": problem, "code": "DOES_NOT_COMPILE"}), 400
+    try:
+        saved = queries.save_query(user_id, query_id, fields)
+    except queries.QueryNameTaken:
+        return jsonify({"error": "Another approved query already has that name"}), 409
+    if saved is None:
+        return jsonify({"error": "No such query"}), 404
+    _audit_query(user_id, "sql_query_saved", saved)
+    return jsonify({"query": saved})
+
+
+@sqlserver_bp.route("/queries/<int:query_id>", methods=["DELETE"])
+@require_permission("connectors", "write")
+def delete_query(user_id, query_id):
+    if not databases.allowed(user_id):
+        return _denied()
+    deleted = queries.delete_query(user_id, query_id)
+    if deleted is None:
+        return jsonify({"error": "No such query"}), 404
+    _audit_query(user_id, "sql_query_deleted", deleted)
+    return jsonify({"success": True})
+
+
+_LOG_ACTIONS = ("sql_query_run", "sql_query_saved", "sql_query_deleted")
+_LOG_LIMIT = 200
+
+
+@sqlserver_bp.route("/runs", methods=["GET"])
+@require_permission("admin", "access")
+def query_log(user_id):
+    """The latest runs and approved-query changes, with who did each, for admins."""
+    from utils.db.connection_pool import db_pool
+
+    org_id = get_org_id_from_request()
+    if not org_id:
+        return jsonify({"events": []})
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        # No RLS needed — audit_log is not RLS-protected; scoped by org_id here.
+        cur.execute(
+            "SELECT a.id, a.created_at, a.action, a.detail, COALESCE(u.email, a.user_id)"
+            " FROM audit_log a LEFT JOIN users u ON u.id = a.user_id"
+            " WHERE a.org_id = %s AND a.action = ANY(%s)"
+            " ORDER BY a.created_at DESC LIMIT %s",
+            (org_id, list(_LOG_ACTIONS), _LOG_LIMIT),
+        )
+        rows = cur.fetchall()
+    events = []
+    for event_id, created_at, action, detail, who in rows:
+        detail = detail if isinstance(detail, dict) else {}
+        events.append({
+            "id": event_id,
+            "at": created_at.isoformat() if created_at else None,
+            "action": action,
+            "who": who,
+            "query": detail.get("query") or detail.get("name"),
+            "database": detail.get("database"),
+            "sql": detail.get("sql"),
+            "params": detail.get("params") or {},
+            "outcome": detail.get("outcome"),
+            "rows": detail.get("rows"),
+            "truncated": bool(detail.get("truncated")),
+            "durationMs": detail.get("duration_ms"),
+            "error": detail.get("error"),
+        })
+    return jsonify({"events": events})

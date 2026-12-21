@@ -1,0 +1,203 @@
+"""The SQL Server client: connection string, parameters, limits and error wording.
+
+pyodbc needs the ODBC driver manager, which a test runner may not have, so a
+stand-in module is installed for each test.
+"""
+
+import sys
+import types
+
+import pytest
+
+from connectors.sqlserver_connector import client
+
+
+class FakeError(Exception):
+    pass
+
+
+class FakeCursor:
+    def __init__(self, sets=None, error=None):
+        # Each result set is (description or None, rows).
+        self.sets = list(sets or [])
+        self.error = error
+        self.executed = []
+        self.cancelled = False
+        self.closed = False
+        self.fetch_sizes = []
+
+    def execute(self, statement, values=None):
+        self.executed.append((statement, values))
+        if self.error:
+            raise self.error
+
+    @property
+    def description(self):
+        return self.sets[0][0] if self.sets else None
+
+    def nextset(self):
+        self.sets.pop(0)
+        return bool(self.sets)
+
+    def fetchmany(self, size):
+        self.fetch_sizes.append(size)
+        return self.sets[0][1][:size]
+
+    def cancel(self):
+        self.cancelled = True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeConn:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+
+@pytest.fixture(autouse=True)
+def fake_pyodbc(monkeypatch):
+    module = types.ModuleType("pyodbc")
+    module.Error = FakeError
+    monkeypatch.setitem(sys.modules, "pyodbc", module)
+    return module
+
+
+TARGET = client.Target(host="db.internal", port=1433, database="orders", username="reader", password="p;w}d")
+
+
+def test_every_value_is_braced_so_a_semicolon_cannot_add_a_keyword():
+    text = client.connection_string(TARGET)
+    assert "PWD={p;w}}d};" in text
+    assert "SERVER={tcp:db.internal,1433};" in text
+    assert "Encrypt=yes;" in text
+    assert "TrustServerCertificate=no;" in text
+
+
+def test_trusting_the_certificate_is_opt_in():
+    trusting = client.Target(**{**TARGET.__dict__, "trust_server_certificate": True})
+    assert "TrustServerCertificate=yes;" in client.connection_string(trusting)
+
+
+@pytest.mark.parametrize("host", ["db.internal", "10.0.0.5", "orders.abc.eu-west-1.rds.amazonaws.com"])
+def test_host_names_and_addresses_are_accepted(host):
+    assert client.valid_host(host)
+
+
+@pytest.mark.parametrize("host", ["", "db;Trusted_Connection=yes", "db\\instance", "db,1433", "-db", "db internal"])
+def test_anything_else_in_the_host_is_refused(host):
+    assert not client.valid_host(host)
+
+
+def test_parameters_are_declared_and_passed_as_values_never_as_sql():
+    statement, values = client._statement("SELECT * FROM t WHERE id = @id", {"id": "1; DROP TABLE t"})
+    assert statement == "EXEC sp_executesql ?, ?, @id = ?"
+    assert values == ["SELECT * FROM t WHERE id = @id", "@id nvarchar(4000)", "1; DROP TABLE t"]
+
+
+def test_a_parameter_name_that_is_not_an_identifier_is_refused():
+    with pytest.raises(client.SQLServerError):
+        client._statement("SELECT 1", {"id = 1; --": "x"})
+
+
+def test_run_returns_the_first_result_set_that_has_columns():
+    cursor = FakeCursor(sets=[(None, []), ([("id",), ("status",)], [(1, "open"), (2, "done")])])
+    result = client.run(FakeConn(cursor), "SET NOCOUNT ON; SELECT id, status FROM t", {}, row_limit=10)
+    assert result == {"columns": ["id", "status"], "rows": [[1, "open"], [2, "done"]], "row_count": 2, "truncated": False}
+    assert cursor.closed
+
+
+def test_every_run_turns_noexec_off_first():
+    # A pooled session can come back from a compile check with NOEXEC still on.
+    cursor = FakeCursor(sets=[([("id",)], [(1,)])])
+    client.run(FakeConn(cursor), "SELECT 1 AS id", {}, row_limit=10)
+    assert cursor.executed[0] == ("SET NOEXEC OFF", None)
+
+
+def test_run_stops_at_the_row_limit_and_says_so():
+    rows = [(i,) for i in range(10)]
+    cursor = FakeCursor(sets=[([("id",)], rows)])
+    result = client.run(FakeConn(cursor), "SELECT id FROM t", {}, row_limit=3)
+    assert cursor.fetch_sizes == [4]
+    assert result["rows"] == [[0], [1], [2]]
+    assert result["truncated"] is True
+    assert cursor.cancelled
+
+
+def test_a_query_with_no_result_set_returns_no_rows():
+    cursor = FakeCursor(sets=[(None, [])])
+    assert client.run(FakeConn(cursor), "UPDATE t SET x = 1", {}, 10)["rows"] == []
+
+
+def test_the_driver_timeout_is_reported_as_a_timeout():
+    cursor = FakeCursor(error=FakeError("HYT00", "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired (0) (SQLExecDirectW)"))
+    conn = FakeConn(cursor)
+    with pytest.raises(client.SQLServerError) as raised:
+        client.run(conn, "WAITFOR DELAY '00:01:00'", {}, 10)
+    assert raised.value.kind == "timeout"
+
+
+def test_a_sql_error_shows_sql_servers_own_message():
+    cursor = FakeCursor(error=FakeError(
+        "42S22", "[42S22] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Invalid column name 'nope'. (207) (SQLExecDirectW)",
+    ))
+    conn = FakeConn(cursor)
+    with pytest.raises(client.SQLServerError) as raised:
+        client.run(conn, "SELECT nope FROM t", {}, 10)
+    assert raised.value.kind == "sql"
+    assert raised.value.message == "Invalid column name 'nope'."
+
+
+def test_a_failed_login_never_repeats_the_driver_text(fake_pyodbc):
+    def refuse(*_args, **_kwargs):
+        raise FakeError("28000", "[28000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Login failed for user 'reader'. (18456)")
+
+    fake_pyodbc.connect = refuse
+    with pytest.raises(client.SQLServerError) as raised:
+        client.connect(TARGET, 30)
+    assert raised.value.kind == "auth"
+    assert "p;w}d" not in raised.value.message
+
+
+def test_an_untrusted_certificate_says_how_to_connect_anyway(fake_pyodbc):
+    def refuse(*_args, **_kwargs):
+        raise FakeError("08001", "[08001] [Microsoft][ODBC Driver 18 for SQL Server]SSL Provider: certificate verify failed (-1)")
+
+    fake_pyodbc.connect = refuse
+    with pytest.raises(client.SQLServerError) as raised:
+        client.connect(TARGET, 30)
+    assert raised.value.kind == "tls"
+    assert "Trust the server certificate" in raised.value.message
+
+
+def test_an_unreachable_server_names_the_host_and_port(fake_pyodbc):
+    def refuse(*_args, **_kwargs):
+        raise FakeError("HYT00", "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Login timeout expired (0)")
+
+    fake_pyodbc.connect = refuse
+    with pytest.raises(client.SQLServerError) as raised:
+        client.connect(TARGET, 30)
+    assert raised.value.kind == "network"
+    assert "db.internal:1433" in raised.value.message
+
+
+def test_the_query_timeout_is_set_on_the_connection(fake_pyodbc):
+    class Conn:
+        timeout = 0
+
+    fake_pyodbc.connect = lambda *_a, **_k: Conn()
+    assert client.connect(TARGET, 17).timeout == 17
+
+
+def test_values_are_made_safe_to_show():
+    import datetime
+    import decimal
+
+    assert client._cell(decimal.Decimal("12.3400")) == "12.3400"
+    assert client._cell(datetime.datetime(2026, 12, 21, 9, 30)) == "2026-12-21T09:30:00"
+    assert client._cell(b"\x01\xab") == "0x01AB"
+    assert client._cell("x" * 3000).endswith("…")
+    assert len(client._cell("x" * 3000)) == client.MAX_CELL_CHARS + 1

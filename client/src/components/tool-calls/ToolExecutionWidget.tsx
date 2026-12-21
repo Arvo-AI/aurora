@@ -25,6 +25,7 @@ import {
   parseAwsSuggestCommand,
   parseCorootCommand,
   parseRabbitMQCommand,
+  parseSQLServerCommand,
   parseNewRelicCommand,
   parseCloudflareCommand,
   parseElasticCommand,
@@ -196,6 +197,9 @@ const ToolExecutionWidget = ({ tool, className, sendMessage, sendRaw, onToolUpda
   }
   else if (tool.tool_name.startsWith("rabbitmq_")) {
     command = parseRabbitMQCommand(tool.tool_name, normalizedInput)
+  }
+  else if (tool.tool_name.startsWith("sqlserver_")) {
+    command = parseSQLServerCommand(tool.tool_name, normalizedInput)
   }
   // New Relic tools parsing
   else if (tool.tool_name === "query_newrelic" && typeof command === "string" && command.trim().startsWith("{")) {

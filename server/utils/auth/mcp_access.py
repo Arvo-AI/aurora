@@ -35,7 +35,7 @@ _PATH_CONNECTORS = {
         "bitbucket", "cloudbees", "confluence", "coroot", "datadog", "dynatrace",
         "elastic", "github", "gitlab", "grafana", "incidentio", "jenkins", "jira",
         "netdata", "newrelic", "notion", "opsgenie", "pagerduty", "rabbitmq",
-        "sentry", "servicenow", "sharepoint", "spinnaker", "splunk", "thousandeyes",
+        "sentry", "servicenow", "sharepoint", "spinnaker", "splunk", "sqlserver", "thousandeyes",
         "bigpanda", "gcpmonitoring", "ocimonitoring", "vercel",
     )
 }

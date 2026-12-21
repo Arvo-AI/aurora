@@ -68,6 +68,7 @@ _NAMES = {
     "bigpanda": "BigPanda",
     "sharepoint": "SharePoint",
     "cloudwatch": "CloudWatch",
+    "sqlserver": "SQL Server",
 }
 
 

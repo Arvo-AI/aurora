@@ -122,6 +122,8 @@ _TOOL_NAME_MAPPING: Dict[str, str] = {
     "coroot_get_node_detail": "Coroot Node Detail",
     "coroot_get_costs": "Coroot Costs",
     "coroot_get_risks": "Coroot Risks",
+    "sqlserver_list_queries": "SQL Server Approved Queries",
+    "sqlserver_run_query": "SQL Server Query",
     "rabbitmq_get_overview": "RabbitMQ Overview",
     "rabbitmq_list_nodes": "RabbitMQ Nodes",
     "rabbitmq_list_queues": "RabbitMQ Queues",

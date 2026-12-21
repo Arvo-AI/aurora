@@ -1,0 +1,157 @@
+"""Approved queries: the only SQL Aurora runs against SQL Server.
+
+An admin saves each one with a name. The agent runs one by name and supplies
+only parameter values, never SQL text.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional
+
+from connectors.sqlserver_connector.client import PARAM_NAME
+from utils.auth.stateless_auth import set_rls_context
+from utils.db.connection_pool import db_pool
+
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
+MAX_DESCRIPTION = 500
+MAX_SQL = 20_000
+MAX_PARAMS = 10
+_LOG = "[SQLServerQueries]"
+_COLUMNS = "id, name, description, sql_text, params, updated_by, updated_at"
+
+
+class QueryNameTaken(Exception):
+    pass
+
+
+class InvalidInput(ValueError):
+    """A form field to fix. ``message`` is written for the person filling in the form."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of a query from the editor. Raises InvalidInput with what to fix."""
+    name = payload.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if not NAME.match(name):
+        raise InvalidInput("Name: up to 80 letters, digits, spaces, dots, dashes or underscores")
+    description = payload.get("description") or ""
+    if not isinstance(description, str) or len(description) > MAX_DESCRIPTION:
+        raise InvalidInput(f"Description: up to {MAX_DESCRIPTION} characters")
+    sql = payload.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        raise InvalidInput("SQL is required")
+    if len(sql) > MAX_SQL:
+        raise InvalidInput(f"SQL: up to {MAX_SQL} characters")
+    return {"name": name, "description": description.strip(), "sql": sql, "params": _params(payload.get("params"))}
+
+
+def _params(raw_params: Any) -> List[str]:
+    """Declared parameter names, without a leading @."""
+    raw_params = raw_params or []
+    if not isinstance(raw_params, list) or not all(isinstance(p, str) for p in raw_params):
+        raise InvalidInput("Parameters must be a list of names")
+    params: List[str] = []
+    for raw in raw_params:
+        param = raw.strip().lstrip("@")
+        if not param:
+            continue
+        if not PARAM_NAME.match(param):
+            raise InvalidInput(f"Parameter {raw}: letters, digits and underscores, not starting with a digit")
+        if param.lower() in (p.lower() for p in params):
+            raise InvalidInput(f"Parameter {param} is listed twice")
+        params.append(param)
+    if len(params) > MAX_PARAMS:
+        raise InvalidInput(f"Up to {MAX_PARAMS} parameters")
+    return params
+
+
+def _row(row) -> Dict[str, Any]:
+    params = row[4] if isinstance(row[4], list) else json.loads(row[4] or "[]")
+    return {
+        "id": row[0],
+        "name": row[1],
+        "description": row[2] or "",
+        "sql": row[3],
+        "params": params,
+        "updatedBy": row[5],
+        "updatedAt": row[6].isoformat() if row[6] else None,
+    }
+
+
+def list_queries(user_id: str) -> List[Dict[str, Any]]:
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        if not org_id:
+            return []
+        cur.execute(
+            f"SELECT {_COLUMNS} FROM sqlserver_queries WHERE org_id = %s ORDER BY lower(name)",
+            (org_id,),
+        )
+        return [_row(r) for r in cur.fetchall()]
+
+
+def get_query(user_id: str, name: str) -> Optional[Dict[str, Any]]:
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        if not org_id:
+            return None
+        cur.execute(
+            f"SELECT {_COLUMNS} FROM sqlserver_queries WHERE org_id = %s AND lower(name) = lower(%s)",
+            (org_id, (name or "").strip()),
+        )
+        row = cur.fetchone()
+        return _row(row) if row else None
+
+
+def save_query(user_id: str, query_id: Optional[int], fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Insert, or update query_id. None when query_id is not this org's."""
+    import psycopg2
+
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        if not org_id:
+            return None
+        values = (fields["name"], fields["description"], fields["sql"], json.dumps(fields["params"]), user_id)
+        try:
+            if query_id is None:
+                cur.execute(
+                    "INSERT INTO sqlserver_queries"
+                    " (org_id, name, description, sql_text, params, created_by, updated_by)"
+                    " VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)"
+                    f" RETURNING {_COLUMNS}",
+                    (org_id, *values, user_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE sqlserver_queries SET name = %s, description = %s, sql_text = %s,"
+                    " params = %s::jsonb, updated_by = %s, updated_at = NOW()"
+                    f" WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}",
+                    (*values, query_id, org_id),
+                )
+        except psycopg2.errors.UniqueViolation:
+            conn.rollback()
+            raise QueryNameTaken(fields["name"]) from None
+        row = cur.fetchone()
+        conn.commit()
+        return _row(row) if row else None
+
+
+def delete_query(user_id: str, query_id: int) -> Optional[Dict[str, Any]]:
+    """The deleted query, or None when it is not this org's."""
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        org_id = set_rls_context(cur, conn, user_id, log_prefix=_LOG)
+        if not org_id:
+            return None
+        cur.execute(
+            f"DELETE FROM sqlserver_queries WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}",
+            (query_id, org_id),
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return _row(row) if row else None

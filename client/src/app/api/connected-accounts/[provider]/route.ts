@@ -26,6 +26,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'sharepoint',
   'spinnaker',
   'splunk',
+  'sqlserver',
   'thousandeyes',
   'vercel',
 ])

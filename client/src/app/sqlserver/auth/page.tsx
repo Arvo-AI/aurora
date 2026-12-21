@@ -1,0 +1,219 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useToast } from "@/hooks/use-toast";
+import { useUser } from "@/hooks/useAuthHooks";
+import { isAdmin as checkAdmin } from "@/lib/roles";
+import { apiErrorMessage } from "@/lib/services/api-client";
+import {
+  sqlserverService,
+  type ApprovedQuery,
+  type QueryLogEvent,
+  type SQLServerConnectPayload,
+  type SQLServerStatus,
+} from "@/lib/services/sqlserver";
+import ConnectorAuthGuard from "@/components/connectors/ConnectorAuthGuard";
+import { SQLServerDatabases } from "@/components/sqlserver/SQLServerDatabases";
+import { SQLServerQueries } from "@/components/sqlserver/SQLServerQueries";
+import { SQLServerQueryLog } from "@/components/sqlserver/SQLServerQueryLog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+
+function announce(connected: boolean) {
+  if (typeof window === "undefined") return;
+  if (connected) localStorage.setItem("isSQLServerConnected", "true");
+  else localStorage.removeItem("isSQLServerConnected");
+  window.dispatchEvent(new CustomEvent("providerStateChanged"));
+  window.dispatchEvent(new Event("sqlserverStateChanged"));
+}
+
+export default function SQLServerAuthPage() {
+  const { toast } = useToast();
+  const { user } = useUser();
+  const admin = checkAdmin(user?.role);
+  const [status, setStatus] = useState<SQLServerStatus>({ connected: false, databases: [] });
+  const [queries, setQueries] = useState<ApprovedQuery[]>([]);
+  const [log, setLog] = useState<QueryLogEvent[]>([]);
+  const [logLoading, setLogLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<ApprovedQuery | null>(null);
+
+  const granted = status.databases.some((db) => db.allowed);
+
+  const loadQueries = useCallback(async () => {
+    try {
+      setQueries(await sqlserverService.listQueries());
+    } catch {
+      // A caller outside the team is refused; the page says so below.
+      setQueries([]);
+    }
+  }, []);
+
+  const loadLog = useCallback(async () => {
+    setLogLoading(true);
+    try {
+      setLog(await sqlserverService.queryLog());
+    } catch {
+      setLog([]);
+    } finally {
+      setLogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const next = await sqlserverService.getStatus();
+        setStatus(next);
+        announce(next.connected);
+      } catch (error) {
+        toast({ title: "Unable to load SQL Server", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
+      } finally {
+        setLoaded(true);
+      }
+      await loadQueries();
+    })();
+  }, [toast, loadQueries]);
+
+  useEffect(() => {
+    if (admin) void loadLog();
+  }, [admin, loadLog]);
+
+  /** Resolves to SQL Server's reason when it refused, or null once saved. */
+  const saveDatabase = async (payload: SQLServerConnectPayload): Promise<string | null> => {
+    setBusy(true);
+    try {
+      const result = await sqlserverService.connect(payload);
+      setStatus({ connected: result.connected, databases: result.databases ?? [] });
+      announce(true);
+      toast({
+        title: result.replaced ? "Database updated" : "Database added",
+        description: `${payload.database} on ${payload.host} accepted the login.`,
+      });
+      await loadQueries();
+      return null;
+    } catch (error) {
+      // Shown in the form, where it stays: the fix is often a field in that form.
+      return apiErrorMessage(error, "SQL Server did not accept these details.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeDatabase = async (accountId: string) => {
+    setBusy(true);
+    try {
+      const result = await sqlserverService.remove(accountId);
+      setStatus({ connected: result.connected, databases: result.databases ?? [] });
+      announce(result.connected);
+      toast({ title: "Database removed" });
+    } catch (error) {
+      toast({ title: "Could not remove it", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveQuery = async (query: Omit<ApprovedQuery, "id"> & { id?: number }): Promise<string | null> => {
+    try {
+      const saved = await sqlserverService.saveQuery(query);
+      setQueries((prev) =>
+        [...prev.filter((q) => q.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      toast({ title: query.id ? "Query updated" : "Query approved", description: saved.name });
+      if (admin) void loadLog();
+      return null;
+    } catch (error) {
+      return apiErrorMessage(error, "The query could not be saved.");
+    }
+  };
+
+  const confirmDelete = async () => {
+    const query = deleting;
+    setDeleting(null);
+    if (!query) return;
+    try {
+      await sqlserverService.deleteQuery(query.id);
+      setQueries((prev) => prev.filter((q) => q.id !== query.id));
+      toast({ title: "Query removed", description: query.name });
+      if (admin) void loadLog();
+    } catch (error) {
+      toast({ title: "Could not remove it", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
+    }
+  };
+
+  return (
+    <ConnectorAuthGuard connectorName="SQL Server">
+      <div className="container mx-auto py-8 px-4 max-w-5xl space-y-6">
+        <div>
+          <h1 className="text-3xl font-bold">SQL Server</h1>
+          <p className="text-muted-foreground mt-1">
+            People ask in chat or Slack and Aurora runs one of the queries you approved, within the time and row limits
+            you set. Nothing else runs, and every run is logged.
+          </p>
+        </div>
+
+        {loaded && (
+          <SQLServerDatabases databases={status.databases} busy={busy} onSave={saveDatabase} onRemove={removeDatabase} />
+        )}
+
+        {status.connected && (
+          <div className="rounded-lg border p-4 text-sm">
+            <p className="font-medium">Who can run these queries</p>
+            <p className="text-muted-foreground mt-1">
+              Everyone in your organization, unless an admin has limited SQL Server to a team in{" "}
+              <Link href="/settings?tab=organization" className="text-blue-600 hover:underline">
+                Settings, Organization, Access
+              </Link>
+              . With more than one database, each can go to a different team.
+            </p>
+          </div>
+        )}
+
+        {status.connected && granted && (
+          <SQLServerQueries queries={queries} onSave={saveQuery}
+            onDelete={async (query) => setDeleting(query)} />
+        )}
+        {status.connected && !granted && (
+          <p className="text-sm text-muted-foreground">
+            Your team was not granted any of these databases, so you cannot see or run their queries. An admin
+            can grant them in{" "}
+            <Link href="/settings?tab=organization" className="text-blue-600 hover:underline">
+              Settings, Organization, Access
+            </Link>
+            .
+          </p>
+        )}
+
+        {admin && status.connected && (
+          <SQLServerQueryLog events={log} loading={logLoading} onRefresh={() => void loadLog()} />
+        )}
+      </div>
+
+      <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {deleting?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Nobody will be able to run it. Its past runs stay in the log.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void confirmDelete()}>Remove</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </ConnectorAuthGuard>
+  );
+}

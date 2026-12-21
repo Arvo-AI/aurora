@@ -1,0 +1,118 @@
+'use client';
+
+import { apiRequest } from '@/lib/services/api-client';
+
+export interface SQLServerDatabase {
+  accountId: string;
+  displayName: string;
+  allowed: boolean;
+  name?: string | null;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  trustServerCertificate?: boolean;
+  timeoutSeconds?: number;
+  rowLimit?: number;
+  version?: string | null;
+  edition?: string | null;
+  canWrite?: boolean;
+  validatedAt?: string | null;
+}
+
+export interface SQLServerStatus {
+  connected: boolean;
+  databases: SQLServerDatabase[];
+}
+
+export interface SQLServerConnectPayload {
+  name?: string;
+  host: string;
+  port?: number;
+  database: string;
+  username: string;
+  /** Blank keeps the stored password of the same database. */
+  password?: string;
+  trustServerCertificate: boolean;
+  timeoutSeconds?: number;
+  rowLimit?: number;
+}
+
+export interface ApprovedQuery {
+  id: number;
+  name: string;
+  description: string;
+  sql: string;
+  params: string[];
+  updatedBy?: string;
+  updatedAt?: string | null;
+}
+
+export interface QueryLogEvent {
+  id: number;
+  at: string | null;
+  action: 'sql_query_run' | 'sql_query_saved' | 'sql_query_deleted';
+  who: string;
+  query?: string | null;
+  database?: string | null;
+  sql?: string | null;
+  params: Record<string, string>;
+  outcome?: string | null;
+  rows?: number | null;
+  truncated: boolean;
+  durationMs?: number | null;
+  error?: string | null;
+}
+
+const API = '/api/sqlserver';
+
+export const sqlserverService = {
+  async getStatus(): Promise<SQLServerStatus> {
+    const data = await apiRequest<SQLServerStatus>(`${API}/status`, { cache: 'no-store' });
+    return { connected: Boolean(data?.connected), databases: data?.databases ?? [] };
+  },
+
+  async connect(payload: SQLServerConnectPayload): Promise<SQLServerStatus & { replaced?: boolean }> {
+    return apiRequest(`${API}/connect`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      timeout: 45_000,
+      // A retry would sign in again with the same details: fail once instead.
+      retries: 0,
+    });
+  },
+
+  async remove(accountId: string): Promise<SQLServerStatus> {
+    return apiRequest(`/api/connected-accounts/sqlserver?account=${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+      cache: 'no-store',
+      retries: 0,
+    });
+  },
+
+  async listQueries(): Promise<ApprovedQuery[]> {
+    const data = await apiRequest<{ queries: ApprovedQuery[] }>(`${API}/queries`, { cache: 'no-store' });
+    return data?.queries ?? [];
+  },
+
+  async saveQuery(query: Omit<ApprovedQuery, 'id'> & { id?: number }): Promise<ApprovedQuery> {
+    const data = await apiRequest<{ query: ApprovedQuery }>(`${API}/queries`, {
+      method: 'POST',
+      body: JSON.stringify(query),
+      cache: 'no-store',
+      timeout: 45_000,
+      retries: 0,
+    });
+    return data.query;
+  },
+
+  async deleteQuery(id: number): Promise<void> {
+    await apiRequest(`${API}/queries/${id}`, { method: 'DELETE', cache: 'no-store', retries: 0 });
+  },
+
+  async queryLog(): Promise<QueryLogEvent[]> {
+    const data = await apiRequest<{ events: QueryLogEvent[] }>(`${API}/runs`, { cache: 'no-store' });
+    return data?.events ?? [];
+  },
+};

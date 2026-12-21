@@ -1,0 +1,293 @@
+"""Talks to SQL Server through Microsoft's ODBC driver.
+
+Every query goes through ``sp_executesql`` with its parameters declared, so a
+parameter value is data and never SQL. The timeout is set on the connection and
+the row limit on the fetch, so neither depends on the query text.
+
+pyodbc is imported when a connection is opened: it needs the ODBC driver
+manager, which the server image installs and a test runner may not have.
+"""
+
+from __future__ import annotations
+
+import datetime
+import decimal
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+DRIVER = "ODBC Driver 18 for SQL Server"
+LOGIN_TIMEOUT_SECONDS = 10
+# A compile check never runs the query, so it needs far less than a run.
+COMPILE_TIMEOUT_SECONDS = 10
+MAX_CELL_CHARS = 2_000
+MAX_PARAM_CHARS = 4_000
+
+PARAM_NAME = re.compile(r"^[A-Za-z_]\w{0,63}$", re.ASCII)
+_HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
+
+# SQL Server's own error numbers, read from the end of the driver message.
+_LOGIN_FAILED = {18456, 18452, 18486, 18487, 18488}
+_CANNOT_OPEN_DATABASE = {4060}
+_SERVER_MARKER = "[SQL Server]"
+
+
+class SQLServerError(Exception):
+    """A failure with a message that is safe to show: it never holds the password."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+@dataclass(frozen=True)
+class Target:
+    host: str
+    port: int
+    database: str
+    username: str
+    password: str
+    trust_server_certificate: bool = False
+
+    @classmethod
+    def from_record(cls, record: Dict[str, Any]) -> "Target":
+        return cls(
+            host=record["host"],
+            port=int(record["port"]),
+            database=record["database"],
+            username=record["username"],
+            password=record["password"],
+            trust_server_certificate=bool(record.get("trust_server_certificate")),
+        )
+
+
+def valid_host(host: str) -> bool:
+    return bool(_HOST.match(host or ""))
+
+
+def _braced(value: str) -> str:
+    # ODBC reads {...} literally, with } doubled. Without this a ; in a password
+    # would start a new keyword.
+    return "{" + value.replace("}", "}}") + "}"
+
+
+def connection_string(target: Target) -> str:
+    if not valid_host(target.host):
+        raise SQLServerError("config", "The host is not a valid host name or address")
+    parts = [
+        f"DRIVER={_braced(DRIVER)}",
+        f"SERVER={_braced(f'tcp:{target.host},{int(target.port)}')}",
+        f"DATABASE={_braced(target.database)}",
+        f"UID={_braced(target.username)}",
+        f"PWD={_braced(target.password)}",
+        "Encrypt=yes",
+        f"TrustServerCertificate={'yes' if target.trust_server_certificate else 'no'}",
+        "APP=Aurora",
+    ]
+    return ";".join(parts) + ";"
+
+
+def _server_detail(exc: Exception) -> tuple:
+    """(SQL Server's own message, its error number) from a driver error."""
+    text = str(exc.args[1]) if len(exc.args) > 1 else str(exc)
+    start = text.find(_SERVER_MARKER)
+    if start < 0:
+        return "", None
+    # "[SQL Server]Invalid column name 'x'. (207) (SQLExecDirectW)"
+    message, last = _last_bracket(text[start + len(_SERVER_MARKER):])
+    if last is None or not last.startswith("SQL"):
+        message = text[start + len(_SERVER_MARKER):].strip()
+    without_number, number = _last_bracket(message)
+    if number is not None and number.isdigit():
+        return without_number, int(number)
+    return message, None
+
+
+def _last_bracket(text: str) -> tuple:
+    """(text before a trailing "(...)", what the brackets hold), or (text, None) without one."""
+    text = text.strip()
+    opening = text.rfind("(")
+    if not text.endswith(")") or opening < 0:
+        return text, None
+    return text[:opening].rstrip(), text[opening + 1:-1]
+
+
+def _sqlstate(exc: Exception) -> str:
+    return str(exc.args[0]) if exc.args else ""
+
+
+def _connect_error(exc: Exception, target: Target) -> SQLServerError:
+    message, number = _server_detail(exc)
+    text = str(exc).lower()
+    if number in _LOGIN_FAILED or _sqlstate(exc) == "28000":
+        return SQLServerError("auth", "SQL Server rejected the login or password")
+    if number in _CANNOT_OPEN_DATABASE:
+        return SQLServerError(
+            "database",
+            f"This login cannot open database {target.database}. Check the name, and that the login has a user in it.",
+        )
+    if "certificate" in text or "ssl" in text or "tls" in text:
+        return SQLServerError(
+            "tls",
+            "The server's TLS certificate is not trusted. Amazon RDS and SQL Server on a VM often use a "
+            "certificate Aurora cannot verify: turn on Trust the server certificate to connect anyway.",
+        )
+    if message:
+        return SQLServerError("sql", message)
+    return SQLServerError(
+        "network",
+        f"Could not reach {target.host}:{target.port}. Check the host and port, and that a firewall or "
+        "security group lets Aurora connect.",
+    )
+
+
+def connect(target: Target, query_timeout: int):
+    try:
+        import pyodbc
+    except ImportError as exc:
+        raise SQLServerError("driver", "The SQL Server driver is not installed on this Aurora server") from exc
+    try:
+        conn = pyodbc.connect(connection_string(target), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)
+    except pyodbc.Error as exc:
+        raise _connect_error(exc, target) from None
+    # Applies to every statement on this connection. The driver cancels at the deadline.
+    conn.timeout = int(query_timeout)
+    return conn
+
+
+def _query_error(exc: Exception) -> SQLServerError:
+    if _sqlstate(exc) == "HYT00":
+        return SQLServerError("timeout", "The query was stopped at the timeout")
+    message, _number = _server_detail(exc)
+    return SQLServerError("sql", message or "SQL Server returned an error")
+
+
+def _cell(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, decimal.Decimal):
+        # A float would change the digits a DBA reads.
+        return str(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        text = "0x" + raw[: MAX_CELL_CHARS // 2].hex().upper()
+        return text + ("…" if len(raw) > MAX_CELL_CHARS // 2 else "")
+    text = str(value)
+    if len(text) > MAX_CELL_CHARS:
+        return text[:MAX_CELL_CHARS] + "…"
+    return text
+
+
+def _statement(sql: str, params: Dict[str, str]) -> tuple:
+    """sp_executesql with every parameter declared. The SQL travels as a parameter too."""
+    names = list(params)
+    for name in names:
+        if not PARAM_NAME.match(name):
+            raise SQLServerError("params", f"'{name}' is not a valid parameter name")
+    declared = ", ".join(f"@{name} nvarchar({MAX_PARAM_CHARS})" for name in names)
+    assigned = "".join(f", @{name} = ?" for name in names)
+    text = f"EXEC sp_executesql ?, ?{assigned}"
+    return text, [sql, declared, *[params[name] for name in names]]
+
+
+def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any]:
+    """The first result set that has columns, cut at row_limit rows."""
+    import pyodbc
+
+    statement, values = _statement(sql, params)
+    cursor = conn.cursor()
+    try:
+        try:
+            # ODBC pools connections, and a compile check leaves NOEXEC on its session.
+            # Under NOEXEC the query would compile, return nothing, and look like no rows.
+            cursor.execute("SET NOEXEC OFF")
+            cursor.execute(statement, values)
+            # Statements before the SELECT (a SET, an insert into a temp table) give no columns.
+            while cursor.description is None:
+                if not cursor.nextset():
+                    return {"columns": [], "rows": [], "row_count": 0, "truncated": False}
+            columns = [col[0] for col in cursor.description]
+            fetched = cursor.fetchmany(row_limit + 1)
+        except pyodbc.Error as exc:
+            raise _query_error(exc) from None
+        truncated = len(fetched) > row_limit
+        if truncated:
+            fetched = fetched[:row_limit]
+            # Stop the server producing rows nobody reads.
+            try:
+                cursor.cancel()
+            except pyodbc.Error:
+                pass  # The rows are already read; a failed cancel only costs the server some work.
+        rows = [[_cell(v) for v in row] for row in fetched]
+        return {"columns": columns, "rows": rows, "row_count": len(rows), "truncated": truncated}
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass  # The result, or the error being raised, matters more than a failed close.
+
+
+def compile_error(target: Target, sql: str, param_names: List[str]) -> Optional[str]:
+    """SQL Server's message when this query does not compile, or None.
+
+    NOEXEC compiles without running. ODBC pools connections, so the session goes
+    back to the pool when this closes: NOEXEC is turned off again first, and run()
+    turns it off too in case that failed.
+    """
+    error = None
+    for name in param_names:
+        if not PARAM_NAME.match(name):
+            return f"'{name}' is not a valid parameter name"
+    conn = connect(target, COMPILE_TIMEOUT_SECONDS)
+    try:
+        import pyodbc
+
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SET NOEXEC ON")
+            declared = "".join(f"DECLARE @{name} nvarchar({MAX_PARAM_CHARS});\n" for name in param_names)
+            cursor.execute(declared + sql)
+        except pyodbc.Error as exc:
+            error = _query_error(exc).message
+        finally:
+            try:
+                cursor.execute("SET NOEXEC OFF")
+            except pyodbc.Error:
+                pass  # Safe to ignore: every run turns NOEXEC off before it starts.
+            cursor.close()
+    finally:
+        conn.close()
+    return error
+
+
+def probe(target: Target) -> Dict[str, Any]:
+    """Sign in and describe the server and what this login may do."""
+    import pyodbc
+
+    conn = connect(target, LOGIN_TIMEOUT_SECONDS)
+    try:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)),"
+                " CAST(SERVERPROPERTY('Edition') AS nvarchar(128)),"
+                " HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT')"
+                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE')"
+                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE')"
+                " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER')"
+            )
+            version, edition, can_write = cursor.fetchone()
+        except pyodbc.Error as exc:
+            raise _query_error(exc) from None
+        finally:
+            cursor.close()
+    finally:
+        conn.close()
+    return {"version": version, "edition": edition, "can_write": bool(can_write)}
+

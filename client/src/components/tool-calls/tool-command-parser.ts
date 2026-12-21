@@ -347,6 +347,21 @@ export function parseCorootCommand(toolName: string, toolInput: string): string 
   }
 }
 
+export function parseSQLServerCommand(toolName: string, toolInput: string): string {
+  if (toolName === "sqlserver_list_queries") return "SQL Server: Approved queries"
+  const args = (() => {
+    try {
+      const parsed = JSON.parse(toolInput)
+      return parsed?.kwargs || parsed || {}
+    } catch {
+      return {}
+    }
+  })()
+  const query = typeof args.query === "string" ? args.query : "?"
+  const on = typeof args.database === "string" && args.database ? ` on ${args.database}` : ""
+  return `SQL Server: ${query}${on}`
+}
+
 export function parseRabbitMQCommand(toolName: string, toolInput: string): string {
   const args = (() => {
     try {

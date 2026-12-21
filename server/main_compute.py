@@ -532,6 +532,10 @@ app.register_blueprint(coroot_bp, url_prefix="/coroot")
 from routes.rabbitmq import bp as rabbitmq_bp  # noqa: F401
 app.register_blueprint(rabbitmq_bp, url_prefix="/rabbitmq")
 
+# --- SQL Server Routes ---
+from routes.sqlserver import bp as sqlserver_bp  # noqa: F401
+app.register_blueprint(sqlserver_bp, url_prefix="/sqlserver")
+
 # --- ThousandEyes Integration Routes ---
 from routes.thousandeyes import bp as thousandeyes_bp  # noqa: F401
 app.register_blueprint(thousandeyes_bp, url_prefix="/thousandeyes")
