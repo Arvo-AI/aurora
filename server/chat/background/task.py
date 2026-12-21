@@ -2018,7 +2018,8 @@ def _append_block_message(session_id: str, user_id: str, text: str) -> None:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
                 set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat]")
-                cursor.execute("SELECT messages FROM chat_sessions WHERE id = %s", (session_id,))
+                # Locked, so a turn saved meanwhile isn't overwritten by this rewrite.
+                cursor.execute("SELECT messages FROM chat_sessions WHERE id = %s FOR UPDATE", (session_id,))
                 row = cursor.fetchone()
                 raw = row[0] if row else None
                 if isinstance(raw, list):
