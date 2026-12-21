@@ -9,7 +9,7 @@ import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
 import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
-import { NOTIFY_MAKER_HELP, NOTIFY_MAKER_OPTIONS, notifyMakerOf, type NotifyMaker, type Question } from './types';
+import { NOTIFY_MAKER_OPTIONS, notifyMakerHelp, notifyMakerOf, type NotifyMaker, type Question } from './types';
 
 /** The health a monitor counts as in the Status filter and in sorting. */
 export function questionHealth(q: Question): Health {
@@ -220,7 +220,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                   {NOTIFY_MAKER_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <span className="mt-1 block text-xs text-zinc-500">{NOTIFY_MAKER_HELP}</span>
+              <span className="mt-1 block text-xs text-zinc-500">{notifyMakerHelp(notify, 'them')}</span>
             </Field>
           </div>
 
