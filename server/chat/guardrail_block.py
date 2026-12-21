@@ -29,10 +29,11 @@ async def say_guardrail_block(wf, state, websocket, user_id, send) -> None:
     reply = {"type": "message", "data": {"text": _GUARDRAIL_USER_MSG, "is_chunk": False, "is_complete": True}}
     if session_id:
         reply["session_id"] = session_id
+    if session_id and user_id:
+        # Saved before the reply goes out: once the browser has it, the user can
+        # send the next message, which must come after this one in the chat.
+        await asyncio.to_thread(_append_block_message, session_id, user_id, _GUARDRAIL_USER_MSG)
     try:
         await send(reply)
     except Exception:
         logger.exception("Could not send the guardrail block message for session %s", session_id)
-    if session_id and user_id:
-        # Saved like the background path, so the reply is still there on reload.
-        await asyncio.to_thread(_append_block_message, session_id, user_id, _GUARDRAIL_USER_MSG)

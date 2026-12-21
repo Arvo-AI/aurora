@@ -1825,9 +1825,17 @@ async def _execute_background_chat(
                 and wf._get_state_attr(wf._last_state, "guardrail_blocked")):
             raise ContinuationBlocked("The continuation was blocked by the input guardrail")
 
-        # Send Slack response immediately — don't wait for post-processing
+        # The agent records the block on the workflow's state, not on the one
+        # passed in, so read both.
+        guardrail_blocked = bool(getattr(state, "guardrail_blocked", False) or (
+            wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked")))
+
+        # Send Slack response immediately — don't wait for post-processing.
+        # Not for a blocked turn: its newest bot message is the previous answer,
+        # and the block reply is saved and posted further down.
         _slack_early_sent = False
-        if trigger_metadata and trigger_metadata.get('source') in ['slack', 'slack_button']:
+        if (trigger_metadata and trigger_metadata.get('source') in ['slack', 'slack_button']
+                and not guardrail_blocked):
             try:
                 _slack_early_sent = _send_response_to_slack(user_id, session_id, trigger_metadata)
             except Exception:
@@ -1928,10 +1936,6 @@ async def _execute_background_chat(
         # Mark action run as success INSIDE the async function. asyncio.run() may
         # never return to the caller (worker process exits during event loop teardown
         # due to MCP subprocess cleanup), so this must happen before we return.
-        # The agent records the block on the workflow's state, not on the one
-        # passed in, so read both.
-        guardrail_blocked = bool(getattr(state, "guardrail_blocked", False) or (
-            wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked")))
         if guardrail_blocked:
             # Streaming copies are stripped at end of workflow; persist a real bot
             # message so Slack/Google Chat can replace the "Thinking..." placeholder.
