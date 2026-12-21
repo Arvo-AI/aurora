@@ -13,6 +13,7 @@ import os
 
 account_management_bp = Blueprint("account_management", __name__)
 _DELETE_LOG_PREFIX = "[AccountMgmt:delete_connected_account]"
+OWN_DISCONNECT_ONLY = frozenset({"sqlserver"})
 
 # Providers that should appear under a single connector card in the UI.
 # E.g. "cloudbees_oc" and "cloudbees_fm" are stored separately but the
@@ -251,6 +252,10 @@ def delete_connected_account(user_id, target_user_id, provider):
         if user_id != target_user_id:
             logging.warning(f"SECURITY: User {user_id} attempted to delete connected account for {target_user_id}")
             return jsonify({"error": "Not found"}), 404
+        if provider.lower() in OWN_DISCONNECT_ONLY:
+            # Shared by the organization and removed per database, under its own
+            # permission and grants; this route checks neither.
+            return jsonify({"error": "Disconnect this connector from its own page"}), 400
         
         org_id = get_org_id_from_request()
 

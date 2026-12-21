@@ -18,9 +18,9 @@ def test_a_column_named_like_commit_is_not_refused():
     "SELECT 'it''s a commit' AS note",
     "EXEC dbo.sp_WhoIsActive @filter = @session",
     "DECLARE @rc int; EXEC @rc = dbo.check_backups @days = @days; SELECT @rc",
-    "EXEC sp_executesql N'SELECT * FROM t WHERE id = @id', N'@id int', @id = @order_id\nSELECT 1",
+    "SELECT 1 AS sp_executesql",
+    "SELECT [sp_executesql] FROM t",
     "SELECT * FROM sys.dm_exec_requests",
-    "EXEC ('SELECT 1')",
 ])
 def test_commit_as_text_or_a_name_is_not_refused(sql):
     assert queries.clean({"name": "ok", "sql": sql})["sql"] == sql
@@ -70,11 +70,19 @@ def test_a_query_is_cleaned_and_its_parameters_lose_the_at_sign():
     ({"name": "ok", "sql": "UPDATE t SET x = 1; /* outer /* inner */ ' */ COMMIT; SELECT 1"}, "comment inside"),
     ({"name": "ok", "sql": "SELECT 'open; COMMIT"}, "not closed"),
     # SQL built at run time could run a parameter, or a COMMIT spelled in pieces.
-    ({"name": "ok", "sql": "EXEC(@payload)"}, "built at run time"),
-    ({"name": "ok", "sql": "EXECUTE (N'COMM' + N'IT')"}, "built at run time"),
-    ({"name": "ok", "sql": "DECLARE @s nvarchar(max) = @q; exec @s"}, "built at run time"),
-    ({"name": "ok", "sql": "EXEC sp_executesql @payload"}, "built at run time"),
-    ({"name": "ok", "sql": "EXEC sys.sp_executesql N'SELECT ' + @col"}, "built at run time"),
+    ({"name": "ok", "sql": "EXEC(@payload)"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXECUTE (N'COMM' + N'IT')"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "DECLARE @s nvarchar(max) = @q; exec @s"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC sp_executesql @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC sys.sp_executesql N'SELECT ' + @col"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC sys.[sp_executesql] @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": 'EXEC master . sys . "sp_executesql" @payload'}, "from a string or a variable"),
+    ({"name": "ok", "sql": "/* first */ sp_executesql @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "/*" + "x" * 1000 + "*/ master..sp_executesql @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "DECLARE @rc int; EXEC @rc = @proc"}, "from a string or a variable"),
+    # A literal could carry a COMMIT this check cannot see.
+    ({"name": "ok", "sql": "EXEC ('UPDATE t SET x = 1; COMMIT')"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC sp_executesql N'UPDATE t SET x = 1; COMMIT'"}, "from a string or a variable"),
     ({"name": "ok", "sql": "SELECT 1 /* open COMMIT"}, "not closed"),
     ({"name": "ok", "sql": "SELECT [open COMMIT"}, "not closed"),
 ])

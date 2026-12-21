@@ -20,15 +20,18 @@ from utils.db.connection_pool import db_pool
 # What ends or disables the transaction each run is rolled back in. ANSI_DEFAULTS
 # OFF turns implicit transactions off too.
 _KEEPS_CHANGES = re.compile(r"\b(?:commit|implicit_transactions|ansi_defaults)\b")
-# SQL built at run time: EXEC(...) with anything but one literal, EXEC @variable
-# (not EXEC @status = proc), and sp_executesql given anything but a literal. A
-# parameter could otherwise carry SQL nobody approved. Read on _code_only's text,
-# where each literal is ''.
+# SQL run from a string or a variable: EXEC(...), EXEC @variable (not EXEC @status =
+# proc), and a call of sp_executesql or sp_sqlexec, with EXEC or as the first
+# statement, where a call may leave EXEC out. A parameter could otherwise carry SQL
+# nobody approved, and a literal could carry a COMMIT this check cannot see. Read on
+# _code_only's text with quoted names kept, so [sp_executesql] is seen too.
 _RUNS_BUILT_SQL = re.compile(
-    r"\bexec(?:ute)?\s*\((?!\s*n?''\s*\))"
-    r"|\bexec(?:ute)?\s+@\w+\b(?!\s*=)"
-    r"|\bsp_(?:executesql|sqlexec)\b(?!\s+n?''(?!\s*\+))"
+    r"\bexec(?:ute)?\s*\("
+    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?@\w+\b(?!\s*=)"
+    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?(?:\w*\s*\.\s*){0,3}sp_(?:executesql|sqlexec)\b"
 )
+_TOKEN = re.compile(r"\w+|\S")
+_RUNS_SQL_TEXT = ("sp_executesql", "sp_sqlexec")
 _CLOSES = {"'": "'", '"': '"', "[": "]", "--": "\n", "/*": "*/"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
@@ -54,9 +57,10 @@ class InvalidInput(ValueError):
 _ESCAPED_BY_DOUBLING = ("'", '"', "[")
 
 
-def _code_only(sql: str) -> str:
-    """The SQL with each string literal turned into '' and comments and quoted names
-    blanked out, so a word inside them is not taken for a statement. Reads forward only.
+def _code_only(sql: str, keep_names: bool = False) -> str:
+    """The SQL with string literals and comments blanked out, so a word inside them
+    is not taken for a statement. Quoted names are blanked too, or with keep_names
+    written as the plain name they stand for. Reads forward only.
 
     It reads them as SQL Server does, and refuses what it would have to guess at:
     one left open, or a comment inside a comment (SQL Server nests them)."""
@@ -68,8 +72,13 @@ def _code_only(sql: str) -> str:
             kept.append(sql[i])
             i += 1
             continue
-        i = _past(sql, opening, i)
-        kept.append("''" if opening == "'" else " ")
+        end = _past(sql, opening, i)
+        if keep_names and opening in ('"', "["):
+            closer = _CLOSES[opening]
+            kept.append(" " + sql[i + 1:end - 1].replace(closer * 2, closer) + " ")
+        else:
+            kept.append(" ")
+        i = end
     return "".join(kept)
 
 
@@ -86,6 +95,18 @@ def _past(sql: str, opening: str, start: int) -> int:
     if opening == "/*" and "/*" in sql[start + 2:end]:
         raise InvalidInput("SQL: an approved query cannot put a comment inside a comment")
     return end + len(closer)
+
+
+def _first_call_runs_sql_text(named: str) -> bool:
+    """Whether the first statement calls sp_executesql or sp_sqlexec. A first
+    statement may call a procedure without EXEC (sys . sp_executesql @x)."""
+    # Comments are blanked to spaces, so a long one ahead of the call is stripped here.
+    tokens = _TOKEN.findall(named.lstrip(), 0, 400)
+    i = 0
+    # Past the qualifiers: "master", ".", ".", "sp_executesql".
+    while i < len(tokens) - 1 and (tokens[i] == "." or tokens[i + 1] == "."):
+        i += 1
+    return bool(tokens) and tokens[i] in _RUNS_SQL_TEXT
 
 
 def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -111,10 +132,11 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
     # of keeping one; SQL built as a string can still do it, which is why the page
     # asks for a read-only login.
     code = _code_only(lowered)
-    if _RUNS_BUILT_SQL.search(code):
+    named = _code_only(lowered, keep_names=True)
+    if _RUNS_BUILT_SQL.search(named) or _first_call_runs_sql_text(named):
         raise InvalidInput(
-            "SQL: an approved query cannot run SQL built at run time (EXEC(...), EXEC @variable, "
-            "sp_executesql with a variable). Approve the statement itself"
+            "SQL: an approved query cannot run SQL from a string or a variable (EXEC(...), "
+            "EXEC @variable, sp_executesql). Approve the statement itself"
         )
     if _KEEPS_CHANGES.search(code):
         raise InvalidInput(
