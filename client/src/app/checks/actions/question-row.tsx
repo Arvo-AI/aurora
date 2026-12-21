@@ -1,14 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
 import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
-import type { Question } from './types';
+import { NOTIFY_MAKER_OPTIONS, notifyMakerHelp, notifyMakerOf, type NotifyMaker, type Question } from './types';
 
 /** The health a monitor counts as in the Status filter and in sorting. */
 export function questionHealth(q: Question): Health {
@@ -47,6 +48,11 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState('');
   const [runError, setRunError] = useState('');
+  // The Slack message option: what was saved, shown until the list has it too.
+  const [notifySaved, setNotifySaved] = useState<NotifyMaker | null>(null);
+  const [notifySaving, setNotifySaving] = useState(false);
+  useEffect(() => setNotifySaved(null), [q.notify_maker]);
+  const notify = notifySaved ?? q.notify_maker;
 
   const busy = q.running || asking;
   const live = q.state !== 'retired';
@@ -84,6 +90,30 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
       setRunError('could not run');
     } finally {
       setAsking(false);
+    }
+  };
+
+  const saveNotify = async (next: NotifyMaker) => {
+    setNotifySaving(true);
+    setProblem('');
+    try {
+      const res = await fetch(`/api/actions/${encodeURIComponent(q.id)}`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          // The option alone: the server keeps the saved interval, which may be newer than this row's.
+          trigger_config: { notify_maker: next },
+        }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const saved = await res.json().catch(() => null);
+      setNotifySaved(notifyMakerOf(saved?.action?.trigger_config?.notify_maker));
+      onChanged();
+    } catch {
+      setProblem('Could not save the Slack message setting.');
+    } finally {
+      setNotifySaving(false);
     }
   };
 
@@ -175,6 +205,22 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                   </Link>
                 </>
               )}
+            </Field>
+            <Field label="Set up by">{q.maker ?? 'Unknown'}</Field>
+            <Field label="Slack message to the person who set it up">
+              <Select
+                value={notify}
+                onValueChange={(v) => void saveNotify(v as NotifyMaker)}
+                disabled={!canEdit || !live || notifySaving}
+              >
+                <SelectTrigger className="h-8 w-auto text-sm" aria-label="Slack message to the person who set it up">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NOTIFY_MAKER_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <span className="mt-1 block text-xs text-zinc-500">{notifyMakerHelp(notify, 'them')}</span>
             </Field>
           </div>
 

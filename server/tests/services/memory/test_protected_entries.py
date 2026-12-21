@@ -102,7 +102,7 @@ def memory_client(monkeypatch):
     monkeypatch.setattr(memory_routes, "set_rls_context", lambda *a, **k: ORG_ID)
     monkeypatch.setattr(memory_routes, "get_user_display_name", lambda *a, **k: "Tester")
     # These tests cover the identity lock, not the viewer switch.
-    monkeypatch.setattr("utils.auth.viewer_run.viewer_may_edit_memory", lambda *a, **k: True)
+    monkeypatch.setattr("utils.auth.viewer_run.memory_edit_refusal", lambda *a, **k: None)
 
     cursor = MagicMock()
     # Both guards SELECT (category, title) to identify the target entry.

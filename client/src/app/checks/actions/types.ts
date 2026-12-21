@@ -9,7 +9,7 @@ export interface ActionItem {
   name: string;
   instructions: string;
   trigger_type: string;
-  trigger_config: { interval_seconds?: number; monitor?: boolean } | null;
+  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: string } | null;
   enabled: boolean;
   created_at: string | null;
   is_system: boolean;
@@ -19,6 +19,8 @@ export interface ActionItem {
   last_verdict?: 'ok' | 'problem' | 'unsure' | null;
   last_summary?: string | null;
   last_run_session_id?: string | null;
+  /** The name of the person who set it up. */
+  created_by_name?: string | null;
 }
 
 /** A monitor as a row shows it. */
@@ -38,6 +40,41 @@ export interface Question {
   last_run_at: string | null;
   running: boolean;
   session_id: string | null;
+  /** Who set it up, or null when that person is gone. */
+  maker: string | null;
+  /** When the person who set it up gets a Slack message. */
+  notify_maker: NotifyMaker;
+}
+
+/**
+ * When the person who set up a monitor gets a Slack message: the server's notify_maker.
+ * `you` is what the help says to them, when they create the monitor; `them` is what a
+ * monitor's row says, where whoever reads it may be someone else.
+ */
+export const NOTIFY_MAKER_OPTIONS = [
+  { value: 'off', label: 'Off', you: '', them: '' },
+  {
+    value: 'cause', label: 'Only when the cause is known',
+    you: "You'll personally get a Slack message with the root cause each time this monitor finds a problem.",
+    them: 'They personally get a Slack message with the root cause each time this monitor finds a problem.',
+  },
+  {
+    value: 'found_and_cause', label: 'When it finds a problem and when the cause is known',
+    you: "You'll personally get a Slack message as soon as this monitor finds a problem, and another with the root cause.",
+    them: 'They personally get a Slack message as soon as this monitor finds a problem, and another with the root cause.',
+  },
+] as const;
+export type NotifyMaker = typeof NOTIFY_MAKER_OPTIONS[number]['value'];
+
+/** Anything the server has not saved as an option reads as off, as the server reads it. */
+export function notifyMakerOf(value: unknown): NotifyMaker {
+  return value === 'cause' || value === 'found_and_cause' ? value : 'off';
+}
+
+/** What the option gets the person who set up the monitor, then what it does not change. */
+export function notifyMakerHelp(value: NotifyMaker, reader: 'you' | 'them'): string {
+  const chosen = NOTIFY_MAKER_OPTIONS.find((o) => o.value === value)?.[reader];
+  return [chosen, 'The people in charge are notified either way.'].filter(Boolean).join(' ');
 }
 
 export interface ChecksResponse {

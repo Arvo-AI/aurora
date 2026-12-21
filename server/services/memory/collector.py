@@ -45,10 +45,10 @@ MAX_AGENT_TURNS = 30
 
 def _caller_may_edit_memory(user_id: str) -> bool:
     """False when the Access tab does not let this person modify memory."""
-    from utils.auth.viewer_run import viewer_may_edit_memory
+    from utils.auth.viewer_run import memory_edit_refusal
 
     org_id = get_org_id_for_user(user_id)
-    return bool(org_id) and viewer_may_edit_memory(user_id, org_id)
+    return bool(org_id) and memory_edit_refusal(user_id, org_id) is None
 
 
 # ---------------------------------------------------------------------------

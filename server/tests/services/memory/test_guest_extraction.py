@@ -7,9 +7,10 @@ from services.memory.collector import _extract_memories
 def _guest(monkeypatch, *, viewers_may_edit: bool):
     monkeypatch.setattr("services.memory.collector.get_org_id_for_user", lambda _uid: "org")
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda *_a, **_k: ["admin"])
+    # The stored viewer switch; the editor switch keeps its default.
     monkeypatch.setattr(
-        "utils.auth.viewer_run.org_allows_memory_edits",
-        lambda _org: viewers_may_edit,
+        "utils.auth.viewer_run._org_flag_state",
+        lambda _org, key, default=False: viewers_may_edit if key == "viewer_can_edit_memory" else default,
     )
     monkeypatch.setattr(
         "utils.auth.connector_access.general_viewer_access",

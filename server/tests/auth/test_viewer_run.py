@@ -4,7 +4,7 @@ from utils.auth.viewer_run import (
     message_starts_chat,
     org_allows_viewers,
     slack_caller_may_run,
-    viewer_may_edit_memory,
+    memory_edit_refusal,
     viewer_may_run,
     viewer_only,
 )
@@ -44,23 +44,23 @@ def test_editor_and_admin_are_not_viewer_only():
 
 def test_viewers_modify_memory_only_when_the_org_allows(monkeypatch):
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["viewer"])
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_memory_edits", lambda _org: False)
-    assert viewer_may_edit_memory("uid", "org") is False
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_memory_edits", lambda _org: True)
-    assert viewer_may_edit_memory("uid", "org") is True
+    _memory_switches(monkeypatch, viewer=False)
+    assert memory_edit_refusal("uid", "org") is not None
+    _memory_switches(monkeypatch, viewer=True)
+    assert memory_edit_refusal("uid", "org") is None
 
 
 def test_editors_modify_memory_only_when_the_org_allows(monkeypatch):
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["editor"])
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_editor_memory_edits", lambda _org: False)
-    assert viewer_may_edit_memory("uid", "org") is False
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_editor_memory_edits", lambda _org: True)
-    assert viewer_may_edit_memory("uid", "org") is True
+    _memory_switches(monkeypatch, editor=False)
+    assert memory_edit_refusal("uid", "org") is not None
+    _memory_switches(monkeypatch, editor=True)
+    assert memory_edit_refusal("uid", "org") is None
 
 
 def test_a_user_with_no_role_cannot_modify_memory(monkeypatch):
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: [])
-    assert viewer_may_edit_memory("uid", "org") is False
+    assert memory_edit_refusal("uid", "org") is not None
 
 
 def test_unset_viewer_chat_stays_on(monkeypatch):
@@ -89,33 +89,116 @@ def test_a_pinned_slack_guest_is_a_viewer_even_when_the_session_user_is_an_admin
         lambda _uid: Access([], ["viewer"]),
     )
     with pin_sender_access("admin-uid", "general_viewer"):
-        assert viewer_may_edit_memory("admin-uid", "org") is False
+        assert memory_edit_refusal("admin-uid", "org") is not None
     # The pin ends with the chat, so the same user is an admin again.
-    assert viewer_may_edit_memory("admin-uid", "org") is True
+    assert memory_edit_refusal("admin-uid", "org") is None
     with pin_sender_access("admin-uid", None):
-        assert viewer_may_edit_memory("admin-uid", "org") is True
+        assert memory_edit_refusal("admin-uid", "org") is None
 
 
 def test_a_pinned_viewer_can_edit_when_the_org_allows(monkeypatch):
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda *_a, **_k: ["admin"])
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_memory_edits", lambda _org: True)
+    _memory_switches(monkeypatch, viewer=True)
     monkeypatch.setattr(
         "utils.auth.connector_access.general_viewer_access",
         lambda _uid: Access([], ["viewer"]),
     )
     with pin_sender_access("admin-uid", "general_viewer"):
-        assert viewer_may_edit_memory("admin-uid", "org") is True
+        assert memory_edit_refusal("admin-uid", "org") is None
 
 
 def test_admins_always_modify_memory(monkeypatch):
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["admin"])
 
-    def _unexpected(_org):
+    def _unexpected(*_a, **_k):
         raise AssertionError("admin should not read a memory switch")
 
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_memory_edits", _unexpected)
-    monkeypatch.setattr("utils.auth.viewer_run.org_allows_editor_memory_edits", _unexpected)
-    assert viewer_may_edit_memory("uid", "org") is True
+    monkeypatch.setattr("utils.auth.viewer_run._org_flag_state", _unexpected)
+    assert memory_edit_refusal("uid", "org") is None
+
+
+def _memory_switches(monkeypatch, **values):
+    """Stub the stored memory switches. A value of None simulates a failed read."""
+    keys = {"viewer": "viewer_can_edit_memory", "editor": "editor_can_edit_memory"}
+    by_key = {keys[name]: value for name, value in values.items()}
+    monkeypatch.setattr(
+        "utils.auth.viewer_run._org_flag_state",
+        lambda _org, key, default=False: by_key.get(key, default),
+    )
+
+
+def test_memory_refusal_names_the_viewer_role_and_switch(monkeypatch):
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["viewer"])
+    _memory_switches(monkeypatch, viewer=False)
+    assert memory_edit_refusal("uid", "org")[1] == (
+        "You don't have access to modify memories as a viewer. Ask an admin to change this "
+        "permission in org Settings, on the Access tab. The switch is 'Viewers can modify memories'."
+    )
+    _memory_switches(monkeypatch, viewer=True)
+    assert memory_edit_refusal("uid", "org") is None
+
+
+def test_memory_refusal_names_the_editor_switch(monkeypatch):
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["editor"])
+    _memory_switches(monkeypatch, editor=False)
+    reason = memory_edit_refusal("uid", "org")[1]
+    assert reason.startswith("You don't have access to modify memories as an editor.")
+    assert reason.endswith("The switch is 'Editors can modify memories'.")
+    # Unset stays on for editors.
+    _memory_switches(monkeypatch)
+    assert memory_edit_refusal("uid", "org") is None
+
+
+def test_memory_refusal_explains_a_slack_guest(monkeypatch):
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    # The connector owner is an admin, but the guest pin is what counts.
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["admin"])
+    _memory_switches(monkeypatch, viewer=False)
+    monkeypatch.setattr(
+        "utils.auth.connector_access.general_viewer_access",
+        lambda _uid: Access([], ["viewer"]),
+    )
+    with pin_sender_access("admin-uid", "general_viewer"):
+        reason = memory_edit_refusal("admin-uid", "org")[1]
+    assert reason.startswith("You don't have access to modify memories as a general viewer.")
+
+
+def test_memory_refusal_without_a_role(monkeypatch):
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: [])
+    assert memory_edit_refusal("uid", "org")[1] == (
+        "You don't have access to modify memories because you have no role in this "
+        "organization. Ask an admin to assign you one in org Settings."
+    )
+
+
+def test_memory_refusal_without_an_org():
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    assert memory_edit_refusal("uid", "")[1] == (
+        "Aurora could not determine this person's organization, so memory was not "
+        "modified. Try again. If it keeps failing, check that their account belongs "
+        "to an organization."
+    )
+
+
+def test_memory_refusal_reports_a_failed_switch_read(monkeypatch):
+    from utils.auth.viewer_run import memory_edit_refusal
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["viewer"])
+    _memory_switches(monkeypatch, viewer=None)
+    # Still fails closed, but is not reported as the switch being off.
+    assert memory_edit_refusal("uid", "org") is not None
+    assert memory_edit_refusal("uid", "org")[1] == (
+        "Aurora could not read the 'Viewers can modify memories' setting, so memory was not "
+        "modified. This is a temporary read failure, not a permission change. Try again shortly."
+    )
 
 
 # --- conversation audit ------------------------------------------------------
@@ -188,3 +271,18 @@ def test_a_failed_setting_read_keeps_editors_out(monkeypatch):
 
     monkeypatch.setattr("utils.db.connection_pool.db_pool", Pool())
     assert may_audit_chats("u", "org") is False
+
+
+def test_only_a_real_refusal_is_coded_as_denied(monkeypatch):
+    from utils.auth.viewer_run import (
+        MEMORY_EDIT_DENIED, MEMORY_ORG_UNKNOWN, MEMORY_SETTING_UNREADABLE,
+    )
+
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: ["viewer"])
+    _memory_switches(monkeypatch, viewer=False)
+    assert memory_edit_refusal("uid", "org")[0] == MEMORY_EDIT_DENIED
+    _memory_switches(monkeypatch, viewer=None)
+    assert memory_edit_refusal("uid", "org")[0] == MEMORY_SETTING_UNREADABLE
+    assert memory_edit_refusal("uid", "")[0] == MEMORY_ORG_UNKNOWN
+    monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: [])
+    assert memory_edit_refusal("uid", "org")[0] == MEMORY_EDIT_DENIED

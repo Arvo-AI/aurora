@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Slack: add the `usergroups:read` bot scope and reinstall the Slack app.**
+  A monitor's incident can mention the Slack group the Slack memory names
+  (for example `@dba-team`), and listing groups needs this scope. Until it
+  is added, groups are not mentioned and everything else works.
+
+### Added
+- Monitors tell people about what they find. When the investigation ends,
+  the routing run posts the cause in the team's channel, or in the incidents
+  channel when no team channel fits, and mentions the people or the Slack
+  group the Slack memory says should be told. It never uses @channel, @here
+  or @everyone. An incident a monitor opened is shown as coming from a
+  monitor, not from a chat.
+- The person who set up a monitor chooses which Slack direct messages they
+  get: none, the cause when it is known, or also a message as soon as the
+  monitor finds a problem. A later continuation of the investigation sends
+  them "the RCA was updated". The choice is made when creating the monitor
+  and can be changed on its row.
+- "When a monitor finds a problem" on the Slack manage page posts in the
+  incidents channel as soon as a monitor finds a problem, naming the monitor
+  and who set it up. Off by default.
+
+### Changed
+- Monitor runs no longer post "Action Started" / "Action Complete" cards,
+  except a run that fails.
+
 ## [1.5.39] - 2026-12-21
 
 ### Added

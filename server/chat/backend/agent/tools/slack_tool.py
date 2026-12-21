@@ -16,6 +16,7 @@ with a handful of tools, the indirection decreases readability for little benefi
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -34,6 +35,31 @@ _USER_LIST_MAX_RESULTS = 20
 # Slack hard-caps a single message's text; keep well under it so a post never
 # fails wholesale on an over-long body (the agent should be terse anyway).
 _MAX_POST_CHARS = 3000
+
+# A broadcast notifies everyone in the channel (<!here>, <!channel>, <!everyone>).
+_BROADCAST = re.compile(r"<!(channel|here|everyone)\b", re.IGNORECASE)
+
+
+def _routing_trigger() -> dict:
+    """The run's trigger when it is a team-routing run, else {}."""
+    try:
+        from services.memory import TEAM_ROUTING_SOURCE
+        from utils.cloud.cloud_utils import get_state_context
+
+        trigger = getattr(get_state_context(), "trigger_metadata", None) or {}
+    except Exception:
+        return {}
+    return trigger if trigger.get("source") == TEAM_ROUTING_SOURCE else {}
+
+
+def _mention_refusal(text: str, routing: dict) -> Optional[str]:
+    """Why a monitor's routing post may not go out as written, or None (and None for any other run).
+
+    Who is mentioned, and how many, is the Slack memory's call; a broadcast never is.
+    """
+    if routing.get("monitor") and _BROADCAST.search(text):
+        return "Broadcast mentions are not allowed here. Mention the people who should act."
+    return None
 
 
 class ListSlackChannelsArgs(BaseModel):
@@ -194,6 +220,46 @@ def _is_taggable_person(member: dict) -> bool:
     if member.get("deleted") or member.get("is_bot"):
         return False
     return bool(member.get("id")) and member.get("id") != "USLACKBOT"
+
+
+class ListSlackUserGroupsArgs(BaseModel):
+    """list_slack_user_groups takes no arguments."""
+
+
+_NO_GROUPS = "Groups are not available in this workspace."
+
+
+def list_slack_user_groups(user_id: str | None = None, **kwargs) -> str:
+    """The workspace's user groups (@dba-team), each with the mention token Slack notifies on.
+
+    Needs the usergroups:read scope. A workspace whose admin has not approved it
+    yet gets an empty list and a note, not an error: groups are optional.
+    """
+    if not user_id:
+        return json.dumps({"error": _ERR_NO_USER})
+    client = get_slack_client_for_user(user_id)
+    if not client:
+        return json.dumps({"error": _ERR_NOT_CONNECTED})
+    try:
+        result = client._make_request("GET", "usergroups.list", {}) or {}
+    except SlackAPIError as e:
+        if e.error == "missing_scope":
+            return json.dumps({"status": "ok", "groups": [], "note": _NO_GROUPS})
+        return json.dumps({"error": f"Slack API error: {e}"})
+    except Exception as e:
+        logger.info("[SlackTool] Failed to list user groups: %s", type(e).__name__)
+        return json.dumps({"error": f"Failed to list Slack user groups: {e}"})
+    groups = [
+        {
+            "handle": group.get("handle", ""),
+            "name": group.get("name", ""),
+            "description": group.get("description", ""),
+            "mention": f"<!subteam^{group['id']}>",
+        }
+        for group in result.get("usergroups") or []
+        if group.get("id") and not group.get("date_delete")
+    ]
+    return json.dumps({"status": "ok", "groups": groups})
 
 
 def list_slack_users(name: str = "", user_id: str | None = None, **kwargs) -> str:
@@ -447,6 +513,10 @@ def post_slack_message(
     # Trim rather than fail: a slightly long teammate note should still land.
     if len(text) > _MAX_POST_CHARS:
         text = text[: _MAX_POST_CHARS - 3] + "..."
+
+    refusal = _mention_refusal(text, _routing_trigger())
+    if refusal:
+        return json.dumps({"error": refusal, "code": "mentions_refused"})
 
     is_member = _is_member_channel(user_id, channel_id)
     if is_member is None:

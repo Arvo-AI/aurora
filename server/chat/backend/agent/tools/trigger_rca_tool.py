@@ -44,6 +44,7 @@ def trigger_rca(
     session_id: str | None = None,
     expected_org_id: str | None = None,
     dedupe_key: str | None = None,
+    source_type: str = "chat",
     **kwargs,
 ) -> str:
     """
@@ -71,8 +72,8 @@ def trigger_rca(
     if not issue_description:
         return json.dumps({"error": "issue_description must be non-empty."})
 
-    # expected_org_id and dedupe_key are for internal callers; neither is in the
-    # tool's argument schema, so an agent cannot set them.
+    # expected_org_id, dedupe_key and source_type are for internal callers; none is
+    # in the tool's argument schema, so an agent cannot set them.
     #
     # The incident is created in whatever org *user_id* resolves to here. A
     # caller acting for a specific org (a detection check opening a case) names
@@ -152,7 +153,7 @@ def trigger_rca(
                            alert_metadata = EXCLUDED.alert_metadata
                        RETURNING id, (xmax = 0) AS inserted, rca_celery_task_id""",
                     (
-                        user_id, org_id, "chat", source_alert_id, incident_title,
+                        user_id, org_id, source_type, source_alert_id, incident_title,
                         service or "unknown", severity, "investigating",
                         now, json.dumps(alert_metadata),
                     ),

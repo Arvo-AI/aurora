@@ -2951,9 +2951,10 @@ def create_background_chat_session(
                 if question:
                     initial_messages.append({"sender": "user", "text": question})
 
+                from utils.auth.viewer_run import new_chat_share_token
                 cursor.execute("""
-                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id, share_token)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     session_id,
                     user_id,
@@ -2966,6 +2967,7 @@ def create_background_chat_session(
                     True,
                     "in_progress",
                     incident_id,
+                    new_chat_share_token(org_id, cursor),
                 ))
             conn.commit()
             
