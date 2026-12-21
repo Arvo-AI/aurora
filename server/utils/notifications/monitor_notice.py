@@ -149,8 +149,10 @@ def concluded(user_id: str, org_id: str, incident_data: Dict[str, Any]) -> bool:
         record = notified.entries(org_id, incident_id)
         if record is None:
             return False  # unreadable: sending could repeat a message already sent
-        if any(e.get("via") == "dm" and e.get("kind") == "cause" for e in record):
-            return True  # already sent: a second conclusion sends nothing
+        maker = monitor.get("maker_id")
+        if any(e.get("via") == "dm" and e.get("kind") == "cause" and maker in (e.get("people") or [])
+               for e in record):
+            return True  # already sent to this maker: a second conclusion sends nothing
         from connectors.slack_connector.client import get_slack_client_for_user
         from utils.notifications.text_service import investigation_completed_text
 

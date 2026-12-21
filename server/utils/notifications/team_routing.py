@@ -308,10 +308,6 @@ _LAPTOP_SECTION = (
 )
 
 
-# Added after the text and laptop sections when the monitor's maker asked to be told.
-_MAKER_ON_LIST = "Always include the person who made the monitor when they are on the list."
-
-
 def _monitor_block(monitor: Optional[Dict[str, Any]]) -> str:
     """The MONITOR block and the trusted line after it, or '' when no monitor opened the incident."""
     if not monitor:
@@ -381,11 +377,10 @@ def _build_prompt(incident_data: Dict[str, Any], incident_index: str,
     monitor = incident_data.get("monitor") or None
     sections = [_policy_section(s, incident_data.get("source_type", ""), monitor, incidents_channel)
                 for s in specs]
-    maker_on_list = "\n" + _MAKER_ON_LIST if monitor and monitor.get("notify_maker") else ""
     if text_people:
-        sections.append(_TEXT_SECTION + maker_on_list)
+        sections.append(_TEXT_SECTION)
     if laptop_people:
-        sections.append(_LAPTOP_SECTION + maker_on_list)
+        sections.append(_LAPTOP_SECTION)
     return (
         intro
         + f"<<INCIDENT_TITLE>>\n{alert_title}\n<<END_INCIDENT_TITLE>>\n"

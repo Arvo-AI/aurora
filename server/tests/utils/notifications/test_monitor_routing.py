@@ -74,8 +74,10 @@ def test_what_it_says_of_the_maker_follows_the_monitors_option():
     assert sent not in off
     assert "Do not mention the person who made the monitor" in on
     assert "Do not mention the person who made the monitor" not in off
-    assert on.count(tr._MAKER_ON_LIST) == 2  # after the text section and the laptop section
-    assert tr._MAKER_ON_LIST not in off
+    # The option is a Slack message: who gets the text or the laptop notice is chosen as for any incident.
+    assert on.count(tr._TEXT_SECTION) == 1
+    assert on.count(tr._LAPTOP_SECTION) == 1
+    assert "Always include the person who made the monitor" not in on
 
 
 def test_a_maker_the_cause_did_not_reach_may_be_mentioned():

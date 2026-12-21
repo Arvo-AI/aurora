@@ -174,6 +174,13 @@ def test_the_cause_is_not_sent_when_the_option_is_off_or_no_monitor_opened_it(wo
     assert world["client"].sent == []
 
 
+def test_a_cause_sent_to_a_former_maker_does_not_count_for_the_new_one(world):
+    # The monitor was handed to someone else after its first maker was sent the cause.
+    world["records"].append({"via": "dm", "kind": "cause", "people": ["someone-else"], "by": "code"})
+    assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is True
+    assert [channel for channel, _ in world["client"].sent] == ["U1"]
+
+
 def test_an_unreadable_record_sends_no_cause_that_might_repeat_one(world):
     world["unreadable"] = True
     assert monitor_notice.concluded("u1", "org-1", _incident(_monitor(notify_maker=True))) is False
