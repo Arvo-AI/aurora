@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from flask import Blueprint, jsonify, request
 
 from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
-from connectors.sqlserver_connector import client, databases, queries
+from connectors.sqlserver_connector import client, databases, queries, runner
 from routes.audit_routes import record_audit_event
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request
@@ -332,7 +332,7 @@ def save_query(user_id):
         return jsonify({"error": "Another approved query already has that name"}), 409
     if saved is None:
         return jsonify({"error": "No such query"}), 404
-    _audit_query(user_id, org_id, "sql_query_saved", saved)
+    _audit_query(user_id, org_id, runner.SAVED_ACTION, saved)
     return jsonify({"query": saved})
 
 
@@ -348,11 +348,10 @@ def delete_query(user_id, query_id):
     deleted = queries.delete_query(user_id, query_id, org_id)
     if deleted is None:
         return jsonify({"error": "No such query"}), 404
-    _audit_query(user_id, org_id, "sql_query_deleted", deleted)
+    _audit_query(user_id, org_id, runner.DELETED_ACTION, deleted)
     return jsonify({"success": True})
 
 
-_LOG_ACTIONS = ("sql_query_run", "sql_query_saved", "sql_query_deleted")
 _LOG_LIMIT = 200
 
 
@@ -372,7 +371,7 @@ def query_log(user_id):
             " FROM audit_log a LEFT JOIN users u ON u.id = a.user_id"
             " WHERE a.org_id = %s AND a.action = ANY(%s)"
             " ORDER BY a.created_at DESC LIMIT %s",
-            (org_id, list(_LOG_ACTIONS), _LOG_LIMIT),
+            (org_id, list(runner.LOG_ACTIONS), _LOG_LIMIT),
         )
         rows = cur.fetchall()
     events = []

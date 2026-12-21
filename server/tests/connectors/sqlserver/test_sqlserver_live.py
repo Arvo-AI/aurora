@@ -2,8 +2,9 @@
 
     AURORA_SQLSERVER_TEST="host,port,database,login,password"
 
-The login should be able to read a table named ``orders`` with an ``id`` column,
-and should not be able to delete from it.
+The login should be able to read a table named ``orders`` with an ``id`` and a
+``status`` column. Run them once with a read-only login and once with one that
+can write: each kind skips the tests meant for the other.
 """
 
 import os
@@ -44,8 +45,55 @@ def test_the_timeout_stops_a_slow_query(target):
     assert raised.value.kind == "timeout"
 
 
-def test_the_read_only_login_is_reported_as_read_only(target):
-    assert client.probe(target)["can_write"] is False
+@pytest.fixture
+def can_write(target):
+    return client.probe(target)["can_write"]
+
+
+def test_the_read_only_login_is_reported_as_read_only(target, can_write):
+    if can_write:
+        pytest.skip("needs a read-only login")
+    assert can_write is False
+
+
+def _count(target, sql):
+    conn = client.connect(target, 5)
+    try:
+        return client.run(conn, sql, {}, 10)["rows"][0][0]
+    finally:
+        conn.close()
+
+
+def test_no_change_a_run_makes_is_kept(target, can_write):
+    if not can_write:
+        pytest.skip("needs a login that can write")
+    conn = client.connect(target, 5)
+    try:
+        # The rows come back from inside the transaction...
+        result = client.run(conn, (
+            "UPDATE orders SET status = 'changed' WHERE id <= 3; "
+            "CREATE TABLE aurora_live_probe (x INT); "
+            "SELECT COUNT(*) FROM orders WHERE status = 'changed'"
+        ), {}, 10)
+    finally:
+        conn.close()
+    assert result["rows"] == [[3]]
+    # ...and none of it is kept, the new table included.
+    assert _count(target, "SELECT COUNT(*) FROM orders WHERE status = 'changed'") == 0
+    assert _count(target, "SELECT COUNT(*) FROM sys.tables WHERE name = 'aurora_live_probe'") == 0
+
+
+def test_a_rollback_inside_the_query_does_not_let_later_changes_stay(target, can_write):
+    if not can_write:
+        pytest.skip("needs a login that can write")
+    conn = client.connect(target, 5)
+    try:
+        # The UPDATE opens a new transaction, which the run's rollback ends.
+        result = client.run(conn, "ROLLBACK; UPDATE orders SET status = 'changed' WHERE id = 1; SELECT 1", {}, 10)
+    finally:
+        conn.close()
+    assert result["rows"] == [[1]]
+    assert _count(target, "SELECT COUNT(*) FROM orders WHERE status = 'changed'") == 0
 
 
 def test_an_error_after_the_rows_fails_the_run(target):

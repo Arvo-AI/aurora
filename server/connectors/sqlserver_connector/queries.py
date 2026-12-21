@@ -17,6 +17,7 @@ from connectors.sqlserver_connector.client import PARAM_NAME
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 
+_COMMITS = re.compile(r"\bcommit\b")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
 MAX_SQL = 20_000
@@ -53,8 +54,13 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise InvalidInput(f"SQL: up to {MAX_SQL} characters")
     # The compile check runs a query under SET NOEXEC ON. SQL that switches it off
     # would run, unapproved, while it is being checked. Any spelling contains the word.
-    if "noexec" in sql.lower():
+    lowered = sql.lower()
+    if "noexec" in lowered:
         raise InvalidInput("SQL: an approved query cannot change NOEXEC")
+    # Each run is rolled back so that it keeps no change. A COMMIT, or switching
+    # implicit transactions off, would keep one.
+    if _COMMITS.search(lowered) or "implicit_transactions" in lowered:
+        raise InvalidInput("SQL: an approved query cannot COMMIT. Aurora rolls every run back, so nothing it changes is kept")
     return {"name": name, "description": description.strip(), "sql": sql, "params": _params(payload.get("params"))}
 
 

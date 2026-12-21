@@ -2,7 +2,8 @@
 
 Every query goes through ``sp_executesql`` with its parameters declared, so a
 parameter value is data and never SQL. The timeout is set on the connection and
-the row limit on the fetch, so neither depends on the query text.
+the row limit on the fetch, so neither depends on the query text. A run is
+rolled back when it ends, so it keeps no change it made.
 
 pyodbc is imported when a connection is opened: it needs the ODBC driver
 manager, which the server image installs and a test runner may not have.
@@ -12,10 +13,13 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import logging
 import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 DRIVER = "ODBC Driver 18 for SQL Server"
 LOGIN_TIMEOUT_SECONDS = 10
@@ -201,16 +205,24 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
 
     Statements after it still run, and an error in one fails the run. A cut result
     cancels the rest of the batch instead, so a later error is not seen there.
+
+    Every run is rolled back, so no change a query makes is kept, in chat or in an
+    investigation. An approved query cannot COMMIT (queries.clean refuses it).
     """
     import pyodbc
 
     statement, values = _statement(sql, params)
+    # The driver then opens a transaction with the first statement; rollback() ends it.
+    conn.autocommit = False
     cursor = conn.cursor()
     try:
         try:
             # ODBC pools connections, and a compile check leaves NOEXEC on its session.
             # Under NOEXEC the query would compile, return nothing, and look like no rows.
             cursor.execute("SET NOEXEC OFF")
+            # Every statement opens a transaction, so one after a ROLLBACK in the
+            # query is not committed on its own either.
+            cursor.execute("SET IMPLICIT_TRANSACTIONS ON")
             cursor.execute(statement, values)
             # Statements before the SELECT (a SET, an insert into a temp table) give no columns.
             while cursor.description is None:
@@ -241,6 +253,16 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
             cursor.close()
         except Exception:
             pass  # The result, or the error being raised, matters more than a failed close.
+        _roll_back(conn)
+
+
+def _roll_back(conn) -> None:
+    """Undo whatever the run changed. If that fails, the connection is closed by the caller
+    without a commit, and SQL Server rolls the open transaction back."""
+    try:
+        conn.rollback()
+    except Exception:
+        logger.warning("[SQLServer] Rollback after a run failed; the connection is closed without a commit")
 
 
 def compile_error(target: Target, sql: str, param_names: List[str]) -> Optional[str]:

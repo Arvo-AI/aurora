@@ -17,6 +17,12 @@ from utils.log_sanitizer import hash_for_log
 logger = logging.getLogger(__name__)
 
 AUDIT_ACTION = "sql_query_run"
+SAVED_ACTION = "sql_query_saved"
+DELETED_ACTION = "sql_query_deleted"
+LOG_ACTIONS = (AUDIT_ACTION, SAVED_ACTION, DELETED_ACTION)
+# What ran and with which values: shown to admins on the SQL Server page only.
+# The general audit log, which every viewer can read, leaves these out.
+PRIVATE_DETAIL = ("sql", "params", "error")
 AUDIT_RESOURCE = "sqlserver_database"
 
 

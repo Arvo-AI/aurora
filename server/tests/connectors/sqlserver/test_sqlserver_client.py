@@ -57,9 +57,14 @@ class FakeCursor:
 class FakeConn:
     def __init__(self, cursor):
         self._cursor = cursor
+        self.autocommit = True
+        self.rolled_back = False
 
     def cursor(self):
         return self._cursor
+
+    def rollback(self):
+        self.rolled_back = True
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +147,17 @@ def test_the_driver_timeout_is_reported_as_a_timeout():
     with pytest.raises(client.SQLServerError) as raised:
         client.run(conn, "WAITFOR DELAY '00:01:00'", {}, 10)
     assert raised.value.kind == "timeout"
+
+
+def test_every_run_is_rolled_back_whatever_the_outcome():
+    ok = FakeConn(FakeCursor(sets=[([("id",)], [(1,)])]))
+    client.run(ok, "SELECT 1", {}, 10)
+    failed = FakeConn(FakeCursor(error=FakeError("42000", "[SQL Server]boom (1)")))
+    with pytest.raises(client.SQLServerError):
+        client.run(failed, "SELECT 1", {}, 10)
+    for conn in (ok, failed):
+        assert conn.autocommit is False
+        assert conn.rolled_back is True
 
 
 def test_an_error_after_the_rows_fails_the_run():

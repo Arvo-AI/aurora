@@ -112,8 +112,8 @@ _TOOL_METADATA: dict = {
     "coroot_get_overview_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
     "coroot_get_node_detail": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
     "coroot_get_risks": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
-    # SQL Server. mutates=False as for cloud_exec: the agent cannot choose what runs,
-    # only which admin-approved query, so what a query does is an admin's decision.
+    # SQL Server. mutates=False: the agent picks an admin-approved query, never SQL,
+    # and every run is rolled back (sqlserver_connector.client.run), so none keeps a change.
     "sqlserver_list_queries": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
     "sqlserver_run_query": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": False},
     # RabbitMQ — read-only management API

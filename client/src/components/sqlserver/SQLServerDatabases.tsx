@@ -205,7 +205,7 @@ function DatabaseRow({
       </div>
       {db.canWrite && (
         <p className="text-sm rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/20 p-2 text-amber-900 dark:text-amber-300">
-          This login can change data. Approved queries are then the only guard. A read-only login, as below, adds a second.
+          This login can change data. Aurora rolls every run back, but a procedure that sends mail or calls out cannot be undone. A read-only login, as below, rules that out too.
         </p>
       )}
     </div>

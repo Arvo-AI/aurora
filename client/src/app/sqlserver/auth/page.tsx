@@ -176,7 +176,7 @@ export default function SQLServerAuthPage() {
           <h1 className="text-3xl font-bold">SQL Server</h1>
           <p className="text-muted-foreground mt-1">
             People ask in chat or Slack and Aurora runs one of the queries you approved, within the time and row limits
-            you set. Nothing else runs, and every run is logged.
+            you set. Nothing else runs, every run is rolled back so it changes nothing, and every run is logged.
           </p>
         </div>
 
