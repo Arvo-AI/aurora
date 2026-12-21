@@ -120,3 +120,19 @@ def test_a_large_value_arrives_cut(target):
     finally:
         conn.close()
     assert result["rows"] == [["x" * client.MAX_CELL_CHARS + "…"]]
+
+
+@pytest.mark.parametrize("sql", [
+    # Four bytes a character in UTF-16; the leading letter puts the cut inside one.
+    "SELECT N'a' + REPLICATE(CAST(N'\U0001F600' AS nvarchar(max)), 5000)",
+    # Three bytes a character in UTF-8.
+    "SELECT REPLICATE(CAST(N'\u4e00' COLLATE Latin1_General_100_CI_AS_SC_UTF8 AS varchar(max)), 9000)",
+])
+def test_a_large_multibyte_value_still_shows_it_was_cut(target, sql):
+    conn = client.connect(target, 5)
+    try:
+        value = client.run(conn, sql, {}, 10)["rows"][0][0]
+    finally:
+        conn.close()
+    assert len(value) == client.MAX_CELL_CHARS + 1
+    assert value.endswith("…")

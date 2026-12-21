@@ -25,7 +25,9 @@ def test_unclosed_quotes_and_comments_are_read_in_linear_time():
     import time
 
     start = time.monotonic()
-    queries._code_only(("/*'[\"" * 5000)[:queries.MAX_SQL])
+    for sql in ("'" * (queries.MAX_SQL - 1), "[]]" * 6000, "/*" * 10000, "'a'" * 6000 + "'"):
+        with pytest.raises(queries.InvalidInput):
+            queries._code_only(sql)
     assert time.monotonic() - start < 1
 
 
@@ -57,6 +59,13 @@ def test_a_query_is_cleaned_and_its_parameters_lose_the_at_sign():
     ({"name": "ok", "sql": "SELECT 'it''s'; COMMIT -- done"}, "cannot COMMIT"),
     ({"name": "ok", "sql": "SELECT [a]]b]; COMMIT"}, "cannot COMMIT"),
     ({"name": "ok", "sql": "SELECT 1 /* note */ COMMIT"}, "cannot COMMIT"),
+    # Read as SQL Server reads them, a stray quote cannot hide what follows.
+    ({"name": "ok", "sql": "UPDATE t SET x = 1; SELECT [a]]'b]; COMMIT"}, "cannot COMMIT"),
+    ({"name": "ok", "sql": "SELECT \"a\"\"'b\"; COMMIT"}, "cannot COMMIT"),
+    ({"name": "ok", "sql": "UPDATE t SET x = 1; /* outer /* inner */ ' */ COMMIT; SELECT 1"}, "comment inside"),
+    ({"name": "ok", "sql": "SELECT 'open; COMMIT"}, "not closed"),
+    ({"name": "ok", "sql": "SELECT 1 /* open COMMIT"}, "not closed"),
+    ({"name": "ok", "sql": "SELECT [open COMMIT"}, "not closed"),
 ])
 def test_bad_fields_say_what_to_fix(payload, fragment):
     with pytest.raises(queries.InvalidInput) as raised:

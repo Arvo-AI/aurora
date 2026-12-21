@@ -33,12 +33,24 @@ class QueryNameTaken(Exception):
     pass
 
 
+class InvalidInput(ValueError):
+    """A form field to fix. ``message`` is written for the person filling in the form."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+# A doubled closer inside a literal or a quoted name is an escaped one ('it''s', [a]]b]).
+_ESCAPED_BY_DOUBLING = ("'", '"', "[")
+
+
 def _code_only(sql: str) -> str:
     """The SQL with string literals, comments and quoted names blanked out, so a
     word inside them is not taken for a statement. Reads forward only.
 
-    Where it reads differently from SQL Server (a nested comment, ]] inside a
-    bracketed name) it leaves more text as code, so it can only refuse more."""
+    It reads them as SQL Server does, and refuses what it would have to guess at:
+    one left open, or a comment inside a comment (SQL Server nests them)."""
     kept = []
     i = 0
     while i < len(sql):
@@ -47,18 +59,24 @@ def _code_only(sql: str) -> str:
             kept.append(sql[i])
             i += 1
             continue
-        end = sql.find(_CLOSES[opening], i + len(opening))
-        i = len(sql) if end < 0 else end + len(_CLOSES[opening])
+        i = _past(sql, opening, i)
         kept.append(" ")
     return "".join(kept)
 
 
-class InvalidInput(ValueError):
-    """A form field to fix. ``message`` is written for the person filling in the form."""
-
-    def __init__(self, message: str):
-        super().__init__(message)
-        self.message = message
+def _past(sql: str, opening: str, start: int) -> int:
+    """Where the literal, comment or quoted name opened at start ends."""
+    closer = _CLOSES[opening]
+    end = sql.find(closer, start + len(opening))
+    if opening == "--":
+        return len(sql) if end < 0 else end
+    while end >= 0 and opening in _ESCAPED_BY_DOUBLING and sql.startswith(closer, end + 1):
+        end = sql.find(closer, end + 2)
+    if end < 0:
+        raise InvalidInput("SQL: a string, quoted name or comment is not closed")
+    if opening == "/*" and "/*" in sql[start + 2:end]:
+        raise InvalidInput("SQL: an approved query cannot put a comment inside a comment")
+    return end + len(closer)
 
 
 def clean(payload: Dict[str, Any]) -> Dict[str, Any]:

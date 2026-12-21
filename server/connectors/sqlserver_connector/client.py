@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from utils.web.outbound import allowed_private_host, checked_address
+from utils.web.outbound import allowed_private_host, checked_addresses
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,9 @@ LOGIN_TIMEOUT_SECONDS = 10
 COMPILE_TIMEOUT_SECONDS = 10
 MAX_CELL_CHARS = 2_000
 MAX_PARAM_CHARS = 4_000
+# TEXTSIZE counts bytes. A character takes up to four in UTF-8 and UTF-16, and one
+# more character than a cell keeps lets the cut show.
+_TEXTSIZE = (MAX_CELL_CHARS + 1) * 4
 
 PARAM_NAME = re.compile(r"^[A-Za-z_]\w{0,63}$", re.ASCII)
 _HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
@@ -160,23 +163,34 @@ def connect(target: Target, query_timeout: int):
         import pyodbc
     except ImportError as exc:
         raise SQLServerError("driver", "The SQL Server driver is not installed on this Aurora server") from exc
-    address = _address(target)
-    try:
-        conn = pyodbc.connect(connection_string(target, address), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)
-    except pyodbc.Error as exc:
-        raise _connect_error(exc, target) from None
+    conn = _open(pyodbc, target)
     # Applies to every statement on this connection. The driver cancels at the deadline.
     conn.timeout = int(query_timeout)
     return conn
 
 
-def _address(target: Target) -> str:
+def _open(pyodbc, target: Target):
+    """Connect to the first address that answers. An availability group listener
+    across subnets has an address in each, and only one of them answers. Anything
+    but an unreachable address is reported at once."""
+    addresses = _addresses(target)
+    for address in addresses:
+        try:
+            return pyodbc.connect(connection_string(target, address), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)
+        except pyodbc.Error as exc:
+            error = _connect_error(exc, target)
+            if error.kind != "network" or address == addresses[-1]:
+                raise error from None
+    raise SQLServerError("network", f"{target.host} has no address")
+
+
+def _addresses(target: Target) -> List[str]:
     """Resolve the host once, under the policy every connector's outbound connection
     follows: never loopback or link-local, private only where the operator allows it."""
     if not valid_host(target.host):
         raise SQLServerError("config", "The host is not a valid host name or address")
     try:
-        return checked_address(target.host, int(target.port), any_address=allowed_private_host(target.host))
+        return checked_addresses(target.host, int(target.port), any_address=allowed_private_host(target.host))
     except requests.exceptions.InvalidURL:
         raise SQLServerError(
             "network",
@@ -224,6 +238,10 @@ def _statement(sql: str, params: Dict[str, str]) -> tuple:
     return text, [sql, declared, *[params[name] for name in names]]
 
 
+def _wide_text(raw: Optional[bytes]) -> Optional[str]:
+    return None if raw is None else raw.decode("utf-16-le", "replace")
+
+
 def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any]:
     """The first result set that has columns, cut at row_limit rows.
 
@@ -236,6 +254,10 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
     import pyodbc
 
     statement, values = _statement(sql, params)
+    # The TEXTSIZE cut can split a character in two. Show that as U+FFFD instead
+    # of failing the run.
+    for sql_type in (pyodbc.SQL_WCHAR, pyodbc.SQL_WVARCHAR, pyodbc.SQL_WLONGVARCHAR):
+        conn.add_output_converter(sql_type, _wide_text)
     # The driver then opens a transaction with the first statement; rollback() ends it.
     conn.autocommit = False
     cursor = conn.cursor()
@@ -248,9 +270,8 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
             # query is not committed on its own either.
             cursor.execute("SET IMPLICIT_TRANSACTIONS ON")
             # SQL Server cuts large values before sending them, so a wide cell
-            # never reaches Aurora whole. One more character than a cell keeps,
-            # so the cut still shows.
-            cursor.execute(f"SET TEXTSIZE {(MAX_CELL_CHARS + 1) * 2}")
+            # never reaches Aurora whole.
+            cursor.execute(f"SET TEXTSIZE {_TEXTSIZE}")
             cursor.execute(statement, values)
             # Statements before the SELECT (a SET, an insert into a temp table) give no columns.
             while cursor.description is None:

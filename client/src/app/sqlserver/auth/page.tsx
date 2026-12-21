@@ -177,7 +177,8 @@ export default function SQLServerAuthPage() {
           <p className="text-muted-foreground mt-1">
             People ask in chat or Slack and Aurora runs one of the queries you approved, within the time and row limits
             you set. Nothing else runs, and every run is logged. Each run is rolled back when it ends, so changes it
-            makes in the database are not kept; a read-only login also rules out what cannot be rolled back.
+            makes in the database are not kept. A rollback cannot undo mail sent or a program started, so connect
+            with a login that can only read, and grant it no procedure that acts outside the database.
           </p>
         </div>
 

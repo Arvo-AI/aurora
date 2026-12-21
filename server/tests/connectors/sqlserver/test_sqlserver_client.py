@@ -59,12 +59,16 @@ class FakeConn:
         self._cursor = cursor
         self.autocommit = True
         self.rolled_back = False
+        self.converters = {}
 
     def cursor(self):
         return self._cursor
 
     def rollback(self):
         self.rolled_back = True
+
+    def add_output_converter(self, sql_type, convert):
+        self.converters[sql_type] = convert
 
 
 @pytest.fixture(autouse=True)
@@ -74,9 +78,9 @@ def resolved(monkeypatch):
 
     def resolve(host, port, **kwargs):
         seen.append((host, port, kwargs))
-        return "10.0.0.5"
+        return ["10.0.0.5"]
 
-    monkeypatch.setattr(client, "checked_address", resolve)
+    monkeypatch.setattr(client, "checked_addresses", resolve)
     return seen
 
 
@@ -84,6 +88,7 @@ def resolved(monkeypatch):
 def fake_pyodbc(monkeypatch):
     module = types.ModuleType("pyodbc")
     module.Error = FakeError
+    module.SQL_WCHAR, module.SQL_WVARCHAR, module.SQL_WLONGVARCHAR = -8, -9, -10
     monkeypatch.setitem(sys.modules, "pyodbc", module)
     return module
 
@@ -243,11 +248,44 @@ def test_the_resolved_address_is_used_and_the_certificate_still_names_the_host(f
     assert "HostNameInCertificate={db.internal};" in strings[0]
 
 
+def test_each_address_is_tried_until_one_answers(fake_pyodbc, monkeypatch):
+    monkeypatch.setattr(client, "checked_addresses", lambda *_a, **_k: ["10.0.0.5", "10.1.0.5"])
+    tried = []
+
+    class Conn:
+        timeout = 0
+
+    def connect(text, **_kwargs):
+        tried.append(text)
+        if "10.0.0.5" in text:
+            raise FakeError("HYT00", "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Login timeout expired (0)")
+        return Conn()
+
+    fake_pyodbc.connect = connect
+    client.connect(TARGET, 30)
+    assert len(tried) == 2
+
+
+def test_a_failed_login_is_not_tried_on_the_next_address(fake_pyodbc, monkeypatch):
+    monkeypatch.setattr(client, "checked_addresses", lambda *_a, **_k: ["10.0.0.5", "10.1.0.5"])
+    tried = []
+
+    def refuse(text, **_kwargs):
+        tried.append(text)
+        raise FakeError("28000", "[28000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Login failed for user 'reader'. (18456)")
+
+    fake_pyodbc.connect = refuse
+    with pytest.raises(client.SQLServerError) as raised:
+        client.connect(TARGET, 30)
+    assert raised.value.kind != "network"
+    assert len(tried) == 1
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "0.0.0.0"])
 def test_loopback_and_link_local_hosts_are_never_contacted(fake_pyodbc, monkeypatch, host):
     from utils.web import outbound
 
-    monkeypatch.setattr(client, "checked_address", outbound.checked_address)
+    monkeypatch.setattr(client, "checked_addresses", outbound.checked_addresses)
     monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
     fake_pyodbc.connect = lambda *_a, **_k: pytest.fail("connected")
     with pytest.raises(client.SQLServerError) as raised:
@@ -258,7 +296,15 @@ def test_loopback_and_link_local_hosts_are_never_contacted(fake_pyodbc, monkeypa
 def test_large_values_are_cut_by_the_server_before_they_are_sent(fake_pyodbc):
     cursor = FakeCursor(sets=[([("x",)], [["a"]])])
     client.run(FakeConn(cursor), "SELECT x FROM t", {}, 10)
-    assert (f"SET TEXTSIZE {(client.MAX_CELL_CHARS + 1) * 2}", None) in cursor.executed
+    assert (f"SET TEXTSIZE {(client.MAX_CELL_CHARS + 1) * 4}", None) in cursor.executed
+
+
+def test_a_character_split_by_the_cut_does_not_fail_the_run(fake_pyodbc):
+    conn = FakeConn(FakeCursor(sets=[([("x",)], [["a"]])]))
+    client.run(conn, "SELECT x FROM t", {}, 10)
+    half_an_emoji = "a\U0001F600".encode("utf-16-le")[:-2]
+    assert conn.converters[-9](half_an_emoji) == "a\ufffd"
+    assert conn.converters[-9](None) is None
 
 
 def test_the_query_timeout_is_set_on_the_connection(fake_pyodbc):
