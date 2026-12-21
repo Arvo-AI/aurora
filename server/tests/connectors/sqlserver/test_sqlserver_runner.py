@@ -1,5 +1,7 @@
 """Running an approved query: who may, what runs, and what the log records."""
 
+import json
+
 import pytest
 
 from connectors.sqlserver_connector import client, databases, queries, runner
@@ -149,6 +151,13 @@ def test_a_value_is_measured_as_sql_server_measures_it(world):
 def test_a_lone_surrogate_is_measured_without_raising(world):
     body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "\ud800"})
     assert body["rows"] == [[53]]
+    assert world["runs"][0]["params"]["min_wait_ms"] == "\ud800"
+
+
+def test_the_log_gets_text_postgres_can_store():
+    stored = runner._storable({"query": "q\x00", "params": {"\ud800": ["a\udfff"]}, "row_count": 3})
+    assert stored == {"query": "q\\x00", "params": {"\\ud800": ["a\\udfff"]}, "row_count": 3}
+    json.dumps(stored).encode("utf-8")
 
 
 def test_a_failed_lookup_of_the_approved_queries_is_logged(world, monkeypatch):

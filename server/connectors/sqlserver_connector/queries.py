@@ -17,7 +17,10 @@ from connectors.sqlserver_connector.client import PARAM_NAME
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 
-_COMMITS = re.compile(r"\bcommit\b")
+# What ends or disables the transaction each run is rolled back in. ANSI_DEFAULTS
+# OFF turns implicit transactions off too.
+_KEEPS_CHANGES = re.compile(r"\b(?:commit|implicit_transactions|ansi_defaults)\b")
+_CLOSES = {"'": "'", '"': '"', "[": "]", "--": "\n", "/*": "*/"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
 MAX_SQL = 20_000
@@ -28,6 +31,26 @@ _COLUMNS = "id, name, description, sql_text, params, updated_by, updated_at"
 
 class QueryNameTaken(Exception):
     pass
+
+
+def _code_only(sql: str) -> str:
+    """The SQL with string literals, comments and quoted names blanked out, so a
+    word inside them is not taken for a statement. Reads forward only.
+
+    Where it reads differently from SQL Server (a nested comment, ]] inside a
+    bracketed name) it leaves more text as code, so it can only refuse more."""
+    kept = []
+    i = 0
+    while i < len(sql):
+        opening = sql[i:i + 2] if sql[i:i + 2] in _CLOSES else sql[i]
+        if opening not in _CLOSES:
+            kept.append(sql[i])
+            i += 1
+            continue
+        end = sql.find(_CLOSES[opening], i + len(opening))
+        i = len(sql) if end < 0 else end + len(_CLOSES[opening])
+        kept.append(" ")
+    return "".join(kept)
 
 
 class InvalidInput(ValueError):
@@ -57,10 +80,14 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
     lowered = sql.lower()
     if "noexec" in lowered:
         raise InvalidInput("SQL: an approved query cannot change NOEXEC")
-    # Each run is rolled back so that it keeps no change. A COMMIT, or switching
-    # implicit transactions off, would keep one.
-    if _COMMITS.search(lowered) or "implicit_transactions" in lowered:
-        raise InvalidInput("SQL: an approved query cannot COMMIT. Aurora rolls every run back, so nothing it changes is kept")
+    # Each run is rolled back so that it keeps no change. This catches the plain ways
+    # of keeping one; SQL built as a string can still do it, which is why the page
+    # asks for a read-only login.
+    if _KEEPS_CHANGES.search(_code_only(lowered)):
+        raise InvalidInput(
+            "SQL: an approved query cannot COMMIT or change IMPLICIT_TRANSACTIONS or ANSI_DEFAULTS. "
+            "Aurora rolls every run back, so nothing it changes is kept"
+        )
     return {"name": name, "description": description.strip(), "sql": sql, "params": _params(payload.get("params"))}
 
 

@@ -19,6 +19,10 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+import requests
+
+from utils.web.outbound import allowed_private_host, checked_address
+
 logger = logging.getLogger(__name__)
 
 DRIVER = "ODBC Driver 18 for SQL Server"
@@ -77,12 +81,14 @@ def _braced(value: str) -> str:
     return "{" + value.replace("}", "}}") + "}"
 
 
-def connection_string(target: Target) -> str:
+def connection_string(target: Target, address: Optional[str] = None) -> str:
+    """address is where to connect, when the host was resolved already. The
+    certificate is still checked against the host's name."""
     if not valid_host(target.host):
         raise SQLServerError("config", "The host is not a valid host name or address")
     parts = [
         f"DRIVER={_braced(DRIVER)}",
-        f"SERVER={_braced(f'tcp:{target.host},{int(target.port)}')}",
+        f"SERVER={_braced(f'tcp:{address or target.host},{int(target.port)}')}",
         f"DATABASE={_braced(target.database)}",
         f"UID={_braced(target.username)}",
         f"PWD={_braced(target.password)}",
@@ -90,6 +96,8 @@ def connection_string(target: Target) -> str:
         f"TrustServerCertificate={'yes' if target.trust_server_certificate else 'no'}",
         "APP=Aurora",
     ]
+    if address and address != target.host:
+        parts.append(f"HostNameInCertificate={_braced(target.host)}")
     return ";".join(parts) + ";"
 
 
@@ -152,13 +160,29 @@ def connect(target: Target, query_timeout: int):
         import pyodbc
     except ImportError as exc:
         raise SQLServerError("driver", "The SQL Server driver is not installed on this Aurora server") from exc
+    address = _address(target)
     try:
-        conn = pyodbc.connect(connection_string(target), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)
+        conn = pyodbc.connect(connection_string(target, address), autocommit=True, timeout=LOGIN_TIMEOUT_SECONDS)
     except pyodbc.Error as exc:
         raise _connect_error(exc, target) from None
     # Applies to every statement on this connection. The driver cancels at the deadline.
     conn.timeout = int(query_timeout)
     return conn
+
+
+def _address(target: Target) -> str:
+    """Resolve the host once, under the policy every connector's outbound connection
+    follows: never loopback or link-local, private only where the operator allows it."""
+    if not valid_host(target.host):
+        raise SQLServerError("config", "The host is not a valid host name or address")
+    try:
+        return checked_address(target.host, int(target.port), any_address=allowed_private_host(target.host))
+    except requests.exceptions.InvalidURL:
+        raise SQLServerError(
+            "network",
+            f"Aurora cannot connect to {target.host}: it does not resolve, or it resolves to a loopback, "
+            "link-local or reserved address, or to a private one this Aurora server is not allowed to reach.",
+        ) from None
 
 
 def _query_error(exc: Exception) -> SQLServerError:
@@ -223,6 +247,10 @@ def run(conn, sql: str, params: Dict[str, str], row_limit: int) -> Dict[str, Any
             # Every statement opens a transaction, so one after a ROLLBACK in the
             # query is not committed on its own either.
             cursor.execute("SET IMPLICIT_TRANSACTIONS ON")
+            # SQL Server cuts large values before sending them, so a wide cell
+            # never reaches Aurora whole. One more character than a cell keeps,
+            # so the cut still shows.
+            cursor.execute(f"SET TEXTSIZE {(MAX_CELL_CHARS + 1) * 2}")
             cursor.execute(statement, values)
             # Statements before the SELECT (a SET, an insert into a temp table) give no columns.
             while cursor.description is None:

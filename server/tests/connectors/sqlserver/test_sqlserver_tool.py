@@ -32,6 +32,13 @@ def test_columns_alone_too_wide_still_fit():
     assert "too wide" in json.loads(out)["note"]
 
 
+def test_a_refusal_that_grows_when_escaped_still_fits():
+    # Each of these characters becomes six when written as JSON.
+    out = sqlserver_tool._fit({"error": "\u4e00" * 11000, "code": "NOT_APPROVED"})
+    assert len(out) <= sqlserver_tool.MAX_OUTPUT_CHARS
+    assert json.loads(out)["code"] == "NOT_APPROVED"
+
+
 def test_a_long_refusal_keeps_its_code():
     body = {"error": "x is not an approved query. Approved: " + ", ".join("q" * 80 for _ in range(1000)),
             "code": "NOT_APPROVED"}

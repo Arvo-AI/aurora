@@ -38,8 +38,12 @@ def _fit(body: Dict[str, Any]) -> str:
         return text
     if "error" in body:
         # A refusal keeps its code: the agent decides what to do next by it.
-        cut = MAX_OUTPUT_CHARS // 2
-        return json.dumps({**body, "error": str(body["error"])[:cut] + " …"}, default=str)
+        # Measured as serialized, since escaping can make the JSON longer than the text.
+        error = str(body["error"])
+        while len(text) > MAX_OUTPUT_CHARS:
+            error = error[: len(error) // 2]
+            text = json.dumps({**body, "error": error + " …"}, default=str)
+        return text
     rows = body.get("rows")
     if not rows:
         return _too_wide(body)

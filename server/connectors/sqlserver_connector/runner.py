@@ -36,13 +36,25 @@ def _audit(user_id: str, record: Optional[Dict[str, Any]], detail: Dict[str, Any
         AUDIT_ACTION,
         AUDIT_RESOURCE,
         record["account_id"] if record else None,
-        detail,
+        _storable(detail),
     )
 
 
 def _refused(user_id: str, record, detail: Dict[str, Any], code: str, message: str) -> Dict[str, Any]:
     _audit(user_id, record, {**detail, "outcome": "refused", "code": code, "error": message})
     return {"error": message, "code": code}
+
+
+def _storable(value: Any) -> Any:
+    """The detail as Postgres can store it in jsonb: a lone surrogate or a NUL, which
+    the agent can send in any argument, is written out instead of failing the insert."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00")
+    if isinstance(value, dict):
+        return {_storable(str(key)): _storable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_storable(item) for item in value]
+    return value
 
 
 def _check_params(query: Dict[str, Any], given: Dict[str, Any]) -> tuple:

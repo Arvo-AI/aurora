@@ -20,7 +20,7 @@ metadata:
 
 # SQL Server
 
-Only queries an admin approved can run, and every run is rolled back, so a query reads but changes nothing. There is no way to send other SQL, and you must not try to work around that (for example with a terminal tool or a client program). If no approved query answers the question, say so and name the query an admin would need to add, with what it should return.
+Only queries an admin approved can run, and every run is rolled back when it ends, so changes it makes in the database are not kept. There is no way to send other SQL, and you must not try to work around that (for example with a terminal tool or a client program). If no approved query answers the question, say so and name the query an admin would need to add, with what it should return.
 
 ## Running a query
 

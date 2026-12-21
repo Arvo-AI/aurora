@@ -68,6 +68,19 @@ class FakeConn:
 
 
 @pytest.fixture(autouse=True)
+def resolved(monkeypatch):
+    # No DNS in tests: every host resolves to one private address.
+    seen = []
+
+    def resolve(host, port, **kwargs):
+        seen.append((host, port, kwargs))
+        return "10.0.0.5"
+
+    monkeypatch.setattr(client, "checked_address", resolve)
+    return seen
+
+
+@pytest.fixture(autouse=True)
 def fake_pyodbc(monkeypatch):
     module = types.ModuleType("pyodbc")
     module.Error = FakeError
@@ -211,6 +224,41 @@ def test_an_unreachable_server_names_the_host_and_port(fake_pyodbc):
         client.connect(TARGET, 30)
     assert raised.value.kind == "network"
     assert "db.internal:1433" in raised.value.message
+
+
+def test_the_resolved_address_is_used_and_the_certificate_still_names_the_host(fake_pyodbc, resolved):
+    strings = []
+
+    class Conn:
+        timeout = 0
+
+    def accept(text, **_kwargs):
+        strings.append(text)
+        return Conn()
+
+    fake_pyodbc.connect = accept
+    client.connect(TARGET, 30)
+    assert resolved[0][:2] == ("db.internal", 1433)
+    assert "SERVER={tcp:10.0.0.5,1433};" in strings[0]
+    assert "HostNameInCertificate={db.internal};" in strings[0]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "0.0.0.0"])
+def test_loopback_and_link_local_hosts_are_never_contacted(fake_pyodbc, monkeypatch, host):
+    from utils.web import outbound
+
+    monkeypatch.setattr(client, "checked_address", outbound.checked_address)
+    monkeypatch.setenv("CONNECTOR_ALLOW_PRIVATE_TARGETS", "true")
+    fake_pyodbc.connect = lambda *_a, **_k: pytest.fail("connected")
+    with pytest.raises(client.SQLServerError) as raised:
+        client.connect(client.Target(**{**TARGET.__dict__, "host": host}), 30)
+    assert raised.value.kind == "network"
+
+
+def test_large_values_are_cut_by_the_server_before_they_are_sent(fake_pyodbc):
+    cursor = FakeCursor(sets=[([("x",)], [["a"]])])
+    client.run(FakeConn(cursor), "SELECT x FROM t", {}, 10)
+    assert (f"SET TEXTSIZE {(client.MAX_CELL_CHARS + 1) * 2}", None) in cursor.executed
 
 
 def test_the_query_timeout_is_set_on_the_connection(fake_pyodbc):
