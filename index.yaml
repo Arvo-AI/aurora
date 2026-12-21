@@ -4,6 +4,24 @@ entries:
   - annotations:
       org.opencontainers.image.source: https://github.com/Arvo-AI/aurora
     apiVersion: v2
+    appVersion: 1.5.40
+    created: "2026-12-21T22:37:36.053230155Z"
+    description: Aurora – AI-powered cloud operations platform (on-prem deployment)
+    digest: bd9fe6e4f7df279d1df989581129dc8a004efb8e8eba8c288b9c0d9cd3724c00
+    home: https://github.com/Arvo-AI/aurora
+    maintainers:
+    - name: Arvo AI
+      url: https://github.com/Arvo-AI
+    name: aurora-oss
+    sources:
+    - https://github.com/Arvo-AI/aurora
+    type: application
+    urls:
+    - https://github.com/Arvo-AI/aurora/releases/download/aurora-oss-1.5.40/aurora-oss-1.5.40.tgz
+    version: 1.5.40
+  - annotations:
+      org.opencontainers.image.source: https://github.com/Arvo-AI/aurora
+    apiVersion: v2
     appVersion: 1.5.39
     created: "2026-12-21T15:27:35.872609889Z"
     description: Aurora – AI-powered cloud operations platform (on-prem deployment)
@@ -1041,4 +1059,4 @@ entries:
     urls:
     - https://github.com/Arvo-AI/aurora/releases/download/aurora-oss-1.2.7/aurora-oss-1.2.7.tgz
     version: 1.2.7
-generated: "2026-12-21T15:27:35.872792767Z"
+generated: "2026-12-21T22:37:36.053404683Z"
