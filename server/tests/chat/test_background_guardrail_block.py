@@ -64,7 +64,7 @@ def run(monkeypatch):
         monkeypatch.setitem(sys.modules, name, mod)
 
     stubs = {
-        "_get_worker_agent": lambda: object(),
+        "_get_worker_agent": object,
         "_build_slack_progress_reporter": lambda *a, **k: None,
         "_build_rca_context": lambda **k: None,
         "_resolve_permitted_tools": lambda _uid: None,
