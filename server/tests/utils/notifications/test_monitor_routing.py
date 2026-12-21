@@ -49,8 +49,8 @@ def test_the_three_slack_strings_change_for_a_monitor():
     prompt = tr._build_prompt(_incident(_monitor()), "", [SLACK], incidents_channel="C-INC")
     assert "post NOTHING and stop" in plain
     assert "post NOTHING and stop" not in prompt
-    assert "If no team channel is relevant, use the main incidents channel (C-INC). " \
-           "Post nothing only when the memory says to stay quiet." in prompt
+    assert "If no team channel is relevant, use the main incidents channel (C-INC). " in prompt
+    assert "Post nothing only when the memory says to stay quiet." in prompt
     assert "Never create a substitute top-level alert" not in prompt
     assert "No provider alert exists for this incident, so there is nothing to reply under." in prompt
     assert "5. In the message, mention the people who should act" in prompt
@@ -61,7 +61,7 @@ def test_the_three_slack_strings_change_for_a_monitor():
 
 def test_without_an_incidents_channel_the_fallback_names_none():
     prompt = tr._build_prompt(_incident(_monitor()), "", [SLACK])
-    assert "use the main incidents channel. Post nothing" in prompt
+    assert "use the main incidents channel. It is only a fallback" in prompt
 
 
 def test_what_it_says_of_the_maker_follows_the_monitors_option():
@@ -330,3 +330,8 @@ def test_expected_slack_answers_are_not_logged_as_errors(endpoint, error, logged
         with pytest.raises(SlackAPIError):
             client._validate_response({"ok": False, "error": error}, endpoint)
     assert bool(caplog.records) is logged
+
+
+def test_the_fallback_channel_is_not_taken_as_who_owns_the_service():
+    prompt = tr._build_prompt(_incident(_monitor()), "", [SLACK], text_people=True, laptop_people=True)
+    assert "only a fallback: it says nothing about who owns the service" in prompt

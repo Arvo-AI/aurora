@@ -170,6 +170,7 @@ def _policy_section(spec: PlatformRoutingSpec, source_type: str,
     if for_monitor:
         where = " (%s)" % incidents_channel if incidents_channel else ""
         none_relevant = (f"If no team channel is relevant, use the main incidents channel{where}. "
+                         "It is only a fallback: it says nothing about who owns the service. "
                          "Post nothing only when the memory says to stay quiet.")
         mentions = _monitor_mentions(bool(monitor.get("maker_told")))
         channel_rule = (
