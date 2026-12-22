@@ -427,6 +427,9 @@ def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
 _RECORDERS = 2
 _recorder_slots: Optional[asyncio.Semaphore] = None
 _recording: set = set()  # keeps each pending write alive until it finishes
+# Beyond this many rows waiting, a call goes unrecorded rather than queue
+# without bound (a flood of cheap refused calls, or a database that is down).
+_MAX_PENDING = 1000
 
 
 async def _write_when_free(*row: Any) -> None:
@@ -439,6 +442,9 @@ async def _write_when_free(*row: Any) -> None:
 
 def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
     """Write the row in the background: the tool's reply never waits for it."""
+    if len(_recording) >= _MAX_PENDING:
+        logger.warning("MCP activity: %d rows waiting to be written; this call is not recorded", _MAX_PENDING)
+        return
     task = asyncio.get_running_loop().create_task(_write_when_free(caller, tool, outcome, duration_ms))
     _recording.add(task)
     task.add_done_callback(_recording.discard)
