@@ -601,7 +601,7 @@ def get_incidentio_timeline(
 _TRANSCRIPT_PAGE_SIZE = 250  # API maximum
 _TRANSCRIPT_CHAR_BUDGET = 60_000
 _TRANSCRIPT_MAX_REQUESTS = 10
-_CALL_SESSIONS_PAGE_SIZE = 50
+_CALL_SESSIONS_MAX_PAGES = 4  # 1,000 calls; each restart of a call is a new one
 _MAX_ENTRY_CHARS = 4_000
 _MAX_NAME_CHARS = 100
 _MAX_API_ID_LEN = 100
@@ -734,6 +734,26 @@ def _call_summary(session: Dict[str, Any], lines: list) -> Dict[str, Any]:
     }
 
 
+def _list_call_sessions(api_key: str, incident_id: str):
+    """Every call of the incident, oldest first, as (sessions, error or None)."""
+    listed: list = []
+    after = None
+    for _ in range(_CALL_SESSIONS_MAX_PAGES):
+        params: Dict[str, Any] = {"incident_id": incident_id, "page_size": _TRANSCRIPT_PAGE_SIZE}
+        if after:
+            params["after"] = after
+        page = _api_request(api_key, "GET", "/call_sessions", params=params)
+        if "error" in page:
+            return [], page
+        listed.extend(page.get("call_sessions") or [])
+        after = (page.get("pagination_meta") or {}).get("after")
+        if not after:
+            # The API lists newest first; a transcript reads in the order it happened.
+            return [s for s in reversed(listed) if s.get("id")], None
+    limit = _CALL_SESSIONS_MAX_PAGES * _TRANSCRIPT_PAGE_SIZE
+    return [], {"error": f"This incident has more than {limit} calls, more than Aurora reads"}
+
+
 def get_incidentio_call_transcript(
     incident_id: str,
     call_session_id: Optional[str] = None,
@@ -753,15 +773,9 @@ def get_incidentio_call_transcript(
     if refused:
         return refused
 
-    listed = _api_request(
-        api_key, "GET", "/call_sessions",
-        params={"incident_id": incident_id, "page_size": _CALL_SESSIONS_PAGE_SIZE},
-    )
-    if "error" in listed:
-        return json.dumps(_transcript_error(listed))
-
-    # The API lists newest first; a transcript reads in the order it happened.
-    sessions = [s for s in reversed(listed.get("call_sessions") or []) if s.get("id")]
+    sessions, failed = _list_call_sessions(api_key, incident_id)
+    if failed:
+        return json.dumps(_transcript_error(failed))
     ids = [s["id"] for s in sessions]
     if call_session_id and call_session_id not in ids:
         return json.dumps({"error": "That call_session_id is not one of this incident's calls"})

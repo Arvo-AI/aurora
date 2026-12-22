@@ -12,7 +12,7 @@ SESSIONS = {
         {"id": "CALL1", "incident_id": INCIDENT, "started_at": "2026-12-01T10:00:00Z",
          "ended_at": "2026-12-01T10:30:00Z"},
     ],
-    "pagination_meta": {"page_size": 50},
+    "pagination_meta": {"page_size": 250},
 }
 
 
@@ -70,7 +70,7 @@ def test_reads_every_call_oldest_first_and_marks_chat_and_live_calls():
         _page([_entry("E1", "Checkout is 500ing"), _entry("E2", "rolling back", name="Bob", medium="call_chat")]),
         _page([_entry("E3", "Back up")]),
     ])
-    assert seen[0] == ("/call_sessions", {"incident_id": INCIDENT, "page_size": 50})
+    assert seen[0] == ("/call_sessions", {"incident_id": INCIDENT, "page_size": 250})
     assert [p["call_session_id"] for _, p in seen[1:]] == ["CALL1", "CALL2"]
     first, second = payload["calls"]
     assert first["call_session_id"] == "CALL1"
@@ -83,6 +83,22 @@ def test_reads_every_call_oldest_first_and_marks_chat_and_live_calls():
     assert second["transcript"] == ["[2026-12-01T10:01:00Z] Alice: Back up"]
     assert payload["total_calls"] == 2
     assert not {"next", "note", "error"} & payload.keys()
+
+
+def test_lists_every_call_and_reads_the_oldest_first():
+    newer = {"call_sessions": [SESSIONS["call_sessions"][0]], "pagination_meta": {"page_size": 250, "after": "C"}}
+    older = {"call_sessions": [SESSIONS["call_sessions"][1]], "pagination_meta": {"page_size": 250}}
+    payload, seen = _run([newer, older, _page([_entry("E1", "first")]), _page([])])
+    assert seen[1] == ("/call_sessions", {"incident_id": INCIDENT, "page_size": 250, "after": "C"})
+    assert payload["total_calls"] == 2
+    assert [c["call_session_id"] for c in payload["calls"]] == ["CALL1", "CALL2"]
+
+
+def test_an_incident_with_too_many_calls_says_so():
+    endless = {"call_sessions": [SESSIONS["call_sessions"][0]], "pagination_meta": {"page_size": 250, "after": "C"}}
+    payload, seen = _run([endless] * 4)
+    assert len(seen) == 4
+    assert "more than 1000 calls" in payload["error"]
 
 
 def test_pages_until_the_api_stops_returning_after():
