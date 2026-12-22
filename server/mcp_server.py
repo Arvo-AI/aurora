@@ -402,20 +402,35 @@ from aurora_mcp.activity import run_recorded, write_call  # noqa: E402
 
 
 def _write_call(digest: str, tool: str, outcome: str, duration_ms: int) -> None:
-    pool = _get_pool()
-    conn = pool.getconn()
+    pool = conn = None
     ok = False
     try:
+        pool = _get_pool()
+        conn = pool.getconn()
         write_call(conn, digest, tool, outcome, duration_ms)
         ok = True
     except Exception:
         logger.exception("could not record an MCP tool call")
     finally:
         # A broken connection is closed, not handed back, and always released.
-        pool.putconn(conn, close=not ok)
+        if conn is not None:
+            pool.putconn(conn, close=not ok)
 
 
+# At most two rows are written at once, so recording never holds more than two
+# of the pool's connections: the rest stay free to resolve tokens. Later
+# writes wait their turn in the event loop, not in a thread.
+_RECORDERS = 2
+_recorder_slots: Optional[asyncio.Semaphore] = None
 _recording: set = set()  # keeps each pending write alive until it finishes
+
+
+async def _write_when_free(*row: Any) -> None:
+    global _recorder_slots
+    if _recorder_slots is None:
+        _recorder_slots = asyncio.Semaphore(_RECORDERS)
+    async with _recorder_slots:
+        await asyncio.to_thread(_write_call, *row)
 
 
 def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
@@ -424,7 +439,7 @@ def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
         token = _current_bearer_token.get()
     except LookupError:
         return  # no token: the call was refused before it reached a tool
-    task = asyncio.get_running_loop().create_task(asyncio.to_thread(_write_call, token_digest(token), tool, outcome, duration_ms))
+    task = asyncio.get_running_loop().create_task(_write_when_free(token_digest(token), tool, outcome, duration_ms))
     _recording.add(task)
     task.add_done_callback(_recording.discard)
 

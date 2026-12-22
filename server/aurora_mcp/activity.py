@@ -14,16 +14,19 @@ import re
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from .registry import find_dispatch_entry
+
 logger = logging.getLogger("aurora.mcp.activity")
 
 OK, ERROR, REFUSED = "ok", "error", "refused"
 RETENTION_DAYS = 90
 _PRUNE_EVERY_SECONDS = 3600
 DISPATCH_TOOL = "call_tool"
-# A tool name, as a caller might send one. Anything else is not stored: the
-# name the dispatcher refused is caller text, and could be anything.
+# A tool name, as a caller might send one. Anything else is not stored: a
+# name no tool has is caller text, and could be anything.
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}")
 _NOT_A_TOOL_NAME = "(not a tool name)"
+_UNKNOWN_TOOL = "(unknown tool)"
 
 # Set by a tool that turned the call down without raising (the dispatch
 # allowlist answers with an error object, not an exception).
@@ -44,9 +47,15 @@ def _safe_name(name: Any) -> str:
 
 
 def tool_label(name: str, arguments: Optional[Dict[str, Any]]) -> str:
-    """The dispatch tool is a door to many tools: name the one it opened."""
+    """The dispatch tool is a door to many tools: name the one it opened.
+
+    Only a name on the dispatch allowlist is stored. Any other is caller text,
+    which could hold anything, so it is recorded as an unknown tool.
+    """
     if name == DISPATCH_TOOL and isinstance(arguments, dict) and arguments.get("name") is not None:
-        return f"{DISPATCH_TOOL}:{_safe_name(arguments['name'])}"
+        inner = arguments["name"]
+        known = isinstance(inner, str) and find_dispatch_entry(inner) is not None
+        return f"{DISPATCH_TOOL}:{inner if known else _UNKNOWN_TOOL}"
     return _safe_name(name)
 
 

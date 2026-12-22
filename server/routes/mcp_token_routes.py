@@ -193,7 +193,8 @@ def revoke_org_mcp_token(user_id, token_id):
 
 _PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90}
 _RECENT_CALLS = 100
-_TOKEN_ID = re.compile(r"\d{1,9}", re.ASCII)  # ASCII digits that fit the INTEGER id
+_TOKEN_ID = re.compile(r"\d{1,10}", re.ASCII)
+_INT_MAX = 2**31 - 1  # mcp_tokens.id is a SERIAL (INTEGER)
 
 
 # What each token did over a period (aurora_mcp/activity.py records the calls).
@@ -207,7 +208,7 @@ def mcp_token_activity(user_id):
     if days is None:
         return jsonify({'error': 'period must be 7d, 30d or 90d'}), 400
     token_filter = request.args.get('token_id')
-    if token_filter is not None and not _TOKEN_ID.fullmatch(token_filter):
+    if token_filter is not None and not (_TOKEN_ID.fullmatch(token_filter) and int(token_filter) <= _INT_MAX):
         return jsonify({'error': 'token_id must be a token id'}), 400
     token_filter = int(token_filter) if token_filter else None
     try:

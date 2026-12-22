@@ -413,10 +413,14 @@ def test_only_an_admin_sees_token_activity(client, member):
 
 
 @pytest.mark.parametrize("params", [
-    {"period": "1y"}, {"token_id": "1 OR 1=1"}, {"token_id": "²"}, {"token_id": "9" * 12},
+    {"period": "1y"}, {"token_id": "1 OR 1=1"}, {"token_id": "²"}, {"token_id": "2147483648"},
 ])
 def test_a_bad_activity_filter_is_refused(client, params):
     assert _activity(client, **params).status_code == 400
+
+
+def test_the_largest_token_id_is_a_valid_filter(client):
+    assert _activity(client, token_id="2147483647").status_code == 200
 
 
 def test_a_read_only_token_cannot_read_token_activity(client):
