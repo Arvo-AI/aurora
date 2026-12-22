@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not a person, for runs nobody asked for: alert investigations, scheduled
   and incident-triggered actions, pull request risk reviews. The account
   whose access such a run used is shown next to it, and "Aurora" can be
-  picked in the user filter. Existing runs are updated too.
+  picked in the user filter. Existing alert investigations and action runs
+  are updated too.
 - Runs Aurora starts itself have their own connector access. By default they
   can use every connected connector, whatever is limited for everyone or for
   the team of the person whose account the run uses. Admins can limit them in

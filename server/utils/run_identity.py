@@ -40,19 +40,20 @@ def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     return source != "action" or bool(meta.get("trigger"))
 
 
-_PERSON_LIST = ", ".join(f"'{s}'" for s in PERSON_SOURCES)  # constants, never input
-_META = "cs.ui_state->'triggerMetadata'"
-
-# The same rule for sessions made before the column existed. What started an
-# action is on its run; a postmortem's run doesn't say, so it stays the person's.
-BACKFILL_SQL = f"""
+# Sessions made before the column existed. Only records the server writes count:
+# what started an action is on its run, what opened an incident on the incident.
+# ``ui_state`` can be edited by the chat's owner, so a run that only says there
+# what started it (a pull request review, a prediscovery) stays the person's, and
+# so does a postmortem, whose run doesn't say.
+BACKFILL_SQL = """
     UPDATE chat_sessions cs SET started_by_aurora = TRUE
-    WHERE cs.ui_state->>'isBackground' = 'true'
-      AND COALESCE({_META}->>'source', '') <> ''
-      AND {_META}->>'source' NOT IN ({_PERSON_LIST})
-      AND COALESCE({_META}->>'trigger', '') <> 'manual'
-      AND ({_META}->>'source' <> 'action' OR EXISTS (
-          SELECT 1 FROM action_runs r
-          WHERE r.chat_session_id = cs.id
-            AND COALESCE(r.trigger_context->>'source', '') NOT IN ('', 'postmortem_generation')))
+    WHERE EXISTS (
+            SELECT 1 FROM action_runs r
+            WHERE r.chat_session_id = cs.id AND r.org_id = cs.org_id
+              AND COALESCE(r.trigger_context->>'source', '') NOT IN ('', 'postmortem_generation')
+              AND r.trigger_context->>'trigger' IS DISTINCT FROM 'manual')
+       OR EXISTS (
+            SELECT 1 FROM incidents i
+            WHERE i.aurora_chat_session_id::text = cs.id AND i.org_id = cs.org_id
+              AND i.source_type <> 'chat')
 """

@@ -704,4 +704,6 @@ def test_user_facet_names_aurora_and_never_an_account_for_its_runs():
 def test_owner_scope_is_still_the_account():
     """Attribution must not change which chats a non-auditor can see."""
     sql, params = ca._chat_where(ChatFilters(owner_id="u1"), "org-1")
-    assert "cs.user_id = %s" in sql and "started_by_aurora" not in sql and params[-1] == "u1"
+    assert "cs.user_id = %s" in sql
+    assert "started_by_aurora" not in sql
+    assert params[-1] == "u1"
