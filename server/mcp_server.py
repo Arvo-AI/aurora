@@ -429,7 +429,10 @@ _recorder_slots: Optional[asyncio.Semaphore] = None
 _recording: set = set()  # keeps each pending write alive until it finishes
 # Beyond this many rows waiting, a call goes unrecorded rather than queue
 # without bound (a flood of cheap refused calls, or a database that is down).
+# One token may hold only a share of that, so it cannot crowd out the rest.
 _MAX_PENDING = 1000
+_MAX_PENDING_PER_TOKEN = 50
+_pending_by_token: Dict[int, int] = {}
 
 
 async def _write_when_free(*row: Any) -> None:
@@ -442,12 +445,21 @@ async def _write_when_free(*row: Any) -> None:
 
 def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
     """Write the row in the background: the tool's reply never waits for it."""
-    if len(_recording) >= _MAX_PENDING:
-        logger.warning("MCP activity: %d rows waiting to be written; this call is not recorded", _MAX_PENDING)
+    token_id = caller[0]
+    if len(_recording) >= _MAX_PENDING or _pending_by_token.get(token_id, 0) >= _MAX_PENDING_PER_TOKEN:
+        logger.warning("MCP activity: too many rows waiting to be written; a call by token %s is not recorded", token_id)
         return
     task = asyncio.get_running_loop().create_task(_write_when_free(caller, tool, outcome, duration_ms))
     _recording.add(task)
-    task.add_done_callback(_recording.discard)
+    _pending_by_token[token_id] = _pending_by_token.get(token_id, 0) + 1
+
+    def _done(finished: asyncio.Task) -> None:
+        _recording.discard(finished)
+        left = _pending_by_token.pop(token_id) - 1
+        if left:
+            _pending_by_token[token_id] = left
+
+    task.add_done_callback(_done)
 
 
 _original_call_tool = mcp.call_tool  # bound method captured before re-register
