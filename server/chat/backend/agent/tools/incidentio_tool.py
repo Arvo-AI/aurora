@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from chat.backend.agent.utils.tool_output_cap import PASS_THROUGH_CHARS
 from utils.auth.token_management import get_token_data
 
 _ERR_NO_USER = json.dumps({"error": "No user context available"})
@@ -184,6 +185,8 @@ def _format_incident_summary(incident: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "id": incident.get("id"),
+        # The number people know the incident by (INC-123); the API takes only the id.
+        "reference": incident.get("reference"),
         "name": incident.get("name"),
         "status": incident.get("status"),
         "severity": severity.get("name") if isinstance(severity, dict) else str(severity),
@@ -599,7 +602,10 @@ def get_incidentio_timeline(
 # Call transcripts. A long call can run to thousands of entries, so one tool call
 # returns at most a budget of speech and a `next` cursor to read on from.
 _TRANSCRIPT_PAGE_SIZE = 250  # API maximum
-_TRANSCRIPT_CHAR_BUDGET = 60_000
+# The whole result must pass cap_tool_output untouched: above PASS_THROUGH_CHARS
+# the agent gets a summary instead of the words, and a cursor past what it read.
+# The margin holds the incident id, the notes, the cursor and an error.
+_TRANSCRIPT_CHAR_BUDGET = PASS_THROUGH_CHARS - 4_000
 _TRANSCRIPT_MAX_REQUESTS = 10
 _CALL_SESSIONS_MAX_PAGES = 4  # 1,000 calls; each restart of a call is a new one
 _MAX_ENTRY_CHARS = 4_000
@@ -622,6 +628,8 @@ _EMPTY_CALLS_NOTE = (
     "or the organization has turned off viewing transcripts."
 )
 _MORE_NOTE = "This is not the whole transcript. Call again with next.call_session_id and next.after to read on."
+_LIVE_NOTE = "The latest call is still going, so more may be said after this. Call again later to read it."
+_CUT_MARK = " [cut: the rest of this entry is not available]"
 
 
 def _is_api_id(value: Any) -> bool:
@@ -649,7 +657,7 @@ def _transcript_line(entry: Dict[str, Any]) -> str:
         name += " (in-call chat)"
     content = str(entry.get("content") or "")
     if len(content) > _MAX_ENTRY_CHARS:
-        content = content[:_MAX_ENTRY_CHARS] + " [cut]"
+        content = content[:_MAX_ENTRY_CHARS] + _CUT_MARK
     # incident.io stamps microseconds; seconds are enough and every line is shorter.
     stamp = str(entry.get("timestamp") or "?")
     whole, dot, fraction = stamp.partition(".")
@@ -685,9 +693,8 @@ class _TranscriptReader:
                 return lines, False, after
             for entry in page.get("call_transcript_entries") or []:
                 line = _transcript_line(entry)
-                # Measured as it is sent, with its separator: JSON escaping can
-                # make a line six times longer.
-                size = len(json.dumps(line)) + 1
+                # Measured as it is sent, with its ", " separator.
+                size = _json_len(line) + 2
                 if size >= self.chars_left:
                     self.chars_left = 0
                     return lines, False, after
@@ -705,12 +712,21 @@ class _TranscriptReader:
         """Read sessions in order from the first, as (calls, next or None)."""
         calls = []
         for session in sessions:
+            # The call's own fields count too; a call that does not fit is left for next time.
+            self.chars_left -= _json_len(_call_summary(session, [])) + 2
+            if self.chars_left <= 0:
+                return calls, {"call_session_id": session["id"], "after": after}
             lines, done, resume = self.read_call(session["id"], after)
             after = None  # a cursor belongs to the first call only
             calls.append(_call_summary(session, lines))
             if not done:
                 return calls, {"call_session_id": session["id"], "after": resume}
         return calls, None
+
+
+def _json_len(value: Any) -> int:
+    """Length of value as the tool returns it."""
+    return len(json.dumps(value, ensure_ascii=False, default=str))
 
 
 def _transcript_args_error(incident_id: Any, call_session_id: Any, after: Any) -> Optional[str]:
@@ -797,7 +813,10 @@ def get_incidentio_call_transcript(
         result["next"] = following
     elif not sessions:
         result["note"] = _NO_CALLS_NOTE
+    elif not sessions[-1].get("ended_at"):
+        result["note"] = _LIVE_NOTE
     elif not read_any:
         result["note"] = _EMPTY_CALLS_NOTE
     result["calls"] = calls
-    return json.dumps(result, default=str)
+    # Unescaped, so a line in any script costs about its own length against the cap.
+    return json.dumps(result, ensure_ascii=False, default=str)

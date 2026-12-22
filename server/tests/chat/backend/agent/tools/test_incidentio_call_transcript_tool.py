@@ -82,7 +82,8 @@ def test_reads_every_call_oldest_first_and_marks_chat_and_live_calls():
     assert second["ended_at"] is None
     assert second["transcript"] == ["[2026-12-01T10:01:00Z] Alice: Back up"]
     assert payload["total_calls"] == 2
-    assert not {"next", "note", "error"} & payload.keys()
+    assert payload["note"] == tool._LIVE_NOTE
+    assert not {"next", "error"} & payload.keys()
 
 
 def test_lists_every_call_and_reads_the_oldest_first():
@@ -124,15 +125,32 @@ def test_a_long_call_stops_at_the_budget_and_says_where_to_read_on():
     assert "read on" in payload["note"]
 
 
-def test_the_budget_counts_json_escaping():
-    # Each CJK character is six characters once serialized, so far fewer fit.
+def _raw(responses):
+    """The tool's result exactly as the agent's output cap sees it."""
+    replies = iter(responses)
+    with patch.object(tool, "_get_incidentio_credentials", return_value="key"), \
+            patch.object(tool, "_api_request", side_effect=lambda *a, **k: next(replies)):
+        return tool.get_incidentio_call_transcript(INCIDENT, user_id="u1")
+
+
+def test_a_full_result_passes_the_output_cap_untouched():
+    # Text that grows when escaped, in many calls: the whole result still fits,
+    # so the agent reads the words rather than a summary of them.
+    from chat.backend.agent.utils.tool_output_cap import PASS_THROUGH_CHARS
+    calls = [{"id": f"CALL{i}", "incident_id": INCIDENT, "started_at": "2026-12-01T10:00:00Z",
+              "ended_at": "2026-12-01T10:30:00Z"} for i in range(60)]
+    awkward = '"\\' * 1_300 + "\u6545\u969c\U0001F525"
+    pages = [_page([_entry(f"E{c}-{i}", awkward, name='"' * 100) for i in range(3)]) for c in range(60)]
+    raw = _raw([{"call_sessions": calls}, *pages])
+    assert len(raw) <= PASS_THROUGH_CHARS
+    assert "next" in json.loads(raw)
+
+
+def test_a_single_worst_case_entry_always_fits_so_reading_moves_on():
     one_call = {"call_sessions": [SESSIONS["call_sessions"][1]]}
-    entries = [_entry(f"E{i}", "\u6545\u969c" * 400) for i in range(10)]
-    with patch.object(tool, "_TRANSCRIPT_CHAR_BUDGET", 10_000):
-        payload, _ = _run([one_call, _page(entries)])
-    assert len(json.dumps(payload["calls"][0]["transcript"])) <= 10_000
-    assert len(payload["calls"][0]["transcript"]) == 2
-    assert payload["next"] == {"call_session_id": "CALL1", "after": "E1"}
+    worst = _entry("E1", "\x01" * 50_000, name="\x01" * 500)
+    payload = json.loads(_raw([one_call, _page([worst], after="E1"), _page([])]))
+    assert len(payload["calls"][0]["transcript"]) == 1
 
 
 def test_timestamps_drop_microseconds_and_notes_come_before_the_calls():
@@ -173,8 +191,8 @@ def test_an_oversized_entry_is_cut():
     one_call = {"call_sessions": [SESSIONS["call_sessions"][1]]}
     payload, _ = _run([one_call, _page([_entry("E1", "y" * 50_000, name="n" * 500)])])
     [line] = payload["calls"][0]["transcript"]
-    assert line.endswith(" [cut]")
-    assert len(line) < tool._MAX_ENTRY_CHARS + tool._MAX_NAME_CHARS + 60
+    assert line.endswith(tool._CUT_MARK)
+    assert len(line) < tool._MAX_ENTRY_CHARS + tool._MAX_NAME_CHARS + len(tool._CUT_MARK) + 40
 
 
 def test_no_calls_and_empty_transcripts_say_why():
@@ -182,8 +200,13 @@ def test_no_calls_and_empty_transcripts_say_why():
     assert none["calls"] == []
     assert none["note"] == tool._NO_CALLS_NOTE
     # Transcripts turned off in the org: the API answers an empty list, not an error.
-    empty, _ = _run([SESSIONS, _page([]), _page([])])
+    ended = {"call_sessions": [SESSIONS["call_sessions"][1]]}
+    empty, _ = _run([ended, _page([])])
     assert empty["note"] == tool._EMPTY_CALLS_NOTE
+    # A call that has just started has said nothing yet, which is not a failure.
+    live = {"call_sessions": [SESSIONS["call_sessions"][0]]}
+    starting, _ = _run([live, _page([])])
+    assert starting["note"] == tool._LIVE_NOTE
 
 
 def test_a_key_without_the_transcript_permission_is_told_which_one():
@@ -198,3 +221,9 @@ def test_a_failure_after_some_transcript_keeps_what_was_read():
     assert payload["calls"][0]["transcript"] == ["[2026-12-01T10:01:00Z] Alice: said"]
     assert payload["error"] == "timed out"
     assert payload["next"] == {"call_session_id": "CALL2", "after": None}
+
+
+def test_incident_summaries_carry_the_number_people_use():
+    # Asked about "INC-2131", the agent finds its id in the incident list by this.
+    summary = tool._format_incident_summary({"id": INCIDENT, "reference": "INC-2131", "name": "Checkout down"})
+    assert summary["reference"] == "INC-2131"
