@@ -120,8 +120,6 @@ def test_refusal_outside_a_call_is_ignored():
     ("call_tool", {"name": "sk_live_51Hx"}, "call_tool:(unknown tool)"),
     ("call_tool", {"name": 7}, "call_tool:(unknown tool)"),
     ("call_tool", {"name": "drop\u0000table"}, "call_tool:(unknown tool)"),
-    ("x" * 101, {}, "(not a tool name)"),
-    ("unknown tool\n", {}, "(not a tool name)"),
 ])
 def test_tool_label_names_what_ran_and_nothing_else(name, arguments, label):
     assert tool_label(name, arguments) == label

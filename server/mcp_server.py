@@ -459,10 +459,11 @@ async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ig
         digest = token_digest(_current_bearer_token.get())
     except LookupError:
         digest = None
-    caller = await asyncio.to_thread(_in_pool, identify, digest) if digest else None
+    # Not a tool, or no live token: the call fails on its own, and there is
+    # nothing to record (an unknown name is caller text, never stored).
+    known = mcp._tool_manager.get_tool(name) is not None
+    caller = await asyncio.to_thread(_in_pool, identify, digest) if digest and known else None
     if caller is None:
-        # No live token: the tool refuses the call itself, and there is no
-        # token to record it against.
         return await _original_call_tool(name, arguments)
     return await run_recorded(_original_call_tool, name, arguments, functools.partial(_record_call, caller))
 

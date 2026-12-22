@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
-import re
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
@@ -22,10 +21,7 @@ OK, ERROR, REFUSED = "ok", "error", "refused"
 RETENTION_DAYS = 90
 _PRUNE_EVERY_SECONDS = 3600
 DISPATCH_TOOL = "call_tool"
-# A tool name, as a caller might send one. Anything else is not stored: a
-# name no tool has is caller text, and could be anything.
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}")
-_NOT_A_TOOL_NAME = "(not a tool name)"
+# A name no tool has is caller text and could be anything: never stored.
 _UNKNOWN_TOOL = "(unknown tool)"
 
 # Set by a tool that turned the call down without raising (the dispatch
@@ -42,21 +38,17 @@ def mark_refused() -> None:
         holder["outcome"] = REFUSED
 
 
-def _safe_name(name: Any) -> str:
-    return name if isinstance(name, str) and _TOOL_NAME.fullmatch(name) else _NOT_A_TOOL_NAME
-
-
 def tool_label(name: str, arguments: Optional[Dict[str, Any]]) -> str:
     """The dispatch tool is a door to many tools: name the one it opened.
 
-    Only a name on the dispatch allowlist is stored. Any other is caller text,
-    which could hold anything, so it is recorded as an unknown tool.
+    ``name`` is a registered tool (the server records nothing else). Of the
+    names the dispatcher is asked for, only one on its allowlist is stored.
     """
     if name == DISPATCH_TOOL and isinstance(arguments, dict) and arguments.get("name") is not None:
         inner = arguments["name"]
         known = isinstance(inner, str) and find_dispatch_entry(inner) is not None
         return f"{DISPATCH_TOOL}:{inner if known else _UNKNOWN_TOOL}"
-    return _safe_name(name)
+    return name
 
 
 def _returned_error(result: Any) -> bool:
@@ -106,6 +98,12 @@ async def run_recorded(
             logger.exception("could not record an MCP tool call")
 
 
+def _bound_waits(cur) -> None:
+    """Never hold for long a connection the server needs to resolve tokens."""
+    cur.execute("SET LOCAL lock_timeout = '2s'")
+    cur.execute("SET LOCAL statement_timeout = '5s'")
+
+
 # The token a call was made with: (token id, org id, user id).
 Caller = Tuple[int, str, str]
 
@@ -118,6 +116,7 @@ def identify(conn, digest: str) -> Optional[Caller]:
     starts no recording at all.
     """
     with conn.cursor() as cur:
+        _bound_waits(cur)
         cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
         cur.execute(
             "SELECT id, org_id, user_id FROM mcp_tokens WHERE token = %s AND status = 'active' "
@@ -133,9 +132,7 @@ def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int) 
     """Store one call against its token, under the token's own org."""
     token_id, org_id, user_id = caller
     with conn.cursor() as cur:
-        # Never hold a connection the server needs to resolve tokens.
-        cur.execute("SET LOCAL lock_timeout = '2s'")
-        cur.execute("SET LOCAL statement_timeout = '5s'")
+        _bound_waits(cur)
         cur.execute("SELECT set_config('myapp.current_org_id', %s, true)", (org_id,))
         cur.execute(
             "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, duration_ms) "
