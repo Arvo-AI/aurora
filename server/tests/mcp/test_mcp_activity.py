@@ -177,6 +177,16 @@ def test_a_call_is_stored_against_its_token_and_org(db):
     assert _rows(db) == [(1, "org-1", "u-1", "list_incidents", OK, 42)]
 
 
+def test_a_call_keeps_the_time_it_ended_not_the_time_it_was_written(db):
+    ended = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    write_call(db, (1, "org-1", "u-1"), "list_incidents", OK, 3, ended)
+
+    with db.cursor() as cur:
+        cur.execute("SELECT called_at FROM mcp_token_calls")
+        assert cur.fetchone()[0] == ended
+
+
 def test_a_call_is_stored_even_if_its_token_was_revoked_while_it_ran(db):
     caller = identify(db, "sha256:a")
     with db.cursor() as cur:

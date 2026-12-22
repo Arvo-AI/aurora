@@ -153,7 +153,7 @@ export default function TokensTab({ period, onPeriod }: Readonly<{ period: Perio
             ) : (
               <>
                 <p className="mb-2 text-xs text-zinc-500">
-                  Error: the tool ran and failed. Refused: the MCP allowlist turned the call down, so the tool did not run.
+                  Error: the call failed. Refused: the MCP allowlist turned the call down, so the tool did not run.
                 </p>
                 <div className={TABLE_WRAP}>
                   <table className={TABLE}>

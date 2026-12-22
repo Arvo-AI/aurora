@@ -18,6 +18,7 @@ import functools
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from utils.auth.service_tokens import token_digest
 from utils.auth.internal_service import read_account_state, required_account_step
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -93,6 +94,7 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
             password=os.environ["POSTGRES_PASSWORD"],
             sslmode=os.environ.get("POSTGRES_SSLMODE", "prefer") or None,
             sslrootcert=os.environ.get("POSTGRES_SSLROOTCERT") or None,
+            connect_timeout=5,
         )
     return _pool
 
@@ -421,11 +423,13 @@ def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
             pool.putconn(conn, close=not ok)
 
 
-# At most two rows are written at once, so recording never holds more than two
-# of the pool's connections: the rest stay free to resolve tokens. Later
-# writes wait their turn in the event loop, not in a thread.
+# Recording holds at most five of the pool's ten connections (three lookups
+# before calls, two writes after), so the rest stay free to resolve tokens.
+# Later work waits its turn in the event loop, not in a thread.
 _RECORDERS = 2
+_IDENTIFIERS = 3
 _recorder_slots: Optional[asyncio.Semaphore] = None
+_identifier_slots: Optional[asyncio.Semaphore] = None
 _recording: set = set()  # keeps each pending write alive until it finishes
 # Beyond this many rows waiting, a call goes unrecorded rather than queue
 # without bound (a flood of cheap refused calls, or a database that is down).
@@ -443,13 +447,22 @@ async def _write_when_free(*row: Any) -> None:
         await asyncio.to_thread(_in_pool, write_call, *row)
 
 
+async def _identify_when_free(digest: str) -> Optional[Caller]:
+    global _identifier_slots
+    if _identifier_slots is None:
+        _identifier_slots = asyncio.Semaphore(_IDENTIFIERS)
+    async with _identifier_slots:
+        return await asyncio.to_thread(_in_pool, identify, digest)
+
+
 def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
     """Write the row in the background: the tool's reply never waits for it."""
     token_id = caller[0]
     if len(_recording) >= _MAX_PENDING or _pending_by_token.get(token_id, 0) >= _MAX_PENDING_PER_TOKEN:
         logger.warning("MCP activity: too many rows waiting to be written; a call by token %s is not recorded", token_id)
         return
-    task = asyncio.get_running_loop().create_task(_write_when_free(caller, tool, outcome, duration_ms))
+    ended_at = datetime.now(timezone.utc)  # the row's time is the call's, not the write's
+    task = asyncio.get_running_loop().create_task(_write_when_free(caller, tool, outcome, duration_ms, ended_at))
     _recording.add(task)
     _pending_by_token[token_id] = _pending_by_token.get(token_id, 0) + 1
 
@@ -474,7 +487,7 @@ async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ig
     # Not a tool, or no live token: the call fails on its own, and there is
     # nothing to record (an unknown name is caller text, never stored).
     known = mcp._tool_manager.get_tool(name) is not None
-    caller = await asyncio.to_thread(_in_pool, identify, digest) if digest and known else None
+    caller = await _identify_when_free(digest) if digest and known else None
     if caller is None:
         return await _original_call_tool(name, arguments)
     return await run_recorded(_original_call_tool, name, arguments, functools.partial(_record_call, caller))

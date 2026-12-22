@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from .registry import find_dispatch_entry
@@ -128,16 +129,20 @@ def identify(conn, digest: str) -> Optional[Caller]:
     return (row[0], row[1], row[2]) if row and row[1] else None
 
 
-def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
-    """Store one call against its token, under the token's own org."""
+def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int,
+               called_at: Optional[datetime] = None) -> None:
+    """Store one call against its token, under the token's own org.
+
+    ``called_at`` is when the call ended; the write may run a little later.
+    """
     token_id, org_id, user_id = caller
     with conn.cursor() as cur:
         _bound_waits(cur)
         cur.execute("SELECT set_config('myapp.current_org_id', %s, true)", (org_id,))
         cur.execute(
-            "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, duration_ms) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (token_id, org_id, user_id, tool, outcome, duration_ms),
+            "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, duration_ms, called_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))",
+            (token_id, org_id, user_id, tool, outcome, duration_ms, called_at),
         )
         now = time.monotonic()
         if now - _last_prune.get(org_id, -_PRUNE_EVERY_SECONDS) >= _PRUNE_EVERY_SECONDS:
