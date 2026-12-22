@@ -282,6 +282,28 @@ def save_query(
         return _row(row) if row else None
 
 
+def forget_databases(cur, org_id: str, removed) -> List[tuple]:
+    """Take removed databases off the queries limited to them, in the caller's
+    transaction. A query left with none is deleted: it was approved only for them,
+    and with no database it would run on every one. Returns (deleted, query) pairs."""
+    cur.execute(
+        f"SELECT {_COLUMNS} FROM sqlserver_queries WHERE org_id = %s AND databases ?| %s",
+        (org_id, list(removed)),
+    )
+    changed = []
+    for query in [_row(r) for r in cur.fetchall()]:
+        left = [d for d in query["databases"] if d not in removed]
+        if left:
+            cur.execute(
+                "UPDATE sqlserver_queries SET databases = %s::jsonb WHERE id = %s AND org_id = %s",
+                (json.dumps(left), query["id"], org_id),
+            )
+        else:
+            cur.execute("DELETE FROM sqlserver_queries WHERE id = %s AND org_id = %s", (query["id"], org_id))
+        changed.append((not left, {**query, "databases": left}))
+    return changed
+
+
 def delete_query(user_id: str, query_id: int, org_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The deleted query, or None when it is not this org's."""
     with db_pool.get_connection() as conn, conn.cursor() as cur:

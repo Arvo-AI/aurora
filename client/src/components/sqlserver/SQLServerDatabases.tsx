@@ -282,7 +282,7 @@ export function SQLServerDatabases({
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null); }}
         connectorName={removing?.displayName ?? "this database"}
-        description="Approved queries stay. Nobody can run them on this database until it is added again."
+        description="Its Access rules are removed with it, and so is any approved query limited to this database alone. Other approved queries stay."
         onConfirm={() => {
           const target = removing;
           setRemoving(null);

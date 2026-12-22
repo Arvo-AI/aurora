@@ -362,6 +362,31 @@ def load_team_grants(user_id: str, team_id: str) -> list:
         raise GrantLoadError("team grant load failed") from exc
 
 
+def forget_scopes(cur, org_id: str, connector: str, scope_ids, user_id: str) -> None:
+    """Delete the rules for scopes that no longer exist, in the caller's transaction.
+
+    An audience whose last rule this was keeps a restricted marker: with no row at
+    all it would follow everyone again, and could reach the scopes that are left."""
+    cur.execute(
+        """DELETE FROM org_connector_access
+            WHERE org_id = %s AND connector = %s AND scope_id = ANY(%s)
+        RETURNING team_id""",
+        (org_id, connector, list(scope_ids)),
+    )
+    for team_id in sorted({row[0] for row in cur.fetchall()}):
+        cur.execute(
+            "SELECT 1 FROM org_connector_access WHERE org_id = %s AND connector = %s AND team_id = %s LIMIT 1",
+            (org_id, connector, team_id),
+        )
+        if cur.fetchone() is None:
+            cur.execute(
+                """INSERT INTO org_connector_access
+                       (org_id, team_id, connector, scope_id, credential, role, updated_by)
+                   VALUES (%s, %s, %s, '', '', %s, %s)""",
+                (org_id, team_id, connector, RESTRICTED_MARKER, user_id),
+            )
+
+
 def push_connector_access(access: "Access"):
     """Use this Access for every check on the current task. Pair with pop."""
     return _ACCESS_OVERRIDE.set(access)

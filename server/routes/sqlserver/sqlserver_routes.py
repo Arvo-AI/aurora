@@ -17,8 +17,10 @@ from flask import Blueprint, jsonify, request
 from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
 from connectors.sqlserver_connector import client, databases, queries, runner
 from routes.audit_routes import record_audit_event
+from utils.auth.connector_access import forget_scopes
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.stateless_auth import get_org_id_from_request
+from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
+from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import hash_for_log
 from utils.secrets.secret_ref_utils import delete_user_secret
 
@@ -210,6 +212,7 @@ def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str, che
 
     record = {
         **incoming,
+        "account_id": account_id,
         "name": incoming["name"] or (current or {}).get("name"),
         **facts,
         "validated_at": datetime.now(timezone.utc).isoformat(),
@@ -287,7 +290,11 @@ def _removal(user_id: str, records: List[Dict[str, Any]], selector: Optional[str
 
 
 def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[str] = None):
-    """(error response or None, the databases left). Runs under the lock."""
+    """(error response or None, the databases left). Runs under the lock.
+
+    A removed database takes its Access rules and its place in approved queries with
+    it, so they do not apply again if the same database is added back. They are
+    committed only once the list itself is saved."""
     records, failure = _load_for_change(user_id)
     if failure:
         return failure, []
@@ -295,18 +302,32 @@ def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[
     if failure:
         return failure, []
     remaining = [r for r in records if r["account_id"] not in removed]
-    if remaining:
-        databases.store_databases(user_id, remaining)
-    else:
-        databases.retire_connections(user_id)
-        vault_ok, rows = delete_user_secret(user_id, databases.PROVIDER)
-        if not vault_ok and rows == 0:
-            logger.error("[SQLServer] Disconnect failed for user %s", hash_for_log(user_id))
-            return (jsonify({"error": "Failed to disconnect SQL Server"}), 500), []
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        org_id = set_rls_context(cur, conn, user_id, log_prefix="[SQLServer]")
+        changed = queries.forget_databases(cur, org_id, removed)
+        forget_scopes(cur, org_id, databases.PROVIDER, removed, user_id)
+        failure = _store_remaining(user_id, remaining)
+        if failure:
+            return failure, []
+        conn.commit()
     for record in records:
         if record["account_id"] in removed:
             _audit_database(user_id, runner.DATABASE_REMOVED, record)
+    for deleted, query in changed:
+        _audit_query(user_id, org_id, runner.DELETED_ACTION if deleted else runner.SAVED_ACTION, query)
     return None, remaining
+
+
+def _store_remaining(user_id: str, remaining: List[Dict[str, Any]]):
+    if remaining:
+        databases.store_databases(user_id, remaining)
+        return None
+    databases.retire_connections(user_id)
+    vault_ok, rows = delete_user_secret(user_id, databases.PROVIDER)
+    if not vault_ok and rows == 0:
+        logger.error("[SQLServer] Disconnect failed for user %s", hash_for_log(user_id))
+        return jsonify({"error": "Failed to disconnect SQL Server"}), 500
+    return None
 
 
 @sqlserver_bp.route("/queries", methods=["GET"])
