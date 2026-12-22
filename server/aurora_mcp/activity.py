@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from .registry import find_dispatch_entry
 
@@ -106,17 +106,18 @@ async def run_recorded(
             logger.exception("could not record an MCP tool call")
 
 
-def write_call(conn, digest: str, tool: str, outcome: str, duration_ms: int) -> None:
-    """Store one call against the token with this digest, in that token's org.
+# The token a call was made with: (token id, org id, user id).
+Caller = Tuple[int, str, str]
 
-    The token is looked up the way the server resolves it (an opt-in RLS
-    policy), then the row is written under the token's own org. A revoked or
-    expired token records nothing: its calls never reach a tool.
+
+def identify(conn, digest: str) -> Optional[Caller]:
+    """The live token with this digest, looked up as the server resolves tokens.
+
+    Called before the tool runs, so a call made with a live token is recorded
+    even if the token is revoked while it runs, and a dead or unknown token
+    starts no recording at all.
     """
     with conn.cursor() as cur:
-        # Never hold a connection the server needs to resolve tokens.
-        cur.execute("SET LOCAL lock_timeout = '2s'")
-        cur.execute("SET LOCAL statement_timeout = '5s'")
         cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
         cur.execute(
             "SELECT id, org_id, user_id FROM mcp_tokens WHERE token = %s AND status = 'active' "
@@ -124,10 +125,17 @@ def write_call(conn, digest: str, tool: str, outcome: str, duration_ms: int) -> 
             (digest,),
         )
         row = cur.fetchone()
-        if not row or not row[1]:
-            conn.rollback()
-            return
-        token_id, org_id, user_id = row
+    conn.rollback()  # nothing was written
+    return (row[0], row[1], row[2]) if row and row[1] else None
+
+
+def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
+    """Store one call against its token, under the token's own org."""
+    token_id, org_id, user_id = caller
+    with conn.cursor() as cur:
+        # Never hold a connection the server needs to resolve tokens.
+        cur.execute("SET LOCAL lock_timeout = '2s'")
+        cur.execute("SET LOCAL statement_timeout = '5s'")
         cur.execute("SELECT set_config('myapp.current_org_id', %s, true)", (org_id,))
         cur.execute(
             "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, duration_ms) "

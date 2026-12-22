@@ -14,12 +14,13 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
+import functools
 import logging
 import os
 import time
 from utils.auth.service_tokens import token_digest
 from utils.auth.internal_service import read_account_state, required_account_step
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import unquote
 
 import httpx
@@ -398,19 +399,22 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 # (aurora_mcp/activity.py). Re-registered for the reason given above.
 # ---------------------------------------------------------------------------
 
-from aurora_mcp.activity import run_recorded, write_call  # noqa: E402
+from aurora_mcp.activity import Caller, identify, run_recorded, write_call  # noqa: E402
 
 
-def _write_call(digest: str, tool: str, outcome: str, duration_ms: int) -> None:
+def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
+    """Run step(conn, *args) on a pooled connection; None if it fails (logged)."""
     pool = conn = None
     ok = False
     try:
         pool = _get_pool()
         conn = pool.getconn()
-        write_call(conn, digest, tool, outcome, duration_ms)
+        result = step(conn, *args)
         ok = True
+        return result
     except Exception:
-        logger.exception("could not record an MCP tool call")
+        logger.exception("MCP activity: %s failed", step.__name__)
+        return None
     finally:
         # A broken connection is closed, not handed back, and always released.
         if conn is not None:
@@ -430,16 +434,12 @@ async def _write_when_free(*row: Any) -> None:
     if _recorder_slots is None:
         _recorder_slots = asyncio.Semaphore(_RECORDERS)
     async with _recorder_slots:
-        await asyncio.to_thread(_write_call, *row)
+        await asyncio.to_thread(_in_pool, write_call, *row)
 
 
-def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
+def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
     """Write the row in the background: the tool's reply never waits for it."""
-    try:
-        token = _current_bearer_token.get()
-    except LookupError:
-        return  # no token: the call was refused before it reached a tool
-    task = asyncio.get_running_loop().create_task(_write_when_free(token_digest(token), tool, outcome, duration_ms))
+    task = asyncio.get_running_loop().create_task(_write_when_free(caller, tool, outcome, duration_ms))
     _recording.add(task)
     task.add_done_callback(_recording.discard)
 
@@ -449,7 +449,16 @@ _original_call_tool = mcp.call_tool  # bound method captured before re-register
 
 @mcp._mcp_server.call_tool(validate_input=False)
 async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ignore[no-redef]
-    return await run_recorded(_original_call_tool, name, arguments, _record_call)
+    try:
+        digest = token_digest(_current_bearer_token.get())
+    except LookupError:
+        digest = None
+    caller = await asyncio.to_thread(_in_pool, identify, digest) if digest else None
+    if caller is None:
+        # No live token: the tool refuses the call itself, and there is no
+        # token to record it against.
+        return await _original_call_tool(name, arguments)
+    return await run_recorded(_original_call_tool, name, arguments, functools.partial(_record_call, caller))
 
 
 # ---------------------------------------------------------------------------

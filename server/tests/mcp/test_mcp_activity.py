@@ -9,7 +9,7 @@ import pytest
 
 from aurora_mcp import activity
 from aurora_mcp.dispatch import _do_call_tool
-from aurora_mcp.activity import ERROR, OK, REFUSED, run_recorded, tool_label, write_call
+from aurora_mcp.activity import ERROR, OK, REFUSED, identify, run_recorded, tool_label, write_call
 
 from types import SimpleNamespace
 
@@ -164,17 +164,30 @@ def _rows(db):
         return cur.fetchall()
 
 
+def test_a_live_token_is_identified_with_its_org_and_owner(db):
+    assert identify(db, "sha256:a") == (1, "org-1", "u-1")
+
+
+@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired"])
+def test_an_unknown_or_dead_token_is_not_identified(db, digest):
+    assert identify(db, digest) is None
+
+
 def test_a_call_is_stored_against_its_token_and_org(db):
-    write_call(db, "sha256:a", "list_incidents", OK, 42)
+    write_call(db, (1, "org-1", "u-1"), "list_incidents", OK, 42)
 
     assert _rows(db) == [(1, "org-1", "u-1", "list_incidents", OK, 42)]
 
 
-@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired"])
-def test_an_unknown_or_dead_token_stores_nothing(db, digest):
-    write_call(db, digest, "list_incidents", OK, 1)
+def test_a_call_is_stored_even_if_its_token_was_revoked_while_it_ran(db):
+    caller = identify(db, "sha256:a")
+    with db.cursor() as cur:
+        cur.execute("UPDATE mcp_tokens SET status = 'revoked' WHERE token = 'sha256:a'")
+    db.commit()
 
-    assert _rows(db) == []
+    write_call(db, caller, "trigger_rca", OK, 900)
+
+    assert [r[3] for r in _rows(db)] == ["trigger_rca"]
 
 
 def test_calls_older_than_the_retention_are_pruned_for_that_org_only(db):
@@ -187,6 +200,6 @@ def test_calls_older_than_the_retention_are_pruned_for_that_org_only(db):
         )
     db.commit()
 
-    write_call(db, "sha256:a", "new", OK, 1)
+    write_call(db, (1, "org-1", "u-1"), "new", OK, 1)
 
     assert sorted((r[1], r[3]) for r in _rows(db)) == [("org-1", "new"), ("org-2", "old")]
