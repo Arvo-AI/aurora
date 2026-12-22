@@ -18,9 +18,10 @@ AURORA_NAME = "Aurora"
 
 # trigger_metadata.source values of runs a person asked for directly. Any other
 # source is an alert, a schedule or an event, so a new alert source needs no
-# change here. A new way for a person to start a run must be added.
+# change here. A new way for a person to start a run must be added, or it gets
+# Aurora's connector access (test_run_identity lists every place that starts one).
 PERSON_SOURCES = (
-    "chat", "incident_chat", "text", "teams",
+    "chat", "chat_messages_route", "incident_chat", "text", "teams",
     "slack", "slack_button", "google_chat", "google_chat_button",
     "monitor_request", "continue_investigation",
 )

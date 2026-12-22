@@ -463,12 +463,13 @@ def prompt(question: Dict[str, Any]) -> str:
     }
 
 
-def start_run(org_id: str, question_id: str, asked_by: str) -> str:
+def start_run(org_id: str, question_id: str, asked_by: str, by_hand: bool = False) -> str:
     """Start one look into the question. Returns its session id, or '' when none started
     (retired, already being looked into, or too many background runs just now).
 
     *asked_by* only opens the database context; the look runs as the person
-    who asked for the question, like a check runs as its creator.
+    who asked for the question, like a check runs as its creator. *by_hand* is
+    a person asking now, not the schedule: that run is theirs, not Aurora's.
     """
     from chat.background.task import (
         create_background_chat_session,
@@ -486,7 +487,7 @@ def start_run(org_id: str, question_id: str, asked_by: str) -> str:
         return ""
 
     investigator = question["created_by"]
-    meta = {"source": SOURCE, "question_id": question_id}
+    meta = {"source": SOURCE, "question_id": question_id, "trigger": "manual" if by_hand else "schedule"}
     session_id = ""
     try:
         if is_background_chat_allowed(investigator):

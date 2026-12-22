@@ -40,8 +40,13 @@ def test_an_admins_rule_limits_aurora_and_only_that_connector(rules):
             "Aurora doesn't have access to aws when it runs by itself. Ask an admin")
 
 
-def test_a_run_a_person_asked_for_keeps_their_access(rules):
-    with ca.pin_run_access("u1", ASKED):
+@pytest.mark.parametrize("meta", [
+    ASKED,
+    {"source": "chat_messages_route", "mode": "agent"},
+    {"source": "monitor_question", "trigger": "manual"},
+])
+def test_a_run_a_person_asked_for_keeps_their_access(rules, meta):
+    with ca.pin_run_access("u1", meta):
         assert ca.may_use("u1", "aws") is False
         assert ca.running_as_aurora() is False
 
@@ -75,6 +80,7 @@ def test_settings_start_open_and_go_back_to_open():
     assert general == []
     entry = {"scopes": [{"id": "", "credentials": [{"id": ""}]}]}
     store, rows = _plan_save("aws", entry, general, True, [], "aurora")
-    assert store and [(g.role, g.team_id) for g in rows] == [(ca.RESTRICTED_MARKER, "aurora")]
+    assert store is True
+    assert [(g.role, g.team_id) for g in rows] == [(ca.RESTRICTED_MARKER, "aurora")]
     store, _rows = _plan_save("aws", entry, general, False, [], "aurora")
     assert store is False
