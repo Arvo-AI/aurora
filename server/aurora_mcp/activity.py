@@ -3,6 +3,7 @@
 A row names the tool, its outcome and how long it took. Arguments and results
 are never stored: they can hold incident text, queries or secrets.
 Recording never fails a call. A call whose row cannot be written still runs.
+The call limit is stricter: a call whose token cannot be looked up does not run.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ logger = logging.getLogger("aurora.mcp.activity")
 
 OK, ERROR, REFUSED = "ok", "error", "refused"
 RETENTION_DAYS = 90
-_PRUNE_EVERY_SECONDS = 3600
 DISPATCH_TOOL = "call_tool"
 # A name no tool has is caller text and could be anything: never stored.
 _UNKNOWN_TOOL = "(unknown tool)"
@@ -31,7 +31,6 @@ _UNKNOWN_TOOL = "(unknown tool)"
 _outcome: contextvars.ContextVar[Optional[Dict[str, str]]] = contextvars.ContextVar(
     "mcp_call_outcome", default=None,
 )
-_last_prune: Dict[str, float] = {}
 
 
 def mark_refused() -> None:
@@ -118,6 +117,13 @@ class RateLimited(Exception):
     """A token went over its call limit. The message says when to retry."""
 
 
+class TokenCheckFailed(Exception):
+    """The token could not be looked up, so its call limit cannot be applied."""
+
+    def __init__(self) -> None:
+        super().__init__("Aurora could not check this token's call limit just now. Try again in a few seconds.")
+
+
 class CallLimiter:
     """Fixed windows per token: a minute and a day, each with its own limit."""
 
@@ -130,17 +136,21 @@ class CallLimiter:
         """Count one call, or raise RateLimited if any window is full."""
         now = self._clock()
         current = []
+        full = []  # (wait, seconds, limit) for each window with no calls left
         for seconds, limit in self._windows:
             start, calls = self._counts.get((token_id, seconds), (now, 0))
             if now - start >= seconds:
                 start, calls = now, 0
             if calls >= limit:
-                wait = max(1, math.ceil(start + seconds - now))
-                raise RateLimited(
-                    f"This token has made {limit} calls in the last "
-                    f"{'minute' if seconds == 60 else 'day'}. Try again in {wait} seconds."
-                )
+                full.append((max(1, math.ceil(start + seconds - now)), seconds, limit))
             current.append((seconds, start, calls))
+        if full:
+            # The longest wait: retrying when the minute resets is no use if the day is full too.
+            wait, seconds, limit = max(full)
+            raise RateLimited(
+                f"This token has made {limit} calls in the last "
+                f"{'minute' if seconds == 60 else 'day'}. Try again in {wait} seconds."
+            )
         for seconds, start, calls in current:
             self._counts[(token_id, seconds)] = (start, calls + 1)
         if len(self._counts) > 20000:
@@ -192,12 +202,26 @@ def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int,
             "VALUES (%s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))",
             (token_id, org_id, user_id, tool, outcome, duration_ms, called_at),
         )
-        now = time.monotonic()
-        if now - _last_prune.get(org_id, -_PRUNE_EVERY_SECONDS) >= _PRUNE_EVERY_SECONDS:
+    conn.commit()
+
+
+def prune_old_calls(conn) -> int:
+    """Delete calls older than RETENTION_DAYS in every org; returns how many.
+
+    Run daily by Celery (tasks/mcp_activity_retention.py), so an org that has
+    stopped using MCP loses its old rows too. The table has row-level security,
+    so each org is pruned under its own org id; orgs come from users, which has none.
+    """
+    deleted = 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT org_id FROM users WHERE org_id IS NOT NULL")
+        for (org_id,) in cur.fetchall():
+            cur.execute("SELECT set_config('myapp.current_org_id', %s, true)", (org_id,))
             cur.execute(
                 "DELETE FROM mcp_token_calls WHERE org_id = %s "
                 "AND called_at < NOW() - make_interval(days => %s)",
                 (org_id, RETENTION_DAYS),
             )
-            _last_prune[org_id] = now
+            deleted += cur.rowcount
     conn.commit()
+    return deleted

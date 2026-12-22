@@ -164,6 +164,19 @@ def test_a_token_is_stopped_at_its_daily_limit_across_minutes():
     limiter.check(1)
 
 
+def test_when_the_minute_and_the_day_are_both_full_the_longer_wait_is_given():
+    clock = _Clock()
+    limiter = _limiter(clock)
+    for _ in range(2):
+        limiter.check(1)
+    clock.now += 60
+    for _ in range(3):  # this minute is full, and so is the day
+        limiter.check(1)
+
+    with pytest.raises(activity.RateLimited, match="5 calls in the last day. Try again in 86340 seconds"):
+        limiter.check(1)
+
+
 def test_a_refused_call_does_not_count():
     clock = _Clock()
     limiter = _limiter(clock)
@@ -210,7 +223,6 @@ def db(db_session):
                 ('sha256:expired', 'u-1', 'org-1', 'active', NOW() - INTERVAL '1 day');
         """)
     db_session.commit()
-    activity._last_prune.clear()
     return db_session
 
 
@@ -256,16 +268,18 @@ def test_a_call_is_stored_even_if_its_token_was_revoked_while_it_ran(db):
     assert [r[3] for r in _rows(db)] == ["trigger_rca"]
 
 
-def test_calls_older_than_the_retention_are_pruned_for_that_org_only(db):
+def test_calls_past_the_retention_are_pruned_in_every_org_even_without_new_calls(db):
     old = datetime.now(timezone.utc) - timedelta(days=activity.RETENTION_DAYS + 1)
+    recent = datetime.now(timezone.utc) - timedelta(days=activity.RETENTION_DAYS - 1)
     with db.cursor() as cur:
         cur.executemany(
             "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, called_at) "
-            "VALUES (%s, %s, %s, 'old', 'ok', %s)",
-            [(1, "org-1", "u-1", old), (2, "org-2", "u-2", old)],
+            "VALUES (%s, %s, %s, %s, 'ok', %s)",
+            [(1, "org-1", "u-1", "old", old), (2, "org-2", "u-2", "old", old),
+             (1, "org-1", "u-1", "recent", recent), (2, "org-2", "u-2", "recent", recent)],
         )
     db.commit()
 
-    write_call(db, (1, "org-1", "u-1"), "new", OK, 1)
+    assert activity.prune_old_calls(db) == 2
 
-    assert sorted((r[1], r[3]) for r in _rows(db)) == [("org-1", "new"), ("org-2", "old")]
+    assert sorted((r[1], r[3]) for r in _rows(db)) == [("org-1", "recent"), ("org-2", "recent")]

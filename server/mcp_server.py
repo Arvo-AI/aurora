@@ -402,12 +402,14 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 # ---------------------------------------------------------------------------
 
 from aurora_mcp.activity import (  # noqa: E402
-    Caller, CallLimiter, RateLimited, identify, run_recorded, write_call,
+    Caller, CallLimiter, RateLimited, TokenCheckFailed, identify, run_recorded, write_call,
 )
+
+_FAILED = object()  # what _in_pool returns when its step raised
 
 
 def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
-    """Run step(conn, *args) on a pooled connection; None if it fails (logged)."""
+    """Run step(conn, *args) on a pooled connection; _FAILED if it fails (logged)."""
     pool = conn = None
     ok = False
     try:
@@ -418,7 +420,7 @@ def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
         return result
     except Exception:
         logger.exception("MCP activity: %s failed", step.__name__)
-        return None
+        return _FAILED
     finally:
         # A broken connection is closed, not handed back, and always released.
         if conn is not None:
@@ -430,8 +432,7 @@ def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
 # Later work waits its turn in the event loop, not in a thread.
 _RECORDERS = 2
 _IDENTIFIERS = 3
-_recorder_slots: Optional[asyncio.Semaphore] = None
-_identifier_slots: Optional[asyncio.Semaphore] = None
+_slots: Dict[Callable[..., Any], asyncio.Semaphore] = {}  # one per step, made in the event loop
 _recording: set = set()  # keeps each pending write alive until it finishes
 # Beyond this many rows waiting, a call goes unrecorded rather than queue
 # without bound (a flood of cheap refused calls, or a database that is down).
@@ -441,20 +442,26 @@ _MAX_PENDING_PER_TOKEN = 50
 _pending_by_token: Dict[int, int] = {}
 
 
+async def _in_pool_when_free(limit: int, step: Callable[..., Any], *args: Any) -> Any:
+    """_in_pool in a thread, at most ``limit`` at once for this step.
+
+    The slot is given back when the thread is done with its connection, not
+    when the awaiting request is: a cancelled request leaves its thread running.
+    """
+    slots = _slots.get(step) or _slots.setdefault(step, asyncio.Semaphore(limit))
+    await slots.acquire()
+    work = asyncio.ensure_future(asyncio.to_thread(_in_pool, step, *args))
+    work.add_done_callback(lambda _done: slots.release())
+    return await asyncio.shield(work)
+
+
 async def _write_when_free(*row: Any) -> None:
-    global _recorder_slots
-    if _recorder_slots is None:
-        _recorder_slots = asyncio.Semaphore(_RECORDERS)
-    async with _recorder_slots:
-        await asyncio.to_thread(_in_pool, write_call, *row)
+    await _in_pool_when_free(_RECORDERS, write_call, *row)
 
 
-async def _identify_when_free(digest: str) -> Optional[Caller]:
-    global _identifier_slots
-    if _identifier_slots is None:
-        _identifier_slots = asyncio.Semaphore(_IDENTIFIERS)
-    async with _identifier_slots:
-        return await asyncio.to_thread(_in_pool, identify, digest)
+async def _identify_when_free(digest: str) -> Any:
+    """The caller, None for no live token, or _FAILED if the lookup failed."""
+    return await _in_pool_when_free(_IDENTIFIERS, identify, digest)
 
 
 def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
@@ -494,6 +501,9 @@ async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ig
     caller = await _identify_when_free(digest) if digest and known else None
     if caller is None:
         return await _original_call_tool(name, arguments)
+    if caller is _FAILED:
+        # Without the token its call limit cannot be applied, so the call does not run.
+        raise TokenCheckFailed()
     try:
         _limiter.check(caller[0])
     except RateLimited:
@@ -530,9 +540,16 @@ if __name__ == "__main__":
                 conn = pool.getconn()
                 try:
                     with conn.cursor() as cur:
-                        cur.execute("SELECT 1")
+                        # Not ready until Flask has created the activity table,
+                        # so no call goes unrecorded during an upgrade.
+                        cur.execute("SELECT to_regclass('mcp_token_calls') IS NOT NULL")
+                        ready = cur.fetchone()[0]
+                    conn.rollback()
                 finally:
                     pool.putconn(conn)
+                if not ready:
+                    logger.warning("healthz: the mcp_token_calls table does not exist yet")
+                    return JSONResponse({"status": "starting"}, status_code=503)
                 return JSONResponse({"status": "ok"})
             except Exception:
                 # Don't leak postgres error text to unauthenticated callers.

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { KeyRound } from 'lucide-react';
 import { useQuery } from '@/lib/query';
@@ -65,14 +66,26 @@ function actsAs(t: TokenActivity): string {
   return t.access === 'read_only' ? 'Read-only' : `Acts as ${t.owner_role ?? 'owner'}`;
 }
 
+type TabProps = Readonly<{ period: Period; onPeriod: (p: Period) => void }>;
+
 /** Admins only: who holds an MCP token, and what each token ran. */
-export default function TokensTab({ period, onPeriod }: Readonly<{ period: Period; onPeriod: (p: Period) => void }>) {
+export default function TokensTab(props: TabProps) {
+  // Signing in elsewhere in another tab changes who this page is for: start
+  // over, so neither the cache nor the last view shows the previous org's tokens.
+  const { data: session, status } = useSession();
+  if (status !== 'authenticated') return <p className="py-12 text-center text-sm text-zinc-500">Loading...</p>;
+  const viewer = `${session.userId ?? ''}:${session.orgId ?? ''}`;
+  return <TokenActivity key={viewer} viewer={viewer} {...props} />;
+}
+
+function TokenActivity({ period, onPeriod, viewer }: TabProps & Readonly<{ viewer: string }>) {
   const [tokenId, setTokenId] = useState('');
 
   const params = new URLSearchParams({ period });
   if (tokenId) params.set('token_id', tokenId);
+  // The fragment is never sent: it only keeps each account's data apart in the cache.
   const { data, error, isLoading } = useQuery<ActivityResponse>(
-    `/api/mcp/tokens/activity?${params.toString()}`,
+    `/api/mcp/tokens/activity?${params.toString()}#${encodeURIComponent(viewer)}`,
     auditFetcher,
     { staleTime: 15_000 },
   );
@@ -149,11 +162,11 @@ export default function TokensTab({ period, onPeriod }: Readonly<{ period: Perio
               Recent calls{selected ? ` by ${selected.name}` : ''}
             </h3>
             {view.calls.length === 0 ? (
-              <EmptyState message="No calls in this period" hint="Each tool an MCP client runs with a token is listed here." />
+              <EmptyState message="No calls in this period" hint="Calls made with a token appear here. Recording is best effort, so a call can occasionally be missing." />
             ) : (
               <>
                 <p className="mb-2 text-xs text-zinc-500">
-                  Error: the call failed. Refused: the MCP allowlist turned the call down, so the tool did not run.
+                  Error: the call failed. Refused: Aurora stopped the call before the tool ran, because the tool is not available to MCP clients, its integration is not connected, or its arguments were incomplete.
                 </p>
                 <div className={TABLE_WRAP}>
                   <table className={TABLE}>
