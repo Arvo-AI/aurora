@@ -181,7 +181,6 @@ celery_app.conf.update(
         'utils.aws.credential_refresh',
         'routes.aws.cloudwatch_tasks',
         'tasks.slack_source_reply',
-        'tasks.mcp_activity_retention',
         'tasks.github_webhook_tasks',
         'tasks.bitbucket_webhook_tasks',
         'tasks.change_gating',
@@ -199,8 +198,6 @@ celery_app.conf.update(
     beat_schedule={
         'retry-due-slack-source-replies': {'task': 'tasks.slack_source_reply.retry_due', 'schedule': 60.0},
         'retry-pending-secret-deletions': {'task': 'utils.secrets.pending_deletions.retry', 'schedule': 3600.0},
-        # MCP token activity is kept 90 days (aurora_mcp/activity.py).
-        'prune-mcp-token-calls': {'task': 'tasks.mcp_activity_retention.prune', 'schedule': crontab(hour=3, minute=40)},
         'cleanup-idle-terminal-pods': {
             'task': 'utils.terminal.terminal_pod_cleanup.cleanup_terminal_pods_task',
             'schedule': 600.0,  # Every 10 minutes

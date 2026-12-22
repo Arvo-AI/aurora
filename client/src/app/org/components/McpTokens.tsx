@@ -20,6 +20,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
 import { getEnv } from "@/lib/env";
+import type { OrgMember } from "@/components/OrgSettings";
 
 interface McpToken {
   id: number;
@@ -35,33 +36,61 @@ interface McpToken {
   owner_name: string | null;
   owner_role: string | null;
   is_mine: boolean;
+  made_for_owner: boolean;  // an admin made it for its owner
+  made_by: string | null;
+  made_by_me: boolean;
 }
 
 type Access = McpToken["access"];
 
-const ACCESS_OPTIONS: { value: Access; label: string; hint: string }[] = [
-  { value: "full", label: "Your role", hint: "Can do what you can do in Aurora. Follows your role if it changes." },
-  { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever your role." },
-];
+// Worded for the person the token acts as: the admin making it, or a member.
+function accessOptions(member: OrgMember | null): { value: Access; label: string; hint: string }[] {
+  if (!member) {
+    return [
+      { value: "full", label: "Your role", hint: "Can do what you can do in Aurora. Follows your role if it changes." },
+      { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever your role." },
+    ];
+  }
+  const who = member.name || member.email;
+  return [
+    { value: "full", label: `${who}'s role`, hint: `Can do what they can do in Aurora (${member.role} now). Follows their role if it changes.` },
+    { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever their role." },
+  ];
+}
 
 const NOTE_MAX = 500;
 
-// Days until a new token stops working; null never expires.
-const LIFETIME_OPTIONS: { days: number | null; label: string }[] = [
+// Days until a new token stops working; null never expires; "custom" a chosen day.
+type Lifetime = number | null | "custom";
+const LIFETIME_OPTIONS: { days: Lifetime; label: string }[] = [
   { days: 30, label: "30 days" },
   { days: 90, label: "90 days" },
   { days: 365, label: "1 year" },
   { days: null, label: "Never" },
+  { days: "custom", label: "Custom" },
 ];
 const DEFAULT_LIFETIME = 90;
+
+// A date input's value (YYYY-MM-DD) in the person's own time zone.
+function localDay(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// The end of a chosen day where the admin is, as the moment the token stops working.
+function endOfDay(day: string): Date {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, m - 1, d, 23, 59, 59);
+}
 
 function formatDate(iso: string | null) {
   if (!iso) return "--";
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function lifetimeHint(days: number | null) {
+function lifetimeHint(days: Lifetime, day: string) {
   if (days === null) return "Never expires: whoever holds it keeps access until someone revokes it.";
+  if (days === "custom") return day ? `Stops working at the end of ${formatDate(endOfDay(day).toISOString())}.` : "Pick the last day it works.";
   return `Stops working on ${formatDate(new Date(Date.now() + days * 86_400_000).toISOString())}.`;
 }
 
@@ -100,6 +129,12 @@ function RevokeButton({ token, busy, onRevoke }: Readonly<{ token: McpToken; bus
   );
 }
 
+function madeByLine(t: McpToken) {
+  if (!t.made_for_owner) return null;
+  if (t.made_by_me) return "Made by you";
+  return `Made ${t.is_mine ? "for you " : ""}by ${t.made_by ?? "an admin no longer in this organization"}`;
+}
+
 function ownerLine(t: McpToken) {
   if (!t.owner_email) return "Owner no longer in this organization";
   const name = t.owner_name ? `${t.owner_name} · ` : "";
@@ -107,17 +142,24 @@ function ownerLine(t: McpToken) {
   return name + t.owner_email + you;
 }
 
-export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: boolean }>) {
+export default function McpTokens({ isAdmin = false, members = [], currentUserId = "" }: Readonly<{
+  isAdmin?: boolean;
+  members?: OrgMember[];
+  currentUserId?: string;
+}>) {
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
   const [newTokenAccess, setNewTokenAccess] = useState<Access>("full");
   const [newTokenNote, setNewTokenNote] = useState("");
-  const [newTokenLifetime, setNewTokenLifetime] = useState<number | null>(DEFAULT_LIFETIME);
+  const [newTokenLifetime, setNewTokenLifetime] = useState<Lifetime>(DEFAULT_LIFETIME);
+  const [newTokenDay, setNewTokenDay] = useState("");
+  const [newTokenFor, setNewTokenFor] = useState("");  // "" is the admin making it
   const [showOrg, setShowOrg] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [createdExpires, setCreatedExpires] = useState<string | null>(null);
+  const [createdFor, setCreatedFor] = useState<OrgMember | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [revoking, setRevoking] = useState<number | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -154,7 +196,12 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
     setShowOrg(org);
   }
 
-  const canCreate = Boolean(newTokenName.trim() && newTokenNote.trim());
+  // Another admin makes their own token, so only members who are not admins are offered.
+  const forOptions = members.filter((m) => m.id !== currentUserId && m.role !== "admin");
+  const forMember = forOptions.find((m) => m.id === newTokenFor) ?? null;
+  const today = localDay(new Date());
+  const dayOk = newTokenLifetime !== "custom" || (newTokenDay >= today && endOfDay(newTokenDay) > new Date());
+  const canCreate = Boolean(newTokenName.trim() && newTokenNote.trim() && dayOk);
 
   async function createToken() {
     if (!canCreate) return;
@@ -167,14 +214,20 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
           name: newTokenName.trim(),
           access: newTokenAccess,
           note: newTokenNote.trim(),
-          expires_days: newTokenLifetime,
+          ...(newTokenLifetime === "custom"
+            ? { expires_at: endOfDay(newTokenDay).toISOString() }
+            : { expires_days: newTokenLifetime }),
+          ...(forMember ? { for_user_id: forMember.id } : {}),
         }),
       });
       const data = await res.json();
       if (res.ok && data.token) {
         setCreatedToken(data.token);
         setCreatedExpires(data.expires_at ?? null);
-        fetchTokens();
+        setCreatedFor(forMember);
+        // A token made for someone else is theirs: it shows under Everyone, not Mine.
+        if (forMember && !showOrg) selectScope(true);
+        else fetchTokens();
       } else {
         toast({ title: data.error || "Failed to create token", variant: "destructive" });
       }
@@ -237,8 +290,11 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
       setNewTokenAccess("full");
       setNewTokenNote("");
       setNewTokenLifetime(DEFAULT_LIFETIME);
+      setNewTokenDay("");
+      setNewTokenFor("");
       setCreatedToken(null);
       setCreatedExpires(null);
+      setCreatedFor(null);
       setCopiedToken(false);
       setCopiedConfig(false);
     }
@@ -303,6 +359,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
               <span className="font-mono">{t.token_preview}</span>
               <span>Created {formatDate(t.created_at)}</span>
+              {madeByLine(t) && <span>{madeByLine(t)}</span>}
               {t.last_used_at && <span>Last used {formatDate(t.last_used_at)}</span>}
               {t.status === "active" && <span>{t.expires_at ? `Expires ${formatDate(t.expires_at)}` : "Never expires"}</span>}
             </div>
@@ -323,7 +380,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
           <h3 className="text-sm font-medium">MCP API Tokens</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
             Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora.
-            A token acts as the person who created it.
+            A token acts as the person it is for: its creator, or the member an admin made it for.
             {!isAdmin && " Only admins can generate tokens; you can still revoke your own."}
           </p>
         </div>
@@ -362,7 +419,9 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                 <DialogHeader>
                   <DialogTitle>Token Created</DialogTitle>
                   <DialogDescription>
-                    Copy the configuration below into your MCP client. The token will not be shown again.
+                    {createdFor
+                      ? `This token acts as ${createdFor.name || createdFor.email}. Pass it to them securely: only this screen shows it. They see it in their own token list and can revoke it, and so can you.`
+                      : "Copy the configuration below into your MCP client. The token will not be shown again."}
                     {createdExpires ? ` It stops working on ${formatDate(createdExpires)}.` : " It never expires."}
                   </DialogDescription>
                 </DialogHeader>
@@ -403,7 +462,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                 <DialogHeader>
                   <DialogTitle>Generate MCP Token</DialogTitle>
                   <DialogDescription>
-                    Give this token a name to identify where it is used.
+                    Create a token for an MCP client. Its secret is shown once.
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-1.5">
@@ -428,6 +487,29 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                     required
                   />
                 </div>
+                {forOptions.length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mcp-token-for">Who it is for</Label>
+                    <select
+                      id="mcp-token-for"
+                      value={newTokenFor}
+                      onChange={(e) => setNewTokenFor(e.target.value)}
+                      className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <option value="">You</option>
+                      {forOptions.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name ? `${m.name} · ${m.email}` : m.email} ({m.role})
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-muted-foreground">
+                      {forMember
+                        ? "Acts as them, with their integrations. Listed under their name, marked as made by you."
+                        : "Acts as you. To give a member access, pick them here."}
+                    </p>
+                  </div>
+                )}
                 <div className="space-y-1.5">
                   <div className="text-sm font-medium">Expires after</div>
                   <div className="flex rounded-md border text-xs overflow-hidden w-fit">
@@ -443,14 +525,24 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                       </button>
                     ))}
                   </div>
+                  {newTokenLifetime === "custom" && (
+                    <Input
+                      type="date"
+                      aria-label="Last day it works"
+                      min={today}
+                      value={newTokenDay}
+                      onChange={(e) => setNewTokenDay(e.target.value)}
+                      className="w-fit"
+                    />
+                  )}
                   <p className="text-xs text-muted-foreground">
-                    {lifetimeHint(newTokenLifetime)}
+                    {lifetimeHint(newTokenLifetime, newTokenDay)}
                   </p>
                 </div>
                 <div className="space-y-1.5">
                   <div className="text-sm font-medium">Access</div>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {ACCESS_OPTIONS.map((o) => (
+                    {accessOptions(forMember).map((o) => (
                       <button
                         key={o.value}
                         type="button"

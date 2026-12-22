@@ -402,7 +402,7 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 # ---------------------------------------------------------------------------
 
 from aurora_mcp.activity import (  # noqa: E402
-    Caller, CallLimiter, RateLimited, TokenCheckFailed, identify, run_recorded, write_call,
+    LIMITED, Caller, CallLimiter, RateLimited, TokenCheckFailed, identify, run_recorded, tool_label, write_call,
 )
 
 _FAILED = object()  # what _in_pool returns when its step raised
@@ -464,7 +464,7 @@ async def _identify_when_free(digest: str) -> Any:
     return await _in_pool_when_free(_IDENTIFIERS, identify, digest)
 
 
-def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> None:
+def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: Optional[int]) -> None:
     """Write the row in the background: the tool's reply never waits for it."""
     token_id = caller[0]
     if len(_recording) >= _MAX_PENDING or _pending_by_token.get(token_id, 0) >= _MAX_PENDING_PER_TOKEN:
@@ -484,37 +484,59 @@ def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> N
     task.add_done_callback(_done)
 
 
-_original_call_tool = mcp.call_tool  # bound method captured before re-register
+_original_call_tool = mcp.call_tool  # bound methods captured before re-register
+_original_read_resource = mcp.read_resource
 _limiter = CallLimiter()
-_limit_logged: Dict[int, float] = {}  # token id -> when its limit was last logged
+_limit_noted: Dict[int, float] = {}  # token id -> when its limit was last logged and recorded
+_RESOURCE_PREFIX = "resource:"
 
 
-@mcp._mcp_server.call_tool(validate_input=False)
-async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ignore[no-redef]
+async def _limited_and_recorded(known: bool, name: str, arguments: Dict[str, Any], call) -> Any:
+    """Count a tool call or resource read against its token's limit, run it, record it.
+
+    ``known`` says ``name`` is registered: anything else fails on its own and is
+    caller text, so it is neither looked up nor stored.
+    """
     try:
         digest = token_digest(_current_bearer_token.get())
     except LookupError:
         digest = None
-    # Not a tool, or no live token: the call fails on its own, and there is
-    # nothing to record (an unknown name is caller text, never stored).
-    known = mcp._tool_manager.get_tool(name) is not None
     caller = await _identify_when_free(digest) if digest and known else None
     if caller is None:
-        return await _original_call_tool(name, arguments)
+        return await call(name, arguments)
     if caller is _FAILED:
         # Without the token its call limit cannot be applied, so the call does not run.
         raise TokenCheckFailed()
+    record = functools.partial(_record_call, caller)
     try:
         _limiter.check(caller[0])
     except RateLimited:
-        # Refused before it runs, and not recorded: a flood of calls must not
-        # become a flood of rows. Logged once a minute per token.
+        # Refused before it runs. One row and one log line a minute per token
+        # show admins it hit its limit, without a flood of calls becoming a flood of rows.
         now = time.monotonic()
-        if now - _limit_logged.get(caller[0], -60) >= 60:
-            _limit_logged[caller[0]] = now
+        if now - _limit_noted.get(caller[0], -60) >= 60:
+            _limit_noted[caller[0]] = now
             logger.warning("MCP token %s (org %s) is over its call limit", caller[0], caller[1])
+            record(tool_label(name, arguments), LIMITED, None)  # nothing ran, so no duration
         raise
-    return await run_recorded(_original_call_tool, name, arguments, functools.partial(_record_call, caller))
+    return await run_recorded(call, name, arguments, record)
+
+
+@mcp._mcp_server.call_tool(validate_input=False)
+async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ignore[no-redef]
+    known = mcp._tool_manager.get_tool(name) is not None
+    return await _limited_and_recorded(known, name, arguments, _original_call_tool)
+
+
+@mcp._mcp_server.read_resource()
+async def _recorded_read_resource(uri):  # type: ignore[no-redef]
+    # Every Aurora resource has a fixed address, so a registered one names itself.
+    known = str(uri) in {str(r.uri) for r in mcp._resource_manager.list_resources()}
+
+    async def read(_name: str, _arguments: Dict[str, Any]):
+        return await _original_read_resource(uri)
+
+    return await _limited_and_recorded(known, f"{_RESOURCE_PREFIX}{uri}", {}, read)
 
 
 # ---------------------------------------------------------------------------

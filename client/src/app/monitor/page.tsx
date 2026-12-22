@@ -82,7 +82,7 @@ export default function MonitorPage() {
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
         {tab === 'features' && admin && <FeaturesTab />}
-        {tab === 'tokens' && admin && <TokensTab period={period} onPeriod={setPeriod} />}
+        {tab === 'tokens' && admin && <TokensTab />}
         {tab === 'usage' && admin && (
           <>
             <FilterBar>

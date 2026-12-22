@@ -1,4 +1,4 @@
-"""Every MCP tool call is recorded with its outcome, and recording never fails a call."""
+"""Every MCP tool call and resource read is recorded with its outcome, and recording never fails a call."""
 
 from __future__ import annotations
 
@@ -73,6 +73,7 @@ def test_a_dispatch_refusal_is_recorded_as_refused():
     ([], {"error": "jql_required"}),
     ([], {"result": {"error": "jql_required"}}),
     [SimpleNamespace(type="text", text='{"error": "jql_required"}')],  # FastMCP's TextContent
+    [SimpleNamespace(content='{"error": "status 500"}', mime_type="application/json")],  # a resource read
 ])
 def test_a_returned_error_is_recorded_as_an_error(returned):
     async def call(name, arguments):
@@ -82,6 +83,13 @@ def test_a_returned_error_is_recorded_as_an_error(returned):
 
     assert result is returned
     assert [o for _, o, _ in recorded] == [ERROR]
+
+
+def test_a_resource_read_that_returns_data_is_ok():
+    async def call(name, arguments):
+        return [SimpleNamespace(content='{"incidents": []}', mime_type="application/json")]
+
+    assert _run(call, "resource:aurora://incidents/recent")[1][0][:2] == ("resource:aurora://incidents/recent", OK)
 
 
 def test_a_result_that_mentions_an_error_further_down_is_ok():
@@ -266,20 +274,3 @@ def test_a_call_is_stored_even_if_its_token_was_revoked_while_it_ran(db):
     write_call(db, caller, "trigger_rca", OK, 900)
 
     assert [r[3] for r in _rows(db)] == ["trigger_rca"]
-
-
-def test_calls_past_the_retention_are_pruned_in_every_org_even_without_new_calls(db):
-    old = datetime.now(timezone.utc) - timedelta(days=activity.RETENTION_DAYS + 1)
-    recent = datetime.now(timezone.utc) - timedelta(days=activity.RETENTION_DAYS - 1)
-    with db.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, called_at) "
-            "VALUES (%s, %s, %s, %s, 'ok', %s)",
-            [(1, "org-1", "u-1", "old", old), (2, "org-2", "u-2", "old", old),
-             (1, "org-1", "u-1", "recent", recent), (2, "org-2", "u-2", "recent", recent)],
-        )
-    db.commit()
-
-    assert activity.prune_old_calls(db) == 2
-
-    assert sorted((r[1], r[3]) for r in _rows(db)) == [("org-1", "recent"), ("org-2", "recent")]

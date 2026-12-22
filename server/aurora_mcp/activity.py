@@ -1,4 +1,4 @@
-"""What each MCP token did: one row per tool call, for admins to read.
+"""What each MCP token did: one row per tool call or resource read, for admins to read.
 
 A row names the tool, its outcome and how long it took. Arguments and results
 are never stored: they can hold incident text, queries or secrets.
@@ -20,8 +20,9 @@ from .registry import find_dispatch_entry
 
 logger = logging.getLogger("aurora.mcp.activity")
 
-OK, ERROR, REFUSED = "ok", "error", "refused"
-RETENTION_DAYS = 90
+# LIMITED: the token was over its call limit. At most one such row a minute per
+# token, however many calls were turned away, so a flood leaves few rows.
+OK, ERROR, REFUSED, LIMITED = "ok", "error", "refused", "limited"
 DISPATCH_TOOL = "call_tool"
 # A name no tool has is caller text and could be anything: never stored.
 _UNKNOWN_TOOL = "(unknown tool)"
@@ -62,9 +63,13 @@ def _returned_error(result: Any) -> bool:
         return True
     if isinstance(result, tuple) and len(result) == 2:
         result = result[1]
-    elif isinstance(result, list) and len(result) == 1 and getattr(result[0], "type", None) == "text":
+    elif isinstance(result, list) and len(result) == 1:
+        # A text block from a tool, or the contents of a resource read.
+        text = result[0].text if getattr(result[0], "type", None) == "text" else getattr(result[0], "content", None)
+        if not isinstance(text, str):
+            return False
         try:
-            result = json.loads(result[0].text)
+            result = json.loads(text)
         except ValueError:
             return False
     if isinstance(result, dict) and set(result) == {"result"}:
@@ -105,9 +110,9 @@ def _bound_waits(cur) -> None:
     cur.execute("SET LOCAL statement_timeout = '5s'")
 
 
-# How many tool calls one token may make. This bounds what a token, or whoever
-# has copied it, can cost the server, and how many rows it can leave here (at
-# most PER_DAY * RETENTION_DAYS). Counted per MCP server process.
+# How many tool calls and resource reads one token may make. This bounds what a
+# token, or whoever has copied it, can cost the server, and how many rows it can
+# leave here (at most PER_DAY a day). Counted per MCP server process.
 PER_MINUTE = 120
 PER_DAY = 5000
 _WINDOWS = ((60, PER_MINUTE), (86400, PER_DAY))
@@ -187,7 +192,7 @@ def identify(conn, digest: str) -> Optional[Caller]:
     return (row[0], row[1], row[2]) if row and row[1] else None
 
 
-def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int,
+def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: Optional[int],
                called_at: Optional[datetime] = None) -> None:
     """Store one call against its token, under the token's own org.
 
@@ -204,24 +209,3 @@ def write_call(conn, caller: Caller, tool: str, outcome: str, duration_ms: int,
         )
     conn.commit()
 
-
-def prune_old_calls(conn) -> int:
-    """Delete calls older than RETENTION_DAYS in every org; returns how many.
-
-    Run daily by Celery (tasks/mcp_activity_retention.py), so an org that has
-    stopped using MCP loses its old rows too. The table has row-level security,
-    so each org is pruned under its own org id; orgs come from users, which has none.
-    """
-    deleted = 0
-    with conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT org_id FROM users WHERE org_id IS NOT NULL")
-        for (org_id,) in cur.fetchall():
-            cur.execute("SELECT set_config('myapp.current_org_id', %s, true)", (org_id,))
-            cur.execute(
-                "DELETE FROM mcp_token_calls WHERE org_id = %s "
-                "AND called_at < NOW() - make_interval(days => %s)",
-                (org_id, RETENTION_DAYS),
-            )
-            deleted += cur.rowcount
-    conn.commit()
-    return deleted

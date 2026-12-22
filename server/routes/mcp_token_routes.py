@@ -1,7 +1,7 @@
 import logging
 import re
 import secrets
-from datetime import timezone
+from datetime import datetime, timezone
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 from routes.audit_routes import record_audit_event
@@ -20,6 +20,50 @@ ACCESS_FULL = "full"
 ACCESS_READ_ONLY = "read_only"
 _ACCESS_LEVELS = (ACCESS_FULL, ACCESS_READ_ONLY)
 NOTE_MAX = 500
+DEFAULT_LIFETIME_DAYS = 90  # what the page offers first
+
+
+def _expiry(data):
+    """When a new token stops working, from expires_days or expires_at: (when, None) or (None, message).
+
+    Neither sent: DEFAULT_LIFETIME_DAYS. expires_days sent as null: never.
+    expires_at is a moment with a time zone, in the future.
+    """
+    if 'expires_days' in data and 'expires_at' in data:
+        return None, 'Send expires_days or expires_at, not both'
+    if 'expires_at' not in data:
+        try:
+            return token_expiry(data.get('expires_days', DEFAULT_LIFETIME_DAYS)), None
+        except ValueError:
+            return None, 'expires_days must be a positive integer in a valid range'
+    try:
+        when = datetime.fromisoformat(str(data['expires_at']))
+    except ValueError:
+        return None, 'expires_at must be a date and time, such as 2027-01-31T23:59:59Z'
+    if when.tzinfo is None:
+        return None, 'expires_at must include a time zone'
+    if when <= datetime.now(timezone.utc):
+        return None, 'expires_at must be in the future'
+    return when, None
+
+
+def _token_owner(cursor, admin_id, org_id, for_user_id):
+    """Who a new token acts as, the admin or a member who is not an admin: (id, None) or (None, message).
+
+    Another admin makes their own: a token acting as one admin but held by
+    another would blur who did what with an admin's access.
+    """
+    if for_user_id in (None, '', admin_id):
+        return admin_id, None
+    if not isinstance(for_user_id, str):
+        return None, 'for_user_id must be a member id'
+    cursor.execute("SELECT role FROM users WHERE id = %s AND org_id = %s", (for_user_id, org_id))
+    row = cursor.fetchone()
+    if not row:
+        return None, 'That person is not a member of this organization'
+    if row['role'] == 'admin':
+        return None, 'Another admin creates their own tokens'
+    return for_user_id, None
 
 
 def _generate_token():
@@ -34,8 +78,9 @@ def _to_iso(dt):
     return dt.isoformat()
 
 
-# Admins only: a token reaches Aurora from outside with its owner's role.
-# Members keep listing and revoking tokens they already hold.
+# Admins only: a token reaches Aurora from outside with its owner's role. An
+# admin makes one for themselves or for a member (for_user_id), and it then
+# acts as that member. Members keep listing and revoking tokens they hold.
 @mcp_token_bp.route('/api/mcp/tokens', methods=['POST'])
 @require_permission("org", "manage")
 @limiter.limit("5 per minute;20 per hour")
@@ -52,10 +97,9 @@ def create_mcp_token(user_id):
             return jsonify({'error': f'The note is longer than {NOTE_MAX} characters'}), 400
         if access not in _ACCESS_LEVELS:
             return jsonify({'error': "access must be 'full' or 'read_only'"}), 400
-        try:
-            expires_at = token_expiry(data.get('expires_days'))
-        except ValueError:
-            return jsonify({'error': 'expires_days must be a positive integer in a valid range'}), 400
+        expires_at, problem = _expiry(data)
+        if problem:
+            return jsonify({'error': problem}), 400
         token = _generate_token()
         org_id = get_org_id_from_request()
         if not org_id:
@@ -64,17 +108,24 @@ def create_mcp_token(user_id):
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                 set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
+                owner_id, problem = _token_owner(cursor, user_id, org_id, data.get('for_user_id'))
+                if problem:
+                    return jsonify({'error': problem}), 400
                 cursor.execute("""
-                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status, access, note)
-                    VALUES (%s, %s, %s, %s, %s, 'active', %s, %s)
+                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status, access, note, created_by)
+                    VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, %s)
                     RETURNING id, name, created_at, expires_at, access, note
-                """, (token_digest(token), user_id, org_id, name, expires_at, access, note))
+                """, (token_digest(token), owner_id, org_id, name, expires_at, access, note,
+                      user_id if owner_id != user_id else None))
                 result = cursor.fetchone()
                 conn.commit()
 
-        logger.info(f"Created MCP token for user {sanitize(user_id)}, name: {sanitize(name)}")
-        record_audit_event(org_id, user_id, "create_mcp_token", "mcp_token", str(result['id']),
-                           {"name": name, "access": access, "expires_at": _to_iso(expires_at)}, request)
+        logger.info(f"Created MCP token for user {sanitize(owner_id)} by {sanitize(user_id)}, name: {sanitize(name)}")
+        # The audit entry's actor is the admin who made it; for_user_id is who it acts as.
+        detail = {"name": name, "access": access, "expires_at": _to_iso(expires_at)}
+        if owner_id != user_id:
+            detail["for_user_id"] = owner_id
+        record_audit_event(org_id, user_id, "create_mcp_token", "mcp_token", str(result['id']), detail, request)
         return jsonify({
             'success': True,
             'token': token,
@@ -108,12 +159,17 @@ def _list_tokens(user_id, org_wide):
                            t.access, t.note,
                            CONCAT('SHA-256 ', SUBSTRING(t.token, 8, 12)) AS token_preview,
                            t.user_id AS owner_id, u.email AS owner_email,
-                           u.name AS owner_name, u.role AS owner_role
+                           u.name AS owner_name, u.role AS owner_role,
+                           -- Set only for a token an admin made for a member.
+                           t.created_by IS NOT NULL AND t.created_by <> t.user_id AS made_for_owner,
+                           COALESCE(t.created_by = %s, false) AS made_by_me,
+                           COALESCE(c.name, c.email) AS made_by
                     FROM mcp_tokens t
                     LEFT JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
+                    LEFT JOIN users c ON c.id = t.created_by AND c.org_id = t.org_id
                     WHERE t.org_id = %s AND (%s OR t.user_id = %s)
                     ORDER BY t.created_at DESC
-                """, (org_id, org_wide, user_id))
+                """, (user_id, org_id, org_wide, user_id))
                 tokens = cursor.fetchall()
 
         for t in tokens:
@@ -191,7 +247,9 @@ def revoke_org_mcp_token(user_id, token_id):
     return _revoke_token(user_id, token_id, any_owner=True)
 
 
-_PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90}
+# None: all time. Calls are kept as access history and never pruned.
+_PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90, '1y': 365, 'all': None}
+_OUTCOMES = ('ok', 'error', 'refused', 'limited')
 _RECENT_CALLS = 100
 _TOKEN_ID = re.compile(r"\d{1,10}", re.ASCII)
 _INT_MAX = 2**31 - 1  # mcp_tokens.id is a SERIAL (INTEGER)
@@ -204,9 +262,13 @@ _INT_MAX = 2**31 - 1  # mcp_tokens.id is a SERIAL (INTEGER)
 @require_permission("org", "manage")
 @limiter.limit("30 per minute")
 def mcp_token_activity(user_id):
-    days = _PERIOD_DAYS.get(request.args.get('period', '30d'))
-    if days is None:
-        return jsonify({'error': 'period must be 7d, 30d or 90d'}), 400
+    period = request.args.get('period', '30d')
+    if period not in _PERIOD_DAYS:
+        return jsonify({'error': 'period must be 7d, 30d, 90d, 1y or all'}), 400
+    days = _PERIOD_DAYS[period]
+    outcome = request.args.get('outcome') or None
+    if outcome is not None and outcome not in _OUTCOMES:
+        return jsonify({'error': 'outcome must be ok, error, refused or limited'}), 400
     token_filter = request.args.get('token_id')
     if token_filter is not None and not (_TOKEN_ID.fullmatch(token_filter) and int(token_filter) <= _INT_MAX):
         return jsonify({'error': 'token_id must be a token id'}), 400
@@ -221,12 +283,15 @@ def mcp_token_activity(user_id):
             # Active tokens, and any other token that was used in the period.
             cursor.execute("""
                 WITH used AS (
-                    SELECT token_id, COUNT(*) AS calls,
+                    -- A limited row stands for a minute of calls turned away, not a call.
+                    SELECT token_id, COUNT(*) FILTER (WHERE outcome <> 'limited') AS calls,
                            COUNT(*) FILTER (WHERE outcome = 'error') AS errors,
                            COUNT(*) FILTER (WHERE outcome = 'refused') AS refused,
-                           MAX(called_at) AS last_call_at
+                           COUNT(*) FILTER (WHERE outcome = 'limited') AS limited,
+                           MAX(called_at) FILTER (WHERE outcome <> 'limited') AS last_call_at
                     FROM mcp_token_calls
-                    WHERE org_id = %s AND called_at >= NOW() - make_interval(days => %s)
+                    WHERE org_id = %s
+                      AND (%s::int IS NULL OR called_at >= NOW() - make_interval(days => %s::int))
                     GROUP BY token_id
                 )
                 SELECT t.id, t.name, t.note, t.access, t.created_at, t.expires_at,
@@ -235,7 +300,8 @@ def mcp_token_activity(user_id):
                             ELSE t.status END AS status,
                        u.email AS owner_email, u.name AS owner_name, u.role AS owner_role,
                        COALESCE(used.calls, 0) AS calls, COALESCE(used.errors, 0) AS errors,
-                       COALESCE(used.refused, 0) AS refused, used.last_call_at
+                       COALESCE(used.refused, 0) AS refused, COALESCE(used.limited, 0) AS limited,
+                       used.last_call_at
                 FROM mcp_tokens t
                 LEFT JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
                 LEFT JOIN used ON used.token_id = t.id
@@ -243,19 +309,23 @@ def mcp_token_activity(user_id):
                   AND (used.token_id IS NOT NULL
                        OR (t.status = 'active' AND (t.expires_at IS NULL OR t.expires_at > NOW())))
                 ORDER BY COALESCE(used.calls, 0) DESC, t.created_at DESC
-            """, (org_id, days, org_id))
+            """, (org_id, days, days, org_id))
             tokens = cursor.fetchall()
 
             cursor.execute("""
                 SELECT c.id, c.token_id, t.name AS token_name,
                        c.tool, c.outcome, c.duration_ms, c.called_at
                 FROM mcp_token_calls c
-                JOIN mcp_tokens t ON t.id = c.token_id
-                WHERE c.org_id = %s AND c.called_at >= NOW() - make_interval(days => %s)
+                -- LEFT: a token that moved to another org with its owner is not
+                -- visible here, but the calls it made in this org still are.
+                LEFT JOIN mcp_tokens t ON t.id = c.token_id
+                WHERE c.org_id = %s
+                  AND (%s::int IS NULL OR c.called_at >= NOW() - make_interval(days => %s::int))
                   AND (%s::int IS NULL OR c.token_id = %s::int)
+                  AND (%s::text IS NULL OR c.outcome = %s::text)
                 ORDER BY c.called_at DESC, c.id DESC
                 LIMIT %s
-            """, (org_id, days, token_filter, token_filter, _RECENT_CALLS))
+            """, (org_id, days, days, token_filter, token_filter, outcome, outcome, _RECENT_CALLS))
             calls = cursor.fetchall()
 
         for t in tokens:

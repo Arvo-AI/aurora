@@ -99,11 +99,11 @@ Pre-built workflows your assistant can pick from a menu:
 
 MCP uses per-user Bearer tokens stored in the `mcp_tokens` table. Tokens are resolved directly against Postgres (not via the Flask API) to keep the auth path independent of the main server.
 
-Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This is the audited path: creating or revoking a token there writes an entry to the audit log. Only admins can generate tokens. Other members can still see and revoke tokens they already have. Each token needs a note saying what it is for, which admins see beside it, and a lifetime: 30 days, 90 days (the default), a year, or no expiry.
+Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This is the audited path: creating or revoking a token there writes an entry to the audit log. Only admins can generate tokens. An admin makes a token for themselves or for a member who is not an admin: a token made for a member acts as that member and is listed under their name, and the audit log records which admin made it. Members see and revoke the tokens they hold. Each token needs a note saying what it is for, which admins see beside it, and a lifetime: 30 days, 90 days (the default), a year, a chosen last day, or no expiry. Through the API, `expires_days` is the lifetime in days (90 when it is left out, no expiry when it is `null`), or `expires_at` is the moment it stops working.
 
-Admins see what each token does under **Activity > MCP Tokens**: every tool call a token makes is recorded with the tool's name, whether it succeeded, failed or was refused, and how long it took. Arguments and results are not recorded. Calls are kept for 90 days. Recording is best effort, so a tool's reply never waits on it: a call can go unrecorded if the MCP server is under heavy load, its database write fails, or the server stops just after the call. A gap in the list does not prove a token was idle.
+Admins see what each token does under **Activity > MCP Tokens**: every tool call and resource read a token makes is recorded with what it ran, whether it succeeded, failed or was refused, and how long it took, and the list can be filtered by token and by outcome. Arguments and results are not recorded. Calls are kept as access history and are not deleted automatically: the page looks back up to a year, or over all time. Recording is best effort, so a tool's reply never waits on it: a call can go unrecorded if the MCP server is under heavy load, its database write fails, or the server stops just after the call. A gap in the list does not prove a token was idle.
 
-Each token can make up to 120 tool calls a minute and 5,000 a day. A call over either limit is refused, with a message saying when to try again, and is not recorded. If Aurora cannot look the token up to check its limits, the call is refused with a message to try again. The limits are counted by each MCP server process.
+Each token can make up to 120 tool calls and resource reads a minute, and 5,000 a day. A call over either limit is refused, with a message saying when to try again. Calls turned away are not recorded one by one: each minute in which a token is over its limit is recorded once, as Over limit, so admins see when it happened. If Aurora cannot look the token up to check its limits, the call is refused with a message to try again. The limits are counted by each MCP server process.
 
 On a self-hosted install with database access, a token can also be inserted directly. A direct insert is not audited:
 
@@ -116,7 +116,7 @@ Tokens can have an optional `expires_at` timestamp. `last_used_at` is updated au
 
 ### What a token can do
 
-A token acts as the member who created it. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
+A token acts as the member it was made for: the admin who created it, unless they made it for another member. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
 
 - Only admins can create tokens.
 - If the member's role changes, their tokens follow the new role on the next call. Nothing has to be reissued.

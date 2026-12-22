@@ -1317,11 +1317,14 @@ def initialize_tables():
                     ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'full';
                     -- What the token is for, written by the admin who made it.
                     ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS note TEXT;
+                    -- The admin who made it, when that is not its owner (a token made for a member).
+                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS created_by TEXT;
 
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
                 """,
-                # One row per MCP tool call, by token (aurora_mcp/activity.py).
+                # One row per MCP tool call or resource read, by token (aurora_mcp/activity.py).
+                # "limited" marks a minute in which the token was over its call limit.
                 # No arguments or results: only what ran, how it ended, how long.
                 "mcp_token_calls": """
                     CREATE TABLE IF NOT EXISTS mcp_token_calls (
@@ -1330,13 +1333,15 @@ def initialize_tables():
                         org_id VARCHAR(255) NOT NULL,
                         user_id TEXT NOT NULL,
                         tool TEXT NOT NULL,
-                        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error', 'refused')),
+                        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error', 'refused', 'limited')),
                         duration_ms INTEGER,
                         called_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_org_time ON mcp_token_calls(org_id, called_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_token_time ON mcp_token_calls(token_id, called_at DESC);
+                    -- Rare outcomes (errors, limit hits) are found without reading the whole history.
+                    CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_org_outcome_time ON mcp_token_calls(org_id, outcome, called_at DESC);
                 """,
                 # One user's own credential for one per-user (Entra) custom MCP
                 # server (connectors/mcp_connector/entra.py). The secret is in Vault.

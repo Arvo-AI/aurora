@@ -103,6 +103,8 @@ def _cleanup_empty_org(cursor, org_id: str) -> bool:
                 cursor.execute(f'DELETE FROM "{tbl}" WHERE org_id = %s', (org_id,))
             except Exception as e:
                 logger.warning("Failed to clean up %s for empty org %s: %s", tbl, org_id, e)
+        # Not user-scoped (it stays with its org), so not in the list above.
+        cursor.execute("DELETE FROM mcp_token_calls WHERE org_id = %s", (org_id,))
         cursor.execute("DELETE FROM organizations WHERE id = %s", (org_id,))
         logger.info("Cleaned up empty org %s and its data", org_id)
         return True

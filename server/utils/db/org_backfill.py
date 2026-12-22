@@ -41,7 +41,9 @@ _USER_SCOPED_TABLES_SQL = """
     WHERE c1.column_name = 'user_id'
       AND c2.column_name = 'org_id'
       AND c1.table_schema = 'public'
-      AND c1.table_name NOT IN ('users', 'user_preferences')
+      -- MCP token activity is the history of the org the calls were made in:
+      -- it stays there when the person who made them moves to another org.
+      AND c1.table_name NOT IN ('users', 'user_preferences', 'mcp_token_calls')
     ORDER BY c1.table_name;
 """
 
