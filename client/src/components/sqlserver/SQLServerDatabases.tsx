@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -174,13 +175,23 @@ function DatabaseForm({
 }
 
 function DatabaseRow({
-  db, busy, onEdit, onRemove,
-}: Readonly<{ db: SQLServerDatabase; busy: boolean; onEdit: () => void; onRemove: () => void }>) {
+  db, admin, busy, onEdit, onRemove,
+}: Readonly<{ db: SQLServerDatabase; admin: boolean; busy: boolean; onEdit: () => void; onRemove: () => void }>) {
   if (!db.allowed) {
     return (
       <div className="border rounded-lg p-4 flex items-center justify-between gap-3">
         <p className="font-medium truncate">{db.displayName}</p>
-        <span className="text-xs rounded border px-2 py-0.5 text-muted-foreground shrink-0">Not granted to your team</span>
+        {admin ? (
+          <p className="text-xs text-muted-foreground text-right">
+            Not granted to your team yet. Choose who can use it in{" "}
+            <Link href="/settings?tab=organization" className="text-blue-600 hover:underline">
+              Settings, Organization, Access
+            </Link>
+            .
+          </p>
+        ) : (
+          <span className="text-xs rounded border px-2 py-0.5 text-muted-foreground shrink-0">Not granted to your team</span>
+        )}
       </div>
     );
   }
@@ -208,9 +219,10 @@ function DatabaseRow({
 }
 
 export function SQLServerDatabases({
-  databases, busy, onSave, onRemove,
+  databases, admin, busy, onSave, onRemove,
 }: Readonly<{
   databases: SQLServerDatabase[];
+  admin: boolean;
   busy: boolean;
   onSave: (payload: SQLServerConnectPayload) => Promise<string | null>;
   onRemove: (db: SQLServerDatabase) => Promise<void>;
@@ -243,7 +255,7 @@ export function SQLServerDatabases({
                 onCancel={() => setEditing(null)} />
             </div>
           ) : (
-            <DatabaseRow key={db.accountId} db={db} busy={busy}
+            <DatabaseRow key={db.accountId} db={db} admin={admin} busy={busy}
               onEdit={() => { setAdding(false); setEditing(db); }}
               onRemove={() => setRemoving(db)} />
           ),

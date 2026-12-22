@@ -362,8 +362,9 @@ def load_team_grants(user_id: str, team_id: str) -> list:
         raise GrantLoadError("team grant load failed") from exc
 
 
-def forget_scopes(cur, org_id: str, connector: str, scope_ids, user_id: str) -> None:
+def forget_scopes(cur, org_id: str, connector: str, scope_ids, user_id: str) -> int:
     """Delete the rules for scopes that no longer exist, in the caller's transaction.
+    Returns how many were deleted.
 
     An audience whose last rule this was keeps a restricted marker: with no row at
     all it would follow everyone again, and could reach the scopes that are left."""
@@ -373,7 +374,8 @@ def forget_scopes(cur, org_id: str, connector: str, scope_ids, user_id: str) -> 
         RETURNING team_id""",
         (org_id, connector, list(scope_ids)),
     )
-    for team_id in sorted({row[0] for row in cur.fetchall()}):
+    deleted = cur.fetchall()
+    for team_id in sorted({row[0] for row in deleted}):
         cur.execute(
             "SELECT 1 FROM org_connector_access WHERE org_id = %s AND connector = %s AND team_id = %s LIMIT 1",
             (org_id, connector, team_id),
@@ -385,6 +387,7 @@ def forget_scopes(cur, org_id: str, connector: str, scope_ids, user_id: str) -> 
                    VALUES (%s, %s, %s, '', '', %s, %s)""",
                 (org_id, team_id, connector, RESTRICTED_MARKER, user_id),
             )
+    return len(deleted)
 
 
 def push_connector_access(access: "Access"):

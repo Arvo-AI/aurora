@@ -12,12 +12,18 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from chat.backend.agent.utils.tool_output_cap import PASS_THROUGH_CHARS
 from connectors.sqlserver_connector import databases, runner
 
 logger = logging.getLogger(__name__)
 
-# Rows past this are left out of the answer, so one wide result cannot crowd the context.
-MAX_OUTPUT_CHARS = 60_000
+# Under cap_tool_output's pass-through limit, with room for its wrapping: anything
+# above that limit reaches the agent as an LLM summary, not as the rows.
+MAX_OUTPUT_CHARS = PASS_THROUGH_CHARS - 2_000
+
+_SEE_THE_REST = (
+    "To see the rest, narrow the query's parameters, or ask an admin for a query that returns fewer rows or columns."
+)
 
 
 def is_sqlserver_connected(user_id: str) -> bool:
@@ -29,6 +35,18 @@ def _too_wide(body: Dict[str, Any]) -> str:
     return json.dumps({
         "database": body.get("database"), "query": body.get("query"), "rows": [], "row_count": 0, "truncated": True,
         "note": "The result was too wide to show. Ask an admin for a query that returns fewer columns.",
+    }, default=str)
+
+
+def _first_rows(body: Dict[str, Any], keep: int) -> str:
+    rows = body["rows"]
+    return json.dumps({
+        **body,
+        "rows": rows[:keep],
+        "row_count": keep,
+        "truncated": True,
+        "note": f"Only the first {keep} of {len(rows)} returned rows fit in this answer. "
+                f"Say so when showing them. {_SEE_THE_REST}",
     }, default=str)
 
 
@@ -44,23 +62,17 @@ def _fit(body: Dict[str, Any]) -> str:
             error = error[: len(error) // 2]
             text = json.dumps({**body, "error": error + " …"}, default=str)
         return text
-    rows = body.get("rows")
-    if not rows:
+    if not body.get("rows"):
         return _too_wide(body)
-    keep = len(rows)
-    while keep > 0:
-        keep = keep // 2 if keep > 8 else keep - 1
-        trimmed = {
-            **body,
-            "rows": rows[:keep],
-            "row_count": keep,
-            "truncated": True,
-            "note": f"Only the first {keep} of {len(rows)} returned rows fit in this answer. Say so when showing them.",
-        }
-        text = json.dumps(trimmed, default=str)
-        if len(text) <= MAX_OUTPUT_CHARS:
-            return text
-    return _too_wide(body)
+    # The most rows that fit: more rows never make the answer shorter.
+    low, high = 0, len(body["rows"]) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(_first_rows(body, middle)) <= MAX_OUTPUT_CHARS:
+            low = middle
+        else:
+            high = middle - 1
+    return _first_rows(body, low) if low else _too_wide(body)
 
 
 class SQLServerListQueriesArgs(BaseModel):

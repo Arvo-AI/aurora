@@ -18,6 +18,7 @@ from chat.backend.agent.tools.mcp_tools import clear_credentials_cache
 from connectors.sqlserver_connector import client, databases, queries, runner
 from routes.audit_routes import record_audit_event
 from utils.auth.connector_access import forget_scopes
+from utils.auth.enforcer import enforce_with_reload
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.connection_pool import db_pool
@@ -34,6 +35,11 @@ _CHANGED_WHILE_CHECKING = (
 )
 _BUSY = "Another change to SQL Server databases is in progress. Try again in a moment."
 _NOT_GRANTED = "Your role or team was not granted SQL Server. Ask an admin to change it on the Access tab."
+_ADMIN_REMOVES = (
+    "Removing this database would also remove its Access rules or the approved queries limited to it, "
+    "which only an admin can change. Ask an admin to remove it."
+)
+_NO_SUCH_QUERY = "No such query"
 _LOAD_FAILED = "Failed to load SQL Server databases"
 
 
@@ -305,7 +311,10 @@ def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         org_id = set_rls_context(cur, conn, user_id, log_prefix="[SQLServer]")
         changed = queries.forget_databases(cur, org_id, removed)
-        forget_scopes(cur, org_id, databases.PROVIDER, removed, user_id)
+        rules = forget_scopes(cur, org_id, databases.PROVIDER, removed, user_id)
+        # Access rules and approved queries are an admin's to change, however they go.
+        if (changed or rules) and not enforce_with_reload(user_id, org_id, "admin", "access"):
+            return (jsonify({"error": _ADMIN_REMOVES}), 403), []
         failure = _store_remaining(user_id, remaining)
         if failure:
             return failure, []
@@ -336,7 +345,23 @@ def list_queries(user_id):
     if not databases.allowed(user_id):
         return _denied()
     granted = _granted_ids(user_id)
-    return jsonify({"queries": [_shown(q, granted) for q in queries.list_queries(user_id, get_org_id_from_request())]})
+    listed = queries.list_queries(user_id, get_org_id_from_request())
+    return jsonify({"queries": [_shown(q, granted) for q in listed if _visible(q, granted)]})
+
+
+def _visible(query: Dict[str, Any], granted: set) -> bool:
+    """A query limited to databases the caller was not granted is not theirs to see,
+    as it is not theirs to run: its SQL describes those databases."""
+    return not query["databases"] or any(d in granted for d in query["databases"])
+
+
+def _stored_query(user_id: str, org_id: str, query_id: int) -> Optional[Dict[str, Any]]:
+    return next((q for q in queries.list_queries(user_id, org_id) if q["id"] == query_id), None)
+
+
+def _hidden_query(user_id: str, org_id: str, query_id: int, granted: set) -> bool:
+    stored = _stored_query(user_id, org_id, query_id)
+    return stored is not None and not _visible(stored, granted)
 
 
 def _shown(query: Dict[str, Any], granted: set) -> Dict[str, Any]:
@@ -408,7 +433,9 @@ def _limit_problem(user_id: str, org_id: str, query_id: Optional[int], fields: D
     if any(d not in granted for d in fields["databases"]):
         return "Databases: pick only databases connected here that you were granted"
     if query_id is not None:
-        stored = next((q for q in queries.list_queries(user_id, org_id) if q["id"] == query_id), None)
+        stored = _stored_query(user_id, org_id, query_id)
+        if stored is not None and not _visible(stored, granted):
+            return _NO_SUCH_QUERY
         hidden = [d for d in (stored or {}).get("databases", []) if d not in granted]
         fields["databases"] = [*fields["databases"], *hidden]
     return None
@@ -442,6 +469,8 @@ def save_query(user_id):
     except queries.InvalidInput as exc:
         return jsonify({"error": exc.message}), 400
     problem = _limit_problem(user_id, org_id, query_id, fields)
+    if problem == _NO_SUCH_QUERY:
+        return jsonify({"error": problem}), 404
     if problem:
         return jsonify({"error": problem}), 400
     problem = _compile_problem(user_id, fields)
@@ -452,7 +481,7 @@ def save_query(user_id):
     except queries.QueryNameTaken:
         return jsonify({"error": "Another approved query already has that name"}), 409
     if saved is None:
-        return jsonify({"error": "No such query"}), 404
+        return jsonify({"error": _NO_SUCH_QUERY}), 404
     _audit_query(user_id, org_id, runner.SAVED_ACTION, saved)
     return jsonify({"query": _shown(saved, _granted_ids(user_id))})
 
@@ -466,9 +495,11 @@ def delete_query(user_id, query_id):
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No org context"}), 400
+    if _hidden_query(user_id, org_id, query_id, _granted_ids(user_id)):
+        return jsonify({"error": _NO_SUCH_QUERY}), 404
     deleted = queries.delete_query(user_id, query_id, org_id)
     if deleted is None:
-        return jsonify({"error": "No such query"}), 404
+        return jsonify({"error": _NO_SUCH_QUERY}), 404
     _audit_query(user_id, org_id, runner.DELETED_ACTION, deleted)
     return jsonify({"success": True})
 

@@ -117,6 +117,7 @@ export default function SQLServerAuthPage() {
         description: `${payload.database} on ${payload.host} accepted the login.`,
       });
       if (result.databases?.some((db) => db.allowed)) await loadQueries();
+      if (admin) void loadLog();
       return null;
     } catch (error) {
       // Shown in the form, where it stays: the fix is often a field in that form.
@@ -133,6 +134,9 @@ export default function SQLServerAuthPage() {
       setStatus({ connected: result.connected, databases: result.databases ?? [] });
       announce(result.connected);
       toast({ title: "Database removed" });
+      // A removal can take queries with it, and the log records both.
+      if (result.databases?.some((d) => d.allowed)) await loadQueries();
+      if (admin) void loadLog();
     } catch (error) {
       toast({ title: "Could not remove it", description: apiErrorMessage(error, "Try again."), variant: "destructive" });
       // It may have changed since the page loaded: show what is there now.
@@ -193,7 +197,7 @@ export default function SQLServerAuthPage() {
         {!loaded && <p className="text-sm text-muted-foreground">Loading…</p>}
 
         {loaded && (
-          <SQLServerDatabases databases={status.databases} busy={busy} onSave={saveDatabase} onRemove={removeDatabase} />
+          <SQLServerDatabases databases={status.databases} admin={admin} busy={busy} onSave={saveDatabase} onRemove={removeDatabase} />
         )}
 
         {status.connected && (

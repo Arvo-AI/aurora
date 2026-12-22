@@ -25,6 +25,20 @@ def test_rows_are_dropped_until_the_result_fits_and_it_says_so():
     assert "returned rows fit" in fitted["note"]
 
 
+def test_a_cut_result_keeps_the_most_rows_that_fit_under_the_summary_limit():
+    from chat.backend.agent.utils.tool_output_cap import PASS_THROUGH_CHARS
+
+    # 500 rows of 6 ordinary columns: about 45,000 characters, over the limit.
+    rows = [[i, "web-prod-07", "RUNNABLE", "2026-12-22T21:43:57", 1234.5, "SELECT * FROM orders"] for i in range(500)]
+    body = _body(["id", "host", "status", "at", "cpu_ms", "text"], rows)
+    out = sqlserver_tool._fit(body)
+    assert len(out) < PASS_THROUGH_CHARS
+    kept = json.loads(out)["row_count"]
+    assert kept > 250
+    assert len(sqlserver_tool._first_rows(body, kept + 1)) > sqlserver_tool.MAX_OUTPUT_CHARS
+    assert "narrow the query's parameters" in json.loads(out)["note"]
+
+
 def test_columns_alone_too_wide_still_fit():
     columns = ["c" * 128 + str(i) for i in range(600)]
     out = sqlserver_tool._fit(_body(columns, []))

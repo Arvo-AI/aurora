@@ -42,7 +42,7 @@ def test_a_query_can_only_be_limited_to_granted_databases(granted):
 
 
 def test_a_change_keeps_the_databases_the_caller_cannot_see(granted, monkeypatch):
-    stored = {"id": 7, "databases": [BILLING["account_id"]]}
+    stored = {"id": 7, "databases": [PROD["account_id"], BILLING["account_id"]]}
     monkeypatch.setattr(queries, "list_queries", lambda user_id, org_id=None: [stored])
     fields = {"databases": [PROD["account_id"]]}
     assert sqlserver_routes._limit_problem("u1", "org-1", 7, fields) is None

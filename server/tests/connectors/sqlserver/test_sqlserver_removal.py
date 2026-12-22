@@ -79,6 +79,7 @@ def removal(app, monkeypatch):
 
     monkeypatch.setattr(queries, "forget_databases", forget_databases)
     monkeypatch.setattr(sqlserver_routes, "forget_scopes", forget_scopes)
+    monkeypatch.setattr(sqlserver_routes, "enforce_with_reload", lambda user_id, org_id, resource, action: True)
     app.conn, app.forgotten = conn, forgotten
     return app
 
@@ -101,6 +102,55 @@ def test_nothing_is_forgotten_when_the_list_is_not_saved(removal, monkeypatch):
     assert response.status_code == 500
     assert not removal.conn.committed
     assert removal.audits == []
+
+
+def test_an_editor_cannot_remove_a_database_that_takes_a_query_with_it(removal, monkeypatch):
+    monkeypatch.setattr(sqlserver_routes, "enforce_with_reload", lambda user_id, org_id, resource, action: False)
+    monkeypatch.setattr(databases, "store_databases", lambda *a: pytest.fail("stored"))
+    response = removal.test_client().delete(f"/sqlserver/disconnect?account={ORDERS}")
+    assert response.status_code == 403
+    assert "only an admin" in response.get_json()["error"]
+    assert not removal.conn.committed
+
+
+def test_an_editor_can_remove_a_database_nothing_else_names(removal, monkeypatch):
+    monkeypatch.setattr(sqlserver_routes, "enforce_with_reload", lambda *a: pytest.fail("not needed"))
+    monkeypatch.setattr(queries, "forget_databases", lambda cur, org_id, removed: [])
+    monkeypatch.setattr(sqlserver_routes, "forget_scopes", lambda *a: 0)
+    monkeypatch.setattr(databases, "store_databases", lambda user_id, records: None)
+    response = removal.test_client().delete(f"/sqlserver/disconnect?account={ORDERS}")
+    assert response.status_code == 200
+    assert removal.conn.committed
+
+
+def _query(query_id, limited_to):
+    return {"id": query_id, "name": f"q{query_id}", "description": "", "sql": "SELECT 1", "params": [],
+            "updatedBy": "u1", "updatedAt": None, "databases": limited_to}
+
+
+@pytest.fixture
+def scoped(app, monkeypatch):
+    """The caller was granted billing only; one query each: everywhere, orders only, both."""
+    stored = [_query(1, []), _query(2, [ORDERS]), _query(3, [ORDERS, BILLING])]
+    monkeypatch.setattr(queries, "list_queries", lambda user_id, org_id=None: stored)
+    monkeypatch.setattr(sqlserver_routes, "_granted_ids", lambda user_id: {BILLING})
+    return app
+
+
+def test_a_query_limited_to_ungranted_databases_is_not_listed(scoped):
+    listed = scoped.test_client().get("/sqlserver/queries").get_json()["queries"]
+    assert [(q["id"], q["databases"], q["otherDatabases"]) for q in listed] == [(1, [], 0), (3, [BILLING], 1)]
+
+
+def test_a_query_limited_to_ungranted_databases_cannot_be_changed_or_deleted(scoped, monkeypatch):
+    monkeypatch.setattr(rbac_decorators, "enforce_with_reload", lambda *a: True)
+    monkeypatch.setattr(queries, "save_query", lambda *a: pytest.fail("saved"))
+    monkeypatch.setattr(queries, "delete_query", lambda *a: pytest.fail("deleted"))
+    client_ = scoped.test_client()
+    body = {"id": 2, "name": "q2", "sql": "SELECT 1", "params": [], "databases": []}
+    saved = client_.post("/sqlserver/queries", json=body)
+    deleted = client_.delete("/sqlserver/queries/2")
+    assert (saved.status_code, deleted.status_code) == (404, 404)
 
 
 class Cursor:
