@@ -20,12 +20,16 @@ from utils.db.connection_pool import db_pool
 # What ends or disables the transaction each run is rolled back in. ANSI_DEFAULTS
 # OFF turns implicit transactions off too.
 _KEEPS_CHANGES = re.compile(r"\b(?:commit|implicit_transactions|ansi_defaults)\b")
-# Procedures that run SQL passed to them as text, or a statement prepared that way.
+# Procedures that run SQL or a command passed to them as text, a statement prepared
+# that way, or SQL kept to run later as a job. Compared in lower case. This list is
+# best effort: the read-only login is what stops a change.
 _RUNS_SQL_TEXT = (
     "sp_executesql", "sp_sqlexec", "sp_prepare", "sp_prepexec", "sp_execute", "sp_unprepare",
     "sp_cursoropen", "sp_cursorprepare", "sp_cursorprepexec", "sp_cursorexecute",
+    "sp_msforeachdb", "sp_msforeachtable", "sp_msforeach_worker", "xp_cmdshell",
+    "sp_execute_external_script", "sp_send_dbmail", "sp_add_jobstep", "sp_update_jobstep",
 )
-_RUNS_SQL_TEXT_PATTERN = "|".join(name[3:] for name in _RUNS_SQL_TEXT)
+_RUNS_SQL_TEXT_PATTERN = "|".join(_RUNS_SQL_TEXT)
 # SQL run from a string or a variable: EXEC(...), EXEC @variable (not EXEC @status =
 # proc), and a call of one of the procedures above, with EXEC or as the first
 # statement, where a call may leave EXEC out. A parameter could otherwise carry SQL
@@ -34,16 +38,19 @@ _RUNS_SQL_TEXT_PATTERN = "|".join(name[3:] for name in _RUNS_SQL_TEXT)
 _RUNS_BUILT_SQL = re.compile(
     r"\bexec(?:ute)?\s*\("
     r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?@\w+\b(?!\s*=)"
-    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?(?:\w*\s*\.\s*){0,3}sp_(?:" + _RUNS_SQL_TEXT_PATTERN + r")\b"
+    r"|\bexec(?:ute)?\s+(?:@\w+\s*=\s*)?(?:\w*\s*\.\s*){0,3}(?:" + _RUNS_SQL_TEXT_PATTERN + r")\b"
 )
 _TOKEN = re.compile(r"\w+|\S")
+_NOT_WORD = re.compile(r"\W")
+# SQL Server ends a -- comment at either character, alone or as a pair.
+_LINE_END = re.compile(r"[\r\n]")
 _CLOSES = {"'": "'", '"': '"', "[": "]", "--": "\n", "/*": "*/"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 MAX_DESCRIPTION = 500
 MAX_SQL = 20_000
 MAX_PARAMS = 10
 _LOG = "[SQLServerQueries]"
-_COLUMNS = "id, name, description, sql_text, params, updated_by, updated_at"
+_COLUMNS = "id, name, description, sql_text, params, updated_by, updated_at, databases"
 
 
 class QueryNameTaken(Exception):
@@ -65,7 +72,9 @@ _ESCAPED_BY_DOUBLING = ("'", '"', "[")
 def _code_only(sql: str, keep_names: bool = False) -> str:
     """The SQL with string literals and comments blanked out, so a word inside them
     is not taken for a statement. Quoted names are blanked too, or with keep_names
-    written as the plain name they stand for. Reads forward only.
+    written as the plain name they stand for, with each character that is not a
+    letter, digit or underscore made an underscore, so [my-db] reads as one word.
+    Reads forward only.
 
     It reads them as SQL Server does, and refuses what it would have to guess at:
     one left open, or a comment inside a comment (SQL Server nests them)."""
@@ -80,7 +89,7 @@ def _code_only(sql: str, keep_names: bool = False) -> str:
         end = _past(sql, opening, i)
         if keep_names and opening in ('"', "["):
             closer = _CLOSES[opening]
-            kept.append(" " + sql[i + 1:end - 1].replace(closer * 2, closer) + " ")
+            kept.append(" " + _NOT_WORD.sub("_", sql[i + 1:end - 1].replace(closer * 2, closer)) + " ")
         else:
             kept.append(" ")
         i = end
@@ -89,10 +98,11 @@ def _code_only(sql: str, keep_names: bool = False) -> str:
 
 def _past(sql: str, opening: str, start: int) -> int:
     """Where the literal, comment or quoted name opened at start ends."""
+    if opening == "--":
+        line_end = _LINE_END.search(sql, start + 2)
+        return line_end.start() if line_end else len(sql)
     closer = _CLOSES[opening]
     end = sql.find(closer, start + len(opening))
-    if opening == "--":
-        return len(sql) if end < 0 else end
     while end >= 0 and opening in _ESCAPED_BY_DOUBLING and sql.startswith(closer, end + 1):
         end = sql.find(closer, end + 2)
     if end < 0:
@@ -140,15 +150,36 @@ def clean(payload: Dict[str, Any]) -> Dict[str, Any]:
     named = _code_only(lowered, keep_names=True)
     if _RUNS_BUILT_SQL.search(named) or _first_call_runs_sql_text(named):
         raise InvalidInput(
-            "SQL: an approved query cannot run SQL from a string or a variable (EXEC(...), "
-            "EXEC @variable, sp_executesql). Approve the statement itself"
+            "SQL: an approved query cannot run SQL or a command from a string or a variable (EXEC(...), "
+            "EXEC @variable, sp_executesql, sp_MSforeachdb, xp_cmdshell). Approve the statement itself"
         )
     if _KEEPS_CHANGES.search(code):
         raise InvalidInput(
             "SQL: an approved query cannot COMMIT or change IMPLICIT_TRANSACTIONS or ANSI_DEFAULTS. "
             "Aurora rolls every run back, so nothing it changes is kept"
         )
-    return {"name": name, "description": description.strip(), "sql": sql, "params": _params(payload.get("params"))}
+    return {
+        "name": name,
+        "description": description.strip(),
+        "sql": sql,
+        "params": _params(payload.get("params")),
+        "databases": _databases(payload.get("databases")),
+    }
+
+
+MAX_DATABASES = 50
+
+
+def _databases(raw: Any) -> List[str]:
+    """The ids of the databases this query may run on. None or empty: every one."""
+    raw = raw or []
+    if not isinstance(raw, list) or not all(isinstance(d, str) and d for d in raw) or len(raw) > MAX_DATABASES:
+        raise InvalidInput(f"Databases must be a list of up to {MAX_DATABASES} database ids")
+    return list(dict.fromkeys(raw))
+
+
+def runs_on(query: Dict[str, Any], account_id: str) -> bool:
+    return not query["databases"] or account_id in query["databases"]
 
 
 def _params(raw_params: Any) -> List[str]:
@@ -175,6 +206,7 @@ def _params(raw_params: Any) -> List[str]:
 
 def _row(row) -> Dict[str, Any]:
     params = row[4] if isinstance(row[4], list) else json.loads(row[4] or "[]")
+    limited_to = row[7] if isinstance(row[7], list) else json.loads(row[7] or "[]")
     return {
         "id": row[0],
         "name": row[1],
@@ -183,6 +215,7 @@ def _row(row) -> Dict[str, Any]:
         "params": params,
         "updatedBy": row[5],
         "updatedAt": row[6].isoformat() if row[6] else None,
+        "databases": limited_to,
     }
 
 
@@ -221,20 +254,23 @@ def save_query(
         org_id = set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG)
         if not org_id:
             return None
-        values = (fields["name"], fields["description"], fields["sql"], json.dumps(fields["params"]), user_id)
+        values = (
+            fields["name"], fields["description"], fields["sql"], json.dumps(fields["params"]),
+            json.dumps(fields["databases"]), user_id,
+        )
         try:
             if query_id is None:
                 cur.execute(
                     "INSERT INTO sqlserver_queries"
-                    " (org_id, name, description, sql_text, params, created_by, updated_by)"
-                    " VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)"
+                    " (org_id, name, description, sql_text, params, databases, created_by, updated_by)"
+                    " VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)"
                     f" RETURNING {_COLUMNS}",
                     (org_id, *values, user_id),
                 )
             else:
                 cur.execute(
                     "UPDATE sqlserver_queries SET name = %s, description = %s, sql_text = %s,"
-                    " params = %s::jsonb, updated_by = %s, updated_at = NOW()"
+                    " params = %s::jsonb, databases = %s::jsonb, updated_by = %s, updated_at = NOW()"
                     f" WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}",
                     (*values, query_id, org_id),
                 )

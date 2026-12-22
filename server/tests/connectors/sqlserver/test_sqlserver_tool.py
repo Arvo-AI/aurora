@@ -45,3 +45,10 @@ def test_a_long_refusal_keeps_its_code():
     out = sqlserver_tool._fit(body)
     assert len(out) <= sqlserver_tool.MAX_OUTPUT_CHARS
     assert json.loads(out)["code"] == "NOT_APPROVED"
+
+
+def test_a_number_is_accepted_as_a_parameter_value():
+    from chat.backend.agent.tools.sqlserver_tool import SQLServerRunQueryArgs
+
+    args = SQLServerRunQueryArgs(query="session", params={"session_id": 53})
+    assert args.params == {"session_id": 53}

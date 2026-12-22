@@ -73,9 +73,9 @@ class SQLServerRunQueryArgs(BaseModel):
         default=None,
         description="Database name or id from sqlserver_list_queries. Required when more than one is listed.",
     )
-    params: Optional[Dict[str, str]] = Field(
+    params: Optional[Dict[str, Any]] = Field(
         default=None,
-        description="Values for the query's parameters, by name, for example {\"session_id\": \"53\"}.",
+        description="Values for the query's parameters, by name, for example {\"session_id\": 53}. Each is sent as text.",
     )
 
 
@@ -89,7 +89,7 @@ def sqlserver_list_queries(*, user_id: Optional[str] = None, **kwargs: Any) -> s
 def sqlserver_run_query(
     query: str,
     database: Optional[str] = None,
-    params: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, Any]] = None,
     *,
     user_id: Optional[str] = None,
     session_id: Optional[str] = None,

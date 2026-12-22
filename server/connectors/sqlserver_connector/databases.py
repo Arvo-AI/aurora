@@ -75,7 +75,6 @@ def _normalize(item: Any) -> Optional[Dict[str, Any]]:
         "row_limit": int(item.get("row_limit") or DEFAULT_ROW_LIMIT),
         "version": item.get("version"),
         "edition": item.get("edition"),
-        "can_write": bool(item.get("can_write")),
         "validated_at": item.get("validated_at"),
     }
 
@@ -99,7 +98,6 @@ def summary(record: Dict[str, Any]) -> Dict[str, Any]:
         "rowLimit": record.get("row_limit"),
         "version": record.get("version"),
         "edition": record.get("edition"),
-        "canWrite": bool(record.get("can_write")),
         "validatedAt": record.get("validated_at"),
     }
 

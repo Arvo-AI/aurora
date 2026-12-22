@@ -1,15 +1,16 @@
 """Against a real SQL Server, when one is configured. Skipped otherwise.
 
-    AURORA_SQLSERVER_TEST="read|write,host,port,database,login,password"
+    AURORA_SQLSERVER_TEST="read|write|narrow,host,port,database,login,password"
 
 Compose allows private hosts; set ``CONNECTOR_ALLOW_PRIVATE_TARGETS=true`` here
 too when the server has a private address.
 
 The login should be able to read a table named ``orders`` with an ``id`` and a
-``status`` column. Run them once with a read-only login (``read``) and once with
-one that can write (``write``), which also needs CREATE TABLE and ALTER on its
-schema. The first field says which the login is; the tests check that Aurora
-reports it the same way, and skip those meant for the other kind.
+``status`` column. Run them with a read-only login (``read``), with one that can
+write (``write``), which also needs CREATE TABLE and ALTER on its schema, and with
+one that only has a grant on one table or procedure (``narrow``). The first field
+says which the login is; the tests check that Aurora reports it the same way, and
+skip those meant for another kind.
 """
 
 import os
@@ -57,13 +58,31 @@ needs_write = pytest.mark.skipif(_MODE != "write", reason="needs a login that ca
 
 
 def test_the_login_is_reported_as_what_it_is(target):
-    assert _MODE in ("read", "write")
-    assert client.probe(target)["can_write"] is (_MODE == "write")
+    assert _MODE in ("read", "write", "narrow")
+    assert (client.probe(target)["write_right"] is None) is (_MODE == "read")
     conn = client.connect(target, 5)
     try:
-        assert client.login_can_write(conn) is (_MODE == "write")
+        assert (client.write_right(conn) is None) is (_MODE == "read")
     finally:
         conn.close()
+
+
+def test_a_missing_table_does_not_compile(target):
+    problem = client.compile_error(target, "SELECT id FROM aurora_no_such_table WHERE id = @id", ["id"])
+    assert problem == "Invalid object name 'aurora_no_such_table'."
+    # A temp table cannot be looked up ahead of the run, and is not a reason to refuse.
+    assert client.compile_error(target, "CREATE TABLE #t (a int); INSERT #t VALUES (1); SELECT a FROM #t", []) is None
+
+
+@pytest.mark.parametrize("line_end", ["\r", "\n", "\r\n"])
+def test_a_comment_ends_where_the_editor_says_it_does(target, line_end):
+    # The editor reads the word after a bare CR as code: so does SQL Server.
+    conn = client.connect(target, 5)
+    try:
+        result = client.run(conn, f"SELECT 1 AS a -- note{line_end}, 2 AS b", {}, 10)
+    finally:
+        conn.close()
+    assert result["columns"] == ["a", "b"]
 
 
 def _count(target, sql):

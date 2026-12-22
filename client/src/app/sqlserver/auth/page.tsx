@@ -147,7 +147,7 @@ export default function SQLServerAuthPage() {
     }
   };
 
-  const saveQuery = async (query: Omit<ApprovedQuery, "id"> & { id?: number }): Promise<string | null> => {
+  const saveQuery = async (query: Omit<ApprovedQuery, "id" | "otherDatabases"> & { id?: number }): Promise<string | null> => {
     try {
       const saved = await sqlserverService.saveQuery(query);
       queriesVersion.current++;
@@ -184,8 +184,9 @@ export default function SQLServerAuthPage() {
           <h1 className="text-3xl font-bold">SQL Server</h1>
           <p className="text-muted-foreground mt-1">
             People ask in chat or Slack and Aurora runs one of the queries you approved, within the time and row limits
-            you set. Nothing else runs, and every run is logged. Aurora connects only with a login that can only
-            read, and rolls each run back as well; grant that login no procedure that acts outside the database.
+            you set. Nothing else runs, and every run is logged. Aurora connects only with a login that has no right
+            beyond reading in the database it connects to, checked before every run, and rolls each run back as
+            well. Give that login no write rights in your other databases either.
           </p>
         </div>
 
@@ -220,6 +221,7 @@ export default function SQLServerAuthPage() {
         )}
         {status.connected && granted && queriesLoaded && (
           <SQLServerQueries queries={queries} canEdit={admin} onSave={saveQuery}
+            databases={status.databases.filter((db) => db.allowed)}
             onDelete={async (query) => setDeleting(query)} />
         )}
         {status.connected && !granted && (

@@ -352,33 +352,100 @@ def compile_error(target: Target, sql: str, param_names: List[str]) -> Optional[
             except pyodbc.Error:
                 pass  # Safe to ignore: every run turns NOEXEC off before it starts.
             cursor.close()
+        if error is None:
+            error = _missing_object(conn, sql, param_names)
     finally:
         conn.close()
     return error
 
 
-# Whether this login may change the database. Aurora connects only with one that
-# cannot: a rollback cannot undo a procedure that commits or acts outside it.
-_CAN_WRITE = (
-    "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT')"
-    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE')"
-    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE')"
-    " | HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER')"
-)
-WRITE_LOGIN_MESSAGE = (
-    "This login can change the database, so Aurora does not use it. Connect with a login "
-    "that can only read: the SQL under Create a read-only login for Aurora sets one up."
-)
+_INVALID_OBJECT = 208
 
 
-def login_can_write(conn) -> bool:
-    """Asked before every run, since a login's permissions can change after it was saved."""
+def _missing_object(conn, sql: str, param_names: List[str]) -> Optional[str]:
+    """SQL Server's message when a table or view the query reads does not exist.
+
+    NOEXEC does not catch one: SQL Server looks up names when a statement runs.
+    sp_describe_first_result_set looks them up without running anything, up to the
+    statement that returns rows. Anything else it reports (a temp table, say) is not
+    a reason to refuse the query."""
+    import pyodbc
+
+    declared = ", ".join(f"@{name} nvarchar({MAX_PARAM_CHARS})" for name in param_names) or None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("EXEC sp_describe_first_result_set @tsql = ?, @params = ?", [sql, declared])
+    except pyodbc.Error as exc:
+        message, number = _server_detail(exc)
+        if number == _INVALID_OBJECT:
+            return message
+    finally:
+        cursor.close()
+    return None
+
+
+# The first right this login has that a read does not need, or NULL. Aurora connects
+# only with a login that has none: a rollback cannot undo a procedure that commits,
+# or a change made outside the database. It covers the rights SQL Server reports for
+# the server and the database, every grant to the login, its roles and public, and
+# every object the login owns. EXECUTE on a function is allowed, since a function
+# cannot change data.
+_READ_RIGHTS = "('CONNECT', 'CONNECT SQL', 'CONNECT ANY DATABASE', 'SELECT', 'SELECT ALL USER SECURABLES', 'SHOWPLAN', 'REFERENCES')"
+_FUNCTIONS = "('FN', 'FS', 'IF', 'TF', 'FT', 'AF')"
+_WRITE_RIGHT = f"""
+SET NOCOUNT ON;
+DECLARE @right nvarchar(400);
+-- Only these editions give a login rights on the server; Azure SQL Database does not.
+IF CAST(SERVERPROPERTY('EngineEdition') AS int) IN (1, 2, 3, 4, 8)
+    SELECT TOP (1) @right = permission_name + ' on the server' FROM sys.fn_my_permissions(NULL, 'SERVER')
+    WHERE permission_name NOT IN {_READ_RIGHTS} AND permission_name NOT LIKE 'VIEW %';
+IF @right IS NULL
+    SELECT TOP (1) @right = permission_name + ' on the database' FROM sys.fn_my_permissions(NULL, 'DATABASE')
+    WHERE permission_name NOT IN {_READ_RIGHTS} AND permission_name NOT LIKE 'VIEW %';
+IF @right IS NULL
+    WITH mine AS (
+        SELECT DATABASE_PRINCIPAL_ID() AS id
+        UNION SELECT principal_id FROM sys.database_principals WHERE type = 'R' AND IS_ROLEMEMBER(name) = 1
+    )
+    SELECT TOP (1) @right = p.permission_name + ' on ' + CASE p.class
+        WHEN 1 THEN QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id)) + '.' + QUOTENAME(OBJECT_NAME(p.major_id))
+        WHEN 3 THEN 'schema ' + QUOTENAME(SCHEMA_NAME(p.major_id))
+        ELSE LOWER(p.class_desc) END
+    FROM sys.database_permissions p
+    LEFT JOIN sys.all_objects o ON p.class = 1 AND o.object_id = p.major_id
+    WHERE p.state IN ('G', 'W') AND p.grantee_principal_id IN (SELECT id FROM mine)
+      AND p.permission_name NOT IN {_READ_RIGHTS} AND p.permission_name NOT LIKE 'VIEW %'
+      AND COALESCE(o.is_ms_shipped, 0) = 0
+      AND NOT (p.permission_name = 'EXECUTE' AND o.type IN {_FUNCTIONS});
+IF @right IS NULL
+    WITH mine AS (
+        SELECT DATABASE_PRINCIPAL_ID() AS id
+        UNION SELECT principal_id FROM sys.database_principals WHERE type = 'R' AND IS_ROLEMEMBER(name) = 1
+    )
+    SELECT TOP (1) @right = 'ownership of ' + QUOTENAME(s.name) + '.' + QUOTENAME(o.name)
+    FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+    WHERE o.is_ms_shipped = 0 AND COALESCE(o.principal_id, s.principal_id) IN (SELECT id FROM mine);
+SELECT @right;
+"""
+
+
+def write_login_message(right: str) -> str:
+    return (
+        f"This login can change the database (it has {right}), so Aurora does not use it. Connect with a "
+        "login that can only read: the SQL under Create a read-only login for Aurora sets one up."
+    )
+
+
+def write_right(conn) -> Optional[str]:
+    """The first right this login has beyond reading, or None. Asked before every run
+    as well, since a login's rights can change after it was saved."""
     import pyodbc
 
     cursor = conn.cursor()
     try:
-        cursor.execute(f"SELECT {_CAN_WRITE}")
-        return bool(cursor.fetchone()[0])
+        cursor.execute(_WRITE_RIGHT)
+        row = cursor.fetchone()
+        return row[0] if row else None
     except pyodbc.Error as exc:
         raise _query_error(exc) from None
     finally:
@@ -395,14 +462,14 @@ def probe(target: Target) -> Dict[str, Any]:
         try:
             cursor.execute(
                 "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)),"
-                f" CAST(SERVERPROPERTY('Edition') AS nvarchar(128)), {_CAN_WRITE}"
+                " CAST(SERVERPROPERTY('Edition') AS nvarchar(128))"
             )
-            version, edition, can_write = cursor.fetchone()
+            version, edition = cursor.fetchone()
         except pyodbc.Error as exc:
             raise _query_error(exc) from None
         finally:
             cursor.close()
+        right = write_right(conn)
     finally:
         conn.close()
-    return {"version": version, "edition": edition, "can_write": bool(can_write)}
-
+    return {"version": version, "edition": edition, "write_right": right}

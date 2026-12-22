@@ -40,7 +40,15 @@ def test_a_query_is_cleaned_and_its_parameters_lose_the_at_sign():
     fields = queries.clean({"name": " blocking-sessions ", "description": " Who blocks ", "sql": "SELECT 1",
                             "params": ["@session_id", " min_wait ", ""]})
     assert fields == {"name": "blocking-sessions", "description": "Who blocks", "sql": "SELECT 1",
-                      "params": ["session_id", "min_wait"]}
+                      "params": ["session_id", "min_wait"], "databases": []}
+
+
+def test_a_query_can_be_limited_to_databases():
+    fields = queries.clean({"name": "ok", "sql": "SELECT 1", "databases": ["a:1433/x", "b:1433/y", "a:1433/x"]})
+    assert fields["databases"] == ["a:1433/x", "b:1433/y"]
+    assert queries.runs_on(fields, "b:1433/y")
+    assert not queries.runs_on(fields, "c:1433/z")
+    assert queries.runs_on({"databases": []}, "c:1433/z")
 
 
 @pytest.mark.parametrize("payload, fragment", [
@@ -87,6 +95,18 @@ def test_a_query_is_cleaned_and_its_parameters_lose_the_at_sign():
     # A literal could carry a COMMIT this check cannot see.
     ({"name": "ok", "sql": "EXEC ('UPDATE t SET x = 1; COMMIT')"}, "from a string or a variable"),
     ({"name": "ok", "sql": "EXEC sp_executesql N'UPDATE t SET x = 1; COMMIT'"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC sp_MSforeachdb @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC master.dbo.xp_cmdshell @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": "EXEC msdb.dbo.sp_add_jobstep @job_name = @j, @command = @payload"}, "from a string or a variable"),
+    # A quoted name with a character that is not a letter is still one name.
+    ({"name": "ok", "sql": "EXEC [my-db].sys.sp_executesql @payload"}, "from a string or a variable"),
+    ({"name": "ok", "sql": 'EXEC [my db]."sys".sp_executesql @payload'}, "from a string or a variable"),
+    # SQL Server ends a -- comment at a carriage return as well.
+    ({"name": "ok", "sql": "SELECT 1 -- note\rCOMMIT"}, "cannot COMMIT"),
+    ({"name": "ok", "sql": "SELECT 1 -- note\r\nCOMMIT"}, "cannot COMMIT"),
+    ({"name": "ok", "sql": "SELECT 1 -- note\nCOMMIT"}, "cannot COMMIT"),
+    ({"name": "ok", "sql": "SELECT 1", "databases": "a:1433/x"}, "Databases"),
+    ({"name": "ok", "sql": "SELECT 1", "databases": [""]}, "Databases"),
     ({"name": "ok", "sql": "SELECT 1 /* open COMMIT"}, "not closed"),
     ({"name": "ok", "sql": "SELECT [open COMMIT"}, "not closed"),
 ])

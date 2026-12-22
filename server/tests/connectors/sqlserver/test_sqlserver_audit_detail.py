@@ -17,3 +17,12 @@ def test_other_events_are_left_alone():
     row = {"action": "connector_connected", "detail": {"sql": "kept", "params": {"a": 1}}}
     _hide_private_detail(row)
     assert row["detail"] == {"sql": "kept", "params": {"a": 1}}
+
+
+def test_a_database_change_keeps_which_but_not_where_or_the_login():
+    row = {"action": "sql_database_changed", "resource_id": "db.internal:1433/orders", "detail": {
+        "database": "orders-prod", "host": "db.internal", "port": 1433, "login": "reader", "row_limit": 500,
+    }}
+    _hide_private_detail(row)
+    assert row["detail"] == {"row_limit": 500}
+    assert row["resource_id"] is None

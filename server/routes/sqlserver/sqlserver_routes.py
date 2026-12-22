@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 sqlserver_bp = Blueprint("sqlserver", __name__)
 
 _CHANGED = "This database was registered again since the page loaded. Reload and check it before removing it."
+_CHANGED_WHILE_CHECKING = (
+    "Someone else changed this database while Aurora checked the login. Reload, check their change, and save again."
+)
 _BUSY = "Another change to SQL Server databases is in progress. Try again in a moment."
 _NOT_GRANTED = "Your role or team was not granted SQL Server. Ask an admin to change it on the Access tab."
 _LOAD_FAILED = "Failed to load SQL Server databases"
@@ -116,17 +119,30 @@ def connect(user_id):
         return jsonify({"error": exc.message}), 400
     account_id = databases.account_id_for(incoming["host"], incoming["port"], incoming["database"])
 
+    # The login is checked before the lock is taken: an unreachable host can take
+    # longer than the lock lasts. What it was checked against is compared again under it.
+    existing, failure = _load_for_change(user_id)
+    if failure:
+        return failure
+    current = _registered(existing, account_id)
+    failure = _change_problem(user_id, existing, current, incoming, account_id)
+    if failure:
+        return failure
+    facts, failure = _checked_login(user_id, incoming, account_id)
+    if failure:
+        return failure
     try:
         with databases.databases_lock(user_id):
-            failure, replaced = _store_database(user_id, incoming, account_id)
+            failure, record = _store_database(user_id, incoming, account_id, current, facts)
     except databases.DatabasesBusyError:
         return jsonify({"error": _BUSY}), 409
     if failure:
         return failure
 
+    _audit_database(user_id, runner.DATABASE_CHANGED if current else runner.DATABASE_ADDED, record)
     clear_credentials_cache(user_id)
     body = _listing(user_id, databases.list_databases(user_id))
-    body.update({"success": True, "replaced": replaced, "accountId": account_id})
+    body.update({"success": True, "replaced": current is not None, "accountId": account_id})
     return jsonify(body)
 
 
@@ -146,29 +162,51 @@ def _name_taken(existing: List[Dict[str, Any]], name: Optional[str], account_id:
     )
 
 
-def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str):
-    """(error response or None, whether an existing database was replaced). Runs under the lock."""
-    existing, failure = _load_for_change(user_id)
-    if failure:
-        return failure, False
-    current = next((r for r in existing if r["account_id"] == account_id), None)
+def _registered(records: List[Dict[str, Any]], account_id: str) -> Optional[Dict[str, Any]]:
+    return next((r for r in records if r["account_id"] == account_id), None)
+
+
+def _change_problem(user_id: str, existing, current, incoming: Dict[str, Any], account_id: str):
+    """An error response when this caller may not save this database as given, or None.
+    A blank password keeps the saved one."""
     # Updating a database is managing it: the caller must be granted it.
     if current is not None and not databases.allowed(user_id, account_id):
-        return _denied(), False
+        return _denied()
     if not incoming["password"]:
         if current is None:
-            return (jsonify({"error": "Password is required"}), 400), False
+            return jsonify({"error": "Password is required"}), 400
         incoming["password"] = current["password"]
     if _name_taken(existing, incoming["name"], account_id):
-        return (jsonify({"error": "Another database already uses that name"}), 409), False
+        return jsonify({"error": "Another database already uses that name"}), 409
+    return None
 
+
+def _checked_login(user_id: str, incoming: Dict[str, Any], account_id: str):
+    """(what the server says about itself, None), or (None, error response)."""
     try:
         facts = client.probe(client.Target.from_record({**incoming, "account_id": account_id}))
     except client.SQLServerError as exc:
         logger.info("[SQLServer] Connect check failed (%s) for user %s", exc.kind, hash_for_log(user_id))
-        return (jsonify({"error": exc.message}), 400), False
-    if facts["can_write"]:
-        return (jsonify({"error": client.WRITE_LOGIN_MESSAGE}), 400), False
+        return None, (jsonify({"error": exc.message}), 400)
+    if facts["write_right"]:
+        return None, (jsonify({"error": client.write_login_message(facts["write_right"])}), 400)
+    return {"version": facts["version"], "edition": facts["edition"]}, None
+
+
+def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str, checked, facts: Dict[str, Any]):
+    """(error response or None, the stored record). Runs under the lock.
+
+    checked is the registration the login was checked against. If someone changed
+    it meanwhile, this save would undo their change without anyone seeing it."""
+    existing, failure = _load_for_change(user_id)
+    if failure:
+        return failure, None
+    current = _registered(existing, account_id)
+    if (current or {}).get("validated_at") != (checked or {}).get("validated_at"):
+        return (jsonify({"error": _CHANGED_WHILE_CHECKING}), 409), None
+    failure = _change_problem(user_id, existing, current, incoming, account_id)
+    if failure:
+        return failure, None
 
     record = {
         **incoming,
@@ -183,8 +221,25 @@ def _store_database(user_id: str, incoming: Dict[str, Any], account_id: str):
         databases.store_databases(user_id, records)
     except Exception:
         logger.exception("[SQLServer] Failed to store databases for user %s", hash_for_log(user_id))
-        return (jsonify({"error": "Failed to store the SQL Server login"}), 500), False
-    return None, current is not None
+        return (jsonify({"error": "Failed to store the SQL Server login"}), 500), None
+    return None, record
+
+
+def _audit_database(user_id: str, action: str, record: Dict[str, Any]) -> None:
+    """Which database, where, and which login Aurora uses. Never the password."""
+    record_audit_event(
+        get_org_id_from_request() or "", user_id, action, runner.AUDIT_RESOURCE, record["account_id"],
+        {
+            "database": databases.display_name(record),
+            "host": record.get("host"),
+            "port": record.get("port"),
+            "login": record.get("username"),
+            "trust_server_certificate": bool(record.get("trust_server_certificate")),
+            "timeout_seconds": record.get("timeout_seconds"),
+            "row_limit": record.get("row_limit"),
+        },
+        request,
+    )
 
 
 @sqlserver_bp.route("/disconnect", methods=["DELETE"])
@@ -242,13 +297,16 @@ def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[
     remaining = [r for r in records if r["account_id"] not in removed]
     if remaining:
         databases.store_databases(user_id, remaining)
-        return None, remaining
-    databases.retire_connections(user_id)
-    vault_ok, rows = delete_user_secret(user_id, databases.PROVIDER)
-    if not vault_ok and rows == 0:
-        logger.error("[SQLServer] Disconnect failed for user %s", hash_for_log(user_id))
-        return (jsonify({"error": "Failed to disconnect SQL Server"}), 500), []
-    return None, []
+    else:
+        databases.retire_connections(user_id)
+        vault_ok, rows = delete_user_secret(user_id, databases.PROVIDER)
+        if not vault_ok and rows == 0:
+            logger.error("[SQLServer] Disconnect failed for user %s", hash_for_log(user_id))
+            return (jsonify({"error": "Failed to disconnect SQL Server"}), 500), []
+    for record in records:
+        if record["account_id"] in removed:
+            _audit_database(user_id, runner.DATABASE_REMOVED, record)
+    return None, remaining
 
 
 @sqlserver_bp.route("/queries", methods=["GET"])
@@ -256,7 +314,18 @@ def _remove_databases(user_id: str, selector: Optional[str], expected: Optional[
 def list_queries(user_id):
     if not databases.allowed(user_id):
         return _denied()
-    return jsonify({"queries": queries.list_queries(user_id, get_org_id_from_request())})
+    granted = _granted_ids(user_id)
+    return jsonify({"queries": [_shown(q, granted) for q in queries.list_queries(user_id, get_org_id_from_request())]})
+
+
+def _shown(query: Dict[str, Any], granted: set) -> Dict[str, Any]:
+    """A database the caller was not granted is counted, not named: its id holds the host."""
+    mine = [d for d in query["databases"] if d in granted]
+    return {**query, "databases": mine, "otherDatabases": len(query["databases"]) - len(mine)}
+
+
+def _granted_ids(user_id: str) -> set:
+    return {r["account_id"] for r in databases.list_databases(user_id) if databases.allowed(user_id, r["account_id"])}
 
 
 # Under the proxy's 45 s, so the answer reaches the person who is waiting for it.
@@ -264,12 +333,16 @@ _COMPILE_DEADLINE_SECONDS = 30
 
 
 def _compile_problem(user_id: str, fields: Dict[str, Any]) -> Optional[str]:
-    """Why this query cannot be saved, or None once it compiles on one of the caller's databases.
+    """Why this query cannot be saved, or None once it compiles on one of the caller's
+    databases it may run on.
 
     One database is enough: a query written for one schema need not compile on another.
     So the first success ends the check, and the others are not waited for.
     """
-    records = [r for r in databases.list_databases(user_id) if databases.allowed(user_id, r["account_id"])]
+    records = [
+        r for r in databases.list_databases(user_id)
+        if databases.allowed(user_id, r["account_id"]) and queries.runs_on(fields, r["account_id"])
+    ]
     if not records:
         return "Connect a database first, so the query can be checked before it is saved"
 
@@ -306,10 +379,25 @@ def _compile_failure(results: List[tuple]) -> str:
     return f"Could not check it: {databases.display_name(record)} did not answer. {unreachable}"
 
 
+def _limit_problem(user_id: str, org_id: str, query_id: Optional[int], fields: Dict[str, Any]) -> Optional[str]:
+    """Why the databases chosen for this query cannot be saved, or None. Each must be
+    one the caller was granted. A database they were not granted cannot be seen on
+    their page, so a change keeps it as it was."""
+    granted = _granted_ids(user_id)
+    if any(d not in granted for d in fields["databases"]):
+        return "Databases: pick only databases connected here that you were granted"
+    if query_id is not None:
+        stored = next((q for q in queries.list_queries(user_id, org_id) if q["id"] == query_id), None)
+        hidden = [d for d in (stored or {}).get("databases", []) if d not in granted]
+        fields["databases"] = [*fields["databases"], *hidden]
+    return None
+
+
 def _audit_query(user_id: str, org_id: str, action: str, query: Dict[str, Any]) -> None:
     record_audit_event(
         org_id, user_id, action, "sqlserver_query", str(query["id"]),
-        {"name": query["name"], "sql": query["sql"], "params": query["params"]}, request,
+        {"name": query["name"], "sql": query["sql"], "params": query["params"], "databases": query["databases"]},
+        request,
     )
 
 
@@ -332,6 +420,9 @@ def save_query(user_id):
         fields = queries.clean(payload)
     except queries.InvalidInput as exc:
         return jsonify({"error": exc.message}), 400
+    problem = _limit_problem(user_id, org_id, query_id, fields)
+    if problem:
+        return jsonify({"error": problem}), 400
     problem = _compile_problem(user_id, fields)
     if problem:
         return jsonify({"error": problem, "code": "DOES_NOT_COMPILE"}), 400
@@ -342,7 +433,7 @@ def save_query(user_id):
     if saved is None:
         return jsonify({"error": "No such query"}), 404
     _audit_query(user_id, org_id, runner.SAVED_ACTION, saved)
-    return jsonify({"query": saved})
+    return jsonify({"query": _shown(saved, _granted_ids(user_id))})
 
 
 @sqlserver_bp.route("/queries/<int:query_id>", methods=["DELETE"])
@@ -390,7 +481,7 @@ def query_log(user_id):
             "id": event_id,
             "at": created_at.isoformat() if created_at else None,
             "action": action,
-            "who": who,
+            "who": _who(who, detail),
             "query": detail.get("query") or detail.get("name"),
             "database": detail.get("database"),
             "sql": detail.get("sql"),
@@ -400,5 +491,16 @@ def query_log(user_id):
             "truncated": bool(detail.get("truncated")),
             "durationMs": detail.get("duration_ms"),
             "error": detail.get("error"),
+            "host": detail.get("host"),
+            "port": detail.get("port"),
+            "login": detail.get("login"),
         })
     return jsonify({"events": events})
+
+
+def _who(account: str, detail: Dict[str, Any]) -> str:
+    """A Slack guest asks under another member's account: the log says so."""
+    if not detail.get("slack_guest"):
+        return account
+    guest = f"Slack user {detail['slack_user']}" if detail.get("slack_user") else "A Slack user"
+    return f"{guest} with no Aurora account, through {account}"

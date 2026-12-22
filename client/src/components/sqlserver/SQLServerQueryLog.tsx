@@ -18,7 +18,22 @@ function when(iso: string | null): string {
   });
 }
 
+const DATABASE_CHANGE: Record<string, string> = {
+  sql_database_added: "Added",
+  sql_database_changed: "Changed",
+  sql_database_removed: "Removed",
+};
+
+/** Which database, where, and the login Aurora uses for it. */
+function databaseChange(event: QueryLogEvent, label: string): { label: string; tone: string; text: string } {
+  const where = event.host ? ` at ${event.host}:${event.port ?? 1433}` : "";
+  const login = event.login ? `, login ${event.login}` : "";
+  return { label, tone: "text-blue-700 dark:text-blue-400", text: `${event.database ?? "a database"}${where}${login}` };
+}
+
 function summary(event: QueryLogEvent): { label: string; tone: string; text: string } {
+  const change = DATABASE_CHANGE[event.action];
+  if (change) return databaseChange(event, change);
   if (event.action === "sql_query_saved") {
     return { label: "Saved", tone: "text-blue-700 dark:text-blue-400", text: event.query ?? "a query" };
   }
@@ -46,7 +61,7 @@ export function SQLServerQueryLog({
         <div className="space-y-1.5">
           <CardTitle>Query log</CardTitle>
           <CardDescription>
-            Every time Aurora was asked to run an approved query, including refused and timed-out runs, and every change to the approved queries. Admins only.
+            Every time Aurora was asked to run an approved query, including refused and timed-out runs, and every change to the approved queries and to the databases and logins Aurora uses. Admins only.
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>

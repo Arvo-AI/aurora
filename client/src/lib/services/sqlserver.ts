@@ -16,7 +16,6 @@ export interface SQLServerDatabase {
   rowLimit?: number;
   version?: string | null;
   edition?: string | null;
-  canWrite?: boolean;
   validatedAt?: string | null;
 }
 
@@ -44,6 +43,10 @@ export interface ApprovedQuery {
   description: string;
   sql: string;
   params: string[];
+  /** The databases it may run on, of those you were granted. Empty with no others: every one. */
+  databases: string[];
+  /** How many more it is limited to that you were not granted. */
+  otherDatabases?: number;
   updatedBy?: string;
   updatedAt?: string | null;
 }
@@ -51,7 +54,9 @@ export interface ApprovedQuery {
 export interface QueryLogEvent {
   id: number;
   at: string | null;
-  action: 'sql_query_run' | 'sql_query_saved' | 'sql_query_deleted';
+  action:
+    | 'sql_query_run' | 'sql_query_saved' | 'sql_query_deleted'
+    | 'sql_database_added' | 'sql_database_changed' | 'sql_database_removed';
   who: string;
   query?: string | null;
   database?: string | null;
@@ -63,6 +68,10 @@ export interface QueryLogEvent {
   truncated: boolean;
   durationMs?: number | null;
   error?: string | null;
+  /** Where a database is and the login Aurora uses, for an added, changed or removed one. */
+  host?: string | null;
+  port?: number | null;
+  login?: string | null;
 }
 
 const API = '/api/sqlserver';
@@ -99,7 +108,7 @@ export const sqlserverService = {
     return data?.queries ?? [];
   },
 
-  async saveQuery(query: Omit<ApprovedQuery, 'id'> & { id?: number }): Promise<ApprovedQuery> {
+  async saveQuery(query: Omit<ApprovedQuery, 'id' | 'otherDatabases'> & { id?: number }): Promise<ApprovedQuery> {
     const data = await apiRequest<{ query: ApprovedQuery }>(`${API}/queries`, {
       method: 'POST',
       body: JSON.stringify(query),

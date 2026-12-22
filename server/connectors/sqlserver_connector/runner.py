@@ -19,10 +19,13 @@ logger = logging.getLogger(__name__)
 AUDIT_ACTION = "sql_query_run"
 SAVED_ACTION = "sql_query_saved"
 DELETED_ACTION = "sql_query_deleted"
-LOG_ACTIONS = (AUDIT_ACTION, SAVED_ACTION, DELETED_ACTION)
-# What ran and with which values: shown to admins on the SQL Server page only.
+DATABASE_ADDED = "sql_database_added"
+DATABASE_CHANGED = "sql_database_changed"
+DATABASE_REMOVED = "sql_database_removed"
+LOG_ACTIONS = (AUDIT_ACTION, SAVED_ACTION, DELETED_ACTION, DATABASE_ADDED, DATABASE_CHANGED, DATABASE_REMOVED)
+# What ran, with which values, and where: shown to admins on the SQL Server page only.
 # The general audit log, which every viewer can read, leaves these out.
-PRIVATE_DETAIL = ("sql", "params", "error", "database")
+PRIVATE_DETAIL = ("sql", "params", "error", "database", "databases", "host", "port", "login")
 AUDIT_RESOURCE = "sqlserver_database"
 
 
@@ -38,6 +41,37 @@ def _audit(user_id: str, record: Optional[Dict[str, Any]], detail: Dict[str, Any
         record["account_id"] if record else None,
         _storable(detail),
     )
+
+
+def _slack_guest(user_id: str, session_id: Optional[str]) -> Dict[str, Any]:
+    """Who asked, when it was not the account the chat runs as. A Slack sender with
+    no Aurora account runs under the connector owner's id, pinned to a general viewer."""
+    from utils.auth.connector_access import pinned_roles
+
+    if pinned_roles() is None:
+        return {}
+    slack_user = _slack_sender(user_id, session_id) if session_id else None
+    return {"slack_guest": True, **({"slack_user": slack_user} if slack_user else {})}
+
+
+def _slack_sender(user_id: str, session_id: str) -> Optional[str]:
+    """The Slack user id the chat was started for, from the session's metadata."""
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            if not set_rls_context(cur, conn, user_id, log_prefix="[SQLServer]"):
+                return None
+            cur.execute(
+                "SELECT ui_state->'triggerMetadata'->>'slack_user_id' FROM chat_sessions WHERE id = %s",
+                (session_id,),
+            )
+            row = cur.fetchone()
+    except Exception:
+        logger.warning("[SQLServer] Could not read the Slack sender of a guest's run")
+        return None
+    return row[0] if row and row[0] else None
 
 
 def _refused(user_id: str, record, detail: Dict[str, Any], code: str, message: str) -> Dict[str, Any]:
@@ -86,8 +120,9 @@ def _execute(record: Dict[str, Any], sql: str, values: Dict[str, str]) -> tuple:
     try:
         conn = client.connect(client.Target.from_record(record), record["timeout_seconds"])
         try:
-            if client.login_can_write(conn):
-                return None, client.SQLServerError("login_can_write", client.WRITE_LOGIN_MESSAGE)
+            right = client.write_right(conn)
+            if right:
+                return None, client.SQLServerError("login_can_write", client.write_login_message(right))
             return client.run(conn, sql, values, record["row_limit"]), None
         finally:
             conn.close()
@@ -98,13 +133,18 @@ def _execute(record: Dict[str, Any], sql: str, values: Dict[str, str]) -> tuple:
         return None, client.SQLServerError("error", "The query could not be run")
 
 
-def _approved(user_id: str, query_name: str) -> tuple:
-    """(the approved query, None), or (None, why it cannot run)."""
+def _approved(user_id: str, query_name: str, record: Dict[str, Any]) -> tuple:
+    """(the approved query, None), or (None, why it cannot run on this database)."""
     query = queries.get_query(user_id, query_name)
-    if query is not None:
+    if query is not None and queries.runs_on(query, record["account_id"]):
         return query, None
-    names = ", ".join(q["name"] for q in queries.list_queries(user_id)) or "none yet"
-    return None, f"{query_name} is not an approved query. Only approved queries run. Approved: {names}"
+    names = ", ".join(
+        q["name"] for q in queries.list_queries(user_id) if queries.runs_on(q, record["account_id"])
+    ) or "none"
+    where = databases.display_name(record)
+    if query is not None:
+        return None, f"{query['name']} is not approved for {where}. Approved for {where}: {names}"
+    return None, f"{query_name} is not an approved query. Only approved queries run. Approved for {where}: {names}"
 
 
 def run_approved_query(
@@ -114,7 +154,7 @@ def run_approved_query(
     params: Optional[Dict[str, Any]] = None,
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    detail: Dict[str, Any] = {"query": query_name, "params": params or {}}
+    detail: Dict[str, Any] = {"query": query_name, "params": params or {}, **_slack_guest(user_id, session_id)}
     if session_id:
         detail["session_id"] = session_id
 
@@ -127,7 +167,7 @@ def run_approved_query(
     detail["database"] = databases.display_name(record)
 
     try:
-        query, refusal = _approved(user_id, query_name)
+        query, refusal = _approved(user_id, query_name, record)
     except Exception:
         logger.exception("[SQLServer] Could not read the approved queries")
         message = "Could not read the approved queries. Try again in a moment."
@@ -179,18 +219,25 @@ def run_approved_query(
 
 
 def catalog(user_id: str) -> Dict[str, Any]:
-    """The databases this caller may use and the approved queries, for the agent."""
+    """The databases this caller may use and the approved queries that run on them, for the agent."""
     records = [r for r in databases.list_databases(user_id) if databases.allowed(user_id, r["account_id"])]
     if not records:
         return {"error": "No SQL Server database is connected that you may use", "code": "NOT_CONNECTED"}
+    names = {r["account_id"]: databases.display_name(r) for r in records}
+    listed = []
+    for q in queries.list_queries(user_id):
+        usable = [names[d] for d in q["databases"] if d in names]
+        if q["databases"] and not usable:
+            continue
+        entry = {"name": q["name"], "description": q["description"], "params": q["params"]}
+        if q["databases"]:
+            entry["only_on"] = usable
+        listed.append(entry)
     return {
         "databases": [
-            {"database": databases.display_name(r), "id": r["account_id"],
+            {"database": names[r["account_id"]], "id": r["account_id"],
              "timeout_seconds": r["timeout_seconds"], "row_limit": r["row_limit"]}
             for r in records
         ],
-        "queries": [
-            {"name": q["name"], "description": q["description"], "params": q["params"]}
-            for q in queries.list_queries(user_id)
-        ],
+        "queries": listed,
     }

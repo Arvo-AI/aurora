@@ -1574,11 +1574,15 @@ def initialize_tables():
                         description TEXT NOT NULL DEFAULT '',
                         sql_text TEXT NOT NULL,
                         params JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        databases JSONB NOT NULL DEFAULT '[]'::jsonb,
                         created_by VARCHAR(255) NOT NULL,
                         updated_by VARCHAR(255) NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
+                    -- The databases a query may run on; empty is every one.
+                    ALTER TABLE sqlserver_queries
+                        ADD COLUMN IF NOT EXISTS databases JSONB NOT NULL DEFAULT '[]'::jsonb;
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_sqlserver_queries_org_name
                         ON sqlserver_queries (org_id, lower(name));
                 """,

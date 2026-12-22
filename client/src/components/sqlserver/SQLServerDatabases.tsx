@@ -203,11 +203,6 @@ function DatabaseRow({
           <Button variant="outline" size="sm" onClick={onRemove} disabled={busy}>Remove</Button>
         </div>
       </div>
-      {db.canWrite && (
-        <p className="text-sm rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/20 p-2 text-amber-900 dark:text-amber-300">
-          This login can change the database, so Aurora does not run queries on it. Edit it to use a login that can only read, as below.
-        </p>
-      )}
     </div>
   );
 }

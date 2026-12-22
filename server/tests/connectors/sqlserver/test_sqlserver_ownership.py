@@ -76,12 +76,66 @@ def test_a_removal_does_not_reach_a_newer_registration(app, monkeypatch):
     assert failure is None
 
 
-def test_a_login_that_can_write_is_not_registered(app, monkeypatch):
-    monkeypatch.setattr(sqlserver_routes, "_load_for_change", lambda user_id: ([], None))
-    monkeypatch.setattr(client, "probe", lambda target: {"version": "16", "edition": "Developer", "can_write": True})
-    monkeypatch.setattr(databases, "store_databases", lambda *a: pytest.fail("stored"))
+def test_a_login_that_can_write_is_not_registered_and_the_right_is_named(app, monkeypatch):
+    monkeypatch.setattr(
+        client, "probe", lambda target: {"version": "16", "edition": "Developer", "write_right": "UPDATE on [dbo].[notes]"},
+    )
     incoming = {**RECORD, "name": None, "trust_server_certificate": False, "timeout_seconds": 30, "row_limit": 500}
     with app.app_context():
-        failure, _replaced = sqlserver_routes._store_database("u1", incoming, "db.internal:1433/orders")
+        facts, failure = sqlserver_routes._checked_login("u1", incoming, "db.internal:1433/orders")
+    assert facts is None
     assert failure[1] == 400
-    assert "can only read" in failure[0].get_json()["error"]
+    message = failure[0].get_json()["error"]
+    assert "UPDATE on [dbo].[notes]" in message
+    assert "can only read" in message
+
+
+INCOMING = {**RECORD, "name": None, "trust_server_certificate": False, "timeout_seconds": 30, "row_limit": 500}
+CHECKED = {**INCOMING, "account_id": "db.internal:1433/orders", "validated_at": "2026-12-21T21:00:00+00:00"}
+
+
+def test_a_change_made_while_the_login_was_checked_is_not_overwritten(app, monkeypatch):
+    newer = {**CHECKED, "username": "other", "validated_at": "2026-12-21T21:00:05+00:00"}
+    monkeypatch.setattr(sqlserver_routes, "_load_for_change", lambda user_id: ([newer], None))
+    monkeypatch.setattr(databases, "allowed", lambda *a: True)
+    monkeypatch.setattr(databases, "store_databases", lambda *a: pytest.fail("stored"))
+    with app.app_context():
+        failure, record = sqlserver_routes._store_database("u1", dict(INCOMING), CHECKED["account_id"], CHECKED, {})
+    assert record is None
+    assert failure[1] == 409
+
+
+def test_a_database_added_while_another_was_checked_is_not_overwritten(app, monkeypatch):
+    monkeypatch.setattr(sqlserver_routes, "_load_for_change", lambda user_id: ([CHECKED], None))
+    monkeypatch.setattr(databases, "store_databases", lambda *a: pytest.fail("stored"))
+    with app.app_context():
+        failure, _record = sqlserver_routes._store_database("u1", dict(INCOMING), CHECKED["account_id"], None, {})
+    assert failure[1] == 409
+
+
+def test_an_unchanged_registration_is_stored_with_what_the_check_found(app, monkeypatch):
+    stored = []
+    monkeypatch.setattr(sqlserver_routes, "_load_for_change", lambda user_id: ([CHECKED], None))
+    monkeypatch.setattr(databases, "allowed", lambda *a: True)
+    monkeypatch.setattr(databases, "store_databases", lambda user_id, records: stored.append(records))
+    with app.app_context():
+        failure, record = sqlserver_routes._store_database(
+            "u1", {**INCOMING, "row_limit": 100}, CHECKED["account_id"], CHECKED, {"version": "16", "edition": "Dev"},
+        )
+    assert failure is None
+    assert stored[0] == [record]
+    assert record["row_limit"] == 100
+    assert record["version"] == "16"
+    assert "write_right" not in record
+
+
+def test_setup_org_hands_the_list_over_before_the_member_moves():
+    """Creating an org moves the member's data without _transfer_user_to_org.
+    Read from the source: importing the auth routes needs Redis."""
+    from pathlib import Path
+
+    source = (Path(__file__).parents[3] / "routes" / "auth_routes.py").read_text()
+    source = source[source.index("def setup_org("):]
+    assert source.index("_hand_over_org_owned(cursor, user_id, existing_org_id)") < source.index(
+        "migrate_user_to_org(cursor, user_id, org_id)"
+    )

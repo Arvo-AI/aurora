@@ -13,13 +13,13 @@ PROD = {
 }
 STAGING = {**PROD, "account_id": "stg.internal:1433/orders", "name": "orders-staging", "host": "stg.internal"}
 BLOCKING = {"id": 1, "name": "blocking-sessions", "description": "Who blocks whom", "params": ["min_wait_ms"],
-            "sql": "SELECT session_id FROM sys.dm_exec_requests WHERE wait_time > @min_wait_ms"}
+            "sql": "SELECT session_id FROM sys.dm_exec_requests WHERE wait_time > @min_wait_ms", "databases": []}
 
 
 @pytest.fixture
 def world(monkeypatch):
     state = {"records": [PROD], "granted": {PROD["account_id"]}, "queries": [BLOCKING],
-             "audit": [], "runs": [], "result": None, "error": None, "can_write": False}
+             "audit": [], "runs": [], "result": None, "error": None, "write_right": None}
 
     monkeypatch.setattr(databases, "list_databases", lambda user_id: state["records"])
     monkeypatch.setattr(databases, "allowed", lambda user_id, account_id="": account_id in state["granted"])
@@ -45,7 +45,7 @@ def world(monkeypatch):
             raise state["error"]
         return state["result"] or {"columns": ["session_id"], "rows": [[53]], "row_count": 1, "truncated": False}
 
-    monkeypatch.setattr(client, "login_can_write", lambda conn: state["can_write"])
+    monkeypatch.setattr(client, "write_right", lambda conn: state["write_right"])
     monkeypatch.setattr(client, "connect", fake_connect)
     monkeypatch.setattr(client, "run", fake_run)
     return state
@@ -189,8 +189,52 @@ def test_the_catalog_lists_only_databases_the_caller_may_use(world):
 
 
 def test_a_login_that_can_write_is_not_used(world):
-    world["can_write"] = True
+    world["write_right"] = "EXECUTE on [dbo].[close_order]"
     body = runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "1"})
     assert body["code"] == "LOGIN_CAN_WRITE"
     assert "sql" not in world["runs"][0]
     assert world["audit"][0][1]["outcome"] == "refused"
+    assert "close_order" in body["error"]
+
+
+ORDERS_ONLY = {**BLOCKING, "id": 2, "name": "open-orders", "params": [], "databases": [PROD["account_id"]]}
+
+
+def test_a_query_limited_to_other_databases_is_refused_and_not_run(world):
+    world["records"] = [PROD, STAGING]
+    world["granted"] = {PROD["account_id"], STAGING["account_id"]}
+    world["queries"] = [BLOCKING, ORDERS_ONLY]
+    body = runner.run_approved_query("u1", "open-orders", "orders-staging")
+    assert body["code"] == "NOT_APPROVED"
+    assert "not approved for orders-staging" in body["error"]
+    # What is approved there is listed, and the query limited elsewhere is not.
+    assert body["error"].endswith("Approved for orders-staging: blocking-sessions")
+    assert world["runs"] == []
+    assert runner.run_approved_query("u1", "open-orders", "orders-prod")["rows"] == [[53]]
+
+
+def test_the_catalog_leaves_out_queries_for_databases_the_caller_cannot_use(world):
+    world["records"] = [PROD, STAGING]
+    world["granted"] = {STAGING["account_id"]}
+    world["queries"] = [BLOCKING, ORDERS_ONLY]
+    assert [q["name"] for q in runner.catalog("u1")["queries"]] == ["blocking-sessions"]
+    world["granted"] = {PROD["account_id"], STAGING["account_id"]}
+    listed = {q["name"]: q for q in runner.catalog("u1")["queries"]}
+    assert listed["open-orders"]["only_on"] == ["orders-prod"]
+    assert "only_on" not in listed["blocking-sessions"]
+
+
+def test_a_slack_guest_is_named_in_the_log(world, monkeypatch):
+    from utils.auth import connector_access
+
+    monkeypatch.setattr(connector_access, "pinned_roles", lambda: ["viewer"])
+    monkeypatch.setattr(runner, "_slack_sender", lambda user_id, session_id: "U0GUEST")
+    runner.run_approved_query("owner", "blocking-sessions", params={"min_wait_ms": "1"}, session_id="s1")
+    detail = world["audit"][0][1]
+    assert detail["slack_guest"] is True
+    assert detail["slack_user"] == "U0GUEST"
+
+
+def test_a_member_is_not_marked_as_a_guest(world):
+    runner.run_approved_query("u1", "blocking-sessions", params={"min_wait_ms": "1"}, session_id="s1")
+    assert "slack_guest" not in world["audit"][0][1]

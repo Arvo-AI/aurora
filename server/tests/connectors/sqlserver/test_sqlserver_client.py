@@ -342,3 +342,27 @@ def test_values_are_made_safe_to_show():
     assert client._cell(b"\x01\xab") == "0x01AB"
     assert client._cell("x" * 3000).endswith("…")
     assert len(client._cell("x" * 3000)) == client.MAX_CELL_CHARS + 1
+
+
+def test_a_missing_table_is_reported_and_other_lookup_errors_are_not(fake_pyodbc):
+    class Conn:
+        def __init__(self, error):
+            self.cursor_ = FakeCursor(error=error)
+
+        def cursor(self):
+            return self.cursor_
+
+    missing = FakeError("42S02", "[42S02] [Microsoft][SQL Server]Invalid object name 'dbo.nope'. (208) (SQLExecDirectW)")
+    temp = FakeError("42000", "[42000] [Microsoft][SQL Server]The metadata could not be determined. (11526) (SQLExecDirectW)")
+    conn = Conn(missing)
+    assert client._missing_object(conn, "SELECT * FROM dbo.nope WHERE id = @id", ["id"]) == "Invalid object name 'dbo.nope'."
+    statement, values = conn.cursor_.executed[0]
+    # The SQL and its declarations travel as values: nothing in them runs.
+    assert values == ["SELECT * FROM dbo.nope WHERE id = @id", f"@id nvarchar({client.MAX_PARAM_CHARS})"]
+    assert client._missing_object(Conn(temp), "CREATE TABLE #t (a int); SELECT a FROM #t", []) is None
+
+
+def test_the_refusal_names_the_right_to_take_away():
+    message = client.write_login_message("EXECUTE on [dbo].[close_order]")
+    assert "EXECUTE on [dbo].[close_order]" in message
+    assert "can only read" in message
