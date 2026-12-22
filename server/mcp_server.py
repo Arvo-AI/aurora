@@ -401,7 +401,9 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 # (aurora_mcp/activity.py). Re-registered for the reason given above.
 # ---------------------------------------------------------------------------
 
-from aurora_mcp.activity import Caller, identify, run_recorded, write_call  # noqa: E402
+from aurora_mcp.activity import (  # noqa: E402
+    Caller, CallLimiter, RateLimited, identify, run_recorded, write_call,
+)
 
 
 def _in_pool(step: Callable[..., Any], *args: Any) -> Any:
@@ -476,6 +478,8 @@ def _record_call(caller: Caller, tool: str, outcome: str, duration_ms: int) -> N
 
 
 _original_call_tool = mcp.call_tool  # bound method captured before re-register
+_limiter = CallLimiter()
+_limit_logged: Dict[int, float] = {}  # token id -> when its limit was last logged
 
 
 @mcp._mcp_server.call_tool(validate_input=False)
@@ -490,6 +494,16 @@ async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ig
     caller = await _identify_when_free(digest) if digest and known else None
     if caller is None:
         return await _original_call_tool(name, arguments)
+    try:
+        _limiter.check(caller[0])
+    except RateLimited:
+        # Refused before it runs, and not recorded: a flood of calls must not
+        # become a flood of rows. Logged once a minute per token.
+        now = time.monotonic()
+        if now - _limit_logged.get(caller[0], -60) >= 60:
+            _limit_logged[caller[0]] = now
+            logger.warning("MCP token %s (org %s) is over its call limit", caller[0], caller[1])
+        raise
     return await run_recorded(_original_call_tool, name, arguments, functools.partial(_record_call, caller))
 
 

@@ -125,6 +125,61 @@ def test_tool_label_names_what_ran_and_nothing_else(name, arguments, label):
     assert tool_label(name, arguments) == label
 
 
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _limiter(clock):
+    return activity.CallLimiter(windows=((60, 3), (86400, 5)), clock=clock)
+
+
+def test_a_token_is_stopped_at_its_per_minute_limit_and_told_when_to_retry():
+    clock = _Clock()
+    limiter = _limiter(clock)
+    for _ in range(3):
+        limiter.check(1)
+
+    with pytest.raises(activity.RateLimited, match="3 calls in the last minute. Try again in 60 seconds"):
+        limiter.check(1)
+    limiter.check(2)  # another token has its own count
+
+    clock.now += 60
+    limiter.check(1)
+
+
+def test_a_token_is_stopped_at_its_daily_limit_across_minutes():
+    clock = _Clock()
+    limiter = _limiter(clock)
+    for _ in range(5):
+        limiter.check(1)
+        clock.now += 30
+
+    with pytest.raises(activity.RateLimited, match="5 calls in the last day"):
+        limiter.check(1)
+    clock.now += 86400
+    limiter.check(1)
+
+
+def test_a_refused_call_does_not_count():
+    clock = _Clock()
+    limiter = _limiter(clock)
+    for _ in range(3):
+        limiter.check(1)
+    for _ in range(10):
+        with pytest.raises(activity.RateLimited):
+            limiter.check(1)
+
+    clock.now += 60
+    for _ in range(2):  # the day has 2 calls left, not fewer
+        limiter.check(1)
+    with pytest.raises(activity.RateLimited, match="last day"):
+        limiter.check(1)
+
+
 # ---------------------------------------------------------------------------
 # The row itself (Postgres; skipped when it is not reachable)
 # ---------------------------------------------------------------------------

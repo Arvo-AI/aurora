@@ -103,6 +103,8 @@ Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This 
 
 Admins see what each token does under **Activity > MCP Tokens**: every tool call a token makes is recorded with the tool's name, whether it succeeded, failed or was refused, and how long it took. Arguments and results are not recorded. Calls are kept for 90 days.
 
+Each token can make up to 120 tool calls a minute and 5,000 a day. A call over either limit is refused, with a message saying when to try again, and is not recorded. The limits are counted by each MCP server process.
+
 On a self-hosted install with database access, a token can also be inserted directly. A direct insert is not audited:
 
 ```sql

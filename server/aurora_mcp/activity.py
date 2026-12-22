@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
@@ -103,6 +104,52 @@ def _bound_waits(cur) -> None:
     """Never hold for long a connection the server needs to resolve tokens."""
     cur.execute("SET LOCAL lock_timeout = '2s'")
     cur.execute("SET LOCAL statement_timeout = '5s'")
+
+
+# How many tool calls one token may make. This bounds what a token, or whoever
+# has copied it, can cost the server, and how many rows it can leave here (at
+# most PER_DAY * RETENTION_DAYS). Counted per MCP server process.
+PER_MINUTE = 120
+PER_DAY = 5000
+_WINDOWS = ((60, PER_MINUTE), (86400, PER_DAY))
+
+
+class RateLimited(Exception):
+    """A token went over its call limit. The message says when to retry."""
+
+
+class CallLimiter:
+    """Fixed windows per token: a minute and a day, each with its own limit."""
+
+    def __init__(self, windows=_WINDOWS, clock: Callable[[], float] = time.monotonic):
+        self._windows = windows
+        self._clock = clock
+        self._counts: Dict[Tuple[int, int], Tuple[float, int]] = {}  # (token, window) -> (start, calls)
+
+    def check(self, token_id: int) -> None:
+        """Count one call, or raise RateLimited if any window is full."""
+        now = self._clock()
+        current = []
+        for seconds, limit in self._windows:
+            start, calls = self._counts.get((token_id, seconds), (now, 0))
+            if now - start >= seconds:
+                start, calls = now, 0
+            if calls >= limit:
+                wait = max(1, math.ceil(start + seconds - now))
+                raise RateLimited(
+                    f"This token has made {limit} calls in the last "
+                    f"{'minute' if seconds == 60 else 'day'}. Try again in {wait} seconds."
+                )
+            current.append((seconds, start, calls))
+        for seconds, start, calls in current:
+            self._counts[(token_id, seconds)] = (start, calls + 1)
+        if len(self._counts) > 20000:
+            self._forget_ended(now)
+
+    def _forget_ended(self, now: float) -> None:
+        ended = [key for key, (start, _calls) in self._counts.items() if now - start >= key[1]]
+        for key in ended:
+            del self._counts[key]
 
 
 # The token a call was made with: (token id, org id, user id).
