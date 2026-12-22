@@ -10,7 +10,9 @@ import { toast } from "@/hooks/use-toast";
 import { refreshChatAudit } from "@/hooks/useCanAuditChats";
 import { ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER, type UserRole } from "@/lib/roles";
 
-const ROLES: { id: UserRole; label: string }[] = [
+interface RoleColumn { id: UserRole; label: string }
+
+const ROLES: RoleColumn[] = [
   { id: ROLE_VIEWER, label: "Viewer" },
   { id: ROLE_EDITOR, label: "Editor" },
   { id: ROLE_ADMIN, label: "Admin" },
@@ -30,6 +32,18 @@ const CATEGORY_ORDER = [
 
 const GRID = "grid grid-cols-[minmax(0,1fr)_5.75rem_5.75rem_5.75rem] gap-x-2 items-center";
 const EVERYONE = "everyone";
+// Runs Aurora starts itself. Matches AURORA_ID on the server, which checks them as an admin.
+const AURORA = "aurora";
+const AURORA_COLUMN: RoleColumn[] = [{ id: ROLE_ADMIN, label: "Aurora" }];
+const AURORA_GRID = "grid grid-cols-[minmax(0,1fr)_5.75rem] gap-x-2 items-center";
+
+function audienceNote(audience: string, teamName?: string): string {
+  if (audience === EVERYONE) return "These rules apply to everyone. A team can override them.";
+  if (audience === AURORA) {
+    return "Runs Aurora starts itself, like alert investigations and scheduled actions, can use every connector unless you change it here. Runs a person starts use that person's access.";
+  }
+  return `${teamName ?? "This team"} overrides everyone. A connector you have not changed still follows everyone.`;
+}
 
 interface Credential { id: string; label: string }
 interface Scope { id: string; label: string; credentials: Credential[] }
@@ -107,10 +121,10 @@ function cellKey(scopeId: string, roleId: string): string {
 }
 
 /** Grants the checks currently show. An open connector is every role, on every account. */
-function shownGrants(connector: Connector): Grant[] {
+function shownGrants(connector: Connector, roles: RoleColumn[]): Grant[] {
   if (!connector.limited) {
     return connector.scopes.flatMap((scope) =>
-      ROLES.map((role) => ({
+      roles.map((role) => ({
         scopeId: scope.id,
         credential: preferredCredential(scope),
         role: role.id,
@@ -137,8 +151,8 @@ function roleCheck(connector: Connector, roleId: string): boolean | "indetermina
   return "indeterminate";
 }
 
-function withCells(connector: Connector, updates: { scopeId: string; roleId: string; credential: string | null }[]): { limited: boolean; grants: Grant[] } {
-  const byCell = new Map(shownGrants(connector).map((g) => [cellKey(g.scopeId, g.role), g]));
+function withCells(connector: Connector, roles: RoleColumn[], updates: { scopeId: string; roleId: string; credential: string | null }[]): { limited: boolean; grants: Grant[] } {
+  const byCell = new Map(shownGrants(connector, roles).map((g) => [cellKey(g.scopeId, g.role), g]));
   for (const update of updates) {
     const key = cellKey(update.scopeId, update.roleId);
     if (update.credential == null) {
@@ -152,7 +166,7 @@ function withCells(connector: Connector, updates: { scopeId: string; roleId: str
     });
   }
   const open = connector.scopes.every((scope) =>
-    ROLES.every((role) => byCell.get(cellKey(scope.id, role.id))?.credential === preferredCredential(scope)),
+    roles.every((role) => byCell.get(cellKey(scope.id, role.id))?.credential === preferredCredential(scope)),
   );
   // Every role on full access is the open state, so chat mode keeps picking the identity
   if (open) return { limited: false, grants: [] };
@@ -229,9 +243,11 @@ function AccessCheck({
 }
 
 function ConnectorRows({
-  connector, disabled, onSave,
+  connector, roles, grid, disabled, onSave,
 }: {
   connector: Connector;
+  roles: RoleColumn[];
+  grid: string;
   disabled: boolean;
   onSave: (limited: boolean, grants: Grant[]) => void;
 }) {
@@ -240,13 +256,13 @@ function ConnectorRows({
   const perAccount = !permissions && !isFlat(connector) && connector.scopes.length > 1;
 
   function saveCells(updates: { scopeId: string; roleId: string; credential: string | null }[]) {
-    const next = withCells(connector, updates);
+    const next = withCells(connector, roles, updates);
     onSave(next.limited, next.grants);
   }
 
   return (
     <>
-      <div className={`${GRID} px-1 py-1.5 ${permissions ? "" : "border-b border-border/30"}`}>
+      <div className={`${grid} px-1 py-1.5 ${permissions ? "" : "border-b border-border/30"}`}>
         <div className="flex min-w-0 items-center gap-2">
           <ConnectorLogo id={connector.id} />
           <div className="min-w-0">
@@ -261,9 +277,9 @@ function ConnectorRows({
           </div>
         </div>
         {permissions ? (
-          ROLES.map((role) => <span key={role.id} />)
+          roles.map((role) => <span key={role.id} />)
         ) : (
-          ROLES.map((role) => (
+          roles.map((role) => (
             <AccessCheck
               key={role.id}
               checked={roleCheck(connector, role.id)}
@@ -282,15 +298,15 @@ function ConnectorRows({
       {permissions && connector.scopes.map((scope) => (
         <Fragment key={scope.id || "all"}>
           {scope.label && (
-            <div className={`${GRID} px-1 pt-1.5`}>
+            <div className={`${grid} px-1 pt-1.5`}>
               <span className={`truncate pl-8 text-xs ${scope.label.includes(" ") ? "text-foreground/80" : "font-mono tabular-nums text-foreground/80"}`}>{scope.label}</span>
-              <span /><span /><span />
+              {roles.map((role) => <span key={role.id} />)}
             </div>
           )}
           {permissionCredentials(scope).map((cred) => (
-            <div key={cred.id} className={`${GRID} px-1 py-0.5 border-b border-border/30`}>
+            <div key={cred.id} className={`${grid} px-1 py-0.5 border-b border-border/30`}>
               <span className="truncate pl-12 text-xs text-foreground/70">{cred.label}</span>
-              {ROLES.map((role) => (
+              {roles.map((role) => (
                 <AccessCheck
                   key={role.id}
                   checked={credentialChecked(connector, scope, role.id, cred.id)}
@@ -309,9 +325,9 @@ function ConnectorRows({
       ))}
 
       {perAccount && connector.scopes.map((scope) => (
-        <div key={scope.id || "all"} className={`${GRID} px-1 py-0.5 border-b border-border/30`}>
+        <div key={scope.id || "all"} className={`${grid} px-1 py-0.5 border-b border-border/30`}>
           <span className="truncate pl-8 text-xs text-muted-foreground">{scope.label || "All"}</span>
-          {ROLES.map((role) => (
+          {roles.map((role) => (
             <AccessCheck
               key={role.id}
               checked={isChecked(connector, scope.id, role.id)}
@@ -498,6 +514,8 @@ export default function ConnectorAccess() {
   const [publicLinks, setPublicLinks] = useState(false);
   const [shareByDefault, setShareByDefault] = useState(true);
   const [savingAudit, setSavingAudit] = useState(false);
+  const columns = audience === AURORA ? AURORA_COLUMN : ROLES;
+  const grid = audience === AURORA ? AURORA_GRID : GRID;
   const audienceRef = useRef(audience);
   audienceRef.current = audience;
 
@@ -559,9 +577,9 @@ export default function ConnectorAccess() {
   }, [load]);
 
   async function applyRole(roleId: string, on: boolean) {
-    const role = ROLES.find((item) => item.id === roleId);
+    const role = columns.find((item) => item.id === roleId);
     const changes = connectors.flatMap((connector) => {
-      const next = withCells(connector, connector.scopes.map((scope) => ({
+      const next = withCells(connector, columns, connector.scopes.map((scope) => ({
         scopeId: scope.id,
         roleId,
         credential: on ? preferredCredential(scope) : null,
@@ -675,9 +693,7 @@ export default function ConnectorAccess() {
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
-          {audience === EVERYONE
-            ? "These rules apply to everyone. A team can override them."
-            : `${teamName ?? "This team"} overrides everyone. A connector you have not changed still follows everyone.`}
+          {audienceNote(audience, teamName)}
         </p>
         <Select
           value={audience}
@@ -691,6 +707,7 @@ export default function ConnectorAccess() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={EVERYONE} className="text-xs">Everyone</SelectItem>
+            <SelectItem value={AURORA} className="text-xs">Aurora</SelectItem>
             {teams.map((team) => (
               <SelectItem key={team.id} value={team.id} className="text-xs">{team.name}</SelectItem>
             ))}
@@ -726,14 +743,14 @@ export default function ConnectorAccess() {
             />
           )}
       <p className="text-sm text-muted-foreground">
-        Check a role to let it use a connector. On AWS and GCP, uncheck Modify to leave read-only, or uncheck Read-only to remove access.
+        {audience === AURORA ? "Uncheck a connector to stop Aurora using it." : "Check a role to let it use a connector."} On AWS and GCP, uncheck Modify to leave read-only, or uncheck Read-only to remove access.
       </p>
 
       <div className="overflow-x-auto text-sm">
         <div className="min-w-[22rem]">
-          <div className={`${GRID} px-1 pb-2 text-xs font-medium text-muted-foreground border-b border-border`}>
+          <div className={`${grid} px-1 pb-2 text-xs font-medium text-muted-foreground border-b border-border`}>
             <span>Connector</span>
-            {ROLES.map((role) => (
+            {columns.map((role) => (
               <div key={role.id} className="flex flex-col items-center gap-0.5 whitespace-nowrap">
                 <span>{role.label}</span>
                 <span className="flex gap-1.5 text-[10px] font-normal">
@@ -769,6 +786,8 @@ export default function ConnectorAccess() {
                 <ConnectorRows
                   key={connector.id}
                   connector={connector}
+                  roles={columns}
+                  grid={grid}
                   disabled={saving !== null}
                   onSave={(limited, grants) => save(connector, limited, grants)}
                 />

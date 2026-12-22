@@ -7,7 +7,8 @@ which of the two it was. It is written once, when the session is created, and
 never from a request: ``ui_state`` can be edited by the chat's owner and is
 replaced when a run is continued, so audit views must not read it for this.
 
-This changes what is recorded and shown, not what a run may access.
+The same rule decides whose connector access a run uses: a run Aurora started is
+checked as the Aurora team (``connector_access.aurora_access``).
 """
 
 from typing import Any, Dict, Optional
@@ -28,6 +29,9 @@ PERSON_SOURCES = (
 def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     """True when nobody asked for this run. A run that doesn't say what started it stays the person's."""
     meta = trigger_metadata or {}
+    # Started by the agent from inside one of Aurora's own runs.
+    if meta.get("access_as") == AURORA_ID:
+        return True
     source = meta.get("source")
     if not source or source in PERSON_SOURCES or meta.get("trigger") == "manual":
         return False

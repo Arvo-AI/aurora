@@ -2,6 +2,9 @@
 
 No rows means everyone. A team's rows for a connector replace the everyone
 rules for members of that team. A connector the team has not saved still follows everyone.
+
+Aurora is a team of its own (``AURORA_ID``) with no members, used by the runs it
+starts itself. It does not follow everyone: a connector it has no rows for is open.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from typing import Iterable, Optional
 
 from utils.auth import ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER
 from utils.log_sanitizer import sanitize
+from utils.run_identity import AURORA_ID, AURORA_NAME, started_by_aurora
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +41,8 @@ def _missing_relation(exc: BaseException) -> bool:
     return False
 
 # A background chat can pin this so every access_for() in the task uses it.
-# Slack senders with no Aurora account are checked as a general viewer.
+# Slack senders with no Aurora account are checked as a general viewer, and
+# runs Aurora starts itself as the Aurora team.
 _ACCESS_OVERRIDE: contextvars.ContextVar[Optional["Access"]] = contextvars.ContextVar(
     "connector_access_override", default=None,
 )
@@ -250,6 +255,10 @@ class Access:
         # A failed read. Empty grants mean unlimited, so this has to be separate.
         self.unavailable = unavailable
 
+    @property
+    def is_aurora(self) -> bool:
+        return AURORA_ID in self.team_ids
+
     def credentials(self, connector: str, scope_id: str = "") -> Optional[frozenset]:
         if self.unavailable:
             return frozenset()
@@ -267,6 +276,8 @@ class Access:
 
     def checked_as(self, team_names: dict | None = None) -> str:
         """'general viewer' with no team, or 'Database viewer' for a team member."""
+        if self.is_aurora:
+            return AURORA_NAME
         role = _role_phrase(self.roles)
         names = team_names or {}
         # The label is who they are, even when this connector still follows everyone.
@@ -372,9 +383,13 @@ def pop_connector_access(token) -> None:
 
 
 def pinned_roles() -> list | None:
-    """Roles from a pinned Access, or None when this task uses the real user."""
+    """A Slack guest's roles, or None when this task uses the real user.
+
+    Also None for Aurora's own runs: only their connectors differ, and memory
+    and audit checks keep using the account the run belongs to.
+    """
     override = _ACCESS_OVERRIDE.get()
-    if override is None:
+    if override is None or override.is_aurora:
         return None
     return list(override.roles)
 
@@ -387,6 +402,40 @@ def pin_sender_access(user_id: str, access_as: str | None):
         yield
         return
     token = push_connector_access(general_viewer_access(user_id))
+    try:
+        yield
+    finally:
+        pop_connector_access(token)
+
+
+def aurora_access(user_id: str) -> "Access":
+    """What Aurora may use when it starts a run: everything an admin has not limited for it."""
+    try:
+        rules = load_team_grants(user_id, AURORA_ID)
+    except GrantLoadError:
+        return Access([], [ROLE_ADMIN], [], [AURORA_ID], unavailable=True)
+    return Access([], [ROLE_ADMIN], rules, [AURORA_ID])
+
+
+def running_as_aurora() -> bool:
+    override = _ACCESS_OVERRIDE.get()
+    return override is not None and override.is_aurora
+
+
+def run_access(user_id: str, trigger_metadata: dict | None) -> Optional["Access"]:
+    """The Access to pin for a background run: a Slack guest's, Aurora's, or None for the user's own."""
+    if (trigger_metadata or {}).get("access_as") == "general_viewer":
+        return general_viewer_access(user_id)
+    return aurora_access(user_id) if started_by_aurora(trigger_metadata) else None
+
+
+@contextmanager
+def pin_run_access(user_id: str, trigger_metadata: dict | None):
+    access = run_access(user_id, trigger_metadata)
+    if access is None:
+        yield
+        return
+    token = push_connector_access(access)
     try:
         yield
     finally:
@@ -468,8 +517,11 @@ def _role_phrase(roles: Iterable[str]) -> str:
 def denial_message(connector: str, audience: str) -> str:
     """What the tool tells the model when this caller cannot use the connector."""
     who = f" as {_article(audience)} {audience}" if audience else ""
+    subject = "Aurora doesn't" if audience == AURORA_NAME else "You don't"
+    if audience == AURORA_NAME:
+        who = " when it runs by itself"
     return (
-        f"You don't have access to {connector}{who}. "
+        f"{subject} have access to {connector}{who}. "
         "Ask an admin to change this permission in org Settings, on the Access tab."
     )
 
@@ -502,6 +554,8 @@ def _article(word: str) -> str:
 def describe_caller(user_id: str) -> str:
     """This person's Aurora level and team, for the prompt."""
     override = _ACCESS_OVERRIDE.get()
+    if running_as_aurora():
+        return "Aurora started this run by itself. No person is asking."
     # A Slack guest keeps the connector owner's id. The pin is who they are.
     if override is not None:
         level = _role_phrase(override.roles) or "viewer"

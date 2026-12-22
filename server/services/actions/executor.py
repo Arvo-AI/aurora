@@ -109,6 +109,11 @@ def dispatch_action(
     # What started it (schedule, on_incident, ...). Absent when a person ran it.
     if trigger_context.get("source"):
         trigger_meta["trigger"] = trigger_context["source"]
+    from utils.auth.connector_access import running_as_aurora
+    from utils.run_identity import AURORA_ID
+    # Started by the agent from inside one of Aurora's own runs.
+    if running_as_aurora():
+        trigger_meta["access_as"] = AURORA_ID
     # Read by the background task to pick the monitor model.
     if (action.get("trigger_config") or {}).get("monitor") is True:
         trigger_meta["monitor"] = True

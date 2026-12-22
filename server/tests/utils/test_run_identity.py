@@ -29,6 +29,11 @@ def test_rule(meta, _run, expected):
     assert started_by_aurora(meta) is expected
 
 
+def test_a_run_started_inside_auroras_own_run_is_auroras():
+    assert started_by_aurora({"source": "chat", "access_as": "aurora"}) is True
+    assert started_by_aurora({"source": "slack", "access_as": "general_viewer"}) is False
+
+
 def test_no_metadata_is_the_person():
     assert started_by_aurora(None) is False
 
