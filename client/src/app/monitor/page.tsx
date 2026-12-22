@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useState } from 'react';
 import { useUrlParam } from '@/hooks/useUrlParam';
-import { ShieldCheck, BookOpen, MessagesSquare, DollarSign, ToggleRight } from 'lucide-react';
+import { ShieldCheck, BookOpen, MessagesSquare, DollarSign, ToggleRight, KeyRound } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuthHooks';
 import { isAdmin } from '@/lib/roles';
 import { FilterBar, PageHeader, PageShell, TabBar } from '@/components/page/PageShell';
@@ -11,6 +11,7 @@ import AuditTab from './components/audit-tab';
 import ArtifactsTab from './components/artifacts-tab';
 import ChatsTab from './components/chats-tab';
 import FeaturesTab from './components/features-tab';
+import TokensTab from './components/tokens-tab';
 import { PeriodFilter } from './components/audit-controls';
 
 // The charts are heavy and only admins open them: loaded when the tab is.
@@ -25,6 +26,8 @@ const TABS = [
   { id: 'usage', label: 'Usage', icon: DollarSign, adminOnly: true },
   // Every feature that can be turned on or off, in one list. Admins only, like Usage.
   { id: 'features', label: 'Features', icon: ToggleRight, adminOnly: true },
+  // Who holds an MCP token and what each one ran. Admins only, like the org-wide token list.
+  { id: 'tokens', label: 'MCP Tokens', icon: KeyRound, adminOnly: true },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -79,6 +82,7 @@ export default function MonitorPage() {
         {tab === 'memory' && <ArtifactsTab />}
         {tab === 'audit' && <AuditTab period={period} onPeriod={setPeriod} />}
         {tab === 'features' && admin && <FeaturesTab />}
+        {tab === 'tokens' && admin && <TokensTab period={period} onPeriod={setPeriod} />}
         {tab === 'usage' && admin && (
           <>
             <FilterBar>

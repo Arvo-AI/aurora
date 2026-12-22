@@ -22,6 +22,7 @@ from .registry import (
     parse_and_cache_connector_status,
     search_dispatch_entries,
 )
+from .activity import mark_refused
 from .response import truncate_payload
 
 logger = logging.getLogger(__name__)
@@ -151,12 +152,14 @@ async def _do_call_tool(
 ) -> Dict[str, Any]:
     entry = find_dispatch_entry(name)
     if entry is None:
+        mark_refused()
         return {
             "error": "tool_not_allowlisted",
             "name": name,
             "hint": "Use search_tools to discover callable tool names.",
         }
     if not dispatch_entry_visible(entry, user_id):
+        mark_refused()
         return {
             "error": "not_connected",
             "name": name,
@@ -167,6 +170,7 @@ async def _do_call_tool(
     args = dict(args or {})
     path, err = _build_path(entry, args)
     if err is not None:
+        mark_refused()
         return err
 
     body, params = _split_body_query(args, entry.body_keys)

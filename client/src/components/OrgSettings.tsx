@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
+import { useUrlParam } from "@/hooks/useUrlParam";
 import OrgOverview from "@/app/org/components/OrgOverview";
 import OrgMembers from "@/app/org/components/OrgMembers";
 import OrgInvitations from "@/app/org/components/OrgInvitations";
@@ -57,6 +58,9 @@ export function OrgSettings({ showAlerting = true }: Readonly<{ showAlerting?: b
   const isAdmin = checkAdmin(user?.role);
   // SSO config is admin-only (backend enforces org:manage too)
   const orgTabs = isAdmin ? [...BASE_ORG_TABS, "access", "sso"] : BASE_ORG_TABS;
+  // In the URL (?org=mcp) so a link can open a tab, e.g. Activity's "Manage tokens".
+  const [orgTabParam, setOrgTab] = useUrlParam("org", "overview");
+  const orgTab = orgTabs.includes(orgTabParam) ? orgTabParam : "overview";
   const editingNameRef = React.useRef(false);
   editingNameRef.current = editingName;
 
@@ -188,7 +192,7 @@ export function OrgSettings({ showAlerting = true }: Readonly<{ showAlerting?: b
       </div>
 
       {/* Org tabs */}
-      <Tabs defaultValue="overview" className="w-full">
+      <Tabs value={orgTab} onValueChange={setOrgTab} className="w-full">
         <div className="border-b border-border mb-6">
           <TabsList className="h-auto p-0 bg-transparent rounded-none gap-5">
             {orgTabs.map((tab) => (

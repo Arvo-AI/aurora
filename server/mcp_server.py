@@ -394,6 +394,43 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 
 
 # ---------------------------------------------------------------------------
+# Every tool call is recorded against its token, for admins to read
+# (aurora_mcp/activity.py). Re-registered for the reason given above.
+# ---------------------------------------------------------------------------
+
+from aurora_mcp.activity import run_recorded, write_call  # noqa: E402
+
+
+def _write_call(digest: str, tool: str, outcome: str, duration_ms: int) -> None:
+    pool = _get_pool()
+    conn = pool.getconn()
+    ok = False
+    try:
+        write_call(conn, digest, tool, outcome, duration_ms)
+        ok = True
+    finally:
+        if not ok:
+            conn.rollback()
+        pool.putconn(conn, close=not ok)
+
+
+async def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
+    try:
+        token = _current_bearer_token.get()
+    except LookupError:
+        return  # no token: the call was refused before it reached a tool
+    await asyncio.to_thread(_write_call, token_digest(token), tool, outcome, duration_ms)
+
+
+_original_call_tool = mcp.call_tool  # bound method captured before re-register
+
+
+@mcp._mcp_server.call_tool(validate_input=False)
+async def _recorded_call_tool(name: str, arguments: Dict[str, Any]):  # type: ignore[no-redef]
+    return await run_recorded(_original_call_tool, name, arguments, _record_call)
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 

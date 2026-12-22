@@ -4,6 +4,19 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { Plus, Trash2, Copy, Loader2, Key, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
 import { getEnv } from "@/lib/env";
@@ -17,6 +30,7 @@ interface McpToken {
   expires_at: string | null;
   status: string;
   access: "full" | "read_only";
+  note: string | null;
   owner_email: string | null;
   owner_name: string | null;
   owner_role: string | null;
@@ -29,6 +43,62 @@ const ACCESS_OPTIONS: { value: Access; label: string; hint: string }[] = [
   { value: "full", label: "Your role", hint: "Can do what you can do in Aurora. Follows your role if it changes." },
   { value: "read_only", label: "Read-only", hint: "Limited to what a Viewer can do, whatever your role." },
 ];
+
+const NOTE_MAX = 500;
+
+// Days until a new token stops working; null never expires.
+const LIFETIME_OPTIONS: { days: number | null; label: string }[] = [
+  { days: 30, label: "30 days" },
+  { days: 90, label: "90 days" },
+  { days: 365, label: "1 year" },
+  { days: null, label: "Never" },
+];
+const DEFAULT_LIFETIME = 90;
+
+function formatDate(iso: string | null) {
+  if (!iso) return "--";
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function lifetimeHint(days: number | null) {
+  if (days === null) return "Never expires: whoever holds it keeps access until someone revokes it.";
+  return `Stops working on ${formatDate(new Date(Date.now() + days * 86_400_000).toISOString())}.`;
+}
+
+function RevokeButton({ token, busy, onRevoke }: Readonly<{ token: McpToken; busy: boolean; onRevoke: () => void }>) {
+  const whose = token.is_mine ? "your" : `${token.owner_name || token.owner_email || "its owner"}'s`;
+  const label = `Revoke ${whose} token “${token.name}”`;
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="h-8 w-8 text-muted-foreground hover:text-red-600"
+          title={label}
+          aria-label={label}
+          disabled={busy}
+        >
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Revoke this token?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Every MCP client using {whose} token “{token.name}” loses access to Aurora at once. This can&apos;t be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={onRevoke} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+            Revoke
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
 
 function ownerLine(t: McpToken) {
   if (!t.owner_email) return "Owner no longer in this organization";
@@ -43,6 +113,8 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
   const [creating, setCreating] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
   const [newTokenAccess, setNewTokenAccess] = useState<Access>("full");
+  const [newTokenNote, setNewTokenNote] = useState("");
+  const [newTokenLifetime, setNewTokenLifetime] = useState<number | null>(DEFAULT_LIFETIME);
   const [showOrg, setShowOrg] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -81,14 +153,21 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
     setShowOrg(org);
   }
 
+  const canCreate = Boolean(newTokenName.trim() && newTokenNote.trim());
+
   async function createToken() {
-    if (!newTokenName.trim()) return;
+    if (!canCreate) return;
     setCreating(true);
     try {
       const res = await fetch("/api/mcp/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newTokenName.trim(), access: newTokenAccess }),
+        body: JSON.stringify({
+          name: newTokenName.trim(),
+          access: newTokenAccess,
+          note: newTokenNote.trim(),
+          expires_days: newTokenLifetime,
+        }),
       });
       const data = await res.json();
       if (res.ok && data.token) {
@@ -104,12 +183,12 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
     }
   }
 
-  async function revokeToken(id: number, mine: boolean) {
-    setRevoking(id);
+  async function revokeToken(t: McpToken) {
+    setRevoking(t.id);
     try {
-      const res = await fetch(`/api/mcp/tokens/${id}${mine ? "" : "?scope=org"}`, { method: "DELETE" });
+      const res = await fetch(`/api/mcp/tokens/${t.id}${t.is_mine ? "" : "?scope=org"}`, { method: "DELETE" });
       if (res.ok) {
-        toast({ title: "Token revoked" });
+        toast({ title: `Revoked “${t.name}”` });
         fetchTokens();
       } else {
         toast({ title: "Failed to revoke token", variant: "destructive" });
@@ -154,15 +233,12 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
     if (!open) {
       setNewTokenName("");
       setNewTokenAccess("full");
+      setNewTokenNote("");
+      setNewTokenLifetime(DEFAULT_LIFETIME);
       setCreatedToken(null);
       setCopiedToken(false);
       setCopiedConfig(false);
     }
-  }
-
-  function formatDate(iso: string | null) {
-    if (!iso) return "--";
-    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   }
 
   function renderTokens() {
@@ -187,7 +263,9 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
         <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
           <Key className="h-8 w-8 mb-2 opacity-40" />
           <p className="text-sm">{showOrg ? "No API tokens in this organization yet" : "No API tokens yet"}</p>
-          <p className="text-xs mt-1">Generate a token to connect MCP clients to Aurora</p>
+          <p className="text-xs mt-1">
+            {isAdmin ? "Generate a token to connect MCP clients to Aurora" : "Only admins can generate tokens"}
+          </p>
         </div>
       );
     }
@@ -209,6 +287,11 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                 {t.access === "read_only" ? "Read-only" : `Acts as ${t.owner_role ?? "owner"}`}
               </span>
             </div>
+            {t.note && (
+              <div className="text-xs text-muted-foreground line-clamp-2 break-words" title={t.note}>
+                {t.note}
+              </div>
+            )}
             {showOrg && (
               <div className="text-xs text-muted-foreground truncate">
                 {ownerLine(t)}
@@ -218,20 +301,11 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
               <span className="font-mono">{t.token_preview}</span>
               <span>Created {formatDate(t.created_at)}</span>
               {t.last_used_at && <span>Last used {formatDate(t.last_used_at)}</span>}
-              {t.expires_at && <span>Expires {formatDate(t.expires_at)}</span>}
+              {t.status === "active" && <span>{t.expires_at ? `Expires ${formatDate(t.expires_at)}` : "Never expires"}</span>}
             </div>
           </div>
           {t.status === "active" && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-8 w-8 text-muted-foreground hover:text-red-600"
-              title={t.is_mine ? "Revoke token" : `Revoke ${t.owner_email ?? "this member"}'s token`}
-              onClick={() => revokeToken(t.id, t.is_mine)}
-              disabled={revoking === t.id}
-            >
-              {revoking === t.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-            </Button>
+            <RevokeButton token={t} busy={revoking === t.id} onRevoke={() => revokeToken(t)} />
           )}
         </div>
       ))}
@@ -246,7 +320,8 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
           <h3 className="text-sm font-medium">MCP API Tokens</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
             Generate tokens for MCP clients (Claude Desktop, Cursor, etc.) to access Aurora.
-            A token acts as the person who created it, with their role.
+            A token acts as the person who created it.
+            {!isAdmin && " Only admins can generate tokens; you can still revoke your own."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -265,6 +340,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
             ))}
           </div>
         )}
+        {isAdmin && (
         <Dialog open={dialogOpen} onOpenChange={handleDialogClose}>
           <DialogTrigger asChild>
             <Button size="sm" className="gap-1.5">
@@ -272,13 +348,19 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
               Generate Token
             </Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-2xl overflow-hidden">
+          <DialogContent
+            className="sm:max-w-2xl overflow-hidden"
+            // The token is shown once: only Done or the close button dismiss it.
+            onEscapeKeyDown={(e) => { if (createdToken) e.preventDefault(); }}
+            onInteractOutside={(e) => { if (createdToken) e.preventDefault(); }}
+          >
             {createdToken ? (
               <>
                 <DialogHeader>
                   <DialogTitle>Token Created</DialogTitle>
                   <DialogDescription>
                     Copy the configuration below into your MCP client. The token will not be shown again.
+                    {" "}{lifetimeHint(newTokenLifetime)}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
@@ -299,6 +381,8 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                       variant="ghost"
                       className="absolute top-1.5 right-1.5 h-7 w-7"
                       onClick={() => copyConfig(createdToken)}
+                      title="Copy configuration"
+                      aria-label="Copy configuration"
                     >
                       {copiedConfig ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
                     </Button>
@@ -319,30 +403,67 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                     Give this token a name to identify where it is used.
                   </DialogDescription>
                 </DialogHeader>
-                <Input
-                  placeholder="e.g. My Cursor IDE"
-                  value={newTokenName}
-                  onChange={(e) => setNewTokenName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") createToken(); }}
-                  autoFocus
-                />
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {ACCESS_OPTIONS.map((o) => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      onClick={() => setNewTokenAccess(o.value)}
-                      aria-pressed={newTokenAccess === o.value}
-                      className={`rounded-md border p-3 text-left ${newTokenAccess === o.value ? "border-foreground bg-muted" : "hover:bg-muted/50"}`}
-                    >
-                      <div className="text-sm font-medium">{o.label}</div>
-                      <div className="text-xs text-muted-foreground mt-0.5">{o.hint}</div>
-                    </button>
-                  ))}
+                <div className="space-y-1.5">
+                  <Label htmlFor="mcp-token-name">Name</Label>
+                  <Input
+                    id="mcp-token-name"
+                    placeholder="e.g. My Cursor IDE"
+                    value={newTokenName}
+                    onChange={(e) => setNewTokenName(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mcp-token-note">What it is for</Label>
+                  <Textarea
+                    id="mcp-token-note"
+                    placeholder="e.g. Cursor on my work laptop, to look up incidents while on call"
+                    value={newTokenNote}
+                    onChange={(e) => setNewTokenNote(e.target.value)}
+                    maxLength={NOTE_MAX}
+                    rows={2}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-sm font-medium">Expires after</div>
+                  <div className="flex rounded-md border text-xs overflow-hidden w-fit">
+                    {LIFETIME_OPTIONS.map((o) => (
+                      <button
+                        key={o.label}
+                        type="button"
+                        onClick={() => setNewTokenLifetime(o.days)}
+                        aria-pressed={newTokenLifetime === o.days}
+                        className={`px-3 py-1.5 ${newTokenLifetime === o.days ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50"}`}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {lifetimeHint(newTokenLifetime)}
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-sm font-medium">Access</div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {ACCESS_OPTIONS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        onClick={() => setNewTokenAccess(o.value)}
+                        aria-pressed={newTokenAccess === o.value}
+                        className={`rounded-md border p-3 text-left ${newTokenAccess === o.value ? "border-foreground bg-muted" : "hover:bg-muted/50"}`}
+                      >
+                        <div className="text-sm font-medium">{o.label}</div>
+                        <div className="text-xs text-muted-foreground mt-0.5">{o.hint}</div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => handleDialogClose(false)}>Cancel</Button>
-                  <Button onClick={createToken} disabled={creating || !newTokenName.trim()}>
+                  <Button onClick={createToken} disabled={creating || !canCreate}>
                     {creating && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
                     Generate
                   </Button>
@@ -351,6 +472,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
             )}
           </DialogContent>
         </Dialog>
+        )}
         </div>
       </div>
 

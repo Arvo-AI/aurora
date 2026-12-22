@@ -116,7 +116,14 @@ def db(db_session):
                 created_at TIMESTAMP DEFAULT NOW(), last_used_at TIMESTAMP,
                 expires_at TIMESTAMP,
                 status TEXT DEFAULT 'active',
-                access TEXT NOT NULL DEFAULT 'full'
+                access TEXT NOT NULL DEFAULT 'full',
+                note TEXT
+            );
+            CREATE TEMP TABLE mcp_token_calls (
+                id BIGSERIAL PRIMARY KEY, token_id INTEGER NOT NULL REFERENCES mcp_tokens(id),
+                org_id VARCHAR(255) NOT NULL, user_id TEXT NOT NULL, tool TEXT NOT NULL,
+                outcome TEXT NOT NULL, duration_ms INTEGER,
+                called_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
         """)
         cur.executemany(
@@ -160,9 +167,24 @@ def _as(user_id, org_id=ORG, **extra):
 
 
 def _create(client, user_id, name="t", **body):
-    resp = client.post("/api/mcp/tokens", json={"name": name, **body}, headers=_as(user_id))
+    body = {"name": name, "note": "for the tests", **body}
+    resp = client.post("/api/mcp/tokens", json=body, headers=_as(user_id))
     assert resp.status_code == 201, resp.get_json()
     return resp.get_json()
+
+
+def _held(db, user_id, name, access="full"):
+    """A token the member already holds: made before creation was admin-only,
+    or inserted directly on a self-hosted install."""
+    with db.cursor() as cur:
+        cur.execute(
+            "INSERT INTO mcp_tokens (token, user_id, org_id, name, access) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (f"sha256:{user_id}:{name}", user_id, ORG, name, access),
+        )
+        token_id = cur.fetchone()[0]
+    db.commit()
+    return token_id
 
 
 def _status(db, token_id):
@@ -172,8 +194,8 @@ def _status(db, token_id):
 
 
 def test_admin_sees_every_token_in_the_org_with_its_owner(client, db):
-    _create(client, ADMIN, "admin laptop")
-    created = _create(client, EDITOR, "editor cursor", access="read_only")
+    created = _create(client, ADMIN, "admin laptop", access="read_only")
+    _held(db, EDITOR, "editor cursor")
 
     resp = client.get("/api/mcp/tokens/org", headers=_as(ADMIN))
 
@@ -183,9 +205,10 @@ def test_admin_sees_every_token_in_the_org_with_its_owner(client, db):
     theirs = by_name["editor cursor"]
     assert theirs["owner_email"] == "editor@example.com"
     assert theirs["owner_role"] == "editor"
-    assert theirs["access"] == "read_only"
+    assert theirs["access"] == "full"
     assert theirs["is_mine"] is False
     assert by_name["admin laptop"]["is_mine"] is True
+    assert by_name["admin laptop"]["access"] == "read_only"
     from utils.auth.service_tokens import token_digest
     with db.cursor() as cur:
         # Created without a lifetime, so it does not expire.
@@ -196,9 +219,9 @@ def test_admin_sees_every_token_in_the_org_with_its_owner(client, db):
     assert created["token"] not in resp.get_data(as_text=True)
 
 
-def test_a_non_admin_cannot_list_other_members_tokens(client):
+def test_a_non_admin_cannot_list_other_members_tokens(client, db):
     _create(client, ADMIN, "admin laptop")
-    _create(client, EDITOR, "mine")
+    _held(db, EDITOR, "mine")
 
     assert client.get("/api/mcp/tokens/org", headers=_as(EDITOR)).status_code == 403
     assert client.get("/api/mcp/tokens/org", headers=_as(VIEWER)).status_code == 403
@@ -208,7 +231,7 @@ def test_a_non_admin_cannot_list_other_members_tokens(client):
 
 
 def test_an_admin_of_another_org_sees_and_revokes_nothing_here(client, db):
-    token_id = _create(client, EDITOR, "editor cursor")["id"]
+    token_id = _held(db, EDITOR, "editor cursor")
 
     listed = client.get("/api/mcp/tokens/org", headers=_as(OUTSIDER, OTHER_ORG))
     assert listed.get_json()["tokens"] == []
@@ -219,7 +242,7 @@ def test_an_admin_of_another_org_sees_and_revokes_nothing_here(client, db):
 
 
 def test_admin_can_revoke_another_members_token(client, db):
-    token_id = _create(client, EDITOR, "editor cursor")["id"]
+    token_id = _held(db, EDITOR, "editor cursor")
 
     resp = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(ADMIN))
 
@@ -228,7 +251,7 @@ def test_admin_can_revoke_another_members_token(client, db):
 
 
 def test_an_editor_cannot_revoke_another_members_token(client, db):
-    token_id = _create(client, EDITOR, "editor cursor")["id"]
+    token_id = _held(db, EDITOR, "editor cursor")
 
     as_owner = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(EDITOR_2))
     as_admin = client.delete(f"/api/mcp/tokens/org/{token_id}", headers=_as(EDITOR_2))
@@ -238,7 +261,7 @@ def test_an_editor_cannot_revoke_another_members_token(client, db):
 
 
 def test_a_token_past_its_expiry_is_listed_as_expired(client, db):
-    token_id = _create(client, EDITOR, "old")["id"]
+    token_id = _held(db, EDITOR, "old")
     with db.cursor() as cur:
         cur.execute("UPDATE mcp_tokens SET expires_at = NOW() - INTERVAL '1 day' WHERE id = %s", (token_id,))
     db.commit()
@@ -249,9 +272,52 @@ def test_a_token_past_its_expiry_is_listed_as_expired(client, db):
 
 
 def test_an_unknown_access_level_is_refused(client):
-    resp = client.post("/api/mcp/tokens", json={"name": "t", "access": "admin"}, headers=_as(EDITOR))
+    resp = client.post("/api/mcp/tokens", json={"name": "t", "access": "admin"}, headers=_as(ADMIN))
 
     assert resp.status_code == 400
+
+
+def test_a_token_carries_its_note_and_lifetime(client, db):
+    created = _create(client, ADMIN, "admin laptop", note="  Cursor, incident reads  ", expires_days=90)
+
+    listed = client.get("/api/mcp/tokens", headers=_as(ADMIN)).get_json()["tokens"]
+
+    assert listed[0]["note"] == created["note"] == "Cursor, incident reads"
+    with db.cursor() as cur:
+        cur.execute("SELECT expires_at - NOW() FROM mcp_tokens WHERE id = %s", (created["id"],))
+        left = cur.fetchone()[0]
+    assert 89 <= left.days <= 90
+
+
+@pytest.mark.parametrize("note", [None, "", "   ", 42, "x" * 501])
+def test_a_token_without_a_usable_note_is_refused(client, db, note):
+    resp = client.post("/api/mcp/tokens", json={"name": "t", "note": note}, headers=_as(ADMIN))
+
+    assert resp.status_code == 400
+    with db.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM mcp_tokens")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("member", [EDITOR, VIEWER])
+def test_only_an_admin_can_generate_a_token(client, db, member):
+    resp = client.post("/api/mcp/tokens", json={"name": "t"}, headers=_as(member))
+
+    assert resp.status_code == 403
+    with db.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM mcp_tokens")
+        assert cur.fetchone()[0] == 0
+
+
+def test_a_member_still_lists_and_revokes_a_token_they_hold(client, db):
+    token_id = _held(db, EDITOR, "editor cursor")
+
+    listed = client.get("/api/mcp/tokens", headers=_as(EDITOR)).get_json()["tokens"]
+    revoked = client.delete(f"/api/mcp/tokens/{token_id}", headers=_as(EDITOR))
+
+    assert [t["name"] for t in listed] == ["editor cursor"]
+    assert revoked.status_code == 200
+    assert _status(db, token_id) == "revoked"
 
 
 def test_a_read_only_token_cannot_mint_or_revoke_tokens(client, db):
@@ -266,6 +332,92 @@ def test_a_read_only_token_cannot_mint_or_revoke_tokens(client, db):
     assert (minted.status_code, revoked.status_code, org_list.status_code) == (403, 403, 403)
     assert org_revoked.status_code == 403
     assert _status(db, token_id) == "active"
+
+
+def _called(db, token_id, user_id, tool, outcome="ok", days_ago=0, org_id=ORG):
+    with db.cursor() as cur:
+        cur.execute(
+            "INSERT INTO mcp_token_calls (token_id, org_id, user_id, tool, outcome, duration_ms, called_at) "
+            "VALUES (%s, %s, %s, %s, %s, 12, NOW() - make_interval(days => %s))",
+            (token_id, org_id, user_id, tool, outcome, days_ago),
+        )
+    db.commit()
+
+
+def _activity(client, user_id=ADMIN, org_id=ORG, **params):
+    return client.get("/api/mcp/tokens/activity", query_string=params, headers=_as(user_id, org_id))
+
+
+def test_admin_sees_what_each_token_ran(client, db):
+    mine = _create(client, ADMIN, "admin laptop")["id"]
+    theirs = _held(db, EDITOR, "editor cursor")
+    _called(db, theirs, EDITOR, "list_incidents")
+    _called(db, theirs, EDITOR, "call_tool:terraform_apply", "refused")
+    _called(db, theirs, EDITOR, "get_incident", "error")
+    _called(db, theirs, EDITOR, "list_incidents", days_ago=40)
+
+    resp = _activity(client, period="30d")
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    by_id = {t["id"]: t for t in body["tokens"]}
+    assert (by_id[theirs]["calls"], by_id[theirs]["errors"], by_id[theirs]["refused"]) == (3, 1, 1)
+    assert by_id[theirs]["owner_email"] == "editor@example.com"
+    assert by_id[mine]["calls"] == 0
+    assert by_id[mine]["note"] == "for the tests"
+    assert [t["id"] for t in body["tokens"]][0] == theirs
+    assert [c["tool"] for c in body["calls"]] == ["get_incident", "call_tool:terraform_apply", "list_incidents"]
+    assert body["calls"][0]["token_name"] == "editor cursor"
+
+    ninety = _activity(client, period="90d").get_json()
+    assert {t["id"]: t["calls"] for t in ninety["tokens"]}[theirs] == 4
+
+
+def test_activity_can_be_narrowed_to_one_token(client, db):
+    a = _held(db, EDITOR, "a")
+    b = _held(db, EDITOR_2, "b")
+    _called(db, a, EDITOR, "list_incidents")
+    _called(db, b, EDITOR_2, "get_incident")
+
+    calls = _activity(client, token_id=str(b)).get_json()["calls"]
+
+    assert [c["tool"] for c in calls] == ["get_incident"]
+
+
+def test_a_revoked_token_is_listed_only_while_it_has_calls_in_the_period(client, db):
+    used = _held(db, EDITOR, "used then revoked")
+    _held(db, EDITOR, "revoked unused")
+    _called(db, used, EDITOR, "list_incidents")
+    with db.cursor() as cur:
+        cur.execute("UPDATE mcp_tokens SET status = 'revoked'")
+    db.commit()
+
+    names = [t["name"] for t in _activity(client).get_json()["tokens"]]
+
+    assert names == ["used then revoked"]
+
+
+def test_activity_stays_in_its_org(client, db):
+    here = _held(db, EDITOR, "here")
+    _called(db, here, EDITOR, "list_incidents")
+
+    body = _activity(client, OUTSIDER, OTHER_ORG).get_json()
+
+    assert (body["tokens"], body["calls"]) == ([], [])
+
+
+@pytest.mark.parametrize("member", [EDITOR, VIEWER])
+def test_only_an_admin_sees_token_activity(client, member):
+    assert _activity(client, member).status_code == 403
+
+
+@pytest.mark.parametrize("params", [{"period": "1y"}, {"token_id": "1 OR 1=1"}])
+def test_a_bad_activity_filter_is_refused(client, params):
+    assert _activity(client, **params).status_code == 400
+
+
+def test_a_read_only_token_cannot_read_token_activity(client):
+    assert client.get("/api/mcp/tokens/activity", headers=_as(ADMIN, **CAP)).status_code == 403
 
 
 # ---------------------------------------------------------------------------
