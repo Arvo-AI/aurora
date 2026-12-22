@@ -145,8 +145,11 @@ def db(db_session):
                 outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error', 'refused')),
                 duration_ms INTEGER, called_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            CREATE TEMP TABLE users (id TEXT PRIMARY KEY, org_id VARCHAR(255));
+            INSERT INTO users VALUES ('u-1', 'org-1'), ('u-2', 'org-2');
             INSERT INTO mcp_tokens (token, user_id, org_id) VALUES
-                ('sha256:a', 'u-1', 'org-1'), ('sha256:b', 'u-2', 'org-2');
+                ('sha256:a', 'u-1', 'org-1'), ('sha256:b', 'u-2', 'org-2'),
+                ('sha256:gone', 'u-gone', 'org-1');
             INSERT INTO mcp_tokens (token, user_id, org_id, status, expires_at) VALUES
                 ('sha256:revoked', 'u-1', 'org-1', 'revoked', NULL),
                 ('sha256:expired', 'u-1', 'org-1', 'active', NOW() - INTERVAL '1 day');
@@ -166,7 +169,7 @@ def test_a_live_token_is_identified_with_its_org_and_owner(db):
     assert identify(db, "sha256:a") == (1, "org-1", "u-1")
 
 
-@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired"])
+@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired", "sha256:gone"])
 def test_an_unknown_or_dead_token_is_not_identified(db, digest):
     assert identify(db, digest) is None
 

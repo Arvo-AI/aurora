@@ -120,8 +120,9 @@ def identify(conn, digest: str) -> Optional[Caller]:
         _bound_waits(cur)
         cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
         cur.execute(
-            "SELECT id, org_id, user_id FROM mcp_tokens WHERE token = %s AND status = 'active' "
-            "AND (expires_at IS NULL OR expires_at > NOW())",
+            "SELECT t.id, t.org_id, t.user_id FROM mcp_tokens t WHERE t.token = %s AND t.status = 'active' "
+            "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
+            "AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id AND u.org_id = t.org_id)",
             (digest,),
         )
         row = cur.fetchone()
