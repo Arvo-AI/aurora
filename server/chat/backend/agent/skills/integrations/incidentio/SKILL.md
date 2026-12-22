@@ -1,7 +1,7 @@
 ---
 name: incidentio
 id: incidentio
-description: "incident.io integration for listing incidents and alerts, looking up an alert by id, and reviewing timelines during RCA"
+description: "incident.io integration for listing incidents and alerts, looking up an alert by id, and reviewing timelines and call transcripts during RCA"
 category: incident_management
 connection_check:
   method: is_connected_function
@@ -13,9 +13,10 @@ tools:
   - get_incidentio_incident
   - get_incidentio_timeline
   - get_incidentio_alert
-index: "Incident management -- list incidents, list alerts, get details, look up one alert, review timeline"
+  - get_incidentio_call_transcript
+index: "Incident management -- list incidents, list alerts, get details, look up one alert, review timeline and call transcripts"
 rca_priority: 2
-allowed-tools: list_incidentio_incidents, list_incidentio_alerts, get_incidentio_incident, get_incidentio_timeline, get_incidentio_alert
+allowed-tools: list_incidentio_incidents, list_incidentio_alerts, get_incidentio_incident, get_incidentio_timeline, get_incidentio_alert, get_incidentio_call_transcript
 metadata:
   author: aurora
   version: "1.0"
@@ -24,7 +25,7 @@ metadata:
 # incident.io Integration
 
 ## Overview
-incident.io integration for investigating incidents during Root Cause Analysis. Provides access to incident details, severity, roles, custom fields, timeline events, and alerts.
+incident.io integration for investigating incidents during Root Cause Analysis. Provides access to incident details, severity, roles, custom fields, timeline events, call transcripts, and alerts.
 
 ## Instructions
 
@@ -33,12 +34,14 @@ incident.io integration for investigating incidents during Root Cause Analysis. 
 2. `get_incidentio_incident(incident_id='X')` -- Get full details including roles, custom fields, and duration.
 3. `get_incidentio_timeline(incident_id='X')` -- See the sequence of events, status changes, and human updates.
 4. `list_incidentio_alerts()` -- List recent alerts. Filter with status 'firing' or 'resolved'.
-5. `get_incidentio_alert(alert_id='X')` -- Look up one alert by an id from that list, an incident.io alert id, or a source-system id (Site24x7 and others store that as the deduplication key).
+5. `get_incidentio_call_transcript(incident_id='X')` -- What responders said on the incident's calls, transcribed by Scribe.
+6. `get_incidentio_alert(alert_id='X')` -- Look up one alert by an id from that list, an incident.io alert id, or a source-system id (Site24x7 and others store that as the deduplication key).
 
 ### Investigation Patterns
 - Find similar incidents: `list_incidentio_incidents(status='closed', page_size=10)` to check for recurring issues.
 - Deep-dive current incident: `get_incidentio_incident(incident_id='...')` for severity, responders, and custom fields.
 - Understand timeline: `get_incidentio_timeline(incident_id='...')` to see what actions were taken and when.
+- Hear the call: `get_incidentio_call_transcript(incident_id='...')` for what responders saw, suspected, tried and decided. When the result has `next`, call again with `call_session_id` and `after` from it to read the rest. Do not conclude that something was not said while `next` is present.
 
 ## RCA Investigation Workflow
 
@@ -51,10 +54,13 @@ incident.io integration for investigating incidents during Root Cause Analysis. 
 **Step 3 -- Timeline analysis:**
 `get_incidentio_timeline(incident_id='...')` -- Reconstruct the sequence of events to find the trigger point.
 
-**Step 4 -- Pattern matching:**
+**Step 4 -- Call transcript:**
+`get_incidentio_call_transcript(incident_id='...')` -- What responders said on the incident's calls. Use it to learn which symptoms they saw, what they ruled out and what they changed, then check each claim against logs, metrics and deployments: a responder's guess is a lead, not a finding. An incident without a call returns no calls; move on.
+
+**Step 5 -- Pattern matching:**
 `list_incidentio_incidents(status='closed', page_size=25)` -- Check if similar incidents happened before.
 
-**Step 5 -- Cross-correlate:**
+**Step 6 -- Cross-correlate:**
 After incident.io analysis, correlate with infrastructure data from other connected tools (logs, metrics, deployments).
 
 ## Alerts vs incidents

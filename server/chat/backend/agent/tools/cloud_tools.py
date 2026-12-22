@@ -107,12 +107,14 @@ from .incidentio_tool import (
     get_incidentio_incident,
     get_incidentio_timeline,
     get_incidentio_alert,
+    get_incidentio_call_transcript,
     is_incidentio_connected,
     ListIncidentsArgs,
     ListAlertsArgs,
     GetIncidentArgs,
     GetTimelineArgs,
     GetAlertArgs,
+    GetCallTranscriptArgs,
 )
 from .rabbitmq_tool import (
     rabbitmq_get_overview,
@@ -2811,6 +2813,23 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 "incident id; use this when that lookup 404s or the id came from an alert."
             ),
             args_schema=GetAlertArgs,
+        ))
+
+        context_wrapped_transcript = with_user_context(get_incidentio_call_transcript)
+        notification_wrapped_transcript = with_completion_notification(context_wrapped_transcript)
+        final_transcript_func = wrap_func_with_capture(notification_wrapped_transcript, "get_incidentio_call_transcript") if tool_capture else notification_wrapped_transcript
+
+        tools.append(StructuredTool.from_function(
+            func=final_transcript_func,
+            name="get_incidentio_call_transcript",
+            description=(
+                "Read what responders said on an incident.io incident's calls, as transcribed "
+                "by Scribe: who said what and when, oldest call first. Shows what responders "
+                "saw, suspected, tried and decided, which the timeline often leaves out. "
+                "Takes an incident id. A long call comes back in parts: when the result has "
+                "'next', call again with its call_session_id and after to read on."
+            ),
+            args_schema=GetCallTranscriptArgs,
         ))
 
         context_wrapped_alerts = with_user_context(list_incidentio_alerts)
