@@ -106,6 +106,9 @@ def dispatch_action(
         "action_id": action_id,
         "run_id": run_id,
     }
+    # What started it (schedule, on_incident, ...). Absent when a person ran it.
+    if trigger_context.get("source"):
+        trigger_meta["trigger"] = trigger_context["source"]
     # Read by the background task to pick the monitor model.
     if (action.get("trigger_config") or {}).get("monitor") is True:
         trigger_meta["monitor"] = True
@@ -207,7 +210,7 @@ def _dispatch_postmortem_via_action(user_id: str, incident_id: str) -> None:
     """Dispatch the postmortem system action with its special pre-reserve logic."""
     from services.actions.postmortem_action import dispatch_postmortem_action
     try:
-        dispatch_postmortem_action(user_id, incident_id)
+        dispatch_postmortem_action(user_id, incident_id, trigger="on_incident")
     except ValueError:
         logger.info("[Actions] Postmortem action skipped for incident")
 

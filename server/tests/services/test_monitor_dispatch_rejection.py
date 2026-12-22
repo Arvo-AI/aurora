@@ -135,3 +135,16 @@ def test_a_monitor_always_runs_in_ask_mode(rig, monitor, stored, runs_in):
     task = _session_is_made()
     executor.dispatch_action("a1", "u1")
     assert task.run_background_chat.delay.call_args.kwargs["mode"] == runs_in
+
+
+@pytest.mark.parametrize("context, trigger", [
+    ({"source": "schedule"}, "schedule"),
+    ({"source": "on_incident", "incident_id": None}, "on_incident"),
+    ({}, None),                                 # a person pressed Run
+])
+def test_the_session_says_what_started_the_action(rig, context, trigger):
+    _load(rig, False)
+    task = _session_is_made()
+    executor.dispatch_action("a1", "u1", context)
+    meta = task.create_background_chat_session.call_args.kwargs["trigger_metadata"]
+    assert meta.get("trigger") == trigger

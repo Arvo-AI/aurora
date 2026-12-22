@@ -144,7 +144,7 @@ def test_list_shapes_rows_badges_and_facets():
         ("ORDER BY cs.updated_at DESC", _CHAT_COLS, [_chat_row()]),
         ("GROUP BY 1, 2", ["sid", "category", "count"], [("s1", "missing_permission", 2), ("s1", "other", 1)]),
         ("COUNT(DISTINCT", ["category", "calls", "chats"], [("missing_permission", 12, 3)]),
-        ("GROUP BY cs.user_id", ["uid", "email", "name", "n"], [("u1", "a@x.io", "A", 5)]),
+        ("GROUP BY 1 ORDER BY COUNT(*) DESC", ["uid", "email", "name", "n"], [("u1", "a@x.io", "A", 5)]),
         ("FROM chat_sessions cs WHERE", ["source", "count"], [("slack", 4)]),
     ])
     out = ca.list_chats(cur, "org-1", ChatFilters.parse({"issue": "any"}))
@@ -439,7 +439,7 @@ def test_failed_tool_calls_filters_bind_source_user_tool_and_issue():
     ca.list_tool_calls(cur, "org-1", {"source": "slack", "user": "u9", "tool": "kubectl",
                                              "issue": "blocked_command"})
     count_sql, count_params = cur.calls[0]
-    assert ca.SOURCE_SQL in count_sql and "cs.user_id = %s" in count_sql and "es.tool_name = %s" in count_sql
+    assert ca.SOURCE_SQL in count_sql and ca.USER_MATCH_SQL in count_sql and "es.tool_name = %s" in count_sql
     assert {"slack", "u9", "kubectl", "blocked_command"} <= set(count_params)
     # A facet drops only its own filter, so the dropdown still lists the alternatives.
     tool_sql, tool_params = next(c for c in cur.calls if "es.tool_name AS value" in c[0])
@@ -680,3 +680,28 @@ def test_tool_call_facets_drop_only_their_own_filter_with_two_param_user_clause(
         sql, params = next(c for c in cur.calls if needle in c[0])
         assert sql.count("%s") == len(params)
         assert not set(own) & set(params) and set(others) <= set(params)
+
+
+# --- runs Aurora started itself -----------------------------------------------
+
+def test_a_run_aurora_started_keeps_its_account_and_is_marked():
+    row = {"user_id": "u1", "user_email": "a@x.io", "user_name": "A", "started_by_aurora": True}
+    # user stays the account: the transcript route checks chat ownership on it.
+    assert ca._attribution(row) == {
+        "user": {"id": "u1", "email": "a@x.io", "name": "A"}, "started_by_aurora": True}
+    assert ca._attribution({**row, "started_by_aurora": None})["started_by_aurora"] is False
+
+
+def test_user_facet_names_aurora_and_never_an_account_for_its_runs():
+    cur = Cursor([("GROUP BY 1 ORDER BY COUNT(*) DESC", ["uid", "email", "name", "n"],
+                   [("aurora", "a@x.io", "A", 7), ("u1", "a@x.io", "A", 2)])])
+    assert ca._user_facet(cur, "org-1", ChatFilters.parse({})) == [
+        {"id": "aurora", "email": None, "name": "Aurora", "count": 7},
+        {"id": "u1", "email": "a@x.io", "name": "A", "count": 2},
+    ]
+
+
+def test_owner_scope_is_still_the_account():
+    """Attribution must not change which chats a non-auditor can see."""
+    sql, params = ca._chat_where(ChatFilters(owner_id="u1"), "org-1")
+    assert "cs.user_id = %s" in sql and "started_by_aurora" not in sql and params[-1] == "u1"

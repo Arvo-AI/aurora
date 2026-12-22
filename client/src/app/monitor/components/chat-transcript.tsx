@@ -8,7 +8,7 @@ import type { Message } from '@/app/chat/types';
 import { MessageItem } from '@/components/chat/message-item';
 import { ShareChatButton } from '@/components/chat/share-chat-button';
 import { ChartPanel, EmptyState } from './charts';
-import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
+import { ISSUE_STYLES, SOURCE_STYLES, STATUS_STYLES, ranBy, sourceLabel, formatTimestamp, type AuditLabels } from './chat-audit-shared';
 
 interface TranscriptIssue {
   category: string;
@@ -23,6 +23,7 @@ interface TranscriptResponse {
   chat: {
     title: string;
     user: { name: string | null; email: string | null };
+    started_by_aurora: boolean;
     source: string;
     trigger_source: string | null;
     status: string;
@@ -114,7 +115,13 @@ export default function ChatTranscript({
           <ChartPanel title="Details">
             <dl className="grid grid-cols-[90px_1fr] gap-y-1.5 text-xs">
               <dt className="text-zinc-500">User</dt>
-              <dd className="text-zinc-300 truncate">{chat.user.name || chat.user.email || '—'}</dd>
+              <dd className="text-zinc-300 truncate">{ranBy(chat)}</dd>
+              {chat.started_by_aurora && (
+                <>
+                  <dt className="text-zinc-500">Access used</dt>
+                  <dd className="text-zinc-300 truncate">{chat.user.name || chat.user.email || '—'}</dd>
+                </>
+              )}
               <dt className="text-zinc-500">Source</dt>
               <dd>
                 <span className={`px-2 py-0.5 rounded-full font-medium ${SOURCE_STYLES[chat.source] ?? SOURCE_STYLES.background}`}>

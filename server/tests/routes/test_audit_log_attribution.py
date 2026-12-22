@@ -1,0 +1,31 @@
+"""The audit log names Aurora for incidents no person opened."""
+
+from datetime import datetime
+
+import routes.audit_routes as audit
+
+
+class Cursor:
+    def __init__(self, incidents):
+        self._incidents, self._rows = incidents, []
+
+    def execute(self, sql, _params=()):
+        self._rows = self._incidents if "FROM incidents" in sql else []
+
+    def fetchall(self):
+        return self._rows
+
+
+def _event(source):
+    row = ("i1", source, "Disk full", "high", "open", datetime(2026, 1, 1), "u1")
+    return audit._synthetic_events(Cursor([row]), "org-1", "7 days")[0]
+
+
+def test_an_alert_is_aurora_and_keeps_the_account_in_the_detail():
+    event = _event("grafana")
+    assert event["user_id"] == "aurora" and event["detail"]["account"] == "u1"
+
+
+def test_an_incident_reported_in_chat_is_the_person():
+    event = _event("chat")
+    assert event["user_id"] == "u1" and "account" not in event["detail"]

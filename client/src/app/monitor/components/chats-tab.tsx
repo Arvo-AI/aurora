@@ -10,13 +10,14 @@ import ChatTranscript from './chat-transcript';
 import { FilterError, LiveStatus, Pager, PeriodFilter, UserFilter, auditFetcher, filterErrorOf, useDebounced, useKeptData } from './audit-controls';
 import { Tag } from '@/components/ui/tag';
 import {
-  ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, UNFILTERED_SOURCES, formatTimestamp, sourceLabel, type AuditLabels,
+  ISSUE_SHORT, ISSUE_STYLES, SOURCE_TONES, STATUS_STYLES, UNFILTERED_SOURCES, accountTitle, formatTimestamp, ranBy, sourceLabel, type AuditLabels,
 } from './chat-audit-shared';
 
 interface ChatRow {
   id: string;
   title: string;
   user: { id: string | null; email: string | null; name: string | null };
+  started_by_aurora: boolean;
   source: string;
   status: string;
   created_at: string | null;
@@ -200,8 +201,8 @@ function ChatRowView({ chat: c, labels, onOpen }: { chat: ChatRow; labels: Audit
           </div>
         )}
       </td>
-      <td className={`${TD} max-w-[160px] truncate text-xs text-zinc-400`} title={c.user.email ?? undefined}>
-        {c.user.name || c.user.email || '—'}
+      <td className={`${TD} max-w-[160px] truncate text-xs text-zinc-400`} title={accountTitle(c)}>
+        {ranBy(c)}
       </td>
       <td className={TD}>
         <Tag tone={SOURCE_TONES[c.source] ?? 'zinc'}>{sourceLabel(labels, c.source)}</Tag>

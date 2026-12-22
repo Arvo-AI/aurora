@@ -6,6 +6,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request
 from utils.db.connection_pool import db_pool
 from utils.query_helpers import iso_utc
+from utils.run_identity import AURORA_ID
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +71,15 @@ def _synthetic_events(cur, org_id, pg_interval):
         ORDER BY created_at DESC LIMIT 200
     """, (org_id, pg_interval))
     for row in cur.fetchall():
+        # Only an incident reported in chat was opened by a person; the account
+        # on any other is the one whose connector received the alert.
+        by_person = row[1] == "chat"
         events.append({
-            "id": None, "org_id": org_id, "user_id": row[6] or "",
+            "id": None, "org_id": org_id, "user_id": (row[6] or "") if by_person else AURORA_ID,
             "action": "incident_created", "resource_type": "incident",
             "resource_id": str(row[0]),
-            "detail": {"source": row[1], "title": row[2], "severity": row[3], "status": row[4]},
+            "detail": {"source": row[1], "title": row[2], "severity": row[3], "status": row[4],
+                       **({} if by_person else {"account": row[6]})},
             "ip_address": None, "created_at": iso_utc(row[5]),
         })
 
