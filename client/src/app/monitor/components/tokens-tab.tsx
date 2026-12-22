@@ -59,7 +59,7 @@ const PERIODS: { value: TokenPeriod; label: string }[] = [
   { value: '1y', label: '1 year' }, { value: 'all', label: 'All time' },
 ];
 
-const STATUS_TONES: Record<string, Tone> = { active: 'green', expired: 'zinc', revoked: 'red' };
+const STATUS_TONES: Record<string, Tone> = { active: 'green', paused: 'amber', expired: 'zinc', revoked: 'red' };
 
 function when(iso: string | null): string {
   if (!iso) return '—';

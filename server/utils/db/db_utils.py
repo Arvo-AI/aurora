@@ -1317,8 +1317,9 @@ def initialize_tables():
                     ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'full';
                     -- What the token is for, written by the admin who made it.
                     ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS note TEXT;
-                    -- The admin who made it, when that is not its owner (a token made for a member).
-                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS created_by TEXT;
+                    -- The admin who was given its secret, when that is not its owner: set when an
+                    -- admin makes or rotates a member's token, cleared when the owner rotates it.
+                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS issued_by TEXT;
 
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);

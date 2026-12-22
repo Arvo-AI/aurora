@@ -2,15 +2,17 @@ import logging
 import re
 import secrets
 from datetime import datetime, timezone
+from functools import wraps
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 from routes.audit_routes import record_audit_event
+from utils.auth.enforcer import request_capped_to_viewer
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.db_adapters import connect_to_db_as_user
 from utils.log_sanitizer import sanitize
 from utils.web.limiter_ext import limiter
-from utils.auth.service_tokens import token_digest, token_expiry
+from utils.auth.service_tokens import MCP_TOKEN_STATE_SQL, token_digest, token_expiry
 
 logger = logging.getLogger(__name__)
 mcp_token_bp = Blueprint('mcp_token', __name__)
@@ -24,7 +26,7 @@ DEFAULT_LIFETIME_DAYS = 90  # what the page offers first
 
 
 def _expiry(data):
-    """When a new token stops working, from expires_days or expires_at: (when, None) or (None, message).
+    """When a token stops working, from expires_days or expires_at: (when, None) or (None, message).
 
     Neither sent: DEFAULT_LIFETIME_DAYS. expires_days sent as null: never.
     expires_at is a moment with a time zone, in the future.
@@ -80,7 +82,7 @@ def _to_iso(dt):
 
 # Admins only: a token reaches Aurora from outside with its owner's role. An
 # admin makes one for themselves or for a member (for_user_id), and it then
-# acts as that member. Members keep listing and revoking tokens they hold.
+# acts as that member. Members keep listing, revoking and rotating their own.
 @mcp_token_bp.route('/api/mcp/tokens', methods=['POST'])
 @require_permission("org", "manage")
 @limiter.limit("5 per minute;20 per hour")
@@ -112,7 +114,7 @@ def create_mcp_token(user_id):
                 if problem:
                     return jsonify({'error': problem}), 400
                 cursor.execute("""
-                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status, access, note, created_by)
+                    INSERT INTO mcp_tokens (token, user_id, org_id, name, expires_at, status, access, note, issued_by)
                     VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, %s)
                     RETURNING id, name, created_at, expires_at, access, note
                 """, (token_digest(token), owner_id, org_id, name, expires_at, access, note,
@@ -151,22 +153,20 @@ def _list_tokens(user_id, org_wide):
         with connect_to_db_as_user() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                 set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
-                cursor.execute("""
+                cursor.execute(f"""
                     SELECT t.id, t.name, t.created_at, t.last_used_at, t.expires_at,
-                           CASE WHEN t.status = 'active' AND t.expires_at IS NOT NULL
-                                     AND t.expires_at <= NOW() THEN 'expired'
-                                ELSE t.status END AS status,
+                           {MCP_TOKEN_STATE_SQL} AS status,
                            t.access, t.note,
                            CONCAT('SHA-256 ', SUBSTRING(t.token, 8, 12)) AS token_preview,
                            t.user_id AS owner_id, u.email AS owner_email,
                            u.name AS owner_name, u.role AS owner_role,
-                           -- Set only for a token an admin made for a member.
-                           t.created_by IS NOT NULL AND t.created_by <> t.user_id AS made_for_owner,
-                           COALESCE(t.created_by = %s, false) AS made_by_me,
-                           COALESCE(c.name, c.email) AS made_by
+                           -- Set only while an admin holds the secret of a member's token.
+                           t.issued_by IS NOT NULL AS issued,
+                           COALESCE(t.issued_by = %s, false) AS issued_by_me,
+                           COALESCE(c.name, c.email) AS issued_by
                     FROM mcp_tokens t
                     LEFT JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
-                    LEFT JOIN users c ON c.id = t.created_by AND c.org_id = t.org_id
+                    LEFT JOIN users c ON c.id = t.issued_by AND c.org_id = t.org_id
                     WHERE t.org_id = %s AND (%s OR t.user_id = %s)
                     ORDER BY t.created_at DESC
                 """, (user_id, org_id, org_wide, user_id))
@@ -214,6 +214,56 @@ def _revoke_token(user_id, token_id, any_owner):
         return jsonify({'error': 'Failed to revoke token'}), 500
 
 
+# Only an admin's own tokens and those of members who are not admins: the
+# secret goes to whoever rotates it, and one admin does not hold another's.
+_MAY_ROTATE_SQL = """(t.user_id = %s OR (%s AND NOT EXISTS (
+    SELECT 1 FROM users o WHERE o.id = t.user_id AND o.org_id = t.org_id AND o.role = 'admin')))"""
+
+
+def _rotate_token(user_id, token_id, any_owner):
+    """A new secret for a token that has not expired or been revoked.
+
+    Name, note, owner, access and expiry stay as they were: rotating does not
+    extend a token. The old secret stops working at once. The new one is shown
+    to whoever rotated it, so issued_by becomes them, or nobody when the owner
+    rotates their own; that also ends a pause (see MCP_TOKEN_STATE_SQL).
+    """
+    try:
+        org_id = get_org_id_from_request()
+        if not org_id:
+            return jsonify({'error': 'Organization context required'}), 400
+        token = _generate_token()
+        with connect_to_db_as_user() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
+            cursor.execute(f"""
+                UPDATE mcp_tokens t
+                SET token = %s, issued_by = CASE WHEN t.user_id = %s THEN NULL ELSE %s END
+                WHERE t.id = %s AND t.org_id = %s
+                  AND ({MCP_TOKEN_STATE_SQL}) IN ('active', 'paused')
+                  AND {_MAY_ROTATE_SQL}
+                RETURNING t.id, t.name, t.user_id, t.expires_at
+            """, (token_digest(token), user_id, user_id, token_id, org_id, user_id, any_owner))
+            result = cursor.fetchone()
+            conn.commit()
+
+        if not result:
+            return jsonify({'error': 'No working token you can rotate has this id'}), 404
+
+        logger.info(f"Rotated MCP token {token_id} by {sanitize(user_id)}")
+        record_audit_event(org_id, user_id, "rotate_mcp_token", "mcp_token", str(token_id),
+                           {"name": result['name'], "owner_user_id": result['user_id']}, request)
+        return jsonify({
+            'success': True,
+            'token': token,
+            'id': result['id'],
+            'name': result['name'],
+            'expires_at': _to_iso(result['expires_at']),
+        }), 200
+    except Exception:
+        logger.exception("Error rotating MCP token")
+        return jsonify({'error': 'Failed to rotate token'}), 500
+
+
 @mcp_token_bp.route('/api/mcp/tokens', methods=['GET'])
 @require_permission("connectors", "read")
 @limiter.limit("30 per minute")
@@ -231,8 +281,25 @@ def list_org_mcp_tokens(user_id):
     return _list_tokens(user_id, org_wide=True)
 
 
+def _not_by_a_read_only_token(view):
+    """Refuse a call made with a read-only MCP token.
+
+    Owners revoke and rotate their own tokens with read access, so a Viewer an
+    admin made a token for can still turn it off or replace a lost secret. A
+    read-only token holds a Viewer's rights too, but must not rotate its owner's
+    full-access token: the new secret would give it their whole role.
+    """
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if request_capped_to_viewer():
+            return jsonify({'error': 'A read-only token cannot change tokens'}), 403
+        return view(*args, **kwargs)
+    return wrapper
+
+
 @mcp_token_bp.route('/api/mcp/tokens/<int:token_id>', methods=['DELETE'])
-@require_permission("connectors", "write")
+@require_permission("connectors", "read")
+@_not_by_a_read_only_token
 @limiter.limit("10 per minute;30 per hour")
 def revoke_mcp_token(user_id, token_id):
     """Owners revoke their own tokens."""
@@ -245,6 +312,66 @@ def revoke_mcp_token(user_id, token_id):
 def revoke_org_mcp_token(user_id, token_id):
     """Admins revoke any token in their org."""
     return _revoke_token(user_id, token_id, any_owner=True)
+
+
+@mcp_token_bp.route('/api/mcp/tokens/<int:token_id>/rotate', methods=['POST'])
+@require_permission("connectors", "read")
+@_not_by_a_read_only_token
+@limiter.limit("5 per minute;20 per hour")
+def rotate_mcp_token(user_id, token_id):
+    """Owners rotate their own tokens."""
+    return _rotate_token(user_id, token_id, any_owner=False)
+
+
+@mcp_token_bp.route('/api/mcp/tokens/org/<int:token_id>/rotate', methods=['POST'])
+@require_permission("org", "manage")
+@limiter.limit("5 per minute;20 per hour")
+def rotate_org_mcp_token(user_id, token_id):
+    """Admins rotate members' tokens, and their own."""
+    return _rotate_token(user_id, token_id, any_owner=True)
+
+
+# Admins only, like making a token. An expired token can be given a new date
+# and then works again with the same secret; a revoked one cannot.
+@mcp_token_bp.route('/api/mcp/tokens/org/<int:token_id>', methods=['PATCH'])
+@require_permission("org", "manage")
+@limiter.limit("10 per minute;30 per hour")
+def change_mcp_token_expiry(user_id, token_id):
+    try:
+        data = request.get_json(silent=True) or {}
+        if 'expires_days' not in data and 'expires_at' not in data:
+            return jsonify({'error': 'Send expires_days or expires_at'}), 400
+        expires_at, problem = _expiry(data)
+        if problem:
+            return jsonify({'error': problem}), 400
+        org_id = get_org_id_from_request()
+        if not org_id:
+            return jsonify({'error': 'Organization context required'}), 400
+
+        with connect_to_db_as_user() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
+            cursor.execute("""
+                UPDATE mcp_tokens t SET expires_at = %s
+                FROM (SELECT id, expires_at FROM mcp_tokens WHERE id = %s FOR UPDATE) old
+                WHERE t.id = old.id AND t.org_id = %s AND t.status = 'active'
+                RETURNING t.id, t.name, t.user_id, old.expires_at AS old_expires_at, t.expires_at
+            """, (expires_at, token_id, org_id))
+            result = cursor.fetchone()
+            conn.commit()
+
+        if not result:
+            return jsonify({'error': 'No token that is not revoked has this id'}), 404
+
+        logger.info(f"Changed expiry of MCP token {token_id} by {sanitize(user_id)}")
+        record_audit_event(org_id, user_id, "change_mcp_token_expiry", "mcp_token", str(token_id), {
+            "name": result['name'], "owner_user_id": result['user_id'],
+            "old_expires_at": _to_iso(result['old_expires_at']),
+            "new_expires_at": _to_iso(result['expires_at']),
+        }, request)
+        return jsonify({'success': True, 'id': result['id'], 'expires_at': _to_iso(result['expires_at'])}), 200
+    except Exception:
+        logger.exception("Error changing MCP token expiry")
+        return jsonify({'error': 'Failed to change expiry'}), 500
 
 
 # None: all time. Calls are kept as access history and never pruned.
@@ -281,7 +408,7 @@ def mcp_token_activity(user_id):
         with connect_to_db_as_user() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
             set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
             # Active tokens, and any other token that was used in the period.
-            cursor.execute("""
+            cursor.execute(f"""
                 WITH used AS (
                     -- A limited row stands for a minute of calls turned away, not a call.
                     SELECT token_id, COUNT(*) FILTER (WHERE outcome <> 'limited') AS calls,
@@ -295,9 +422,7 @@ def mcp_token_activity(user_id):
                     GROUP BY token_id
                 )
                 SELECT t.id, t.name, t.note, t.access, t.created_at, t.expires_at,
-                       CASE WHEN t.status = 'active' AND t.expires_at IS NOT NULL
-                                 AND t.expires_at <= NOW() THEN 'expired'
-                            ELSE t.status END AS status,
+                       {MCP_TOKEN_STATE_SQL} AS status,
                        u.email AS owner_email, u.name AS owner_name, u.role AS owner_role,
                        COALESCE(used.calls, 0) AS calls, COALESCE(used.errors, 0) AS errors,
                        COALESCE(used.refused, 0) AS refused, COALESCE(used.limited, 0) AS limited,
@@ -306,8 +431,7 @@ def mcp_token_activity(user_id):
                 LEFT JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
                 LEFT JOIN used ON used.token_id = t.id
                 WHERE t.org_id = %s
-                  AND (used.token_id IS NOT NULL
-                       OR (t.status = 'active' AND (t.expires_at IS NULL OR t.expires_at > NOW())))
+                  AND (used.token_id IS NOT NULL OR ({MCP_TOKEN_STATE_SQL}) IN ('active', 'paused'))
                 ORDER BY COALESCE(used.calls, 0) DESC, t.created_at DESC
             """, (org_id, days, days, org_id))
             tokens = cursor.fetchall()

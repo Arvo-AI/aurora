@@ -19,7 +19,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
-from utils.auth.service_tokens import token_digest
+from utils.auth.service_tokens import MCP_TOKEN_STATE_SQL, token_digest
 from utils.auth.internal_service import read_account_state, required_account_step
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import unquote
@@ -126,8 +126,7 @@ def _resolve_token_access(token: str) -> Tuple[str, str, str]:
             cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
             cur.execute(
                 "SELECT t.user_id, t.org_id, t.access FROM mcp_tokens t "
-                "WHERE t.token = %s AND t.status = 'active' "
-                "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
+                f"WHERE t.token = %s AND ({MCP_TOKEN_STATE_SQL}) = 'active' "
                 "AND EXISTS (SELECT 1 FROM users u "
                 "WHERE u.id = t.user_id AND u.org_id = t.org_id)",
                 (digest,),

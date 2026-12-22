@@ -16,6 +16,8 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
+from utils.auth.service_tokens import MCP_TOKEN_STATE_SQL
+
 from .registry import find_dispatch_entry
 
 logger = logging.getLogger("aurora.mcp.activity")
@@ -182,8 +184,8 @@ def identify(conn, digest: str) -> Optional[Caller]:
         _bound_waits(cur)
         cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
         cur.execute(
-            "SELECT t.id, t.org_id, t.user_id FROM mcp_tokens t WHERE t.token = %s AND t.status = 'active' "
-            "AND (t.expires_at IS NULL OR t.expires_at > NOW()) "
+            "SELECT t.id, t.org_id, t.user_id FROM mcp_tokens t "
+            f"WHERE t.token = %s AND ({MCP_TOKEN_STATE_SQL}) = 'active' "
             "AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id AND u.org_id = t.org_id)",
             (digest,),
         )

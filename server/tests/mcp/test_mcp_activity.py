@@ -212,7 +212,7 @@ def db(db_session):
             CREATE TEMP TABLE mcp_tokens (
                 id SERIAL PRIMARY KEY, token VARCHAR(128) UNIQUE NOT NULL,
                 user_id TEXT NOT NULL, org_id VARCHAR(255),
-                status TEXT DEFAULT 'active', expires_at TIMESTAMP
+                status TEXT DEFAULT 'active', expires_at TIMESTAMP, issued_by TEXT
             );
             CREATE TEMP TABLE mcp_token_calls (
                 id BIGSERIAL PRIMARY KEY,
@@ -221,14 +221,18 @@ def db(db_session):
                 outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error', 'refused')),
                 duration_ms INTEGER, called_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
-            CREATE TEMP TABLE users (id TEXT PRIMARY KEY, org_id VARCHAR(255));
-            INSERT INTO users VALUES ('u-1', 'org-1'), ('u-2', 'org-2');
+            CREATE TEMP TABLE users (id TEXT PRIMARY KEY, org_id VARCHAR(255), role TEXT);
+            INSERT INTO users VALUES ('u-1', 'org-1', 'editor'), ('u-2', 'org-2', 'editor'),
+                ('u-ex-admin', 'org-1', 'editor');
             INSERT INTO mcp_tokens (token, user_id, org_id) VALUES
                 ('sha256:a', 'u-1', 'org-1'), ('sha256:b', 'u-2', 'org-2'),
                 ('sha256:gone', 'u-gone', 'org-1');
             INSERT INTO mcp_tokens (token, user_id, org_id, status, expires_at) VALUES
                 ('sha256:revoked', 'u-1', 'org-1', 'revoked', NULL),
                 ('sha256:expired', 'u-1', 'org-1', 'active', NOW() - INTERVAL '1 day');
+            -- Issued to u-1 by an admin who is one no longer: paused.
+            INSERT INTO mcp_tokens (token, user_id, org_id, issued_by) VALUES
+                ('sha256:paused', 'u-1', 'org-1', 'u-ex-admin');
         """)
     db_session.commit()
     return db_session
@@ -244,7 +248,7 @@ def test_a_live_token_is_identified_with_its_org_and_owner(db):
     assert identify(db, "sha256:a") == (1, "org-1", "u-1")
 
 
-@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired", "sha256:gone"])
+@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired", "sha256:gone", "sha256:paused"])
 def test_an_unknown_or_dead_token_is_not_identified(db, digest):
     assert identify(db, digest) is None
 
