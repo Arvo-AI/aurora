@@ -117,6 +117,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
   const [newTokenLifetime, setNewTokenLifetime] = useState<number | null>(DEFAULT_LIFETIME);
   const [showOrg, setShowOrg] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [createdExpires, setCreatedExpires] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [revoking, setRevoking] = useState<number | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -172,6 +173,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
       const data = await res.json();
       if (res.ok && data.token) {
         setCreatedToken(data.token);
+        setCreatedExpires(data.expires_at ?? null);
         fetchTokens();
       } else {
         toast({ title: data.error || "Failed to create token", variant: "destructive" });
@@ -236,6 +238,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
       setNewTokenNote("");
       setNewTokenLifetime(DEFAULT_LIFETIME);
       setCreatedToken(null);
+      setCreatedExpires(null);
       setCopiedToken(false);
       setCopiedConfig(false);
     }
@@ -349,7 +352,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
             </Button>
           </DialogTrigger>
           <DialogContent
-            className="sm:max-w-2xl overflow-hidden"
+            className="sm:max-w-2xl max-h-[90vh] overflow-y-auto"
             // The token is shown once: only Done or the close button dismiss it.
             onEscapeKeyDown={(e) => { if (createdToken) e.preventDefault(); }}
             onInteractOutside={(e) => { if (createdToken) e.preventDefault(); }}
@@ -360,7 +363,7 @@ export default function McpTokens({ isAdmin = false }: Readonly<{ isAdmin?: bool
                   <DialogTitle>Token Created</DialogTitle>
                   <DialogDescription>
                     Copy the configuration below into your MCP client. The token will not be shown again.
-                    {" "}{lifetimeHint(newTokenLifetime)}
+                    {createdExpires ? ` It stops working on ${formatDate(createdExpires)}.` : " It never expires."}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">

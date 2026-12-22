@@ -11,13 +11,17 @@ from aurora_mcp import activity
 from aurora_mcp.dispatch import _do_call_tool
 from aurora_mcp.activity import ERROR, OK, REFUSED, run_recorded, tool_label, write_call
 
+from types import SimpleNamespace
+
+from aurora_mcp.tools_gated import _SPEC_BY_NAME, _not_connected_error
+
 from .conftest import make_captured_api_call
 
 
 def _run(call, name="list_incidents", arguments=None):
     recorded = []
 
-    async def record(tool, outcome, ms):
+    def record(tool, outcome, ms):
         recorded.append((tool, outcome, ms))
 
     async def go():
@@ -43,7 +47,7 @@ def test_a_call_that_raises_is_recorded_as_an_error_and_still_raises():
 
     recorded = []
 
-    async def record(tool, outcome, ms):
+    def record(tool, outcome, ms):
         recorded.append((tool, outcome))
 
     with pytest.raises(ValueError):
@@ -64,11 +68,41 @@ def test_a_dispatch_refusal_is_recorded_as_refused():
     assert [(t, o) for t, o, _ in recorded] == [("call_tool:terraform_apply", REFUSED)]
 
 
+@pytest.mark.parametrize("returned", [
+    {"error": "jql_required"},
+    ([], {"error": "jql_required"}),
+    ([], {"result": {"error": "jql_required"}}),
+    [SimpleNamespace(type="text", text='{"error": "jql_required"}')],  # FastMCP's TextContent
+])
+def test_a_returned_error_is_recorded_as_an_error(returned):
+    async def call(name, arguments):
+        return returned
+
+    result, recorded = _run(call, "query_jira")
+
+    assert result is returned
+    assert [o for _, o, _ in recorded] == [ERROR]
+
+
+def test_a_result_that_mentions_an_error_further_down_is_ok():
+    async def call(name, arguments):
+        return {"sources": [{"source": "memory", "error": "search_failed"}]}
+
+    assert [o for _, o, _ in _run(call)[1]] == [OK]
+
+
+def test_an_integration_that_is_not_connected_is_recorded_as_refused():
+    async def call(name, arguments):
+        return _not_connected_error(_SPEC_BY_NAME["query_jira"])
+
+    assert [o for _, o, _ in _run(call, "query_jira")[1]] == [REFUSED]
+
+
 def test_a_recording_failure_does_not_fail_the_call():
     async def call(name, arguments):
         return "done"
 
-    async def record(tool, outcome, ms):
+    def record(tool, outcome, ms):
         raise RuntimeError("database down")
 
     assert asyncio.run(run_recorded(call, "list_incidents", {}, record)) == "done"
@@ -82,8 +116,11 @@ def test_refusal_outside_a_call_is_ignored():
     ("list_incidents", {"limit": 5}, "list_incidents"),
     ("call_tool", {"name": "get_postmortem", "args": {"id": 1}}, "call_tool:get_postmortem"),
     ("call_tool", {"args": {}}, "call_tool"),
-    ("call_tool", {"name": 7}, "call_tool"),
-    ("call_tool", {"name": "x" * 500}, "call_tool:" + "x" * 100),
+    ("call_tool", {"name": 7}, "call_tool:(not a tool name)"),
+    ("call_tool", {"name": "x" * 101}, "call_tool:(not a tool name)"),
+    ("call_tool", {"name": "drop\u0000table"}, "call_tool:(not a tool name)"),
+    ("call_tool", {"name": "my api key is sk-live 123"}, "call_tool:(not a tool name)"),
+    ("unknown tool\n", {}, "(not a tool name)"),
 ])
 def test_tool_label_names_what_ran_and_nothing_else(name, arguments, label):
     assert tool_label(name, arguments) == label
@@ -99,7 +136,8 @@ def db(db_session):
         cur.execute("""
             CREATE TEMP TABLE mcp_tokens (
                 id SERIAL PRIMARY KEY, token VARCHAR(128) UNIQUE NOT NULL,
-                user_id TEXT NOT NULL, org_id VARCHAR(255)
+                user_id TEXT NOT NULL, org_id VARCHAR(255),
+                status TEXT DEFAULT 'active', expires_at TIMESTAMP
             );
             CREATE TEMP TABLE mcp_token_calls (
                 id BIGSERIAL PRIMARY KEY,
@@ -110,6 +148,9 @@ def db(db_session):
             );
             INSERT INTO mcp_tokens (token, user_id, org_id) VALUES
                 ('sha256:a', 'u-1', 'org-1'), ('sha256:b', 'u-2', 'org-2');
+            INSERT INTO mcp_tokens (token, user_id, org_id, status, expires_at) VALUES
+                ('sha256:revoked', 'u-1', 'org-1', 'revoked', NULL),
+                ('sha256:expired', 'u-1', 'org-1', 'active', NOW() - INTERVAL '1 day');
         """)
     db_session.commit()
     activity._last_prune.clear()
@@ -128,8 +169,9 @@ def test_a_call_is_stored_against_its_token_and_org(db):
     assert _rows(db) == [(1, "org-1", "u-1", "list_incidents", OK, 42)]
 
 
-def test_an_unknown_token_stores_nothing(db):
-    write_call(db, "sha256:nope", "list_incidents", OK, 1)
+@pytest.mark.parametrize("digest", ["sha256:nope", "sha256:revoked", "sha256:expired"])
+def test_an_unknown_or_dead_token_stores_nothing(db, digest):
+    write_call(db, digest, "list_incidents", OK, 1)
 
     assert _rows(db) == []
 

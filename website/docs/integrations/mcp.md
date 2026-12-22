@@ -116,7 +116,7 @@ Tokens can have an optional `expires_at` timestamp. `last_used_at` is updated au
 
 A token acts as the member who created it. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
 
-- Only editors and admins can create tokens. Viewers cannot.
+- Only admins can create tokens.
 - If the member's role changes, their tokens follow the new role on the next call. Nothing has to be reissued.
 - If the member is removed from the organization, their tokens are revoked and stop resolving.
 - A token is tied to one organization and never reaches another one's data.

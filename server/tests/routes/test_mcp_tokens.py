@@ -272,9 +272,10 @@ def test_a_token_past_its_expiry_is_listed_as_expired(client, db):
 
 
 def test_an_unknown_access_level_is_refused(client):
-    resp = client.post("/api/mcp/tokens", json={"name": "t", "access": "admin"}, headers=_as(ADMIN))
+    resp = client.post("/api/mcp/tokens", json={"name": "t", "note": "n", "access": "admin"}, headers=_as(ADMIN))
 
     assert resp.status_code == 400
+    assert "access" in resp.get_json()["error"]
 
 
 def test_a_token_carries_its_note_and_lifetime(client, db):
@@ -411,7 +412,9 @@ def test_only_an_admin_sees_token_activity(client, member):
     assert _activity(client, member).status_code == 403
 
 
-@pytest.mark.parametrize("params", [{"period": "1y"}, {"token_id": "1 OR 1=1"}])
+@pytest.mark.parametrize("params", [
+    {"period": "1y"}, {"token_id": "1 OR 1=1"}, {"token_id": "²"}, {"token_id": "9" * 12},
+])
 def test_a_bad_activity_filter_is_refused(client, params):
     assert _activity(client, **params).status_code == 400
 

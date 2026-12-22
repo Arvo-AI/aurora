@@ -1,4 +1,5 @@
 import logging
+import re
 import secrets
 from datetime import timezone
 from flask import Blueprint, jsonify, request
@@ -73,7 +74,7 @@ def create_mcp_token(user_id):
 
         logger.info(f"Created MCP token for user {sanitize(user_id)}, name: {sanitize(name)}")
         record_audit_event(org_id, user_id, "create_mcp_token", "mcp_token", str(result['id']),
-                           {"name": name, "access": access, "expires_at": _to_iso(expires_at), "note": note}, request)
+                           {"name": name, "access": access, "expires_at": _to_iso(expires_at)}, request)
         return jsonify({
             'success': True,
             'token': token,
@@ -192,6 +193,7 @@ def revoke_org_mcp_token(user_id, token_id):
 
 _PERIOD_DAYS = {'7d': 7, '30d': 30, '90d': 90}
 _RECENT_CALLS = 100
+_TOKEN_ID = re.compile(r"\d{1,9}", re.ASCII)  # ASCII digits that fit the INTEGER id
 
 
 # What each token did over a period (aurora_mcp/activity.py records the calls).
@@ -205,7 +207,7 @@ def mcp_token_activity(user_id):
     if days is None:
         return jsonify({'error': 'period must be 7d, 30d or 90d'}), 400
     token_filter = request.args.get('token_id')
-    if token_filter is not None and not token_filter.isdigit():
+    if token_filter is not None and not _TOKEN_ID.fullmatch(token_filter):
         return jsonify({'error': 'token_id must be a token id'}), 400
     token_filter = int(token_filter) if token_filter else None
     try:

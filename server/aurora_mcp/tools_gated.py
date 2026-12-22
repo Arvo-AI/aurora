@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+from .activity import mark_refused
 from .registry import GatedToolSpec, TIER2_TOOLS, _check_skill_connected
 from .response import truncate_payload
 
@@ -44,6 +45,7 @@ def _epoch_ms_window(time_range_minutes: int) -> Tuple[int, int]:
 
 
 def _not_connected_error(spec: GatedToolSpec) -> Dict[str, Any]:
+    mark_refused()
     return {
         "error": "not_connected",
         "tool": spec.name,

@@ -408,18 +408,25 @@ def _write_call(digest: str, tool: str, outcome: str, duration_ms: int) -> None:
     try:
         write_call(conn, digest, tool, outcome, duration_ms)
         ok = True
+    except Exception:
+        logger.exception("could not record an MCP tool call")
     finally:
-        if not ok:
-            conn.rollback()
+        # A broken connection is closed, not handed back, and always released.
         pool.putconn(conn, close=not ok)
 
 
-async def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
+_recording: set = set()  # keeps each pending write alive until it finishes
+
+
+def _record_call(tool: str, outcome: str, duration_ms: int) -> None:
+    """Write the row in the background: the tool's reply never waits for it."""
     try:
         token = _current_bearer_token.get()
     except LookupError:
         return  # no token: the call was refused before it reached a tool
-    await asyncio.to_thread(_write_call, token_digest(token), tool, outcome, duration_ms)
+    task = asyncio.get_running_loop().create_task(asyncio.to_thread(_write_call, token_digest(token), tool, outcome, duration_ms))
+    _recording.add(task)
+    task.add_done_callback(_recording.discard)
 
 
 _original_call_tool = mcp.call_tool  # bound method captured before re-register

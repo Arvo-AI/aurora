@@ -8,7 +8,9 @@ Recording never fails a call. A call whose row cannot be written still runs.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
+import re
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -18,6 +20,10 @@ OK, ERROR, REFUSED = "ok", "error", "refused"
 RETENTION_DAYS = 90
 _PRUNE_EVERY_SECONDS = 3600
 DISPATCH_TOOL = "call_tool"
+# A tool name, as a caller might send one. Anything else is not stored: the
+# name the dispatcher refused is caller text, and could be anything.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}")
+_NOT_A_TOOL_NAME = "(not a tool name)"
 
 # Set by a tool that turned the call down without raising (the dispatch
 # allowlist answers with an error object, not an exception).
@@ -33,27 +39,52 @@ def mark_refused() -> None:
         holder["outcome"] = REFUSED
 
 
+def _safe_name(name: Any) -> str:
+    return name if isinstance(name, str) and _TOOL_NAME.fullmatch(name) else _NOT_A_TOOL_NAME
+
+
 def tool_label(name: str, arguments: Optional[Dict[str, Any]]) -> str:
     """The dispatch tool is a door to many tools: name the one it opened."""
-    if name == DISPATCH_TOOL and isinstance(arguments, dict):
-        inner = arguments.get("name")
-        if isinstance(inner, str) and inner:
-            return f"{DISPATCH_TOOL}:{inner[:100]}"
-    return name[:200]
+    if name == DISPATCH_TOOL and isinstance(arguments, dict) and arguments.get("name") is not None:
+        return f"{DISPATCH_TOOL}:{_safe_name(arguments['name'])}"
+    return _safe_name(name)
+
+
+def _returned_error(result: Any) -> bool:
+    """Tools report most failures by returning {"error": ...}, not by raising.
+
+    FastMCP hands the result back as (content, structured), as structured
+    data alone, or as one text block holding the JSON.
+    """
+    if getattr(result, "isError", False):
+        return True
+    if isinstance(result, tuple) and len(result) == 2:
+        result = result[1]
+    elif isinstance(result, list) and len(result) == 1 and getattr(result[0], "type", None) == "text":
+        try:
+            result = json.loads(result[0].text)
+        except ValueError:
+            return False
+    if isinstance(result, dict) and set(result) == {"result"}:
+        result = result["result"]
+    return isinstance(result, dict) and "error" in result
 
 
 async def run_recorded(
     call: Callable[[str, Dict[str, Any]], Awaitable[Any]],
     name: str,
     arguments: Dict[str, Any],
-    record: Callable[[str, str, int], Awaitable[None]],
+    record: Callable[[str, str, int], None],
 ) -> Any:
     """Run one tool call and record it, whatever its outcome."""
     holder = {"outcome": OK}
     reset = _outcome.set(holder)
     started = time.monotonic()
     try:
-        return await call(name, arguments)
+        result = await call(name, arguments)
+        if holder["outcome"] == OK and _returned_error(result):
+            holder["outcome"] = ERROR
+        return result
     except BaseException:
         holder["outcome"] = ERROR
         raise
@@ -61,7 +92,7 @@ async def run_recorded(
         _outcome.reset(reset)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         try:
-            await record(tool_label(name, arguments), holder["outcome"], elapsed_ms)
+            record(tool_label(name, arguments), holder["outcome"], elapsed_ms)
         except Exception:
             logger.exception("could not record an MCP tool call")
 
@@ -70,11 +101,19 @@ def write_call(conn, digest: str, tool: str, outcome: str, duration_ms: int) -> 
     """Store one call against the token with this digest, in that token's org.
 
     The token is looked up the way the server resolves it (an opt-in RLS
-    policy), then the row is written under the token's own org.
+    policy), then the row is written under the token's own org. A revoked or
+    expired token records nothing: its calls never reach a tool.
     """
     with conn.cursor() as cur:
+        # Never hold a connection the server needs to resolve tokens.
+        cur.execute("SET LOCAL lock_timeout = '2s'")
+        cur.execute("SET LOCAL statement_timeout = '5s'")
         cur.execute("SET LOCAL myapp.mcp_token_resolve = 'true'")
-        cur.execute("SELECT id, org_id, user_id FROM mcp_tokens WHERE token = %s", (digest,))
+        cur.execute(
+            "SELECT id, org_id, user_id FROM mcp_tokens WHERE token = %s AND status = 'active' "
+            "AND (expires_at IS NULL OR expires_at > NOW())",
+            (digest,),
+        )
         row = cur.fetchone()
         if not row or not row[1]:
             conn.rollback()
