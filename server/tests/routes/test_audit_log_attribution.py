@@ -23,9 +23,11 @@ def _event(source):
 
 def test_an_alert_is_aurora_and_keeps_the_account_in_the_detail():
     event = _event("grafana")
-    assert event["user_id"] == "aurora" and event["detail"]["account"] == "u1"
+    assert event["user_id"] == "aurora"
+    assert event["detail"]["account"] == "u1"
 
 
 def test_an_incident_reported_in_chat_is_the_person():
     event = _event("chat")
-    assert event["user_id"] == "u1" and "account" not in event["detail"]
+    assert event["user_id"] == "u1"
+    assert "account" not in event["detail"]

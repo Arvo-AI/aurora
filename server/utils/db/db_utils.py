@@ -3208,7 +3208,8 @@ def initialize_tables():
             # Migration: started_by_aurora. TRUE when nobody asked for the run
             # (utils/run_identity.py). Existing sessions are filled in when the
             # column is added, in the same transaction: a boot that can't do
-            # both does neither, and the next one tries again.
+            # both does neither and stops, since every new session writes the
+            # column. The restart tries again.
             try:
                 cursor.execute(
                     """SELECT 1 FROM information_schema.columns
@@ -3222,16 +3223,17 @@ def initialize_tables():
                         ADD COLUMN IF NOT EXISTS started_by_aurora BOOLEAN NOT NULL DEFAULT FALSE;
                     """)
                     # FORCE RLS would hide every row from the update.
-                    for table in ("chat_sessions", "action_runs"):
+                    backfill_tables = ("chat_sessions", "action_runs", "incidents")
+                    for table in backfill_tables:
                         cursor.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
                     cursor.execute(BACKFILL_SQL)
                     logging.info(f"Marked {cursor.rowcount} existing sessions as started by Aurora.")
-                    for table in ("chat_sessions", "action_runs"):
+                    for table in backfill_tables:
                         cursor.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
                 conn.commit()
             except Exception as e:
-                logging.warning(f"Error adding started_by_aurora column: {e}")
                 conn.rollback()
+                raise RuntimeError("Required started_by_aurora migration failed") from e
 
             # Migration: Add security_tainted column. When NeMo's input rail
             # blocks the opening user message in a foreground chat, we mark
