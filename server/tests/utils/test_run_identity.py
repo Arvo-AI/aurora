@@ -17,12 +17,14 @@ CASES = [
     ({"source": "team_routing"}, True),
     ({"source": "prediscovery", "trigger": "scheduled"}, True),
     ({"source": "prediscovery", "trigger": "manual"}, False),
+    ({"source": "prediscovery", "trigger": "new_connector"}, False),
     ({"source": "monitor_question", "trigger": "schedule"}, True),
     ({"source": "monitor_question", "trigger": "manual"}, False),
     ({"source": "action", "trigger": "schedule"}, True),
     ({"source": "action", "trigger": "on_incident"}, True),
     ({"source": "action"}, False),                       # Run now
     ({"source": "action", "trigger": "manual"}, False),
+    ({"source": "action", "trigger": "new_connector"}, False),   # the scan after a discovery
     ({}, False),
     *(({"source": s}, False) for s in PERSON_SOURCES),
 ]
@@ -119,6 +121,7 @@ def test_backfill_uses_only_what_the_server_recorded(cur):
     action_run(session(False), {"source": "postmortem_generation"})
     action_run(session(True), {"source": "prediscovery", "trigger": "scheduled"})
     action_run(session(False), {"source": "prediscovery", "trigger": "manual"})
+    action_run(session(False), {"source": "prediscovery", "trigger": "new_connector"})
     action_run(session(False), {"source": "schedule"}, org="o2")
     incident(session(True, claims="chat"), "grafana")
     incident(session(False), "chat")

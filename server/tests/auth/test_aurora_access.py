@@ -44,6 +44,8 @@ def test_an_admins_rule_limits_aurora_and_only_that_connector(rules):
     ASKED,
     {"source": "chat_messages_route", "mode": "agent"},
     {"source": "monitor_question", "trigger": "manual"},
+    {"source": "prediscovery", "trigger": "new_connector"},
+    {"source": "action", "trigger": "new_connector"},
 ])
 def test_a_run_a_person_asked_for_keeps_their_access(rules, meta):
     with ca.pin_run_access("u1", meta):

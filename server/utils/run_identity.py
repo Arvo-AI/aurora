@@ -26,6 +26,11 @@ PERSON_SOURCES = (
     "monitor_request", "continue_investigation",
 )
 
+# trigger_metadata.trigger values that are a person's doing. Adding a connector
+# starts a discovery: were it Aurora's, anyone who can add one could start a run
+# with Aurora's connector access whenever they like.
+PERSON_TRIGGERS = ("manual", "new_connector")
+
 
 def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     """True when nobody asked for this run. A run that doesn't say what started it stays the person's."""
@@ -34,7 +39,7 @@ def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     if meta.get("access_as") == AURORA_ID:
         return True
     source = meta.get("source")
-    if not source or source in PERSON_SOURCES or meta.get("trigger") == "manual":
+    if not source or source in PERSON_SOURCES or meta.get("trigger") in PERSON_TRIGGERS:
         return False
     # An action is also run by hand; only one with a trigger ran by itself.
     return source != "action" or bool(meta.get("trigger"))
@@ -51,7 +56,7 @@ BACKFILL_SQL = """
             SELECT 1 FROM action_runs r
             WHERE r.chat_session_id = cs.id AND r.org_id = cs.org_id
               AND COALESCE(r.trigger_context->>'source', '') NOT IN ('', 'postmortem_generation')
-              AND r.trigger_context->>'trigger' IS DISTINCT FROM 'manual')
+              AND COALESCE(r.trigger_context->>'trigger', '') NOT IN ('manual', 'new_connector'))
        OR EXISTS (
             SELECT 1 FROM incidents i
             WHERE i.aurora_chat_session_id::text = cs.id AND i.org_id = cs.org_id
