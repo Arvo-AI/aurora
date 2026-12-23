@@ -66,16 +66,16 @@ def _synthetic_events(cur, org_id, pg_interval):
 
     cur.execute("""
         SELECT id, source_type, alert_title, severity, status, created_at, user_id,
-               CASE WHEN source_type IN ('chat', 'monitor') THEN alert_metadata->>'by_aurora' END
+               source_type IN ('chat', 'monitor') AND alert_metadata->>'by_aurora' IS DISTINCT FROM 'true'
         FROM incidents
         WHERE org_id = %s AND created_at >= NOW() - %s::interval
         ORDER BY created_at DESC LIMIT 200
     """, (org_id, pg_interval))
     for row in cur.fetchall():
-        # trigger_rca records who opened an incident. Without that, only one reported
-        # in chat was opened by a person: the account on any other is the one whose
-        # connector received the alert.
-        by_person = row[7] == "false" if row[7] else row[1] == "chat"
+        # trigger_rca records who opened a chat or monitor incident; one that doesn't
+        # say stays the person's. The account on any other is the one whose connector
+        # received the alert.
+        by_person = row[7]
         events.append({
             "id": None, "org_id": org_id, "user_id": (row[6] or "") if by_person else AURORA_ID,
             "action": "incident_created", "resource_type": "incident",
