@@ -8,10 +8,11 @@ import { apiGet, apiPost, apiRequest, type ApiError } from '@/lib/services/api-c
 // streaming thoughts, and copy-pasteable post-mortems
 // ============================================================================
 
-export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'chat';
+export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'chat' | 'monitor';
 
 export function getSourceIconSrc(source: string): string | null {
-  if (source === 'chat') return null;
+  // A person or one of Aurora's own monitors opened it: there is no provider to show.
+  if (source === 'chat' || source === 'monitor') return null;
   if (source === 'cloudwatch') return '/aws.ico';
   if (source === 'gcpmonitoring') return '/google-cloud-svgrepo-com.svg';
   if (source === 'ocimonitoring') return '/oci.png';

@@ -778,6 +778,7 @@ In **OAuth & Permissions** > **Scopes** > **Bot Token Scopes**, add (these must 
 | `mpim:history` | Read group direct messages |
 | `users:read` | Get user info |
 | `users:read.email` | Get user email |
+| `usergroups:read` | List user groups, so the post about a monitor's incident can mention one a Slack memory rule names (without it, no group is mentioned) |
 
 #### 3. Enable Event Subscriptions
 

@@ -13,7 +13,7 @@ import { useUrlParam } from '@/hooks/useUrlParam';
 import { CreateMonitorDialog } from './create-monitor';
 import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
 import { COL, HEALTH_LABEL, HEALTH_RANK, PRIORITY_LABEL, PRIORITY_RANK, type Health } from './row';
-import { PRIORITIES, type ActionItem, type ChecksResponse, type Question } from './types';
+import { PRIORITIES, notifyMakerOf, type ActionItem, type ChecksResponse, type Question } from './types';
 
 // A monitor is an Action that runs on a schedule. The page says "monitor".
 const ACTIONS_KEY = '/api/actions';
@@ -41,6 +41,8 @@ function toRow(a: ActionItem): Question {
     last_run_at: a.last_run_at,
     running,
     session_id: a.last_run_session_id ?? null,
+    maker: a.created_by_name ?? null,
+    notify_maker: notifyMakerOf(a.trigger_config?.notify_maker),
   };
 }
 

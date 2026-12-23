@@ -99,7 +99,11 @@ Pre-built workflows your assistant can pick from a menu:
 
 MCP uses per-user Bearer tokens stored in the `mcp_tokens` table. Tokens are resolved directly against Postgres (not via the Flask API) to keep the auth path independent of the main server.
 
-Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This is the audited path: creating or revoking a token there writes an entry to the audit log.
+Generate a token from the Aurora UI under **Settings > API Tokens > MCP**. This is the audited path: creating, rotating, revoking or changing the expiry of a token there writes an entry to the audit log. Only admins can generate tokens. An admin makes a token for themselves or for a member who is not an admin: a token made for a member acts as that member and is listed under their name, and the audit log records which admin made it. Members see, rotate and revoke the tokens they hold. Each token needs a note saying what it is for, which admins see beside it, and a lifetime: 30 days, 90 days (the default), a year, a chosen last day, or no expiry. Through the API, `expires_days` is the lifetime in days (90 when it is left out, no expiry when it is `null`), or `expires_at` is the moment it stops working.
+
+Admins see what each token does under **Activity > MCP Tokens**: every tool call and resource read a token makes is recorded with what it ran, whether it succeeded, failed or was refused, and how long it took, and the list can be filtered by token and by outcome. Arguments and results are not recorded. Calls are kept as access history and are not deleted automatically: the page looks back up to a year, or over all time. Recording is best effort, so a tool's reply never waits on it: a call can go unrecorded if the MCP server is under heavy load, its database write fails, or the server stops just after the call. A gap in the list does not prove a token was idle.
+
+Each token can make up to 120 tool calls and resource reads a minute, and 5,000 a day. A call over either limit is refused, with a message saying when to try again. Calls turned away are not recorded one by one: each minute in which a token is over its limit is recorded once, as Over limit, so admins see when it happened. If Aurora cannot look the token up to check its limits, the call is refused with a message to try again. The limits are counted by each MCP server process.
 
 On a self-hosted install with database access, a token can also be inserted directly. A direct insert is not audited:
 
@@ -112,11 +116,12 @@ Tokens can have an optional `expires_at` timestamp. `last_used_at` is updated au
 
 ### What a token can do
 
-A token acts as the member who created it. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
+A token acts as the member it was made for: the admin who created it, unless they made it for another member. Every call is made with that member's identity, so Aurora applies their current role and organization on each request:
 
-- Only editors and admins can create tokens. Viewers cannot.
+- Only admins can create tokens.
 - If the member's role changes, their tokens follow the new role on the next call. Nothing has to be reissued.
-- If the member is removed from the organization, their tokens are revoked and stop resolving.
+- If the member leaves or is removed from the organization, their tokens are revoked and stop resolving. Tokens stay in the organization they were made in, with their activity: they never follow a member to another organization.
+- A token an admin made for a member works only while that admin is still an admin and the member is not one. Otherwise it is **paused** until it is rotated: the admin who made it also holds its secret, and should not keep acting as the member after losing the role.
 - A token is tied to one organization and never reaches another one's data.
 
 When you generate a token you choose its access:
@@ -132,11 +137,15 @@ Read-only is enforced by the Aurora API on every permission check, not by hiding
 
 Limits an admin sets in **Settings > Organization > Access** apply to MCP tokens the same way they apply in chat and in Slack. If the owner's role or team has no grant for a connector, the token cannot reach it: the connector's tools are not listed, and a direct call is refused. A read-only token is checked as a Viewer in the owner's teams, so a connector closed to viewers is closed to it even when its owner is an admin.
 
-### Who can see and revoke tokens
+### Who can see and change tokens
 
-Members see and revoke their own tokens. Admins can switch the list to **Everyone** to see every token in the organization with its owner, the owner's role, its access, and when it was last used, and can revoke any of them. The secret itself is shown once, at creation, to its owner only. Creating and revoking a token are recorded in the audit log.
+Members see, rotate and revoke their own tokens, Viewers included. Admins can switch the list to **Everyone** to see every token in the organization with its owner, the owner's role, its access, and when it was last used, and can revoke any of them. The secret itself is shown once, to whoever created or rotated the token.
 
-Revoking a token, or removing its owner, takes up to 60 seconds to reach the MCP server, which caches token lookups for that long.
+- **Rotate** gives a token a new secret and keeps its name, note, owner, access and expiry. The old secret stops working at once. Rotating does not extend a token. Members rotate their own tokens; admins rotate their own and those of members who are not admins, never another admin's. When a member rotates a token an admin made for them, only the member holds the new secret.
+- **Change expiry** is for admins, with the same choices as at creation, counted from that day. An expired token given a new date works again with the secret it had. A revoked token stays revoked.
+- A read-only token cannot rotate, revoke or change any token.
+
+Each of these is recorded in the audit log, with the old and new dates for an expiry change. The MCP server checks the token on every request, so a revoked or rotated secret is refused from the next call.
 
 ## Client Setup
 

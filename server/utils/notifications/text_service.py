@@ -272,6 +272,16 @@ def _summary_body(summary: Any) -> str:
     return _plain(cause or text)
 
 
+def short_plain(text: Any, limit: int) -> str:
+    """*text* as plain words within *limit* characters, ending on a sentence when one fits."""
+    return _cut(_plain(text), limit)
+
+
+def short_cause(summary: Any, limit: int) -> str:
+    """The report's root-cause paragraph, plain, within *limit* characters."""
+    return _cut(_summary_body(summary), limit)
+
+
 def _assemble(headline: str, middle: str, incident_id: Any) -> str:
     tail = _link("/incidents/%s" % incident_id)
     room = MAX_TEXT_CHARS - len(tail)
@@ -282,8 +292,9 @@ def _assemble(headline: str, middle: str, incident_id: Any) -> str:
 
 def investigation_completed_text(incident: Dict[str, Any]) -> str:
     """The cause Aurora found, cut to fit a text, with the link to the full report."""
+    # A monitor's title ends with its summary sentence, so it may already end with a period.
     return _assemble(
-        _headline(incident) + ".", _summary_body(incident.get("aurora_summary")),
+        _headline(incident).rstrip(".") + ".", _summary_body(incident.get("aurora_summary")),
         incident.get("incident_id"),
     )
 

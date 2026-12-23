@@ -107,12 +107,14 @@ from .incidentio_tool import (
     get_incidentio_incident,
     get_incidentio_timeline,
     get_incidentio_alert,
+    get_incidentio_call_transcript,
     is_incidentio_connected,
     ListIncidentsArgs,
     ListAlertsArgs,
     GetIncidentArgs,
     GetTimelineArgs,
     GetAlertArgs,
+    GetCallTranscriptArgs,
 )
 from .sqlserver_tool import (
     sqlserver_list_queries,
@@ -1483,6 +1485,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         from .slack_tool import (
             list_slack_channels,
             list_slack_users,
+            list_slack_user_groups,
             get_channel_history,
             get_thread_replies,
             get_connected_slack_channels,
@@ -1492,6 +1495,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         if _safe_connected(is_slack_connected, "Slack") and _open("slack"):
             tool_functions.append((list_slack_channels, "list_slack_channels"))
             tool_functions.append((list_slack_users, "list_slack_users"))
+            tool_functions.append((list_slack_user_groups, "list_slack_user_groups"))
             tool_functions.append((get_channel_history, "get_channel_history"))
             tool_functions.append((get_thread_replies, "get_thread_replies"))
             tool_functions.append((get_connected_slack_channels, "get_connected_slack_channels"))
@@ -1893,6 +1897,18 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "mention exactly; a plain @name does not notify."
                 ),
                 args_schema=ListSlackUsersArgs,
+            )
+        elif name == 'list_slack_user_groups':
+            from .slack_tool import ListSlackUserGroupsArgs
+            tool = StructuredTool.from_function(
+                func=final_func,
+                name=name,
+                description=(
+                    "List the Slack workspace's user groups (such as @dba-team) with the "
+                    "<!subteam^ID> token that notifies everyone in the group. Use it when a "
+                    "rule names a group to tell. Copy the mention exactly."
+                ),
+                args_schema=ListSlackUserGroupsArgs,
             )
         elif name == 'get_channel_history':
             from .slack_tool import GetChannelHistoryArgs
@@ -2806,6 +2822,23 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 "incident id; use this when that lookup 404s or the id came from an alert."
             ),
             args_schema=GetAlertArgs,
+        ))
+
+        context_wrapped_transcript = with_user_context(get_incidentio_call_transcript)
+        notification_wrapped_transcript = with_completion_notification(context_wrapped_transcript)
+        final_transcript_func = wrap_func_with_capture(notification_wrapped_transcript, "get_incidentio_call_transcript") if tool_capture else notification_wrapped_transcript
+
+        tools.append(StructuredTool.from_function(
+            func=final_transcript_func,
+            name="get_incidentio_call_transcript",
+            description=(
+                "Read what responders said on an incident.io incident's calls, as transcribed "
+                "by Scribe: who said what and when, oldest call first. Shows what responders "
+                "saw, suspected, tried and decided, which the timeline often leaves out. "
+                "Takes an incident id. A long call comes back in parts: when the result has "
+                "'next', call again with its call_session_id and after to read on."
+            ),
+            args_schema=GetCallTranscriptArgs,
         ))
 
         context_wrapped_alerts = with_user_context(list_incidentio_alerts)

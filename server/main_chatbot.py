@@ -808,7 +808,10 @@ async def process_workflow_async(wf, state, websocket, user_id, incident_id=None
         # Finalize streaming: remove temporary streaming messages before the
         # authoritative UI messages are written by _append_new_turn_ui_messages
         finalize_streaming_chat_message(remove=True)
-        
+
+        from chat.guardrail_block import say_guardrail_block
+        await say_guardrail_block(wf, state, websocket, user_id, send_via_appropriate_sender)
+
         await send_end_status("completed")
         
         succeeded = True

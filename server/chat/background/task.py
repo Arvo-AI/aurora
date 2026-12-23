@@ -24,6 +24,7 @@ from connectors.google_chat_connector.client import get_chat_app_client
 from connectors.slack_connector.client import get_slack_client_for_user
 from utils.db.connection_pool import db_pool
 from chat.intake_limit import background_chat_has_room, consume_background_chat_slot
+from chat.guardrail_block import was_guardrail_blocked
 from chat.investigation_timeout import (
     investigation_soft_timeout_seconds,
     investigation_stale_after_seconds,
@@ -945,12 +946,14 @@ def run_background_chat(
                 _chat_reply_sent = True
             else:
                 try:
-                    slack_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                    # A blocked turn posts the block reply itself. The newest saved
+                    # answer can belong to another turn of the same session.
+                    slack_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                     # Only treat as sent if a message was actually posted — a False
                     # return (e.g. no assistant text + no fallback) must still let the
                     # finally-block fallback fire so "Thinking…" isn't orphaned.
                     _chat_reply_sent = bool(_send_response_to_slack(
-                        user_id, session_id, trigger_metadata, fallback_text=slack_fallback,
+                        user_id, session_id, trigger_metadata, force_text=slack_block,
                     ))
                 except Exception as e:
                     logger.error(f"[BackgroundChat] Failed to send response to Slack: {e}", exc_info=True)
@@ -958,21 +961,21 @@ def run_background_chat(
         # Send response back to Google Chat if this was triggered from Google Chat
         if trigger_metadata and trigger_metadata.get('source') in ['google_chat', 'google_chat_button']:
             try:
-                gchat_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                gchat_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                 # Only treat as sent when a message was actually posted/updated, so
                 # the finally-block fallback still fires (resolving "Thinking…") if
                 # delivery was skipped (no space / no text / no client).
                 _chat_reply_sent = bool(_send_response_to_google_chat(
-                    user_id, session_id, trigger_metadata, fallback_text=gchat_fallback,
+                    user_id, session_id, trigger_metadata, force_text=gchat_block,
                 ))
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to send response to Google Chat: {e}", exc_info=True)
 
         if trigger_metadata and trigger_metadata.get('source') == 'teams':
             try:
-                teams_fallback = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                teams_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
                 _chat_reply_sent = bool(_send_response_to_teams(
-                    user_id, session_id, trigger_metadata, fallback_text=teams_fallback,
+                    user_id, session_id, trigger_metadata, force_text=teams_block,
                 ))
             except Exception as e:
                 logger.error(f"[BackgroundChat] Failed to send response to Teams: {e}", exc_info=True)
@@ -1794,7 +1797,7 @@ async def _execute_background_chat(
             if (trigger_metadata or {}).get("alert_delivery"):
                 if not succeeded:
                     raise RuntimeError("Alert investigation workflow did not complete")
-                if wf._last_state and wf._get_state_attr(wf._last_state, "guardrail_blocked"):
+                if was_guardrail_blocked(wf, state):
                     raise RuntimeError("Alert investigation was blocked by the input guardrail")
 
             # CRITICAL: Wait for any ongoing tool calls to complete before marking as done
@@ -1821,13 +1824,17 @@ async def _execute_background_chat(
             raise RuntimeError(f"The investigation agent stopped on an error: {_agent_error}")
         # A continuation the input rail stopped never ran: the investigation is
         # still unfinished, and its earlier report stands.
-        if (incident_id and is_continuation(trigger_metadata) and wf._last_state
-                and wf._get_state_attr(wf._last_state, "guardrail_blocked")):
+        if incident_id and is_continuation(trigger_metadata) and was_guardrail_blocked(wf, state):
             raise ContinuationBlocked("The continuation was blocked by the input guardrail")
 
-        # Send Slack response immediately — don't wait for post-processing
+        guardrail_blocked = was_guardrail_blocked(wf, state)
+
+        # Send Slack response immediately — don't wait for post-processing.
+        # Not for a blocked turn: its newest bot message is the previous answer,
+        # and the block reply is saved and posted further down.
         _slack_early_sent = False
-        if trigger_metadata and trigger_metadata.get('source') in ['slack', 'slack_button']:
+        if (trigger_metadata and trigger_metadata.get('source') in ['slack', 'slack_button']
+                and not guardrail_blocked):
             try:
                 _slack_early_sent = _send_response_to_slack(user_id, session_id, trigger_metadata)
             except Exception:
@@ -1928,7 +1935,6 @@ async def _execute_background_chat(
         # Mark action run as success INSIDE the async function. asyncio.run() may
         # never return to the caller (worker process exits during event loop teardown
         # due to MCP subprocess cleanup), so this must happen before we return.
-        guardrail_blocked = getattr(state, "guardrail_blocked", False)
         if guardrail_blocked:
             # Streaming copies are stripped at end of workflow; persist a real bot
             # message so Slack/Google Chat can replace the "Thinking..." placeholder.
@@ -2012,13 +2018,18 @@ async def _execute_background_chat(
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
-def _append_block_message(session_id: str, user_id: str, text: str) -> None:
-    """Append a visible bot message to the session so the chat isn't empty."""
+def _append_block_message(session_id: str, user_id: str, text: str) -> bool:
+    """Append a visible bot message to the session so the chat isn't empty.
+
+    True only when the message was saved: the session row existed and the
+    write committed.
+    """
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
                 set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat]")
-                cursor.execute("SELECT messages FROM chat_sessions WHERE id = %s", (session_id,))
+                # Locked, so a turn saved meanwhile isn't overwritten by this rewrite.
+                cursor.execute("SELECT messages FROM chat_sessions WHERE id = %s FOR UPDATE", (session_id,))
                 row = cursor.fetchone()
                 raw = row[0] if row else None
                 if isinstance(raw, list):
@@ -2032,9 +2043,14 @@ def _append_block_message(session_id: str, user_id: str, text: str) -> None:
                     "UPDATE chat_sessions SET messages = %s::jsonb, updated_at = %s WHERE id = %s",
                     (json.dumps(messages), datetime.now(), session_id),
                 )
+                saved = row is not None and cursor.rowcount == 1
             conn.commit()
+        if not saved:
+            logger.error("[BackgroundChat] Block message not saved: session %s not found", session_id)
+        return saved
     except Exception as e:
         logger.error(f"[BackgroundChat] Failed to append block message: {e}")
+        return False
 
 
 def _update_session_status(session_id: str, status: str, user_id: str) -> None:
@@ -2935,9 +2951,10 @@ def create_background_chat_session(
                 if question:
                     initial_messages.append({"sender": "user", "text": question})
 
+                from utils.auth.viewer_run import new_chat_share_token
                 cursor.execute("""
-                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id, share_token)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     session_id,
                     user_id,
@@ -2950,6 +2967,7 @@ def create_background_chat_session(
                     True,
                     "in_progress",
                     incident_id,
+                    new_chat_share_token(org_id, cursor),
                 ))
             conn.commit()
             

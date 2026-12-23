@@ -24,6 +24,7 @@ _MEMORY_KEY = "viewer_can_edit_memory"
 _EDITOR_MEMORY_KEY = "editor_can_edit_memory"
 _EDITOR_AUDIT_KEY = "editor_can_audit_chats"
 _PUBLIC_LINKS_KEY = "chat_public_links"
+_SHARE_DEFAULT_KEY = "chat_share_by_default"
 _DEFAULT = False
 
 
@@ -39,7 +40,8 @@ def viewer_only(roles: list) -> bool:
     return bool(names) and names.isdisjoint({ROLE_ADMIN, ROLE_EDITOR})
 
 
-def _org_flag(org_id: str, key: str, default: bool = _DEFAULT) -> bool:
+def _org_flag_state(org_id: str, key: str, default: bool = _DEFAULT) -> bool | None:
+    """The org switch, or None when it could not be read."""
     if not org_id:
         return default
     try:
@@ -51,9 +53,13 @@ def _org_flag(org_id: str, key: str, default: bool = _DEFAULT) -> bool:
             _set_org_rls(cur, org_id)
             return _read_flag(cur, org_id, key, default)
     except Exception:
-        # A failed read must not grant an edit the org may have turned off.
         logger.exception("Could not read viewer preference %s for org %s", key, sanitize(org_id))
-        return False
+        return None
+
+
+def _org_flag(org_id: str, key: str, default: bool = _DEFAULT) -> bool:
+    """The org switch. A failed read must not grant an edit the org may have turned off."""
+    return _org_flag_state(org_id, key, default) is True
 
 
 def _read_flag(cur, org_id: str, key: str, default: bool) -> bool:
@@ -71,13 +77,22 @@ def org_allows_viewers(org_id: str) -> bool:
     return _org_flag(org_id, _CHAT_KEY, True)
 
 
+def _memory_switch(org_id: str, role: str) -> bool | None:
+    """The memory switch for an editor or viewer, or None when it could not be read."""
+    if role == ROLE_EDITOR:
+        # Unset stays on, so existing editors do not lose memory edits.
+        return _org_flag_state(org_id, _EDITOR_MEMORY_KEY, True)
+    return _org_flag_state(org_id, _MEMORY_KEY)
+
+
 def org_allows_memory_edits(org_id: str) -> bool:
-    return _org_flag(org_id, _MEMORY_KEY)
+    """True when the org lets viewers modify memory."""
+    return _memory_switch(org_id, ROLE_VIEWER) is True
 
 
 def org_allows_editor_memory_edits(org_id: str) -> bool:
-    # Unset stays on, so existing editors do not lose memory edits.
-    return _org_flag(org_id, _EDITOR_MEMORY_KEY, True)
+    """True when the org lets editors modify memory."""
+    return _memory_switch(org_id, ROLE_EDITOR) is True
 
 
 def org_allows_editor_audit(org_id: str) -> bool:
@@ -92,6 +107,37 @@ def org_allows_public_links(org_id: str, cur=None) -> bool:
     if cur is not None:
         return _read_flag(cur, org_id, _PUBLIC_LINKS_KEY, False)
     return _org_flag(org_id, _PUBLIC_LINKS_KEY, False)
+
+
+def org_shares_by_default(org_id: str, cur=None) -> bool:
+    # Whether a new chat starts with its share link. Unset means on. The link
+    # still opens only for members of the org unless public links are allowed.
+    # A failed read means off: no link is made. With `cur` (the org's RLS set),
+    # it reads on that connection, inside a savepoint so a failed read leaves
+    # the caller's transaction usable.
+    if cur is None:
+        return _org_flag(org_id, _SHARE_DEFAULT_KEY, True)
+    try:
+        cur.execute("SAVEPOINT share_default")
+        on = _read_flag(cur, org_id, _SHARE_DEFAULT_KEY, True)
+        cur.execute("RELEASE SAVEPOINT share_default")
+        return on
+    except Exception:
+        logger.exception("Could not read the share default for org %s", sanitize(org_id))
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT share_default")
+        except Exception:
+            logger.exception("Could not roll back the share default read")
+        return False
+
+
+def new_chat_share_token(org_id: str, cur=None):
+    """The share token a new chat is created with: a link when the org shares
+    chats by default, else None. Pass the cursor that creates the chat, so the
+    lookup needs no second connection. Turning sharing off deletes it."""
+    import secrets
+
+    return secrets.token_urlsafe(32) if org_id and org_shares_by_default(org_id, cur) else None
 
 
 def may_audit_chats(user_id: str, org_id: str) -> bool:
@@ -181,28 +227,71 @@ def viewer_may_run(user_id: str, org_id: str) -> bool:
     return _viewer_allowed(user_id, org_id, org_allows_viewers)
 
 
-def viewer_may_edit_memory(user_id: str, org_id: str) -> bool:
-    if not user_id or not org_id:
-        return False
+def _memory_role(user_id: str, org_id: str) -> tuple[str | None, bool]:
+    """The role memory edits are checked against, and whether it is a Slack guest pin."""
     from utils.auth.connector_access import pinned_roles
     from utils.auth.enforcer import get_user_roles_in_org
 
     pinned = pinned_roles()
     # A Slack guest keeps the connector owner's id. The pin is the role to check.
-    if pinned is not None:
-        roles = pinned
-    else:
-        roles = get_user_roles_in_org(user_id, org_id)
-    names = {str(role) for role in roles if role}
+    roles = pinned if pinned is not None else get_user_roles_in_org(user_id, org_id)
+    names = {str(role) for role in roles or [] if role}
+    for role in (ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER):
+        if role in names:
+            return role, pinned is not None
+    return None, pinned is not None
+
+
+_SWITCHES = {ROLE_EDITOR: "Editors can modify memories", ROLE_VIEWER: "Viewers can modify memories"}
+
+
+# Codes a memory refusal carries. Only MEMORY_EDIT_DENIED is a permission
+# refusal; the other two are failures to check, and a retry can succeed.
+MEMORY_EDIT_DENIED = "MEMORY_EDIT_DENIED"
+MEMORY_ORG_UNKNOWN = "MEMORY_ORG_UNKNOWN"
+MEMORY_SETTING_UNREADABLE = "MEMORY_SETTING_UNREADABLE"
+
+
+def memory_edit_refusal(user_id: str, org_id: str) -> tuple[str, str] | None:
+    """(code, reason) when this person may not modify memory, or None when they may.
+
+    The one rule for memory edits: the memory page, the memory collector and the
+    chat's memory tool all call it, so they never disagree on who may write.
+
+    The agent repeats the reason to the user, so each cause gets its own wording: a
+    role the org switch excludes, no role, an unknown organization, or a switch
+    that could not be read. A bare "not allowed" reads as an org-wide setting.
+    """
+    from utils.auth.connector_access import denial_message
+
+    if not user_id or not org_id:
+        # The org lookup returns nothing both when it is missing and when it fails.
+        return MEMORY_ORG_UNKNOWN, (
+            "Aurora could not determine this person's organization, so memory was not "
+            "modified. Try again. If it keeps failing, check that their account belongs "
+            "to an organization."
+        )
+    role, guest = _memory_role(user_id, org_id)
     # Admins stay allowed so an org cannot lock itself out of memory.
-    if ROLE_ADMIN in names:
-        return True
-    # Editors follow their own switch. Viewers follow the other one.
-    if ROLE_EDITOR in names:
-        return org_allows_editor_memory_edits(org_id)
-    if ROLE_VIEWER in names:
-        return org_allows_memory_edits(org_id)
-    return False
+    if role == ROLE_ADMIN:
+        return None
+    if role not in _SWITCHES:
+        return MEMORY_EDIT_DENIED, (
+            "You don't have access to modify memories because you have no role in this "
+            "organization. Ask an admin to assign you one in org Settings."
+        )
+    allowed = _memory_switch(org_id, role)
+    if allowed:
+        return None
+    switch = _SWITCHES[role]
+    if allowed is None:
+        return MEMORY_SETTING_UNREADABLE, (
+            f"Aurora could not read the '{switch}' setting, so memory was not modified. "
+            "This is a temporary read failure, not a permission change. Try again shortly."
+        )
+    # Same wording as a refused connector, so every Access-tab refusal reads alike.
+    audience = "general viewer" if guest and role == ROLE_VIEWER else role
+    return MEMORY_EDIT_DENIED, f"{denial_message('modify memories', audience)} The switch is '{switch}'."
 
 
 def message_starts_chat(question, data: dict) -> bool:
@@ -258,23 +347,18 @@ def save_viewer_run(
         conn.commit()
 
 
-def save_public_links(org_id: str, user_id: str, allowed: bool) -> None:
+def save_chat_settings(org_id: str, user_id: str, *, editors=None, public_links=None,
+                       share_by_default=None) -> None:
+    """Save any of the org's chat settings in one transaction, so a request
+    that changes several never leaves only some of them saved."""
     from utils.auth.stateless_auth import set_rls_context
     from utils.db.connection_pool import db_pool
 
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatPublicLinks]")
-            _write_flag(cur, org_id, _PUBLIC_LINKS_KEY, allowed)
-        conn.commit()
-
-
-def save_editor_audit(org_id: str, user_id: str, editors: bool) -> None:
-    from utils.auth.stateless_auth import set_rls_context
-    from utils.db.connection_pool import db_pool
-
-    with db_pool.get_admin_connection() as conn:
-        with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatAudit]")
-            _write_flag(cur, org_id, _EDITOR_AUDIT_KEY, editors)
+            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[ChatSettings]")
+            for key, value in ((_EDITOR_AUDIT_KEY, editors), (_PUBLIC_LINKS_KEY, public_links),
+                               (_SHARE_DEFAULT_KEY, share_by_default)):
+                if value is not None:
+                    _write_flag(cur, org_id, key, value)
         conn.commit()

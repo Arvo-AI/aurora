@@ -1315,9 +1315,34 @@ def initialize_tables():
 
                     -- 'full' acts with the owner's role; 'read_only' is capped at viewer.
                     ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'full';
+                    -- What the token is for, written by the admin who made it.
+                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS note TEXT;
+                    -- The admin who was given its secret, when that is not its owner: set when an
+                    -- admin makes or rotates a member's token, cleared when the owner rotates it.
+                    ALTER TABLE mcp_tokens ADD COLUMN IF NOT EXISTS issued_by TEXT;
 
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_token ON mcp_tokens(token);
                     CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
+                """,
+                # One row per MCP tool call or resource read, by token (aurora_mcp/activity.py).
+                # "limited" marks a minute in which the token was over its call limit.
+                # No arguments or results: only what ran, how it ended, how long.
+                "mcp_token_calls": """
+                    CREATE TABLE IF NOT EXISTS mcp_token_calls (
+                        id BIGSERIAL PRIMARY KEY,
+                        token_id INTEGER NOT NULL REFERENCES mcp_tokens(id) ON DELETE CASCADE,
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id TEXT NOT NULL,
+                        tool TEXT NOT NULL,
+                        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error', 'refused', 'limited')),
+                        duration_ms INTEGER,
+                        called_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_org_time ON mcp_token_calls(org_id, called_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_token_time ON mcp_token_calls(token_id, called_at DESC);
+                    -- Rare outcomes (errors, limit hits) are found without reading the whole history.
+                    CREATE INDEX IF NOT EXISTS idx_mcp_token_calls_org_outcome_time ON mcp_token_calls(org_id, outcome, called_at DESC);
                 """,
                 # One user's own credential for one per-user (Entra) custom MCP
                 # server (connectors/mcp_connector/entra.py). The secret is in Vault.
@@ -2260,6 +2285,7 @@ def initialize_tables():
                 "rca_notification_emails",
                 "kubectl_agent_tokens",
                 "mcp_tokens",
+                "mcp_token_calls",
                 "mcp_user_credentials",
                 "kubeconfig_clusters",
                 "user_manual_vms",
@@ -3213,8 +3239,8 @@ def initialize_tables():
                 logging.warning(f"Error adding pending_turn column: {e}")
                 conn.rollback()
 
-            # Migration: share_token. Set while the owner shares the chat by
-            # link (/share/<org>/<token>); NULL, the default, means not shared.
+            # Migration: share_token. Set while the chat is shared by link
+            # (/share/<org>/<token>); NULL means not shared.
             try:
                 cursor.execute("""
                     ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);

@@ -81,7 +81,7 @@ function CorrelatedAlertCard({ alert, isNew }: { alert: CorrelatedAlert; isNew: 
       
       <div className="flex items-start gap-3">
         {/* Source icon */}
-        {alert.sourceType !== 'chat' && (
+        {getSourceIconSrc(alert.sourceType) && (
           <div className="flex-shrink-0 mt-0.5">
             <Image
               src={getSourceIconSrc(alert.sourceType)!}
