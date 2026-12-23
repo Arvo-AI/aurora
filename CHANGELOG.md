@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can use every connected connector, whatever is limited for everyone or for
   the team of the person whose account the run uses. Admins can limit them in
   Organization → Access, under "Aurora". Runs a person asks for still use that
-  person's access.
+  person's access. Actions, monitors and monitor questions keep the access of
+  the account they run on, since a person writes what they do.
 
 ## [1.5.40] - 2026-12-21
 

@@ -7,8 +7,8 @@ which of the two it was. It is written once, when the session is created, and
 never from a request: ``ui_state`` can be edited by the chat's owner and is
 replaced when a run is continued, so audit views must not read it for this.
 
-The same rule decides whose connector access a run uses: a run Aurora started is
-checked as the Aurora team (``connector_access.aurora_access``).
+A run Aurora started for an alert or an event is also checked as the Aurora team
+(``uses_aurora_access``). One that follows instructions somebody wrote is not.
 """
 
 from typing import Any, Dict, Optional
@@ -44,6 +44,24 @@ def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
         return False
     # An action is also run by hand; only one with a trigger ran by itself.
     return source != "action" or bool(meta.get("trigger"))
+
+
+# Runs that follow instructions somebody wrote: an action (monitors included) or
+# a monitor question. With Aurora's access, its author could have it do what
+# their own access doesn't allow.
+WRITTEN_SOURCES = ("action", "monitor_question")
+
+
+def uses_aurora_access(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
+    """True for Aurora's own runs, except those that follow instructions somebody wrote.
+
+    An incident such a run opens has source "chat", so its investigation doesn't
+    get Aurora's access either, whoever the audit log names for it.
+    """
+    meta = trigger_metadata or {}
+    if meta.get("access_as") == AURORA_ID:
+        return True
+    return started_by_aurora(meta) and meta.get("source") not in PERSON_SOURCES + WRITTEN_SOURCES
 
 
 def session_is_auroras(cursor, session_id: Optional[str]) -> bool:

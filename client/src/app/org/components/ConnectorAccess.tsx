@@ -40,7 +40,7 @@ const AURORA_GRID = "grid grid-cols-[minmax(0,1fr)_5.75rem] gap-x-2 items-center
 function audienceNote(audience: string, teamName?: string): string {
   if (audience === EVERYONE) return "These rules apply to everyone. A team can override them.";
   if (audience === AURORA) {
-    return "Runs Aurora starts itself, like alert investigations and scheduled actions, can use every connector unless you change it here. Runs a person starts use that person's access.";
+    return "Runs Aurora starts itself, like alert investigations, can use every connector unless you change it here. Actions, monitors and runs a person starts use the access of the account they run on.";
   }
   return `${teamName ?? "This team"} overrides everyone. A connector you have not changed still follows everyone.`;
 }

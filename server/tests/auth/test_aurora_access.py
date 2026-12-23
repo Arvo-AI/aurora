@@ -46,11 +46,21 @@ def test_an_admins_rule_limits_aurora_and_only_that_connector(rules):
     {"source": "monitor_question", "trigger": "manual"},
     {"source": "prediscovery", "trigger": "new_connector"},
     {"source": "action", "trigger": "new_connector"},
+    # Aurora started these, but somebody wrote what they do.
+    {"source": "action", "trigger": "schedule"},
+    {"source": "action", "trigger": "on_incident"},
+    {"source": "monitor_question", "trigger": "schedule"},
+    {"source": "chat", "by_aurora": True},  # the investigation of an incident one opened
 ])
-def test_a_run_a_person_asked_for_keeps_their_access(rules, meta):
+def test_a_run_a_person_asked_for_or_wrote_keeps_the_accounts_access(rules, meta):
     with ca.pin_run_access("u1", meta):
         assert ca.may_use("u1", "aws") is False
         assert ca.running_as_aurora() is False
+
+
+def test_an_investigation_started_inside_auroras_own_run_keeps_auroras_access(rules):
+    with ca.pin_run_access("u1", {"source": "chat", "access_as": "aurora"}):
+        assert ca.may_use("u1", "aws") is True
 
 
 def test_a_slack_guest_is_still_a_viewer(rules):

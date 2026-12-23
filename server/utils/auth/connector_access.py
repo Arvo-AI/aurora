@@ -17,7 +17,7 @@ from typing import Iterable, Optional
 
 from utils.auth import ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER
 from utils.log_sanitizer import sanitize
-from utils.run_identity import AURORA_ID, AURORA_NAME, started_by_aurora
+from utils.run_identity import AURORA_ID, AURORA_NAME, uses_aurora_access
 
 logger = logging.getLogger(__name__)
 
@@ -426,7 +426,7 @@ def run_access(user_id: str, trigger_metadata: dict | None) -> Optional["Access"
     """The Access to pin for a background run: a Slack guest's, Aurora's, or None for the user's own."""
     if (trigger_metadata or {}).get("access_as") == "general_viewer":
         return general_viewer_access(user_id)
-    return aurora_access(user_id) if started_by_aurora(trigger_metadata) else None
+    return aurora_access(user_id) if uses_aurora_access(trigger_metadata) else None
 
 
 @contextmanager
