@@ -1099,6 +1099,9 @@ def get_cloud_tools():
     # RabbitMQ connect/disconnect happens in the API process. The chatbot and
     # worker keep their own tool cache, so the credential bit has to be in the key.
     rabbitmq_connected = is_rabbitmq_connected(user_id)
+    # Railway's token is saved in the API process too, for the same reason.
+    from .railway_tool import RAILWAY_TOOLS, is_railway_connected
+    railway_connected = is_railway_connected(user_id)  # never raises
     # Same reason as RabbitMQ: a database is added in the API process.
     sqlserver_connected = is_sqlserver_connected(user_id)
     # Role grants change which connectors are offered, independent of credentials.
@@ -1123,7 +1126,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:sqlserver={int(sqlserver_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:railway={int(railway_connected)}:sqlserver={int(sqlserver_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
     
     current_time = time.time()
     if (
@@ -3589,6 +3592,24 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             logging.debug(f"Cloudflare tools not added - user {user_id} not connected to Cloudflare")
     except Exception as e:
         logging.warning(f"Failed to add Cloudflare tools (treating as not connected): {e}")
+
+    # Railway reads, when an access token is saved beside the alert webhook.
+    # Same read as the cache key.
+    try:
+        if railway_connected and _open("railway"):
+            for _func, _name, _schema, _desc in RAILWAY_TOOLS:
+                _ctx = with_user_context(_func)
+                _notif = with_completion_notification(_ctx)
+                _final = wrap_func_with_capture(_notif, _name) if tool_capture else _notif
+                tools.append(StructuredTool.from_function(
+                    func=_final,
+                    name=_name,
+                    description=_desc,
+                    args_schema=_schema,
+                ))
+            logging.info(f"Added {len(RAILWAY_TOOLS)} Railway tools for user {user_id}")
+    except Exception as e:
+        logging.warning(f"Failed to add Railway tools (treating as not connected): {e}")
 
     # Add Fly.io metrics tool if connected
     try:

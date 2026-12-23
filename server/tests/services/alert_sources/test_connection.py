@@ -1,7 +1,7 @@
 """Connecting a webhook alert source."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
-
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,6 +12,25 @@ MINTED = connection.WebhookSource(provider="gcpmonitoring", display_name="Google
 SIGNED = connection.WebhookSource(provider="vercel", display_name="Vercel", platform_signs=True)
 USER = "11111111-2222-3333-4444-555555555555"
 REJECTED_AT = datetime(2026, 12, 17, 12, 14, tzinfo=timezone.utc)
+EXCLUSIVE = connection.exclusive  # before the autouse fixture replaces it
+
+
+@pytest.fixture(autouse=True)
+def lock(monkeypatch):
+    """Stands in for the connection's advisory lock: whether it is held now."""
+    held = []
+
+    @contextmanager
+    def exclusive(user_id, source):
+        assert not held, "the lock is not re-entrant"
+        held.append(source.provider)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(connection, "exclusive", exclusive)
+    return held
 
 
 @pytest.fixture
@@ -42,9 +61,13 @@ def verified(monkeypatch):
 @pytest.fixture
 def store(monkeypatch, verified):
     saved = {}
+    monkeypatch.setattr(connection, "_owner_row", lambda user_id, source: None)
     monkeypatch.setattr(connection, "stored", lambda user_id, source: saved.get(source.provider))
-    monkeypatch.setattr(connection, "_store",
-                        lambda user_id, source, creds: saved.__setitem__(source.provider, dict(creds)))
+    def _store(user_id, source, creds, owner=False):
+        saved[source.provider] = dict(creds)
+        saved.setdefault("owners", []).append(owner)
+
+    monkeypatch.setattr(connection, "_store", _store)
     return saved
 
 
@@ -196,7 +219,10 @@ def test_a_delivery_is_accepted_when_the_mark_cannot_be_saved(store, monkeypatch
     assert connection.status(USER, MINTED)[1] == 503
 
 
-@pytest.mark.parametrize("source", [MINTED, SIGNED])
+RAILWAY = connection.WebhookSource(provider="railway", display_name="Railway")
+
+
+@pytest.mark.parametrize("source", [MINTED, SIGNED, RAILWAY])
 def test_the_connectors_list_follows_the_same_rule(store, source):
     from routes.connector_status import PROVIDER_CHECKERS
 
@@ -247,6 +273,109 @@ def test_rotate_replaces_the_secret(store):
 
     assert code == 200
     assert body["webhookSecret"] == store["gcpmonitoring"]["webhook_secret"] != old
+    # Whoever sets the secret is who alerts are investigated as from then on.
+    assert store["owners"] == [True, True]
+
+
+def test_every_change_reads_and_writes_the_connection_under_its_lock(store, lock, vercel, monkeypatch):
+    # Each change writes the connection whole: one that read it before another
+    # change was written would put back what that change replaced.
+    from services.alert_sources import vercel_access
+
+    read, write = connection.stored, connection._store
+    seen = []
+    monkeypatch.setattr(connection, "stored", lambda *a: seen.append(("read", list(lock))) or read(*a))
+    monkeypatch.setattr(connection, "_store", lambda *a, **k: seen.append(("write", list(lock))) or write(*a, **k))
+    monkeypatch.setattr("utils.secrets.secret_ref_utils.delete_user_secret",
+                        lambda *a: seen.append(("delete", list(lock))) or (True, 1))
+
+    connection.connect(USER, MINTED)
+    connection.rotate(USER, MINTED)
+    connection.connect(USER, SIGNED, signing_secret="whsec")
+    vercel_access.save(USER, SIGNED, "token-1", "my-team")
+    vercel_access.remove(USER, SIGNED)
+    connection.disconnect(USER, MINTED)
+
+    assert seen
+    assert all(held for _, held in seen), seen
+    assert {step for step, _ in seen} == {"read", "write", "delete"}
+
+
+def _redis_lock(monkeypatch, acquired=True):
+    import utils.auth.stateless_auth as stateless_auth
+    import utils.cache.redis_client as redis_client
+
+    client = MagicMock()
+    client.lock.return_value.acquire.return_value = acquired
+    monkeypatch.setattr(redis_client, "get_redis_client", lambda: client)
+    monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id, fresh=False: "org-a")
+    return client
+
+
+def test_the_lock_is_the_orgs_and_is_released_whatever_happens(monkeypatch):
+    client = _redis_lock(monkeypatch)
+
+    def failing_change():
+        with EXCLUSIVE(USER, MINTED):
+            raise RuntimeError("the change failed")
+
+    with pytest.raises(RuntimeError):
+        failing_change()
+
+    assert client.lock.call_args.args == ("alert_source:org-a:gcpmonitoring:connection",)
+    client.lock.return_value.release.assert_called_once()
+
+
+@pytest.mark.parametrize("down", ["redis", "org"])
+def test_no_change_is_made_without_the_lock(monkeypatch, store, down):
+    import utils.auth.stateless_auth as stateless_auth
+    import utils.cache.redis_client as redis_client
+
+    monkeypatch.setattr(connection, "exclusive", EXCLUSIVE)
+    _redis_lock(monkeypatch)
+    if down == "redis":
+        monkeypatch.setattr(redis_client, "get_redis_client", lambda: None)
+    else:
+        # A failed lookup reads as no org; keying by the user would not exclude an org-mate.
+        monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id, fresh=False: None)
+
+    assert connection.connect(USER, MINTED)[1] == 503
+    assert store == {}
+
+
+def test_a_change_that_cannot_get_the_lock_changes_nothing(monkeypatch, store):
+    monkeypatch.setattr(connection, "exclusive", EXCLUSIVE)
+    _redis_lock(monkeypatch, acquired=False)
+
+    body, code = connection.connect(USER, MINTED)
+
+    assert code == 409
+    assert "in progress" in body["error"]
+    assert store == {}
+
+
+def test_the_owner_is_read_in_the_users_org_and_is_never_the_caller(monkeypatch):
+    import utils.auth.stateless_auth as stateless_auth
+    import utils.db.connection_pool as connection_pool
+
+    pool = _Pool()
+    pool.cursor.fetchone.return_value = ("admin-1", "Ada Admin")
+    monkeypatch.setattr(connection_pool, "db_pool", pool)
+    monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id, fresh=False: "org-a")
+    monkeypatch.setattr(stateless_auth, "set_rls_context", lambda cursor, conn, user_id, **kw: kw["org_id"])
+
+    assert connection.owner(USER, MINTED) == "admin-1"
+    assert pool.cursor.execute.call_args.args == (connection._OWNER_SQL, ("org-a", "gcpmonitoring"))
+
+    pool.cursor.fetchone.return_value = None  # the owner left and nobody has taken over yet
+    with pytest.raises(connection.StoreUnavailable):
+        connection.owner(USER, MINTED)
+    pool.cursor.execute.side_effect = RuntimeError("database down")
+    with pytest.raises(connection.StoreUnavailable):
+        connection.owner(USER, MINTED)
+    monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda user_id, fresh=False: None)
+    with pytest.raises(connection.StoreUnavailable):
+        connection.owner(USER, MINTED)
 
 
 def test_rotate_needs_a_connection(store):
@@ -416,6 +545,23 @@ def test_pg_clearing_touches_one_source_of_one_org(tokens):
     assert _marks(tokens) == [("org-a", "vercel"), ("org-b", "gcpmonitoring")]
 
 
+def test_pg_the_owner_is_whoever_connected_it_while_still_in_the_org(db_session):
+    cursor = db_session.cursor()
+    cursor.execute("CREATE TEMP TABLE users (id VARCHAR(255), org_id VARCHAR(255)) ON COMMIT DROP")
+    cursor.execute("""CREATE TEMP TABLE user_tokens (user_id VARCHAR(255), org_id VARCHAR(255),
+                      provider VARCHAR(50), timestamp TIMESTAMPTZ DEFAULT now()) ON COMMIT DROP""")
+    cursor.execute("INSERT INTO users VALUES ('admin', 'org-a'), ('mover', 'org-b')")
+    cursor.execute("INSERT INTO user_tokens (user_id, org_id, provider) VALUES "
+                   "('admin', 'org-a', 'railway'), ('mover', 'org-a', 'vercel'), ('admin', 'org-a', 'railway_x')")
+
+    cursor.execute(connection._OWNER_SQL, ("org-a", "railway"))
+    assert cursor.fetchall() == [("admin",)]
+    cursor.execute(connection._OWNER_SQL, ("org-a", "vercel"))  # moved to org-b
+    assert cursor.fetchall() == []
+    cursor.execute(connection._OWNER_SQL, ("org-b", "railway"))
+    assert cursor.fetchall() == []
+
+
 # ---- the optional Vercel access token ----
 
 
@@ -458,6 +604,8 @@ def test_saving_a_token_keeps_the_signing_secret_and_the_connection(store, verce
     assert _state(SIGNED) == CONNECTED
     assert "token-1" not in str(body)
     assert "token-1" not in str(_investigation())
+    # An editor saving the token does not become who alerts are investigated as.
+    assert store["owners"] == [True, False]
 
 
 def test_the_token_is_checked_by_listing_projects_in_its_team(vercel):
@@ -520,6 +668,16 @@ def test_a_new_signing_secret_keeps_the_token(store, vercel):
     assert store["vercel"]["team"] == "acme"
     assert _state(SIGNED) == WAITING
     assert _investigation()["investigation"]["ready"] is True
+
+
+def test_a_token_save_that_lands_after_a_disconnect_stores_nothing(store, vercel):
+    from services.alert_sources import vercel_access
+
+    body, code = vercel_access.save(USER, SIGNED, "token-1", "my-team")
+
+    assert code == 409
+    assert "not set up" in body["error"]
+    assert store == {}
 
 
 def test_removing_the_token_keeps_alerts_connected(store, vercel):
@@ -610,3 +768,172 @@ def test_an_allowed_read_does_not_drop_the_policy_cache(monkeypatch):
     monkeypatch.setattr(command_policy, "invalidate_cache", lambda org: pytest.fail("cache dropped"))
 
     assert vercel_access._policy_blocks(USER) is False
+
+
+# --- Railway: the optional access token ----------------------------------------
+
+PROJECT_TOKEN = {"projectToken": {"projectId": "prj-1", "project": {"name": "web"}, "environment": {"name": "production"}}}
+ACCOUNT_TOKEN = {"apiToken": {"workspaces": [{"name": "Acme"}, {"name": "Side"}]}}
+
+
+@pytest.fixture
+def railway(monkeypatch, store):
+    """Railway's answers to the token check, by the header the token came in."""
+    from services.alert_sources import railway_api
+
+    asked = {"answers": {}, "requests": []}
+
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False  # the token is in a header
+        asked["requests"].append((url, json["query"], headers))
+        answer = asked["answers"].get(next(iter(headers)), {"data": None, "errors": [{"message": "Not Authorized"}]})
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return MagicMock(status_code=answer)
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = answer
+        return reply
+
+    monkeypatch.setattr(railway_api.requests, "post", post)
+    return asked
+
+
+def _railway_investigation():
+    from services.alert_sources import railway_access
+
+    return connection.status(USER, RAILWAY, investigation=railway_access.investigation)[0]["investigation"]
+
+
+def test_a_project_token_is_stored_with_what_it_reaches(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    _deliver(RAILWAY, store)
+    secret = store["railway"]["webhook_secret"]
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+
+    body, code = railway_access.save(USER, RAILWAY, " token-1 ")
+
+    assert code == 200
+    assert body["investigation"] == {"ready": True, "kind": "project", "project": "web", "environment": "production"}
+    assert store["railway"]["api_token"] == "token-1"
+    assert store["railway"]["token_kind"] == "project"
+    assert store["railway"]["project_id"] == "prj-1"
+    assert store["railway"]["webhook_secret"] == secret
+    assert _state(RAILWAY) == CONNECTED
+    assert "token-1" not in str(body)
+    # One request: it was accepted as a project token, so it is never sent as a bearer token.
+    (url, _, headers), = railway["requests"]
+    assert url == "https://backboard.railway.com/graphql/v2"
+    assert headers == {"Project-Access-Token": "token-1"}
+
+
+def test_an_account_or_workspace_token_is_stored_with_its_workspaces(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Authorization"] = {"data": ACCOUNT_TOKEN}
+
+    body, code = railway_access.save(USER, RAILWAY, "token-2")
+
+    assert code == 200
+    assert body["investigation"] == {"ready": True, "kind": "account", "workspaces": ["Acme", "Side"]}
+    assert store["railway"]["token_kind"] == "account"
+    assert railway["requests"][-1][2] == {"Authorization": "Bearer token-2"}
+
+
+def test_a_token_of_the_other_kind_replaces_every_field_of_the_first(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+    railway["answers"] = {"Authorization": {"data": ACCOUNT_TOKEN}}
+
+    railway_access.save(USER, RAILWAY, "token-2")
+
+    assert store["railway"]["api_token"] == "token-2"
+    assert "project_id" not in store["railway"]
+    assert "environment" not in store["railway"]
+    assert _railway_investigation() == {"ready": True, "kind": "account", "workspaces": ["Acme", "Side"]}
+
+
+@pytest.mark.parametrize("answers,code", [
+    ({}, 400),  # refused as both kinds
+    ({"Project-Access-Token": {"data": {"projectToken": None}}}, 400),
+    ({"Project-Access-Token": 502}, 503),
+    ({"Authorization": 429}, 503),
+    ({"Project-Access-Token": __import__("requests").ConnectionError("down")}, 503),
+])
+def test_a_token_railway_does_not_accept_is_not_stored(store, railway, answers, code):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"] = answers
+
+    body, got = railway_access.save(USER, RAILWAY, "token-1")
+
+    assert got == code
+    assert "error" in body
+    assert "api_token" not in store["railway"]
+
+
+@pytest.mark.parametrize("token", ["", None, "two words", "x" * 513, "tokén", "tok\ten", 7])
+def test_an_unusable_railway_token_is_refused_before_railway_is_asked(store, railway, token):
+    from services.alert_sources import railway_access
+
+    assert railway_access.save(USER, RAILWAY, token)[1] == 400
+    assert railway["requests"] == []
+
+
+def test_rotating_the_railway_secret_keeps_the_token(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+
+    connection.rotate(USER, RAILWAY)
+
+    assert store["railway"]["api_token"] == "token-1"
+    assert _railway_investigation()["ready"] is True
+
+
+def test_removing_the_railway_token_keeps_alerts_connected(store, railway):
+    from services.alert_sources import railway_access
+
+    connection.connect(USER, RAILWAY)
+    _deliver(RAILWAY, store)
+    railway["answers"]["Project-Access-Token"] = {"data": PROJECT_TOKEN}
+    railway_access.save(USER, RAILWAY, "token-1")
+
+    body, code = railway_access.remove(USER, RAILWAY)
+
+    assert code == 200
+    assert body["investigation"] == {"ready": False}
+    assert set(store["railway"]) == {"webhook_secret", "connected_at"}
+    assert _state(RAILWAY) == CONNECTED
+
+
+def test_status_names_whose_access_an_alert_is_investigated_with(store, monkeypatch):
+    monkeypatch.setattr(connection, "_owner_row", lambda user_id, source: ("admin-1", "Ada Admin"))
+    connection.connect(USER, MINTED)
+
+    body, _ = connection.status(USER, MINTED)
+    assert (body["connectedBy"], body["connectedByYou"]) == ("Ada Admin", False)
+    monkeypatch.setattr(connection, "_owner_row", lambda user_id, source: (USER, "Ada Admin"))
+    assert connection.status(USER, MINTED)[0]["connectedByYou"] is True
+
+
+def test_status_still_answers_when_the_owner_cannot_be_read(store, monkeypatch):
+    def down(user_id, source):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(connection, "_owner_row", down)
+    connection.connect(USER, MINTED)
+
+    body, code = connection.status(USER, MINTED)
+    assert code == 200
+    assert body["connectedBy"] is None
+    assert body["connectedByYou"] is False

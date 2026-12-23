@@ -179,6 +179,10 @@ def build_rca_prompt(
     ]
 
     prompt = "\n".join(prompt_parts)
-    rail_text = _extract_rail_text_from_payload(payload)
+    # The title heads the prompt and is built from payload fields the
+    # extraction below may not list (a Railway monitor's name), so it is checked too.
+    # Capped like the rest, so a huge title cannot push the rail input past its limit.
+    rail_title = str(title or "").strip()[:1000]
+    rail_text = "\n\n".join(part for part in (rail_title, _extract_rail_text_from_payload(payload)) if part)
 
     return prompt, rail_text

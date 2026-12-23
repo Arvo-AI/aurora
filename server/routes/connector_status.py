@@ -991,6 +991,7 @@ PROVIDER_CHECKERS = {
     "gcpmonitoring": _check_webhook_alert_source("gcpmonitoring"),
     "ocimonitoring": _check_webhook_alert_source("ocimonitoring"),
     "vercel": _check_webhook_alert_source("vercel"),
+    "railway": _check_webhook_alert_source("railway"),
 }
 
 

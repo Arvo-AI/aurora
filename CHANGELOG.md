@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel and Railway alerts
+  are investigated as the member who connected the source, not the member the
+  webhook URL names, and only admins can connect these sources, see their
+  secret, rotate it or disconnect them: whoever holds the secret can send
+  alerts. Their setup pages name the admin whose access alerts are
+  investigated with, and show other members what is happening instead of the
+  setup steps.
+
+### Added
+- Alerts straight from Railway, on the same webhook pipeline as Google Cloud
+  Monitoring, Oracle Cloud Monitoring and Vercel. Railway does not sign its
+  webhooks, so every request must carry a secret header Aurora creates at
+  connect. A deployment that crashes or runs out of memory opens an incident,
+  and the next successful deployment of the same service in the same
+  environment resolves it; a failed build is kept as evidence and opens
+  nothing. A monitor or volume alert opens an incident and its "resolved"
+  event resolves it. Events from pull-request environments, and the sample
+  Railway's Test Webhook button sends, open nothing.
+  An optional token (a project token, or a workspace or account token) lets an
+  investigation read the service's deployments, logs (runtime, build, HTTP)
+  and metrics from Railway's API, with four read-only tools
+  (`railway_list_deployments`, `railway_get_logs`, `railway_get_metrics`,
+  `railway_get_project`). Aurora sends only a fixed set of read queries:
+  nothing that deploys or changes a service, and nothing that reads
+  variables. See `website/docs/integrations/platform-alerts.md`.
+
 ## [1.5.40] - 2026-12-21
 
 ### Upgrade notes

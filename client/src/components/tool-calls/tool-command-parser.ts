@@ -645,6 +645,32 @@ export function parseElasticCommand(toolName: string, toolInput: string): string
   }
 }
 
+// "Railway: deploy logs 4f2a9c1e (@level:error)" in place of the raw arguments.
+export function parseRailwayCommand(toolName: string, toolInput: string): string {
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(toolInput)
+    args = parsed?.kwargs || parsed || {}
+  } catch {
+    // Not JSON yet (still streaming): the tool's name alone.
+  }
+  const short = (value: unknown) => (typeof value === "string" && value ? ` ${value.substring(0, 8)}` : "")
+  if (toolName === "railway_get_logs") {
+    const kind = typeof args.kind === "string" ? args.kind : "deploy"
+    const what = kind === "events" ? "deployment events" : `${kind} logs`
+    const filter = typeof args.filter === "string" && args.filter ? ` (${args.filter})` : ""
+    return `Railway: ${what}${short(args.deployment_id)}${filter}`
+  }
+  if (toolName === "railway_list_deployments") {
+    return `Railway: deployments${short(args.service_id || args.project_id)}`
+  }
+  if (toolName === "railway_get_metrics") {
+    const hours = typeof args.hours === "number" ? ` (last ${args.hours}h)` : ""
+    return `Railway: metrics${short(args.service_id || args.project_id)}${hours}`
+  }
+  return `Railway: ${toolName.replace(/^railway_(get_)?/, "").replace(/_/g, " ")}${short(args.project_id)}`
+}
+
 export function parseCloudflareCommand(toolName: string, toolInput: string): string {
   const args = (() => {
     try {

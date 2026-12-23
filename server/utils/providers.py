@@ -42,6 +42,7 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "ovh",
     "pagerduty",
     "rabbitmq",
+    "railway",
     "scaleway",
     "sentry",
     "servicenow",

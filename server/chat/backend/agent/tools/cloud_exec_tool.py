@@ -1197,6 +1197,17 @@ VERCEL_NO_TOKEN = (
 )
 
 
+# An investigation without a saved Railway token sees the Railway skill name its
+# tools, which are not offered, and reaches for cloud_exec instead.
+_RAILWAY_HAS_NO_CLI = (
+    "There is no Railway CLI in Aurora. Railway is read with the railway_* tools, which are"
+    " offered only when a saved Railway access token can be read. If they are not in your"
+    " tool list, say in the report that Railway itself was not checked because no Railway"
+    " access token is saved or it could not be read, and that an admin can add or check"
+    " one on the Railway connector page. Do not retry."
+)
+
+
 def _vercel_refusal(command: str) -> Optional[str]:
     """JSON refusal when *command* is not one of the Vercel reads, else None.
 
@@ -2112,6 +2123,12 @@ Security & Compliance
             if refused:
                 logger.warning("cloud_exec refused a Vercel command that is not a read")
                 return refused
+
+        if provider == 'railway':
+            # Before the org policy, whose refusal would ask for an allow rule
+            # that cannot help: there is no Railway CLI to allow.
+            return json.dumps({"success": False, "error": _RAILWAY_HAS_NO_CLI, "code": "NO_CLI",
+                               "final_command": command, "provider": "railway"})
 
         # Oracle Cloud is read-only in every mode, so it is judged here, before
         # the guardrail and before any credential is read. No shell reads its
