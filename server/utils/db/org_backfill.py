@@ -41,7 +41,9 @@ _USER_SCOPED_TABLES_SQL = """
     WHERE c1.column_name = 'user_id'
       AND c2.column_name = 'org_id'
       AND c1.table_schema = 'public'
-      AND c1.table_name NOT IN ('users', 'user_preferences')
+      -- MCP tokens and their activity belong to the org they were made in: they
+      -- stay there, revoked, when their owner moves to another org.
+      AND c1.table_name NOT IN ('users', 'user_preferences', 'mcp_tokens', 'mcp_token_calls')
     ORDER BY c1.table_name;
 """
 

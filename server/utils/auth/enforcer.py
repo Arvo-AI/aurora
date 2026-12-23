@@ -228,7 +228,7 @@ def enforce_with_reload(user_id: str, org_id: str, resource: str, action: str) -
     performance).
     """
     reload_if_stale()
-    capped = _request_capped_to_viewer()
+    capped = request_capped_to_viewer()
     with _lock:
         enforcer = get_enforcer()
         allowed = enforcer.enforce(user_id, org_id, resource, action)
@@ -246,7 +246,7 @@ ACCESS_CAP_READ_ONLY = "read_only"
 _VIEWER_ROLE = "viewer"
 
 
-def _request_capped_to_viewer() -> bool:
+def request_capped_to_viewer() -> bool:
     from flask import has_request_context, request
 
     return (

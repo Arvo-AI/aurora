@@ -27,6 +27,7 @@ from utils.auth.enforcer import (
     revoke_role_from_user,
 )
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
+from utils.auth.service_tokens import revoke_member_mcp_tokens
 from utils.db.db_utils import connect_to_db_as_user
 from utils.log_sanitizer import sanitize
 
@@ -402,6 +403,7 @@ def delete_user(user_id, target_user_id):
                 reassign_connectors_to_admin(cur, org_id, target_user_id)
                 # Their laptops are their own logins: they do not pass to an admin.
                 laptop_store.revoke_user_installs(cur, org_id, target_user_id)
+                revoke_member_mcp_tokens(cur, target_user_id, org_id)
 
             # Clear FK references and user-scoped data. Connector rows are
             # reassigned above — deleting them would drop the org's credentials.
