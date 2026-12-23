@@ -116,6 +116,13 @@ from .incidentio_tool import (
     GetAlertArgs,
     GetCallTranscriptArgs,
 )
+from .sqlserver_tool import (
+    sqlserver_list_queries,
+    sqlserver_run_query,
+    is_sqlserver_connected,
+    SQLServerListQueriesArgs,
+    SQLServerRunQueryArgs,
+)
 from .rabbitmq_tool import (
     rabbitmq_get_overview,
     rabbitmq_list_nodes,
@@ -1092,6 +1099,8 @@ def get_cloud_tools():
     # RabbitMQ connect/disconnect happens in the API process. The chatbot and
     # worker keep their own tool cache, so the credential bit has to be in the key.
     rabbitmq_connected = is_rabbitmq_connected(user_id)
+    # Same reason as RabbitMQ: a database is added in the API process.
+    sqlserver_connected = is_sqlserver_connected(user_id)
     # Role grants change which connectors are offered, independent of credentials.
     from utils.auth.connector_access import access_for
     access = access_for(user_id)
@@ -1114,7 +1123,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:sqlserver={int(sqlserver_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
     
     current_time = time.time()
     if (
@@ -3448,6 +3457,33 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             logging.debug(f"RabbitMQ tools not added - user {user_id} not connected to RabbitMQ")
     except Exception as e:
         logging.warning(f"Failed to add RabbitMQ tools (treating as not connected): {e}")
+
+    # SQL Server: approved queries only. No tool takes SQL text. Not in PR reviews:
+    # the pull request's text steers that agent, and its summary is posted back.
+    try:
+        if sqlserver_connected and _open("sqlserver") and not is_pr_review:
+            _sqlserver_tools = [
+                (sqlserver_list_queries, "sqlserver_list_queries", SQLServerListQueriesArgs,
+                 ("List the SQL Server databases this user may query and the approved queries, with each "
+                  "query's description and parameters. Call this first. Only these queries can run.")),
+                (sqlserver_run_query, "sqlserver_run_query", SQLServerRunQueryArgs,
+                 ("Run one approved SQL Server query by name, with its parameter values, and return the rows. "
+                  "Show the rows as a table. Any other SQL is refused: if no approved query answers the question, "
+                  "say which query an admin would need to add.")),
+            ]
+            for _func, _name, _schema, _desc in _sqlserver_tools:
+                _ctx = with_forced_context(_func)
+                _notif = with_completion_notification(_ctx)
+                _final = wrap_func_with_capture(_notif, _name) if tool_capture else _notif
+                tools.append(StructuredTool.from_function(
+                    func=_final,
+                    name=_name,
+                    description=_desc,
+                    args_schema=_schema,
+                ))
+            logging.info("Added SQL Server tools for user %s", user_id)
+    except Exception as e:
+        logging.warning(f"Failed to add SQL Server tools (treating as not connected): {e}")
 
     # Add ThousandEyes network intelligence tools if connected
     try:

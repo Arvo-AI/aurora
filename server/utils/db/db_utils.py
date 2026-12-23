@@ -1591,6 +1591,26 @@ def initialize_tables():
                         PRIMARY KEY (team_id, connector, scope_id)
                     );
                 """,
+                "sqlserver_queries": """
+                    CREATE TABLE IF NOT EXISTS sqlserver_queries (
+                        id SERIAL PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                        name VARCHAR(80) NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        sql_text TEXT NOT NULL,
+                        params JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        databases JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        created_by VARCHAR(255) NOT NULL,
+                        updated_by VARCHAR(255) NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    -- The databases a query may run on; empty is every one.
+                    ALTER TABLE sqlserver_queries
+                        ADD COLUMN IF NOT EXISTS databases JSONB NOT NULL DEFAULT '[]'::jsonb;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_sqlserver_queries_org_name
+                        ON sqlserver_queries (org_id, lower(name));
+                """,
                 "org_invitations": """
                     CREATE TABLE IF NOT EXISTS org_invitations (
                         id VARCHAR(255) PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
@@ -2344,6 +2364,7 @@ def initialize_tables():
             rls_tables.append("laptop_finding_routes")
             rls_tables.append("detection_questions")
             rls_tables.append("detection_question_runs")
+            rls_tables.append("sqlserver_queries")
 
 
             # Migration: columns added to the detection tables after they first

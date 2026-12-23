@@ -3,7 +3,7 @@ const bases = [
   '/aws', '/users', '/workspaces', '/azure', '/cloudflare_api/cloudflare', '/gitlab', '/bitbucket',
   '/flyio_api/flyio', '/ovh_api/ovh', '/scaleway_api/scaleway', '/oci_api/oci', '/api/memory', '/api/rca-emails',
   '/api/rca-phones', '/api/onboarding', '/api/org/teams', '/api/org/connector-access', '/mcp/servers',
-  '/slack/channels', '/teams/channels', '/coroot', '/thousandeyes', '/rabbitmq', '/spinnaker',
+  '/slack/channels', '/teams/channels', '/coroot', '/thousandeyes', '/rabbitmq', '/sqlserver', '/spinnaker',
   '/api/kubeconfig',
 ] as const;
 

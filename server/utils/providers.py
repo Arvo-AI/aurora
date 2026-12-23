@@ -50,6 +50,7 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "teams",
     "spinnaker",
     "splunk",
+    "sqlserver",
     "elastic",
     "tailscale",
     "terraform",

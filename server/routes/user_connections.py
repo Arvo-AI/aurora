@@ -8,8 +8,16 @@ user_connections_bp = Blueprint('user_connections_bp', __name__)
 logger = logging.getLogger(__name__)
 
 def get_user_connections_from_db(user_id: str):
-    """Return active connections using user_connections table."""
-    return list_active_connections(user_id)
+    """Return active connections using user_connections table.
+
+    A SQL Server connection's account id holds the database's host, port and name,
+    so it is listed only to those granted that database."""
+    from connectors.sqlserver_connector import databases
+
+    return [
+        c for c in list_active_connections(user_id)
+        if c["provider"] != databases.PROVIDER or databases.allowed(user_id, c["account_id"])
+    ]
 
 @user_connections_bp.route('/api/user_connections', methods=['GET'])
 @require_permission("connectors", "read")

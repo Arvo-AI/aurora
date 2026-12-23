@@ -30,8 +30,13 @@ def origin(url):
     return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
-def checked_address(host, port, *, private=False, shared=False, any_address=False, internal=False):
-    """Resolve once and return the address to connect to.
+def checked_address(host, port, **policy):
+    """Resolve once and return the address to connect to. See checked_addresses."""
+    return checked_addresses(host, port, **policy)[0]
+
+
+def checked_addresses(host, port, *, private=False, shared=False, any_address=False, internal=False):
+    """Resolve once and return every address, in the resolver's order, once each.
 
     any_address is a connector where the operator allowed private targets, and internal is a
     custom MCP server where private targets are allowed. Both reach the private and shared
@@ -59,7 +64,7 @@ def checked_address(host, port, *, private=False, shared=False, any_address=Fals
         allowed = (_PRIVATE if private else ()) + (_SHARED if shared else ())
         if not public and not any(address in network for network in allowed):
             raise requests.exceptions.InvalidURL("Endpoint resolves to a non-public address")
-    return str(addresses[0])
+    return list(dict.fromkeys(str(address) for address in addresses))
 
 
 def allow_private_targets():

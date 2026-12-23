@@ -68,6 +68,7 @@ _NAMES = {
     "bigpanda": "BigPanda",
     "sharepoint": "SharePoint",
     "cloudwatch": "CloudWatch",
+    "sqlserver": "SQL Server",
 }
 
 
@@ -163,6 +164,17 @@ def _connection_scopes(user_id: str, provider: str) -> list:
     return [_scope(account, account, [""], provider) for account in accounts]
 
 
+def _sqlserver_scopes(user_id: str) -> list:
+    """Every database is its own scope, even the only one. A rule saved for "all of
+    SQL Server" would open a database added later to every team that had it."""
+    from connectors.sqlserver_connector import databases
+
+    return [
+        _scope(r["account_id"], databases.display_name(r), [""], "sqlserver")
+        for r in databases.list_databases(user_id)
+    ]
+
+
 def _catalog(user_id: str, grants: list) -> list:
     from connectors.mcp_connector.store import list_servers
     from utils.auth.stateless_auth import get_connected_providers
@@ -200,6 +212,8 @@ def _catalog(user_id: str, grants: list) -> list:
             add("aws", _aws_scopes(user_id))
         elif provider == "gcp":
             add("gcp", _gcp_scopes(user_id))
+        elif provider == "sqlserver":
+            add("sqlserver", _sqlserver_scopes(user_id))
         else:
             add(provider, _connection_scopes(user_id, provider))
 

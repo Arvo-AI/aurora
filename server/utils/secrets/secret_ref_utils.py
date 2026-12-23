@@ -60,6 +60,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "sharepoint", # SharePoint connector tokens
     "coroot",   # Coroot connector tokens
     "rabbitmq", # RabbitMQ management API credentials
+    "sqlserver", # SQL Server logins, one per database
     "bitbucket", # Bitbucket connector tokens
     "dynatrace", # Dynatrace connector tokens
     "bigpanda", # BigPanda connector tokens

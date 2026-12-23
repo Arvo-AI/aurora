@@ -181,6 +181,13 @@ const logos = {
       onError={(e) => console.error('Failed to load RabbitMQ logo:', e)}
     />
   ),
+  sqlserver: (
+    <img
+      src="/sqlserver.svg"
+      className="w-4 h-4 min-w-4 min-h-4 object-contain"
+      alt="SQL Server"
+    />
+  ),
   dynatrace: (
     <img
       src="/dynatrace.svg"
@@ -497,6 +504,10 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
 
   if (tool.includes('rabbitmq')) {
     return 'rabbitmq'
+  }
+
+  if (tool.startsWith('sqlserver_')) {
+    return 'sqlserver'
   }
 
   if (tool.includes('dynatrace') || tool === 'query_dynatrace') {

@@ -33,7 +33,8 @@ def _log_store_fail(provider: str, elapsed_ms: float, exc: Exception) -> None:
 
 def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
                       subscription_name: str = None, subscription_id: str = None,
-                      org_id: str = None, schedule_prediscovery: Optional[bool] = None) -> None:
+                      org_id: str = None, schedule_prediscovery: Optional[bool] = None,
+                      secret_name: Optional[str] = None) -> None:
     """
     Store token data in Vault and save secret reference in database.
 
@@ -50,6 +51,10 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
             False never schedules it (token refresh). None (default) schedules it
             only when the org had no active row for this provider before the write,
             so refresh and re-save paths that don't opt out stay quiet.
+        secret_name: The Vault secret to write (optional). By default it is named
+            after the user, so a provider whose secret belongs to the org passes
+            one named after the org: a save by another member then replaces it
+            instead of leaving a second copy.
     """
     start_time = time.perf_counter()
 
@@ -74,7 +79,7 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
         secret_manager = SecretRefManager()
 
         safe_user_id = ''.join(c for c in user_id if c.isalnum() or c in '-_')
-        secret_name = f"aurora-dev-{safe_user_id}-{provider}-token"
+        secret_name = secret_name or f"aurora-dev-{safe_user_id}-{provider}-token"
 
         token_json = json.dumps(token_data) if isinstance(token_data, dict) else str(token_data)
 

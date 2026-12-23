@@ -138,6 +138,33 @@ _SHARED_ORG_TABLES = frozenset({
 })
 
 
+# Connectors whose credentials belong to the org, not to the member who saved them:
+# its other members keep using them, and what goes with them (SQL Server's approved
+# queries) stays in the org. Other connectors move or go with the member.
+_ORG_OWNED_PROVIDERS = ("sqlserver",)
+
+
+def _hand_over_org_owned(cursor, user_id: str, old_org_id: str) -> None:
+    """Give the org-owned credentials this member saved to a member who stays, an
+    admin first, so moving or deleting the leaver's data leaves them in the org.
+    With nobody left, they stay with the leaver and go with the empty org."""
+    cursor.execute(
+        "SELECT id FROM users WHERE org_id = %s AND id != %s "
+        "ORDER BY (role = 'admin') DESC, created_at, id LIMIT 1",
+        (old_org_id, user_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return
+    for table in ("user_tokens", "user_connections"):
+        cursor.execute(
+            f'UPDATE "{table}" SET user_id = %s '
+            f"WHERE user_id = %s AND org_id = %s AND provider = ANY(%s)",
+            (row[0], user_id, old_org_id, list(_ORG_OWNED_PROVIDERS)),
+        )
+    logger.info("Handed over org-owned credentials of user %s in org %s", sanitize(user_id), sanitize(old_org_id))
+
+
 def _migrate_user_data_only(cursor, user_id: str, new_org_id: str, old_org_id: str):
     """Migrate a user's personal data (incidents, chats) to the new org and
     delete their shared org resources (connections, tokens, VMs) from the old org.
@@ -201,6 +228,7 @@ def _transfer_user_to_org(cursor, user_id: str, old_org_id, new_org_id: str, new
     logger.info("[DBG] _transfer_user_to_org: user=%s old_org=%s new_org=%s is_new_org=%s", sanitize(user_id), sanitize(old_org_id), sanitize(new_org_id), is_new_org)
 
     if old_org_id and old_org_id != new_org_id:
+        _hand_over_org_owned(cursor, user_id, old_org_id)
         should_migrate = is_new_org
         if not should_migrate:
             cursor.execute(
