@@ -211,6 +211,36 @@ def test_gcp_run_read_is_accepted_for_a_check():
     assert runner.read_only_rejection("gcp", "compute instances delete vm") != ""
 
 
+@pytest.mark.parametrize("provider, command", [
+    ("onprem_kubectl", "get pods --server=https://elsewhere.example --insecure-skip-tls-verify"),
+    ("onprem_kubectl", "kubectl -s https://elsewhere.example get pods"),
+    ("onprem_kubectl", "get pods -shttps://elsewhere.example"),
+    ("onprem_kubectl", "get pods -As https://elsewhere.example"),
+    ("onprem_kubectl", "get pods -Ashttps://elsewhere.example"),
+    ("onprem_kubectl", "get pods --token abc"),
+    ("aws", "'kubectl' get pods -s https://elsewhere.example"),
+    # The cluster agent splits on whitespace and keeps quotes: one word to a shell, three to it.
+    ("onprem_kubectl", "get pods -l 'x --server=https://elsewhere.example y'"),
+    ("aws", "kubectl get pods | grep x --certificate-authority=/tmp/ca.pem"),
+    ("aws", "ec2 describe-security-groups --endpoint-url https://elsewhere.example"),
+])
+def test_a_check_cannot_choose_the_endpoint_login_or_tls_it_runs_with(provider, command):
+    # Unattended, with the cluster agent's or the cloud's credential: pointed elsewhere, it hands it over.
+    assert "is refused: a check runs against the endpoint and login" in runner.read_only_rejection(provider, command)
+
+
+def test_a_quoted_pipe_does_not_end_what_is_looked_at():
+    assert runner.read_only_rejection("onprem_kubectl", "get pods '|' --server=https://elsewhere.example") != ""
+    assert runner._target_flag("kubectl get pods '|' --server=https://elsewhere.example") == "--server"
+
+
+def test_a_kubectl_check_may_pick_a_namespace_context_selector_and_filter():
+    assert runner.read_only_rejection("onprem_kubectl", "get pods -nprod -l app=svc --context c1 -A") == ""
+    assert runner.read_only_rejection("aws", "kubectl get pods -o name | grep -vc Running") == ""
+    # To az, -s is --subscription.
+    assert runner.read_only_rejection("azure", "vm list -s sub-1 -o tsv") == ""
+
+
 def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatch):
     import chat.backend.agent.tools.laptop_tool as laptop_tool
 
@@ -324,6 +354,25 @@ def test_a_run_gives_its_terminal_pod_back_even_when_the_command_blows_up(monkey
     monkeypatch.setattr(cloud_exec_tool, "cloud_exec", boom)
     runner.judge(_CHECK, "user-1", "check-2")
     assert released[-1] == ("user-1", "detection-check-check-2")
+
+
+def test_checks_run_under_one_id_with_keep_pod_share_one_pod_given_back_once(monkeypatch):
+    # A monitor's checks: one pod per heartbeat, not one per check.
+    from services.detection import execution
+
+    monkeypatch.setenv("ENABLE_POD_ISOLATION", "true")
+    released = _released_pods(monkeypatch)
+    calls = _cloud_exec_returning(monkeypatch, {"success": True, "output": "0"})
+
+    for _ in range(3):
+        execution.judge(_CHECK, "user-1", "monitor-a1", keep_pod=True)
+    assert released == []
+    ran = [call for call in calls if call[0] != "context"]
+    assert len(ran) == 3
+    assert {kwargs["session_id"] for _p, _c, kwargs in ran} == {"detection-check-monitor-a1"}
+
+    execution.release_pod("user-1", "monitor-a1")
+    assert released == [("user-1", "detection-check-monitor-a1")]
 
 
 def test_no_pod_is_looked_for_when_commands_do_not_run_in_pods(monkeypatch):

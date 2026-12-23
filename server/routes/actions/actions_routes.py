@@ -12,6 +12,7 @@ from services.actions.monitor_verdict import (
     MONITOR_MODE, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions, notify_maker,
     verdict_from_messages,
 )
+from services.actions import monitor_checks
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
@@ -101,16 +102,33 @@ def _keep_saved_mark(tc, saved):
     return kept
 
 
-def _attach_monitor_results(cur, actions):
-    """Add last_verdict, last_summary and last_run_session_id to monitor Actions.
+def _attach_has_checks(cur, monitors):
+    """Mark the monitors whose checks are written (services/actions/monitor_checks.py)."""
+    if not monitor_checks.enabled():
+        return
+    cur.execute(
+        "SELECT action_id FROM monitor_checks WHERE action_id = ANY(%s::uuid[]) AND state = %s",
+        (list(monitors), monitor_checks.STATE_READY),
+    )
+    for (action_id,) in cur.fetchall():
+        if str(action_id) in monitors:
+            monitors[str(action_id)]["has_checks"] = True
 
-    Read from the final assistant message of the most recent finished run's chat session.
+
+def _attach_monitor_results(cur, actions):
+    """Add last_verdict, last_summary, last_run_session_id and has_checks to monitor Actions.
+
+    The verdict is read from the final assistant message of the most recent
+    finished run's chat session. has_checks: its checks run between its runs
+    and can start one early (services/actions/monitor_checks.py).
     """
     monitors = {a["id"]: a for a in actions if is_monitor(a.get("trigger_config"))}
     for a in monitors.values():
         a["last_verdict"], a["last_summary"], a["last_run_session_id"] = None, None, None
+        a["has_checks"] = False
     if not monitors:
         return
+    _attach_has_checks(cur, monitors)
     cur.execute(
         """SELECT DISTINCT ON (r.action_id) r.action_id, r.chat_session_id, s.messages
            FROM action_runs r
@@ -371,7 +389,7 @@ def _get_action_response(action_id):
             action = dict(zip(cols, row))
 
             cur.execute(
-                """SELECT id, status, incident_id, chat_session_id, trigger_context,
+                """SELECT id, status, incident_id, chat_session_id, trigger_context - 'read' AS trigger_context,
                           started_at, completed_at, error
                    FROM action_runs WHERE action_id = %s
                    ORDER BY started_at DESC LIMIT 20""",
@@ -439,6 +457,7 @@ def update_action(user_id, action_id):
                 cur.execute(sql, vals)
                 if not cur.fetchone():
                     return jsonify({"error": _ERR_NOT_FOUND}), 404
+                monitor_checks.drop_if_off(cur, action_id)
                 # Whichever field this update changed, a monitor ends in its own mode.
                 cur.execute(
                     "UPDATE actions SET mode = %s "
@@ -563,7 +582,7 @@ def list_runs(user_id, action_id):
         with db_pool.get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """SELECT id, status, incident_id, chat_session_id, trigger_context,
+                    """SELECT id, status, incident_id, chat_session_id, trigger_context - 'read' AS trigger_context,
                               started_at, completed_at, error
                        FROM action_runs WHERE action_id = %s
                        ORDER BY started_at DESC LIMIT %s OFFSET %s""",

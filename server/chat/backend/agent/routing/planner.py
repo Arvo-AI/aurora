@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Background runs that are conversations or one-off actions, not alert
 # investigations. They keep the model they were given.
 _UNROUTED_SOURCES = frozenset(
-    {"slack", "teams", "google_chat", "action", "text", "monitor_request", "monitor_question"}
+    {"slack", "teams", "google_chat", "action", "text", "monitor_request", "monitor_question", "monitor_checks"}
 )
 _UNROUTED_FLAGS = (
     "is_postmortem_action",

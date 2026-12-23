@@ -1,0 +1,262 @@
+"""save_monitor_checks: how the writer of a monitor's checks saves them (services/actions/monitor_checks.py).
+
+Offered only to the writer's run, and it only works inside it: the monitor it
+saves for comes from the run's trigger, never from the model. Every check is
+run once before it is saved, the way the heartbeat will run it.
+"""
+import json
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
+
+from services.actions import monitor_checks, monitor_fixer
+from services.detection import STATUS_ERROR, STATUS_FAIL, window
+from utils.log_sanitizer import sanitize
+
+logger = logging.getLogger(__name__)
+
+_LOG = "[MonitorChecksTool]"
+
+_OFF = json.dumps({"error": "Monitor checks are turned off on this install."})
+_NOT_WRITER = json.dumps({"error": "Only the run Aurora starts to write a monitor's checks can save them."})
+_NO_USER_CTX = json.dumps({"error": "No user context available."})
+
+
+class MonitorCheck(BaseModel):
+    name: str = Field(description="A short name, unique in this list.")
+    provider: str = Field(default="", description=(
+        "For a command: where it runs, a cloud_exec provider (aws, gcp, azure, ...), or 'onprem_kubectl' "
+        "for a cluster from get_connected_clusters. Leave empty for a tool check."
+    ))
+    target: str = Field(default="", description=(
+        "For a command: the cluster_id for onprem_kubectl (required). For a cloud provider, optionally the "
+        "account or subscription id to run against."
+    ))
+    command: str = Field(default="", description=(
+        "A read-only command, as you passed it to cloud_exec or on_prem_kubectl, that answers once and "
+        "exits. Shape its output to one number or a short text. A cloud provider's command runs with no "
+        "shell, so no pipes: shape it with the CLI's own options (--query, --format, --filter, --output "
+        "text). onprem_kubectl may pipe into grep, wc, head, tail, sort or uniq, and nothing else. "
+        "Leave empty for a tool check."
+    ))
+    tool: str = Field(default="", description=(
+        "In place of a command: the read tool to call, as you called it in this run (query_datadog, "
+        "query_newrelic, elastic_esql, rabbitmq_get_queue, list_incidentio_incidents, ...)."
+    ))
+    args: Dict[str, Any] = Field(default_factory=dict, description=(
+        "The tool's arguments, as you passed them. A span of time is given relative to now (-1h, "
+        "'1 hour ago'), at least 15 minutes."
+    ))
+    path: str = Field(default="", description=(
+        "A JMESPath to the one value the check compares, in the tool's JSON answer (e.g. "
+        "\"length(incidents[?status=='active'])\" or 'data.series[0].pointlist[-1][1]'). A list it selects "
+        "is one line per item. Empty compares the whole answer."
+    ))
+    expect: str = Field(description="How to read the output: 'number', 'lines' (count of non-empty lines) or 'text'.")
+    op: str = Field(description=(
+        "The HEALTHY condition, output <op> value. number and lines: lt, lte, gt, gte, eq, ne. "
+        "text: contains, not_contains, eq, ne, empty, not_empty."
+    ))
+    # Strict: lax parsing would turn `false` into the threshold 0.0 and "300" into 300.
+    value: StrictFloat | StrictInt | StrictStr | None = Field(
+        default=None, description="What the output is compared with. Omit for empty / not_empty.",
+    )
+    window_seconds: StrictInt = Field(default=0, description=(
+        "For a command that reads a span of time (logs, events, metrics): the span in seconds, at least "
+        "%d. Put {from} and {to} in the command where its start and end go: RFC 3339 UTC, or "
+        "{from_epoch}/{to_epoch} for epoch seconds, or {from_epoch_ms}/{to_epoch_ms} for milliseconds. "
+        "Aurora fills them in on every run. Leave 0 for a command that reads the present."
+        % monitor_checks.HEARTBEAT_SECONDS
+    ))
+
+
+class SaveMonitorChecksArgs(BaseModel):
+    checks: List[MonitorCheck] = Field(description=(
+        "The full list, at most %d. It replaces the list saved before." % monitor_checks.MAX_CHECKS
+    ))
+
+
+def _checks_meta() -> Dict[str, Any]:
+    """The trigger metadata of this session when it is a writer or a fixer, else {}."""
+    from utils.cloud.cloud_utils import get_state_context
+
+    state = get_state_context()
+    if state is None or getattr(state, "trigger_source", None) != monitor_checks.SOURCE:
+        return {}
+    meta = getattr(state, "trigger_metadata", None)
+    return meta if isinstance(meta, dict) else {}
+
+
+def _writer_run() -> Optional[Tuple[str, str]]:
+    """(monitor id, study mark) when this session is the writer of a monitor's checks, else None."""
+    meta = _checks_meta()
+    # A fixer changes its one check only.
+    if monitor_fixer.is_fixer(meta) or not meta.get("action_id") or not meta.get("study_mark"):
+        return None
+    return str(meta["action_id"]), str(meta["study_mark"])
+
+
+def _fixer_run() -> Optional[Dict[str, str]]:
+    """{action_id, study_mark, saved, fix} when this session is the fixer of a check, else None."""
+    meta = _checks_meta()
+    if not monitor_fixer.is_fixer(meta):
+        return None
+    run = {k: meta.get(k) for k in ("action_id", "study_mark", "saved", "fix")}
+    return run if all(isinstance(v, str) and v for v in run.values()) else None
+
+
+def _gate_refusal(user_id: str, check: Dict[str, Any]) -> str:
+    """Why the full command gate refuses this check, or ''.
+
+    The LLM judge runs here, with the writer's conversation to judge against.
+    The heartbeat then skips only the judge, and only for this exact command.
+    """
+    from services.detection.execution import gated_form
+    from utils.auth.command_gate import gate_command
+
+    gate = gate_command(
+        user_id=user_id, tool_name=monitor_checks.SAVE_TOOL,
+        command=gated_form(check["provider"], window.render(check["command"], check["window_seconds"])),
+    )
+    return "" if gate.allowed else (gate.block_reason or "refused by the command policy")
+
+
+def _run_all(user_id: str, action_id: str, checks: List[Dict[str, Any]]):
+    """Run each check once. ([kept], [{name, why}] refused, [{name, answer}] off right now)."""
+    from services.detection.execution import judge, release_pod
+
+    kept, refused, off = [], [], []
+    pod = monitor_checks.pod_id(action_id)
+    try:
+        for check in checks:
+            # A tool check runs no command. Its tool is one of the read tools (services/detection/tool_check.py).
+            why = "" if check.get("tool") else _gate_refusal(user_id, check)
+            if why:
+                refused.append({"name": check["name"], "why": why})
+                continue
+            verdict = judge(check, user_id, pod, timeout=monitor_checks.CHECK_TIMEOUT_SECONDS, keep_pod=True)
+            if verdict.status == STATUS_ERROR:
+                refused.append({"name": check["name"], "why": "could not run: %s" % (verdict.detail or "error")})
+                continue
+            kept.append(check)
+            if verdict.status == STATUS_FAIL:
+                off.append({"name": check["name"], "answer": verdict.observed, "detail": verdict.detail})
+    finally:
+        # One pod for the whole list.
+        release_pod(user_id, pod)
+    return kept, refused, off
+
+
+def _org_full(room: int) -> str:
+    """What the writer is told when the org's cap leaves *room* checks for this monitor."""
+    cap = monitor_checks.MAX_CHECKS_PER_ORG
+    if not room:
+        return json.dumps({"error": "This organization's other monitors already have %d checks, the most it may "
+                                    "have, so nothing was saved. Stop: this monitor runs on its schedule." % cap})
+    return json.dumps({"error": "Not saved: this organization may have %d checks across its monitors, and this "
+                                "monitor has room for %d. Send only the %d that cover the most." % (cap, room, room)})
+
+
+def save_monitor_checks(checks: Optional[List[Any]] = None, user_id: Optional[str] = None, **_kwargs) -> str:
+    """Run each check once and save the ones that ran, replacing the monitor's list."""
+    if not user_id:
+        return _NO_USER_CTX
+    if not monitor_checks.enabled():
+        return _OFF
+    writer = _writer_run()
+    if writer is None:
+        return _NOT_WRITER
+    action_id, mark = writer
+    raw = [c.model_dump() if isinstance(c, BaseModel) else c for c in (checks or [])]
+    if not raw:
+        return json.dumps({"error": "Send at least one check."})
+    if len(raw) > monitor_checks.MAX_CHECKS:
+        return json.dumps({"error": "At most %d checks. Keep the ones that cover the most." % monitor_checks.MAX_CHECKS})
+
+    cleaned, refused = monitor_checks.clean_commands(raw)
+    try:
+        kept, not_run, off = _run_all(user_id, action_id, cleaned)
+    except Exception:
+        logger.exception("%s Could not run the checks of monitor %s", _LOG, sanitize(action_id))
+        return json.dumps({"error": "The checks could not be run. Try again."})
+    refused += not_run
+    if not kept:
+        return json.dumps({"error": "None of these checks could be saved.", "refused": refused})
+    try:
+        saved = monitor_checks.save(user_id, action_id, mark, kept)
+    except monitor_checks.OrgFull as full:
+        return _org_full(full.room)
+    except Exception:
+        logger.exception("%s Could not save the checks of monitor %s", _LOG, sanitize(action_id))
+        return json.dumps({"error": "The checks could not be saved. Try again."})
+    if not saved:
+        return json.dumps({"error": "This monitor's sentence was changed, or the monitor deleted, while you were "
+                                    "writing, so nothing was saved. Stop: if it is still there, its next run "
+                                    "studies it again and starts a new writer."})
+    answer: Dict[str, Any] = {"saved": len(kept)}
+    if refused:
+        answer["refused"] = refused
+    if off:
+        answer["off_now"] = off
+        answer["note"] = ("These are off right now and were saved as they are. Correct a healthy answer, "
+                          "unless what it shows is a real problem, and send the full list again.")
+    return json.dumps(answer)
+
+
+# --- the fixer's tool ----------------------------------------------------------------------------
+
+_NOT_FIXER = json.dumps({"error": "Only the run Aurora starts to fix a monitor's check can change it."})
+
+
+class FixMonitorCheckArgs(BaseModel):
+    check: Optional[MonitorCheck] = Field(default=None, description=(
+        "The corrected check, which takes the old one's place and keeps its name. "
+        "Leave it out to remove the check."
+    ))
+
+
+def _tried_fix(user_id: str, action_id: str, name: str, check: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The corrected check, run once before it is saved: (the check, "") or (None, the error to return)."""
+    raw = check.model_dump() if isinstance(check, BaseModel) else dict(check)
+    raw["name"] = name
+    cleaned, refused = monitor_checks.clean_commands([raw])
+    if refused:
+        return None, json.dumps({"error": "Not saved.", "refused": refused})
+    try:
+        kept, not_run, off = _run_all(user_id, action_id, cleaned)
+    except Exception:
+        logger.exception("%s Could not run the fix of monitor %s", _LOG, sanitize(action_id))
+        return None, json.dumps({"error": "The check could not be run. Try again."})
+    if not_run:
+        return None, json.dumps({"error": "Not saved.", "refused": not_run})
+    if off:
+        return None, json.dumps({"error": "It is off right now, when the run found nothing wrong, so it was not "
+                                          "saved. Correct it, remove the check, or leave it.", "off_now": off})
+    return kept[0], ""
+
+
+def fix_monitor_check(check: Optional[Any] = None, user_id: Optional[str] = None, **_kwargs) -> str:
+    """Replace or remove the one check this fixer was started for."""
+    if not user_id:
+        return _NO_USER_CTX
+    if not monitor_checks.enabled():
+        return _OFF
+    run = _fixer_run()
+    if run is None:
+        return _NOT_FIXER
+    action_id, name = run["action_id"], run["fix"]
+    new_check = None
+    if check is not None:
+        new_check, error = _tried_fix(user_id, action_id, name, check)
+        if error:
+            return error
+    try:
+        changed = monitor_fixer.replace(user_id, action_id, run["study_mark"], run["saved"], name, new_check)
+    except Exception:
+        logger.exception("%s Could not change a check of monitor %s", _LOG, sanitize(action_id))
+        return json.dumps({"error": "The check could not be changed. Try again."})
+    if not changed:
+        return json.dumps({"error": "This monitor's checks or sentence changed since its run started, so nothing "
+                                    "was changed. Stop."})
+    return json.dumps({"replaced" if new_check else "removed": name})

@@ -466,6 +466,10 @@ config:
   # false stops the saved checks and standing questions (they run on legacy, and
   # in the background on actions); they are kept.
   DETECTION_CHECKS_ENABLED: "true"
+  # Monitor checks (MONITORING_VERSION=actions): read-only commands Aurora writes
+  # for each monitor and runs every 15 minutes with no model, to start its run
+  # early. false: monitors run on their schedule only.
+  MONITOR_CHECKS_ENABLED: "true"
   DETECTION_CHAT_INTAKE_ENABLED: "true"
   # The aurora CLI: an engineer's laptop runs Aurora's read-only commands with
   # the logins it already has. false turns the whole feature off.

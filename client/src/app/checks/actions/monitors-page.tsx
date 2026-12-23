@@ -43,6 +43,7 @@ function toRow(a: ActionItem): Question {
     session_id: a.last_run_session_id ?? null,
     maker: a.created_by_name ?? null,
     notify_maker: notifyMakerOf(a.trigger_config?.notify_maker),
+    has_checks: a.has_checks === true,
   };
 }
 

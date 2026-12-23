@@ -4,9 +4,12 @@ Kept apart from the scheduler in runner.py so the rules that decide what a
 check may run, and when a run counts as healthy, can be tested on their own.
 """
 
+import contextlib
 import json
 import os
 import re
+import shlex
+import threading
 import logging
 
 from utils.terminal.isolation import pod_isolation_enabled
@@ -25,6 +28,11 @@ logger = logging.getLogger(__name__)
 COMMAND_TIMEOUT_SECONDS = 30
 # Checks only ever run in the read-only mode cloud_exec already enforces.
 _READ_ONLY_MODE = "ask"
+# A tool call past its limit cannot be stopped: its thread runs until the request
+# ends. A source that answers slowly on purpose would otherwise pile those up, so
+# at most this many run at once in a worker; past it a check is not called.
+_MAX_TOOL_CALLS = 4
+_tool_calls = threading.BoundedSemaphore(_MAX_TOOL_CALLS)
 
 
 def _is_onprem(provider: str) -> bool:
@@ -33,6 +41,56 @@ def _is_onprem(provider: str) -> bool:
 
 def _is_laptop(provider: str) -> bool:
     return provider == PROVIDER_LAPTOP
+
+
+# Flags that choose the endpoint, the login or the TLS checks. A check runs
+# unattended with the cluster agent's or the cloud's credential, and
+# `--server=https://elsewhere --insecure-skip-tls-verify` would send it elsewhere.
+_TARGET_FLAGS = frozenset({
+    "--server", "--kubeconfig", "--kuberc", "--proxy-url",
+    "--token", "--username", "--password", "--as", "--as-group", "--as-uid",
+    "--client-certificate", "--client-key", "--certificate-authority", "--tls-server-name",
+    "--insecure-skip-tls-verify",
+    "--endpoint-url", "--endpoint", "--api-endpoint-overrides",  # aws, oci, gcloud
+})
+# kubectl shorthands that take no value: in a cluster (`-As x`) the next letter is
+# another flag. Any other letter takes the rest of the word as its value.
+_VALUELESS_SHORTHANDS = frozenset("AwRitqh")
+
+
+def _target_flag(command: str) -> str:
+    """The first flag in *command* that changes where or as whom it runs, or ''.
+
+    Every word is looked at, past pipes too, split both as a shell would and
+    as the cluster agent does (on whitespace, quotes kept), so no quoting puts
+    a flag where only one of the two sees it.
+    """
+    try:
+        shell_words = shlex.split(command)
+    except ValueError:
+        shell_words = []  # the classifier has already refused unbalanced quotes
+    agent_words = [w.strip("\"'") for w in command.split()]
+    # -s is kubectl's --server; to az it is --subscription.
+    kubectl = "kubectl" in shell_words[:1] + agent_words[:1]
+    for word in shell_words + agent_words:
+        flag = word.partition("=")[0]
+        if flag in _TARGET_FLAGS:
+            return flag
+        if kubectl and _sets_server_shorthand(word):
+            return "-s"
+    return ""
+
+
+def _sets_server_shorthand(word: str) -> bool:
+    """Whether *word* holds kubectl's -s (--server): `-s`, `-shttps://host`, `-As host`."""
+    if not word.startswith("-") or word.startswith("--"):
+        return False
+    for letter in word[1:]:
+        if letter == "s":
+            return True
+        if letter not in _VALUELESS_SHORTHANDS:
+            return False  # it takes the rest of the word as its value
+    return False
 
 
 def read_only_rejection(provider: str, command: str) -> str:
@@ -47,7 +105,14 @@ def read_only_rejection(provider: str, command: str) -> str:
     # As the executor will run it, CLI name included: the classifier reads
     # `gcloud run services list` as Cloud Run, and a bare `run services list`
     # as the verb `run`.
-    return describe_rejection(gated_form(provider, command))
+    gated = gated_form(provider, command)
+    rejection = describe_rejection(gated)
+    if rejection:
+        return rejection
+    flag = _target_flag(gated)
+    if flag:
+        return "%s is refused: a check runs against the endpoint and login it was saved with" % flag
+    return ""
 
 
 def _kubectl_args(command: str) -> str:
@@ -124,12 +189,46 @@ def _release_terminal_pod(user_id: str, session_id: str) -> None:
         logger.warning("Could not delete the terminal pod of %s (%s)", sanitize(session_id), type(e).__name__)
 
 
+@contextlib.contextmanager
+def _detection_context(user_id: str, session_id: str, provider: str):
+    """_own_context with the agent's state cleared for the run, and put back after.
+
+    The state's mode outranks the context's mode when tools are built, so an
+    Agent-mode turn would otherwise hand a tool check its write tools. A run
+    then sees what the heartbeat sees.
+    """
+    from utils.cloud import cloud_utils
+
+    state = cloud_utils.get_state_context()
+    if state is None:
+        # Nothing to clear, and nothing to leave behind on a fresh worker.
+        with _own_context(user_id, session_id, provider):
+            yield
+        return
+    cloud_utils._set_ctx("state", None)
+    try:
+        with _own_context(user_id, session_id, provider):
+            yield
+    finally:
+        cloud_utils._set_ctx("state", state)
+
+
+def _session_of(check_id: str) -> str:
+    return "detection-check-%s" % check_id
+
+
+def release_pod(user_id: str, check_id: str) -> None:
+    """Delete the terminal pod shared by the checks judged with keep_pod under *check_id*."""
+    _release_terminal_pod(user_id, _session_of(check_id))
+
+
 # What laptop_exec answers when as many commands as a laptop takes are already
 # waiting on it (services.laptop.routing.BUSY). Nothing was sent.
 _LAPTOP_BUSY = "LAPTOP_BUSY"
 
 
-def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = COMMAND_TIMEOUT_SECONDS) -> Verdict | str:
+def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = COMMAND_TIMEOUT_SECONDS,
+             keep_pod: bool = False) -> Verdict | str:
     """Run the check's command and return its output, or an error Verdict.
 
     The command goes through the same executor an agent would use, in Ask mode,
@@ -141,11 +240,11 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
     provider, target = check["provider"], check.get("target") or ""
     # judge() fixed the end of a windowed check's span, so this is the command it classified.
     command = window.render(check["command"], check.get("window_seconds"), at)
-    session_id = "detection-check-%s" % check_id
+    session_id = _session_of(check_id)
     # The judge needs a conversation to compare the command with, and a scheduled
     # run has none: it judged this command when the check was saved
     # (detection_check_tool). The signature matcher and org policy still run.
-    with _own_context(user_id, session_id, provider), judged_at_save(gated_form(provider, command)):
+    with _detection_context(user_id, session_id, provider), judged_at_save(gated_form(provider, command)):
         if _is_onprem(provider):
             from chat.backend.agent.tools.kubectl_onprem_tool import on_prem_kubectl
             raw = on_prem_kubectl(
@@ -164,7 +263,13 @@ def _execute(check: dict, user_id: str, check_id: str, at=None, timeout: int = C
                     account_id=target or None,
                 )
             finally:
-                _release_terminal_pod(user_id, session_id)
+                if not keep_pod:
+                    _release_terminal_pod(user_id, session_id)
+    return _outcome(raw)
+
+
+def _outcome(raw) -> Verdict | str:
+    """The output of an executor's JSON result, or an error Verdict."""
     try:
         result = json.loads(raw)
     except (TypeError, ValueError):
@@ -211,13 +316,18 @@ def _ran_and_failed(result: dict) -> bool:
     return not _ACCESS_ERROR.search(_QUOTED.sub(" ", said))
 
 
-def judge(check: dict, user_id: str, check_id: str, at=None, timeout=None) -> Verdict:
+def judge(check: dict, user_id: str, check_id: str, at=None, timeout=None,
+          keep_pod: bool = False) -> Verdict:
     """Produce the verdict for one run of *check*. Never raises.
 
     *at* replays a windowed check over the span ending then. *timeout* shortens
-    the command's time limit; it never lengthens it.
+    the command's time limit; it never lengthens it. *keep_pod* leaves the
+    terminal pod a cloud command used, so several checks run under one
+    *check_id* share it; the caller deletes it with release_pod when done.
     """
     limit = COMMAND_TIMEOUT_SECONDS if timeout is None else max(1, min(COMMAND_TIMEOUT_SECONDS, int(timeout)))
+    if check.get("tool"):
+        return _judge_tool(check, user_id, _session_of(check_id), limit)
     # Checked on every run, not only when the check was saved: a row changed
     # some other way must still be unable to run a write.
     if at is None and window.is_windowed(check.get("window_seconds")):
@@ -230,10 +340,87 @@ def judge(check: dict, user_id: str, check_id: str, at=None, timeout=None) -> Ve
     if rejection:
         return Verdict(STATUS_ERROR, detail="command is not read-only: " + rejection)
     try:
-        outcome = _execute(check, user_id, check_id, at, limit)
+        outcome = _execute(check, user_id, check_id, at, limit, keep_pod)
     except Exception as exc:
         logger.exception("[DetectionExecution] Check %s raised while executing", sanitize(check_id))
         return Verdict(STATUS_ERROR, detail="execution raised %s" % type(exc).__name__, ran=False)
     if isinstance(outcome, Verdict):
         return outcome
     return evaluate(check["assertion"], outcome)
+
+
+def _read_tool(name: str, user_id: str, session_id: str):
+    """The tool *name* from the tool set the user's read-only run gets, or None.
+
+    Built the way an agent's run builds it, so a connector that is not
+    connected, or not open to this user, has no tool, and Ask mode leaves out
+    every tool that writes.
+    """
+    from chat.backend.agent.tools.cloud_tools import get_cloud_tools
+    from services.detection.tool_check import READ_TOOLS
+
+    if name not in READ_TOOLS:
+        return None
+    with _detection_context(user_id, session_id, ""):
+        return next((tool for tool in get_cloud_tools() if tool.name == name), None)
+
+
+def _schema_errors(exc) -> str:
+    """Each field a tool's schema refused, and why, without the value it was given."""
+    return "; ".join("%s: %s" % (".".join(str(p) for p in e.get("loc", ())) or "args", e.get("msg", ""))
+                     for e in exc.errors()[:5])
+
+
+def _judge_tool(check: dict, user_id: str, session_id: str, limit: int) -> Verdict:
+    """Call the check's read tool, read the value at its path, and judge it. Never raises."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
+    from pydantic import ValidationError
+    from services.detection.tool_check import problem, reading
+
+    name, args, path = check["tool"], check.get("args") or {}, check.get("path") or ""
+    # Checked on every run, as a command is: a row changed some other way must still name a read.
+    why = problem(name, args, path)
+    if why:
+        return Verdict(STATUS_ERROR, detail=why)
+    try:
+        # Outside the time limit: the first build of the tool set loads the user's MCP servers.
+        tool = _read_tool(name, user_id, session_id)
+    except Exception as exc:
+        logger.exception("[DetectionExecution] Could not build the tools for a check")
+        return Verdict(STATUS_ERROR, detail="the tools could not be loaded (%s)" % type(exc).__name__, ran=False)
+    if tool is None:
+        return Verdict(STATUS_ERROR, detail="%s is not available: its connector is not connected, or not open to "
+                                            "this monitor's owner" % name, ran=False)
+
+    slots = _tool_calls
+
+    def call():
+        # The context is per thread, and this runs in its own.
+        try:
+            with _detection_context(user_id, session_id, ""):
+                return tool.invoke(dict(args))
+        finally:
+            slots.release()
+
+    if not slots.acquire(blocking=False):
+        return Verdict(STATUS_ERROR, detail="%d earlier tool calls have not finished; %s was not called"
+                                            % (_MAX_TOOL_CALLS, name), ran=False)
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        raw = pool.submit(call).result(timeout=limit)
+    except Late:
+        return Verdict(STATUS_ERROR, detail="%s did not answer within %ds" % (name, limit), ran=False)
+    except ValidationError as exc:
+        # The arguments do not fit the tool. Only the schema's own words: the
+        # message of any other error could carry what a request was sent with.
+        return Verdict(STATUS_ERROR, detail="args do not fit %s: %s" % (name, _schema_errors(exc)))
+    except Exception as exc:
+        return Verdict(STATUS_ERROR, detail="%s failed (%s)" % (name, type(exc).__name__), ran=False)
+    finally:
+        # A call past its limit is left to finish on its own, holding its place in _tool_calls.
+        pool.shutdown(wait=False)
+    output, error = reading(raw, path)
+    if error:
+        return Verdict(STATUS_ERROR, detail=error)
+    return evaluate(check["assertion"], output)
+

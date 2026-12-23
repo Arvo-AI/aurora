@@ -57,6 +57,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   const busy = q.running || asking;
   const live = q.state !== 'retired';
   const ago = q.last_run_at ? formatTimeAgo(q.last_run_at) : '';
+  const sooner = q.has_checks ? ', and sooner when one of its checks goes off' : '';
   const Chevron = open ? ChevronDown : ChevronRight;
 
   // The latest result, else the first line of what it watches.
@@ -160,7 +161,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             tabIndex={-1}
             onClick={() => setOpen(!open)}
             className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
-            title={runError || `Runs ${askedAgain(q.interval_seconds)}`}
+            title={runError || `Runs ${askedAgain(q.interval_seconds)}${sooner}`}
           >
             {checked}
           </button>
@@ -193,7 +194,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="What it watches">{q.question}</Field>
             <Field label="Runs">
-              {q.enabled ? askedAgain(q.interval_seconds) : 'paused'} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
+              {q.enabled ? askedAgain(q.interval_seconds) + sooner : 'paused'} · {q.last_run_at ? `last ran ${ago}` : 'has not run yet'}
             </Field>
             <Field label="Latest result">
               {q.answer ?? 'No result yet'}

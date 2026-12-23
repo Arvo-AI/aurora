@@ -332,7 +332,10 @@ _RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk
                 'monitor_request',
                 # A scheduled look into a standing question: the RCA's rules and the
                 # connected integrations' skills (services/detection/questions.py).
-                'monitor_question'}
+                'monitor_question',
+                # The writer of a monitor's checks: the connected integrations' skills,
+                # to find and run the commands it saves (services/actions/monitor_checks.py).
+                'monitor_checks'}
 
 def _monitor_model_for_run() -> str:
     """Model for a monitor Action run: MONITOR_MODEL, else Haiku where the provider mode has it."""
@@ -392,9 +395,9 @@ def is_background_chat_allowed(user_id: str) -> bool:
     return consume_background_chat_slot(user_id, _redis_client)
 
 
-def has_background_chat_room(user_id: str) -> bool:
-    """True while this user is under that cap. Asking takes no slot."""
-    return background_chat_has_room(user_id, _redis_client)
+def has_background_chat_room(user_id: str, keep: int = 0) -> bool:
+    """True while this user is under that cap with *keep* slots to spare. Asking takes no slot."""
+    return background_chat_has_room(user_id, _redis_client, keep)
 
 
 def _get_connected_integrations(user_id: str) -> Dict[str, bool]:
@@ -1241,7 +1244,7 @@ _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 
 # A look for the Monitoring page is given an investigation's context to read
 # with. It is not an incident's investigation, so it has no findings to file.
-_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question'})
+_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question', 'monitor_checks'})
 
 
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
@@ -1739,9 +1742,11 @@ async def _execute_background_chat(
             # A monitor a person asked for gets the strongest model; see monitor_model().
             model=(ModelConfig.monitor_model()
                    if _is_monitor_request or _tm_source == "monitor_question"
-                   # A monitor's first run, the study, is done once on the main model.
+                   # A monitor's first run, the study, and the writer of its checks are
+                   # done once each on the main model.
                    else ModelConfig.MAIN_MODEL
-                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True
+                   if (_tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True)
+                   or _tm_source == "monitor_checks"
                    # A monitor Action run (MONITORING_VERSION=actions); see _monitor_model_for_run().
                    else _monitor_model_for_run()
                    if _tm_source == "action" and (trigger_metadata or {}).get("monitor") is True
@@ -1972,6 +1977,12 @@ async def _execute_background_chat(
                     after_run(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'], session_id)
                 except Exception:
                     logger.exception("[BackgroundChat] Could not act on the monitor's verdict")
+                # A run its checks started for nothing gives them a strike (never raises).
+                from services.actions.monitor_wake import after_run as count_strikes
+                count_strikes(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'])
+                # A monitor whose study has no checks yet gets its writer started.
+                from services.actions.monitor_checks import after_monitor_run
+                after_monitor_run(user_id, trigger_metadata.get('action_id'))
 
             if action_status:
                 try:
@@ -1980,6 +1991,15 @@ async def _execute_background_chat(
                     action_notification_sent = True
                 except Exception as e:
                     logger.warning(f"[BackgroundChat] Failed to send action completed notification: {e}")
+
+        from services.actions.monitor_fixer import fixer_finished, is_fixer
+        if is_fixer(trigger_metadata):
+            # A fixer that ended lets the next one start (one that died is let go after an hour).
+            fixer_finished(user_id, trigger_metadata.get('action_id'), trigger_metadata.get('fix'))
+        elif trigger_metadata and trigger_metadata.get('source') == 'monitor_checks' and not guardrail_blocked:
+            # A writer that saved nothing leaves its monitor on its schedule only.
+            from services.actions.monitor_checks import writer_finished
+            writer_finished(user_id, trigger_metadata.get('action_id'), trigger_metadata.get('study_mark'))
 
         # Dispatch after_rca actions before returning (same reason as above).
         if incident_id and trigger_metadata and trigger_metadata.get('source') != 'action':

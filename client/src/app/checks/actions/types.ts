@@ -21,6 +21,8 @@ export interface ActionItem {
   last_run_session_id?: string | null;
   /** The name of the person who set it up. */
   created_by_name?: string | null;
+  /** Its checks run between its runs and can start one early. */
+  has_checks?: boolean;
 }
 
 /** A monitor as a row shows it. */
@@ -44,6 +46,8 @@ export interface Question {
   maker: string | null;
   /** When the person who set it up gets a Slack message. */
   notify_maker: NotifyMaker;
+  /** Whether its checks can start a run before the next one is due. */
+  has_checks: boolean;
 }
 
 /**

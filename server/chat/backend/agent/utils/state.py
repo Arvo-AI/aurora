@@ -12,10 +12,11 @@ from pydantic import BaseModel, ConfigDict
 JOB_SOURCES = frozenset({"action", "monitor_request"})
 
 # Background looks that follow the RCA's investigation rules but answer a
-# question instead of explaining an alert (services/detection/questions.py).
+# question instead of explaining an alert (services/detection/questions.py), and
+# the writer of a monitor's checks (services/actions/monitor_checks.py).
 # They get the connected integrations' skills and one agent, and none of the
 # alert mandates: list every provider, find a root cause, give remediation.
-QUESTION_SOURCES = frozenset({"monitor_question"})
+QUESTION_SOURCES = frozenset({"monitor_question", "monitor_checks"})
 
 
 class State(BaseModel):

@@ -66,13 +66,13 @@ def _key(user_id: str) -> str:
     return f"background_chat_rate_limit:{user_id}"
 
 
-def background_chat_has_room(user_id: str, redis_client) -> bool:
-    """Whether this user is under the cap right now. Takes no slot."""
+def background_chat_has_room(user_id: str, redis_client, keep: int = 0) -> bool:
+    """Whether this user is under the cap right now, with *keep* slots to spare. Takes no slot."""
     try:
         count = int(redis_client.get(_key(user_id)) or 0)
     except (TypeError, ValueError):
         return True
-    return count < background_chat_rate_limit_max()
+    return count + keep < background_chat_rate_limit_max()
 
 
 def consume_background_chat_slot(user_id: str, redis_client) -> bool:
