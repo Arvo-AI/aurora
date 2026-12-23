@@ -45,6 +45,7 @@ def trigger_rca(
     expected_org_id: str | None = None,
     dedupe_key: str | None = None,
     source_type: str = "chat",
+    by_aurora: bool = False,
     **kwargs,
 ) -> str:
     """
@@ -72,8 +73,9 @@ def trigger_rca(
     if not issue_description:
         return json.dumps({"error": "issue_description must be non-empty."})
 
-    # expected_org_id, dedupe_key and source_type are for internal callers; none is
-    # in the tool's argument schema, so an agent cannot set them.
+    # expected_org_id, dedupe_key, source_type and by_aurora are for internal callers;
+    # none is in the tool's argument schema, so an agent cannot set them. by_aurora:
+    # a check or monitor found the problem in a run no person asked for.
     #
     # The incident is created in whatever org *user_id* resolves to here. A
     # caller acting for a specific org (a detection check opening a case) names
@@ -209,6 +211,8 @@ def trigger_rca(
         from chat.background.rca_prompt_builder import build_rca_prompt
 
         trigger_metadata = {"source": "chat", "incident_id": incident_id}
+        if by_aurora:
+            trigger_metadata["by_aurora"] = True
         from utils.auth.connector_access import pinned_roles, running_as_aurora
         from utils.run_identity import AURORA_ID
         # The child task is a new process, so the pin does not follow it.

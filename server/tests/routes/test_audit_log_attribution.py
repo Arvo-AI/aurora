@@ -16,8 +16,8 @@ class Cursor:
         return self._rows
 
 
-def _event(source):
-    row = ("i1", source, "Disk full", "high", "open", datetime(2026, 1, 1), "u1")
+def _event(source, investigated_by_aurora=False):
+    row = ("i1", source, "Disk full", "high", "open", datetime(2026, 1, 1), "u1", investigated_by_aurora)
     return audit._synthetic_events(Cursor([row]), "org-1", "7 days")[0]
 
 
@@ -31,3 +31,9 @@ def test_an_incident_reported_in_chat_is_the_person():
     event = _event("chat")
     assert event["user_id"] == "u1"
     assert "account" not in event["detail"]
+
+
+def test_an_incident_a_check_found_is_auroras():
+    event = _event("chat", investigated_by_aurora=True)
+    assert event["user_id"] == "aurora"
+    assert event["detail"]["account"] == "u1"

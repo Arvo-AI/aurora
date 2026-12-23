@@ -720,7 +720,8 @@ def test_run_now_gives_back_the_claims_of_checks_it_could_not_send(monkeypatch):
 
     sent = []
 
-    def delay(check_id, org_id, owner, claim):
+    def delay(check_id, org_id, owner, claim, by_hand=False):
+        assert by_hand  # a case it opens is the person's, not Aurora's
         if check_id == "b":
             raise RuntimeError("broker down")
         sent.append(check_id)

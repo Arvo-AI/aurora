@@ -25,6 +25,7 @@ from services.actions.monitor_verdict import final_assistant_text, is_monitor, n
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
+from utils.run_identity import session_is_auroras
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +262,7 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
                 session_id=session_id,
                 expected_org_id=org_id,
                 source_type=MONITOR_SOURCE,
+                by_aurora=session_is_auroras(cur, session_id),
                 # Stable, so a retry of this run finds the incident it already opened.
                 dedupe_key="monitor-run:%s" % run_id,
             ))
