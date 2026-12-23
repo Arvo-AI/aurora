@@ -65,18 +65,17 @@ def _synthetic_events(cur, org_id, pg_interval):
         })
 
     cur.execute("""
-        SELECT i.id, i.source_type, i.alert_title, i.severity, i.status, i.created_at, i.user_id,
-               COALESCE(cs.started_by_aurora, FALSE)
-        FROM incidents i
-        LEFT JOIN chat_sessions cs ON cs.id = i.aurora_chat_session_id::text AND cs.org_id = i.org_id
-        WHERE i.org_id = %s AND i.created_at >= NOW() - %s::interval
-        ORDER BY i.created_at DESC LIMIT 200
+        SELECT id, source_type, alert_title, severity, status, created_at, user_id,
+               CASE WHEN source_type IN ('chat', 'monitor') THEN alert_metadata->>'by_aurora' END
+        FROM incidents
+        WHERE org_id = %s AND created_at >= NOW() - %s::interval
+        ORDER BY created_at DESC LIMIT 200
     """, (org_id, pg_interval))
     for row in cur.fetchall():
-        # Only an incident reported in chat was opened by a person, and not when
-        # a check found it: its investigation is then Aurora's. The account on any
-        # other is the one whose connector received the alert.
-        by_person = row[1] == "chat" and not row[7]
+        # trigger_rca records who opened an incident. Without that, only one reported
+        # in chat was opened by a person: the account on any other is the one whose
+        # connector received the alert.
+        by_person = row[7] == "false" if row[7] else row[1] == "chat"
         events.append({
             "id": None, "org_id": org_id, "user_id": (row[6] or "") if by_person else AURORA_ID,
             "action": "incident_created", "resource_type": "incident",

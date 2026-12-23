@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+import pytest
+
 import routes.audit_routes as audit
 
 
@@ -16,8 +18,8 @@ class Cursor:
         return self._rows
 
 
-def _event(source, investigated_by_aurora=False):
-    row = ("i1", source, "Disk full", "high", "open", datetime(2026, 1, 1), "u1", investigated_by_aurora)
+def _event(source, by_aurora=None):
+    row = ("i1", source, "Disk full", "high", "open", datetime(2026, 1, 1), "u1", by_aurora)
     return audit._synthetic_events(Cursor([row]), "org-1", "7 days")[0]
 
 
@@ -33,7 +35,11 @@ def test_an_incident_reported_in_chat_is_the_person():
     assert "account" not in event["detail"]
 
 
-def test_an_incident_a_check_found_is_auroras():
-    event = _event("chat", investigated_by_aurora=True)
-    assert event["user_id"] == "aurora"
-    assert event["detail"]["account"] == "u1"
+@pytest.mark.parametrize("source", ["chat", "monitor"])
+def test_an_incident_is_whoever_started_the_run_that_opened_it(source):
+    assert _event(source, by_aurora="true")["user_id"] == "aurora"
+    assert _event(source, by_aurora="false")["user_id"] == "u1"
+
+
+def test_a_monitor_incident_from_before_this_was_recorded_is_auroras():
+    assert _event("monitor")["user_id"] == "aurora"
