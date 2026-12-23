@@ -1964,7 +1964,8 @@ def initialize_tables():
                         nudge_ts VARCHAR(64),
                         nudge_clear_noted BOOLEAN NOT NULL DEFAULT FALSE,
                         nudge_clear_attempts INTEGER NOT NULL DEFAULT 0,
-                        replayed BOOLEAN NOT NULL DEFAULT FALSE
+                        replayed BOOLEAN NOT NULL DEFAULT FALSE,
+                        by_hand BOOLEAN NOT NULL DEFAULT FALSE
                     );
                     CREATE INDEX IF NOT EXISTS idx_detection_check_fires_check
                         ON detection_check_fires(check_id, fired_at DESC);
@@ -2326,7 +2327,8 @@ def initialize_tables():
             try:
                 cursor.execute("""
                     ALTER TABLE detection_check_fires
-                    ADD COLUMN IF NOT EXISTS case_claimed_at TIMESTAMPTZ;
+                    ADD COLUMN IF NOT EXISTS case_claimed_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS by_hand BOOLEAN NOT NULL DEFAULT FALSE;
                     ALTER TABLE detection_chat_cursors
                     ADD COLUMN IF NOT EXISTS noted_ts VARCHAR(64);
                     ALTER TABLE detection_access_alerts

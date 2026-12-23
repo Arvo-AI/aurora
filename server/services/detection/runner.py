@@ -192,8 +192,7 @@ def run_due_checks():
         _open_or_join_case(fire_id, check_id, org_id, created_by, observed)
 
 
-def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, observed: str,
-                       by_aurora: bool = True) -> None:
+def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, observed: str) -> None:
     """Give a proven check's fire its case: join a fresh one on the asset, or open one."""
     try:
         with _org_cursor(user_id, org_id) as (cur, conn):
@@ -214,7 +213,7 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
             # Re-checked under the write: the fire may have cleared or been given
             # a case since the tick selected it, and another worker may hold it.
             reserved = reserve_case(cur, fire_id)
-            cur.execute("SELECT fired_at FROM detection_check_fires WHERE id = %s", (fire_id,))
+            cur.execute("SELECT fired_at, by_hand FROM detection_check_fires WHERE id = %s", (fire_id,))
             fired = cur.fetchone()
             existing = cases.find_open_case(cur, org_id, check["asset"]) if reserved else None
             if existing:
@@ -225,7 +224,7 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
 
         incident_id = cases.open_case(
             check, observed, user_id, org_id=org_id, fire_id=fire_id,
-            fired_at=fired[0] if fired else None, by_aurora=by_aurora,
+            fired_at=fired[0] if fired else None, by_aurora=not (fired and fired[1]),
         )
         if not incident_id:
             return
@@ -288,13 +287,16 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
                 cur, check_id, org_id, verdict, duration_ms,
                 revision=check["revision"], claim=claim,
             )
+            if by_hand and recorded.fire_id:
+                # Kept on the fire: its case may only open on a later try, by the schedule.
+                cur.execute("UPDATE detection_check_fires SET by_hand = TRUE WHERE id = %s", (recorded.fire_id,))
             conn.commit()
     except Exception:
         logger.exception("%s Failed to run check %s", _LOG, sanitize(check_id))
         return
 
     if recorded.fire_id and recorded.state == STATE_PROVEN:
-        _open_or_join_case(recorded.fire_id, check_id, org_id, user_id, verdict.observed, by_aurora=not by_hand)
+        _open_or_join_case(recorded.fire_id, check_id, org_id, user_id, verdict.observed)
 
 
 @celery_app.task(name="services.detection.runner.run_due_questions")

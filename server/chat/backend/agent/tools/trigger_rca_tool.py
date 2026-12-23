@@ -89,9 +89,14 @@ def trigger_rca(
     if expected_org_id and org_id != expected_org_id:
         return json.dumps({"error": "User is not in the organization this incident is for."})
 
+    from utils.run_identity import started_by_aurora
     try:
         from chat.backend.agent.tools.cloud_tools import get_state_context
         state = get_state_context()
+        # The agent opened this itself, in a run nobody asked for. An internal
+        # caller (one with a dedupe_key) says so with by_aurora instead.
+        if dedupe_key is None:
+            by_aurora = by_aurora or started_by_aurora(getattr(state, "trigger_metadata", None))
         # Block nested RCA only — background Slack/Celery sessions without an
         # active incident investigation may still trigger a new RCA.
         if (
