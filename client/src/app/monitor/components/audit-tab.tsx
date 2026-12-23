@@ -130,7 +130,7 @@ export default function AuditTab({ period, onPeriod }: Readonly<{ period: Period
                       <td className={`${TD} max-w-[160px] truncate text-xs font-medium text-zinc-300`}>
                         {evt.user_id === 'aurora' ? 'Aurora' : evt.user_id}
                         {evt.user_id === 'aurora' && typeof evt.detail?.account === 'string' && (
-                          <span className="block truncate font-normal text-zinc-500">with the access of {evt.detail.account}</span>
+                          <span className="block whitespace-normal break-all font-normal text-zinc-500">with the access of {evt.detail.account}</span>
                         )}
                       </td>
                       <td className={TD}>{actionBadge(evt.action)}</td>

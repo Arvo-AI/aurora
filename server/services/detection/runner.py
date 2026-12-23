@@ -192,7 +192,8 @@ def run_due_checks():
         _open_or_join_case(fire_id, check_id, org_id, created_by, observed)
 
 
-def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, observed: str) -> None:
+def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, observed: str,
+                       by_aurora: bool = True) -> None:
     """Give a proven check's fire its case: join a fresh one on the asset, or open one."""
     try:
         with _org_cursor(user_id, org_id) as (cur, conn):
@@ -224,7 +225,7 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
 
         incident_id = cases.open_case(
             check, observed, user_id, org_id=org_id, fire_id=fire_id,
-            fired_at=fired[0] if fired else None,
+            fired_at=fired[0] if fired else None, by_aurora=by_aurora,
         )
         if not incident_id:
             return
@@ -238,8 +239,11 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
 
 
 @celery_app.task(name="services.detection.runner.run_check")
-def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None):
-    """Execute one claimed check, record the result, and open a case if it earned one."""
+def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None, by_hand: bool = False):
+    """Execute one claimed check, record the result, and open a case if it earned one.
+
+    *by_hand*: a person asked for this run, so a case it opens is theirs, not Aurora's.
+    """
     # Checked here too: runs queued before the switch was turned off must not
     # execute commands after it.
     if not checks_run():
@@ -290,7 +294,7 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
         return
 
     if recorded.fire_id and recorded.state == STATE_PROVEN:
-        _open_or_join_case(recorded.fire_id, check_id, org_id, user_id, verdict.observed)
+        _open_or_join_case(recorded.fire_id, check_id, org_id, user_id, verdict.observed, by_aurora=not by_hand)
 
 
 @celery_app.task(name="services.detection.runner.run_due_questions")

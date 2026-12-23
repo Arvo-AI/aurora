@@ -227,6 +227,7 @@ def _after_recording(user_id: str, org_id: str, question: dict, outcome: dict, f
     incident_id = questions.open_incident(
         question, user_id, org_id, outcome["run_id"], finding["answer"], finding["evidence"],
         questions.clean_line(asset, 120), questions.clean_line(incident_title, 200),
+        by_person=_person_present(),
     )
     if not incident_id:
         result["incident_note"] = "The incident could not be opened right now. Aurora will try again shortly."

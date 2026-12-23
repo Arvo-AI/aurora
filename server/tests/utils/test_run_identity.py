@@ -21,6 +21,7 @@ CASES = [
     ({"source": "action", "trigger": "on_incident"}, True),
     ({"source": "action"}, False),                       # Run now
     ({"source": "action", "trigger": "manual"}, False),
+    ({"source": "chat", "by_aurora": True}, True),       # a check or monitor found it
     ({}, False),
     *(({"source": s}, False) for s in PERSON_SOURCES),
 ]

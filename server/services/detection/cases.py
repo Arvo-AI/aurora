@@ -112,7 +112,7 @@ def find_open_case(cursor, org_id: str, asset: str) -> Optional[str]:
 
 
 def open_case(check: Dict[str, Any], observed: str, user_id: str, *, org_id: str,
-              fire_id: str, fired_at=None) -> Optional[str]:
+              fire_id: str, fired_at=None, by_aurora: bool = True) -> Optional[str]:
     """Create the incident and start its RCA. Returns the incident id, or None.
 
     None means nothing was opened (rate limit, dispatch failure); the caller
@@ -121,6 +121,7 @@ def open_case(check: Dict[str, Any], observed: str, user_id: str, *, org_id: str
     *org_id* is the check's org: the incident is refused rather than created
     anywhere else. *fire_id* makes the incident's identity stable, so a retry
     after a crash between creating it and linking it finds the same incident.
+    *by_aurora* is False when a person ran the check by hand.
     """
     from chat.backend.agent.tools.trigger_rca_tool import trigger_rca
 
@@ -133,6 +134,7 @@ def open_case(check: Dict[str, Any], observed: str, user_id: str, *, org_id: str
             user_id=user_id,
             expected_org_id=org_id,
             dedupe_key="detection-fire:%s" % fire_id,
+            by_aurora=by_aurora,
         )
         result = json.loads(raw)
     except Exception:

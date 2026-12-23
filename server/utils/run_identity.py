@@ -28,11 +28,23 @@ PERSON_SOURCES = (
 def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     """True when nobody asked for this run. A run that doesn't say what started it stays the person's."""
     meta = trigger_metadata or {}
+    # Set by trigger_rca for an investigation that Aurora's own run opened.
+    if meta.get("by_aurora") is True:
+        return True
     source = meta.get("source")
     if not source or source in PERSON_SOURCES or meta.get("trigger") == "manual":
         return False
     # An action is also run by hand; only one with a trigger ran by itself.
     return source != "action" or bool(meta.get("trigger"))
+
+
+def session_is_auroras(cursor, session_id: Optional[str]) -> bool:
+    """Whether Aurora started this session by itself. An unknown session is a person's."""
+    if not session_id:
+        return False
+    cursor.execute("SELECT started_by_aurora FROM chat_sessions WHERE id = %s", (session_id,))
+    row = cursor.fetchone()
+    return bool(row and row[0] is True)
 
 
 # Sessions made before the column existed. Only records the server writes count:
