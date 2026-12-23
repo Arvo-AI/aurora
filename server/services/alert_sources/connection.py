@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -175,7 +176,11 @@ def status(
     two things, and the page shows both."""
     try:
         creds = stored(user_id, source)
-        state = _state(user_id, source, creds) if secret_of(creds) else {"connected": False, "pending": False}
+        if secret_of(creds):
+            # Whose access an alert is investigated with: the page names them.
+            state = {**_state(user_id, source, creds), **_owner_names(user_id, source)}
+        else:
+            state = {"connected": False, "pending": False}
         if investigation:
             state["investigation"] = investigation(user_id, creds)
         return state, 200
@@ -186,15 +191,135 @@ def status(
         return unavailable(source)
 
 
+# The member who connected the source, while they are still in its organization.
+_OWNER_SQL = """
+    SELECT t.user_id, COALESCE(NULLIF(u.name, ''), u.email) FROM user_tokens t
+    JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id
+    WHERE t.org_id = %s AND t.provider = %s
+    ORDER BY t.timestamp DESC LIMIT 1
+"""
+
+
+def owner(user_id: str, source: WebhookSource) -> str:
+    """Who a delivery is investigated as: the member who connected the source.
+
+    The connection and its secret are the organization's, so a webhook URL
+    naming any member passes the secret check; the id in the URL only finds
+    the organization, and is never the answer. An owner who has moved to
+    another organization is not either: the delivery would be filed there.
+    Leaving reassigns their connections to an admin (services/connectors/
+    ownership.py), so until then the delivery is refused with
+    StoreUnavailable, which the platform retries.
+    """
+    try:
+        row = _owner_row(user_id, source)
+    except Exception as exc:
+        logger.exception("[%s] Could not read who owns the connection", source.provider)
+        raise StoreUnavailable(source.provider) from exc
+    if row:
+        return str(row[0])
+    logger.warning("[%s] The connection has no owner in its organization", source.provider)
+    raise StoreUnavailable(source.provider)
+
+
+def _owner_names(user_id: str, source: WebhookSource) -> Dict[str, Any]:
+    """For the setup page: the owner's name, and whether the reader is the owner.
+    The name is None when it cannot be read."""
+    try:
+        row = _owner_row(user_id, source)
+    except Exception:
+        logger.warning("[%s] Could not read who owns the connection", source.provider, exc_info=True)
+        row = None
+    return {"connectedBy": str(row[1]) if row else None, "connectedByYou": bool(row) and row[0] == user_id}
+
+
+def _owner_row(user_id: str, source: WebhookSource):
+    """(owner id, owner name) of the user's organization's connection, or None. Raises on a database failure."""
+    from utils.auth.stateless_auth import get_org_id_for_user, set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    org_id = get_org_id_for_user(user_id, fresh=True)
+    if not org_id:
+        return None
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix=f"[{source.provider}:owner]")
+        cursor.execute(_OWNER_SQL, (org_id, source.provider))
+        return cursor.fetchone()
+
+
 def webhook_url(base_url: str, source: WebhookSource, user_id: str) -> str:
     return f"{base_url.rstrip('/')}/{source.provider}/webhook/{user_id}"
 
 
-def _store(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> None:
+_LOCK_TTL_SECONDS = 30
+_LOCK_WAIT_SECONDS = 10
+
+
+class Busy(Exception):
+    """Another change to the same connection held the lock for too long."""
+
+
+class LockUnavailable(Exception):
+    """The lock cannot be taken: Redis is down, or the user's organization cannot be read."""
+
+
+@contextmanager
+def exclusive(user_id: str, source: WebhookSource):
+    """One change to the source's stored connection at a time, in any process.
+
+    Every change reads the stored connection and writes it back whole, so two
+    at once would put back what the other had just replaced: the old secret
+    after a rotation, or a token after its removal. A Redis lock, like the
+    RabbitMQ broker list's, so a change waiting for it holds no database
+    connection. Raises Busy when it cannot be had in time, and LockUnavailable
+    when it cannot be taken at all: a change made without it is the one it
+    exists to stop. Keyed by organization, since the connection is the org's.
+    Not re-entrant.
+    """
+    from utils.auth.stateless_auth import get_org_id_for_user
+    from utils.cache.redis_client import get_redis_client
+
+    org_id = get_org_id_for_user(user_id, fresh=True)
+    client = get_redis_client() if org_id else None
+    if client is None:
+        # Redis also runs Celery, so alerts are down as well; every user has an org.
+        logger.warning("[%s] Connection not changed: its lock is unavailable", source.provider)
+        raise LockUnavailable(source.provider)
+    lock = client.lock(
+        f"alert_source:{org_id}:{source.provider}:connection",
+        timeout=_LOCK_TTL_SECONDS, blocking_timeout=_LOCK_WAIT_SECONDS,
+    )
+    if not lock.acquire():
+        raise Busy(source.provider)
+    try:
+        yield
+    finally:
+        try:
+            lock.release()
+        except Exception:
+            # Expired under a slow write: the next change already owns it.
+            logger.warning("[%s] The connection lock was already released", source.provider)
+
+
+def locked(user_id: str, source: WebhookSource, change: Callable[[], Response]) -> Response:
+    """*change*'s answer, run under exclusive(); a 409 when another change holds it."""
+    try:
+        with exclusive(user_id, source):
+            return change()
+    except Busy:
+        return {"error": f"Another change to {source.display_name} is in progress. Try again."}, 409
+    except LockUnavailable:
+        return unavailable(source)
+
+
+def _store(user_id: str, source: WebhookSource, creds: Dict[str, Any], *, owner: bool = False) -> None:
+    """*owner*: alerts are investigated as *user_id* from now on. Only the admin
+    who sets up or changes the secret becomes the owner; saving the access token
+    does not change it."""
     from utils.auth.token_management import store_tokens_in_db
 
     # Nothing to discover behind a webhook, so no prediscovery run.
-    store_tokens_in_db(user_id, creds, source.provider, schedule_prediscovery=False)
+    store_tokens_in_db(user_id, creds, source.provider, schedule_prediscovery=False, take_ownership=owner)
 
 
 def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
@@ -209,7 +334,7 @@ def _save(user_id: str, source: WebhookSource, creds: Dict[str, Any]) -> bool:
     """
     try:
         _verification(user_id, source.provider, _CLEAR_VERIFIED)
-        _store(user_id, source, creds)
+        _store(user_id, source, creds, owner=True)
     except Exception:
         logger.exception("[%s] Could not store the connection", source.provider)
         return False
@@ -230,6 +355,10 @@ def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> 
     action. A platform's signing secret is replaced, because pasting a new one
     is how the user tells Aurora it changed.
     """
+    return locked(user_id, source, lambda: _connect(user_id, source, signing_secret))
+
+
+def _connect(user_id: str, source: WebhookSource, signing_secret: Any) -> Response:
     try:
         creds = dict(stored(user_id, source) or {})
     except StoreUnavailable:
@@ -260,6 +389,10 @@ def connect(user_id: str, source: WebhookSource, signing_secret: Any = None) -> 
 
 def rotate(user_id: str, source: WebhookSource) -> Response:
     """Issue a new minted secret; the old one stops working immediately."""
+    return locked(user_id, source, lambda: _rotate(user_id, source))
+
+
+def _rotate(user_id: str, source: WebhookSource) -> Response:
     try:
         creds = stored(user_id, source)
     except StoreUnavailable:
@@ -276,6 +409,11 @@ def rotate(user_id: str, source: WebhookSource) -> Response:
 
 
 def disconnect(user_id: str, source: WebhookSource) -> Response:
+    return locked(user_id, source, lambda: delete(user_id, source))
+
+
+def delete(user_id: str, source: WebhookSource) -> Response:
+    """disconnect() for a caller that already holds the lock."""
     from utils.secrets.secret_ref_utils import delete_user_secret
 
     try:

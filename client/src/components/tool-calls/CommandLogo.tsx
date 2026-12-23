@@ -220,6 +220,13 @@ const logos = {
       onError={(e) => console.error('Failed to load ThousandEyes logo:', e)}
     />
   ),
+  railway: (
+    <img
+      src="/railway.svg"
+      className="w-4 h-4 min-w-4 min-h-4 object-contain dark:invert"
+      alt="Railway"
+    />
+  ),
   cloudflare: (
     <img
       src="/cloudflare.svg"
@@ -527,6 +534,11 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
   // ThousandEyes tools
   if (tool.includes('thousandeyes')) {
     return 'thousandeyes'
+  }
+
+  // Railway tools
+  if (tool.startsWith('railway_')) {
+    return 'railway'
   }
 
   // Cloudflare tools

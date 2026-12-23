@@ -123,6 +123,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "railway",
+      name: "Railway",
+      description: "Receive Railway deployment, monitor and volume events by webhook. Aurora investigates crashed deployments and resource alerts.",
+      iconPath: "/railway.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Monitoring",
+      path: "/railway/auth",
+      storageKey: "isRailwayConnected",
+    });
+
+    this.register({
       id: "coroot",
       name: "Coroot",
       description: "Connect Coroot for full-stack observability: metrics, logs, traces, incidents, service maps, and profiling.",

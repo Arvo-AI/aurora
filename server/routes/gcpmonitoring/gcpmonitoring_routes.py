@@ -45,26 +45,26 @@ def _investigation(user_id, _creds):
 
 
 @gcpmonitoring_bp.route("/connect", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def connect(user_id):
     body, code = connection.connect(user_id, SOURCE)
     return jsonify(body), code
 
 
 @gcpmonitoring_bp.route("/disconnect", methods=["POST", "DELETE"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # setting it up is an admin's, and so is taking it down
 def disconnect(user_id):
     body, code = connection.disconnect(user_id, SOURCE)
     return jsonify(body), code
 
 
 @gcpmonitoring_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def get_webhook_url(user_id):
     """The URL and basic-auth password for the notification channel.
 
-    Write permission: the response carries the secret, and whoever holds it can
-    post alerts.
+    Admins only: the response carries the secret, and whoever holds it can post
+    alerts that are investigated with the access of the member who connected it.
     """
     try:
         secret = connection.secret_of(connection.stored(user_id, SOURCE))
@@ -80,7 +80,7 @@ def get_webhook_url(user_id):
 
 
 @gcpmonitoring_bp.route("/webhook-secret/rotate", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def rotate_webhook_secret(user_id):
     body, code = connection.rotate(user_id, SOURCE)
     return jsonify(body), code
@@ -112,9 +112,14 @@ def webhook(user_id: str):
     payload = connection.json_object(raw)
     if payload is None:
         return jsonify({"error": "Invalid or missing JSON payload"}), 400
+    try:
+        # The member who connected the source, not whoever the URL names.
+        investigated_as = connection.owner(user_id, SOURCE)
+    except connection.StoreUnavailable:
+        return jsonify(connection.unavailable(SOURCE)[0]), 503
 
     try:
-        process_gcpmonitoring_alert.delay(payload, user_id=user_id)
+        process_gcpmonitoring_alert.delay(payload, user_id=investigated_as)
     except Exception:
         # 503 so Monitoring retries the delivery; the delivery key makes that safe.
         logger.exception("[GCPMONITORING] Failed to enqueue a notification")

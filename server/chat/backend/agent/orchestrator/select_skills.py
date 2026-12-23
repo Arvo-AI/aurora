@@ -92,6 +92,11 @@ _TOOL_METADATA: dict = {
     "cloudbees_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     "jenkins_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     # Cloudflare — read-only query tools; cloudflare_action mutates
+    # Railway: fixed read queries (tools/railway_tool.py)
+    "railway_list_deployments": {"capability_tags": ["ci_cd", "runtime_state"], "mutates": False, "cacheable": True},
+    "railway_get_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
+    "railway_get_metrics": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
+    "railway_get_project": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
     "query_cloudflare": {"capability_tags": ["metrics", "observability", "logs"], "mutates": False, "cacheable": True},
     "cloudflare_list_zones": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
     "cloudflare_action": {"capability_tags": [], "mutates": True, "cacheable": False},

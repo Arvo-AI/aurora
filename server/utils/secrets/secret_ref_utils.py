@@ -78,11 +78,39 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "gcpmonitoring",  # Google Cloud Monitoring webhook secret
     "ocimonitoring",  # Oracle Cloud Monitoring webhook secret
     "vercel",    # Vercel webhook signing secret
+    "railway",   # Railway webhook secret
     "flyio",    # Fly.io connector tokens
     "oci",      # Oracle Cloud Infrastructure API signing key
     "kubeconfig", # Kubernetes kubeconfig uploads
     "mcp",      # Customer-registered MCP servers (list of servers in one blob)
 }
+
+
+def token_secret_name(user_id: str, provider: str, org_id: Optional[str], kind: str = "token") -> str:
+    """The Vault name for the secret of a user_tokens row.
+
+    An org's row is one per (org, provider), so its secret is named by those:
+    every member who saves it writes the same place, and nothing saved in
+    another org can land there. Naming it by the member who saved it let a
+    member who moved to another org overwrite the first org's secret by saving
+    the same provider there.
+
+    A row with no org is named by its user, under a "user-" name that differs
+    from the old "aurora-dev-{user}-{provider}-token": rows saved before still
+    point at those, and nothing writes them any more.
+    """
+    if org_id:
+        return f"{org_secret_prefix(org_id)}{_clean_name(provider)}-{kind}"
+    return f"aurora-dev-user-{_clean_name(user_id)}-{_clean_name(provider)}-{kind}"
+
+
+def _clean_name(value: str) -> str:
+    return "".join(c for c in value if c.isalnum() or c in "-_")
+
+
+def org_secret_prefix(org_id: str) -> str:
+    """The start of every Vault name token_secret_name gives an org's secrets."""
+    return f"aurora-dev-org-{_clean_name(org_id)}-"
 
 
 class SecretRefManager:
@@ -232,6 +260,7 @@ class SecretRefManager:
         predicate, pred_params = org_read_predicate(user_id, org_id)
         conn = None
         cursor = None
+        secret_ref = None
 
         try:
             conn = connect_to_db_as_admin()
@@ -285,12 +314,12 @@ class SecretRefManager:
 
             error_str = error_msg.lower()
             # A missing secret is "not connected", not a failed read of the others.
-            if "not found" in error_str or "no versions" in error_str or "invalidpath" in error_str:
+            if secret_ref and ("not found" in error_str or "no versions" in error_str or "invalidpath" in error_str):
                 logger.info(
                     "Secret not found in Vault for provider %s. Clearing stale secret_ref.",
                     provider,
                 )
-                self._clear_secret_ref(user_id, provider)
+                self._clear_secret_ref(user_id, provider, secret_ref)
                 return None
             # Callers that merge into the stored blob must not treat this as empty.
             if raise_on_error:
@@ -302,7 +331,7 @@ class SecretRefManager:
             if conn:
                 conn.close()
 
-    def migrate_token_to_secret_ref(self, user_id: str, provider: str, secret_name_prefix: str = "aurora-dev") -> bool:
+    def migrate_token_to_secret_ref(self, user_id: str, provider: str) -> bool:
         """Migrate an existing token from token_data column to Vault."""
         org_id = resolve_org(user_id)
         predicate, pred_params = org_read_predicate(user_id, org_id)
@@ -325,8 +354,7 @@ class SecretRefManager:
                 return False
 
             token_data = result[0]
-            safe_user_id = ''.join(c for c in user_id if c.isalnum() or c in '-_')
-            secret_name = f"{secret_name_prefix}-{safe_user_id}-{provider}-token"
+            secret_name = token_secret_name(user_id, provider, org_id)
 
             token_json = json.dumps(token_data) if isinstance(token_data, dict) else str(token_data)
             secret_ref = self.store_secret(secret_name, token_json)
@@ -356,8 +384,13 @@ class SecretRefManager:
     # Database helpers
     # ------------------------------------------------------------------
 
-    def _clear_secret_ref(self, user_id: str, provider: str) -> None:
-        """Set secret_ref to NULL for the org's row for provider (stale reference cleanup)."""
+    def _clear_secret_ref(self, user_id: str, provider: str, secret_ref: str) -> None:
+        """Disconnect the org's row for provider if it still points at a missing secret.
+
+        A save writes a new secret and deletes the one it replaced, so a reader
+        that fetched the old reference just before can find it gone: the row
+        then points at the new one and must be left alone.
+        """
         org_id = resolve_org(user_id)
         predicate, pred_params = org_read_predicate(user_id, org_id)
         conn = None
@@ -368,8 +401,8 @@ class SecretRefManager:
             set_rls_context(cursor, conn, user_id, log_prefix="[SecretRef:clearRef]")
             cursor.execute(
                 f"UPDATE user_tokens SET is_active = FALSE, secret_ref = NULL "
-                f"WHERE {predicate} AND provider = %s",
-                (*pred_params, provider),
+                f"WHERE {predicate} AND provider = %s AND secret_ref = %s",
+                (*pred_params, provider, secret_ref),
             )
             conn.commit()
             logger.info(

@@ -34,7 +34,7 @@ def _log_store_fail(provider: str, elapsed_ms: float, exc: Exception) -> None:
 def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
                       subscription_name: str = None, subscription_id: str = None,
                       org_id: str = None, schedule_prediscovery: Optional[bool] = None,
-                      secret_name: Optional[str] = None) -> None:
+                      secret_name: Optional[str] = None, take_ownership: bool = False) -> None:
     """
     Store token data in Vault and save secret reference in database.
 
@@ -51,12 +51,15 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
             False never schedules it (token refresh). None (default) schedules it
             only when the org had no active row for this provider before the write,
             so refresh and re-save paths that don't opt out stay quiet.
-        secret_name: The Vault secret to write (optional). By default it is named
-            after the user, so a provider whose secret belongs to the org passes
-            one named after the org: a save by another member then replaces it
-            instead of leaving a second copy.
+        secret_name: The Vault name the secret is written under (optional). By
+            default it is named after the org and the provider (token_secret_name).
+            An org's save adds a new suffix each time and deletes the secret it
+            replaced once the row points at the new one.
+        take_ownership: Make *user_id* the org row's owner even when the row
+            exists already. A save otherwise keeps the member who first made it.
     """
     start_time = time.perf_counter()
+    staged: List[str] = []
 
     explicit_org = org_id
     if not org_id:
@@ -74,17 +77,16 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
     try:
         _log_store_start(provider)
 
-        from utils.secrets.secret_ref_utils import SecretRefManager
+        from utils.secrets.secret_ref_utils import SecretRefManager, token_secret_name
 
         secret_manager = SecretRefManager()
-
-        safe_user_id = ''.join(c for c in user_id if c.isalnum() or c in '-_')
-        secret_name = secret_name or f"aurora-dev-{safe_user_id}-{provider}-token"
+        secret_name = secret_name or token_secret_name(user_id, provider, org_id)
 
         token_json = json.dumps(token_data) if isinstance(token_data, dict) else str(token_data)
 
         try:
-            secret_ref = secret_manager.store_secret(secret_name, token_json)
+            secret_ref = secret_manager.store_secret(_staged_name(secret_name, org_id), token_json)
+            staged.append(secret_ref)
         except Exception as secret_error:
             logger.error("[STORE-TOKENS] Failed to store credentials in Vault: %s: %s", type(secret_error).__name__, secret_error)
             if "not available" in str(secret_error):
@@ -95,8 +97,13 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
             cursor = conn.cursor()
             
             resolved_org_id = set_rls_context(cursor, conn, user_id, org_id=explicit_org, log_prefix="[STORE-TOKENS]")
+            if resolved_org_id and org_id and resolved_org_id != org_id:
+                # The secret was named for another org: the user moved between
+                # the two reads. Linking it here would point this org at it.
+                raise RuntimeError("the user's organization changed while the credential was saved")
             if resolved_org_id:
                 request_org_id = resolved_org_id
+            replaced = _claim_org_row(cursor, user_id, org_id, provider)
 
             # Every write below is an upsert, so token refreshes land here too.
             # Without an explicit choice from the caller, only a provider the org
@@ -127,15 +134,14 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
                 # Store external_id separately in Vault if present
                 external_id_secret_ref = None
                 if token_data.get("external_id"):
-                    external_id_secret_name = f"aws-external-id-{user_id}"
+                    external_id_secret_name = token_secret_name(user_id, provider, org_id, kind="external-id")
                     try:
-                        from utils.secrets.secret_ref_utils import SecretRefManager
-                        ext_secret_manager = SecretRefManager()
-                        external_id_secret_ref = ext_secret_manager.store_secret(
-                            external_id_secret_name,
+                        external_id_secret_ref = secret_manager.store_secret(
+                            _staged_name(external_id_secret_name, org_id),
                             token_data["external_id"]
                         )
-                        logger.info(f"Stored external_id in Vault: {external_id_secret_ref}")
+                        staged.append(external_id_secret_ref)
+                        logger.info("[STORE-TOKENS] Stored the AWS external id in Vault")
                     except Exception as e:
                         logger.error(f"Failed to store external_id in Vault: {e}")
                         # Continue without external_id storage - it's optional
@@ -492,8 +498,20 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
                     "is_active = TRUE",
                     (user_id, request_org_id, secret_ref, provider)
                 )
-            
+
+            if take_ownership and request_org_id:
+                cursor.execute(
+                    "UPDATE user_tokens SET user_id = %s WHERE org_id = %s AND provider = %s",
+                    (user_id, request_org_id, provider),
+                )
+
+            retired = _queue_replaced_secrets(cursor, replaced, org_id)
             conn.commit()
+            staged.clear()
+
+        if retired:
+            from utils.secrets.pending_deletions import drain_secret_deletions
+            drain_secret_deletions(retired)
 
         # Clear the secret cache so fresh value is fetched on next retrieval
         try:
@@ -514,7 +532,63 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
     except Exception as e:
         elapsed_time = (time.perf_counter() - start_time) * 1000
         _log_store_fail(provider, elapsed_time, e)
+        # Nothing points at what this save wrote: the row was never linked.
+        _discard_unused_secrets(staged, "[STORE-TOKENS]")
         raise
+
+
+def _staged_name(base: str, org_id: Optional[str]) -> str:
+    """A Vault name of its own for one save of an org's secret.
+
+    Nothing reads it until the org's row points at it, so a save that fails or
+    is refused leaves the secret in use as it was. A row with no org keeps its
+    one name: no row of another member can be pointing at it.
+    """
+    return f"{base}-{secrets.token_hex(8)}" if org_id else base
+
+
+def _claim_org_row(cursor, user_id: str, org_id: Optional[str], provider: str) -> List[Optional[str]]:
+    """Hold the org's row for this save; return the secrets it points at now.
+
+    The user's own row is locked first. Moving a user to another org updates
+    that row, so a move waits for the save to commit, or the save sees the move
+    and stops. Then saves of the same (org, provider) take turns, so two first
+    saves cannot both insert and leave one secret that nothing points at.
+    """
+    if not org_id:
+        return []
+    cursor.execute("SELECT org_id FROM users WHERE id = %s FOR SHARE", (user_id,))
+    member = cursor.fetchone()
+    if not member or member[0] != org_id:
+        raise PermissionError("the user is no longer in the organization the credential is for")
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"user-tokens:{org_id}|{provider}",))
+    cursor.execute(
+        "SELECT secret_ref, client_secret FROM user_tokens WHERE org_id = %s AND provider = %s",
+        (org_id, provider),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return []
+    # Only AWS keeps a reference in client_secret (its external id); Azure keeps a value there.
+    return [row[0], row[1]] if provider == "aws" else [row[0]]
+
+
+def _queue_replaced_secrets(cursor, replaced: List[Optional[str]], org_id: Optional[str]) -> List[str]:
+    """Queue for deletion, in the save's transaction, the org's secrets it replaced.
+
+    Only names given to this org's own secrets go: a row saved before they were
+    named by org points at a name keyed by the user who saved it.
+    """
+    from utils.secrets.pending_deletions import queue_secret_deletions
+    from utils.secrets.secret_ref_utils import org_secret_prefix
+
+    if not org_id:
+        return []
+    prefix = org_secret_prefix(org_id)
+    return queue_secret_deletions(cursor, [
+        ref for ref in replaced
+        if ref and ref.rsplit("/", 1)[-1].startswith(prefix)
+    ])
 
 
 def get_token_data(
@@ -681,17 +755,19 @@ def _lock_mcp_user_credential(cursor, org_id: str, user_id: str, label: str) -> 
     )
 
 
-def _discard_unused_secret(ref: str) -> None:
-    """Delete a secret no committed row references, queued first in case that fails."""
+def _discard_unused_secrets(refs: List[str], log_prefix: str) -> None:
+    """Delete secrets no committed row references, queued first in case that fails."""
     from utils.secrets.pending_deletions import drain_secret_deletions, queue_secret_deletions
 
+    if not refs:
+        return
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
-            queue_secret_deletions(cursor, [ref])
+            queue_secret_deletions(cursor, refs)
             conn.commit()
     except Exception as exc:
-        logger.warning("%s Could not queue an unused secret for deletion: %s", _MCP_LOG, type(exc).__name__)
-    drain_secret_deletions([ref])
+        logger.warning("%s Could not queue an unused secret for deletion: %s", log_prefix, type(exc).__name__)
+    drain_secret_deletions(list(refs))
 
 
 def store_mcp_user_credential(
@@ -731,7 +807,7 @@ def store_mcp_user_credential(
             replaced = queue_secret_deletions(cursor, [previous[0]] if previous else [])
             conn.commit()
     except Exception:
-        _discard_unused_secret(ref)
+        _discard_unused_secrets([ref], _MCP_LOG)
         raise
     drain_secret_deletions(replaced)
     return link_id

@@ -361,6 +361,22 @@ then answers that Vercel could not be checked.
 
 Tests: `server/tests/security/test_vercel_cli_grammar.py`.
 
+### Railway is read through its API, with fixed queries
+
+A saved Railway access token is whatever the user created, and Railway has no
+read-only token: the GraphQL endpoint that returns logs also deploys, deletes
+and returns variables. So Railway is not a `cloud_exec` provider and no Railway
+CLI is installed. The agent gets four tools (`railway_list_deployments`,
+`railway_get_logs`, `railway_get_metrics`, `railway_get_project`), and each
+sends one of the query documents that are constants in
+`services/alert_sources/railway_api.py`. The model supplies ids (UUIDs), limits,
+times and a log filter, which travel as GraphQL variables, never as query text.
+To let the agent read something more, add a constant there; never build a
+document from input, and never select variables or tokens.
+
+Tools: `server/chat/backend/agent/tools/railway_tool.py`.
+Tests: `server/tests/chat/test_railway_tool.py`.
+
 ### Relationship to the Security settings guardrails
 
 These are different questions and both are needed:
