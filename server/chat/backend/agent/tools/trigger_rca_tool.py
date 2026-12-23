@@ -157,7 +157,8 @@ def trigger_rca(
                     (
                         user_id, org_id, source_type, source_alert_id, incident_title,
                         service or "unknown", severity, "investigating",
-                        now, json.dumps(alert_metadata),
+                        # by_aurora is for the audit log (routes/audit_routes.py).
+                        now, json.dumps({**alert_metadata, "by_aurora": by_aurora}),
                     ),
                 )
                 incident_row = cursor.fetchone()
