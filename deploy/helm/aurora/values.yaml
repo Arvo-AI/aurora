@@ -470,6 +470,10 @@ config:
   # for each monitor and runs every 15 minutes with no model, to start its run
   # early. false: monitors run on their schedule only.
   MONITOR_CHECKS_ENABLED: "true"
+  # The most checks one monitor may have (1 to 50), and the most across all of
+  # an organization's monitors.
+  MONITOR_CHECKS_MAX: "25"
+  MONITOR_CHECKS_MAX_PER_ORG: "1000"
   DETECTION_CHAT_INTAKE_ENABLED: "true"
   # The aurora CLI: an engineer's laptop runs Aurora's read-only commands with
   # the logins it already has. false turns the whole feature off.

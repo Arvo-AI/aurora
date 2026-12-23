@@ -102,21 +102,71 @@ def _keep_saved_mark(tc, saved):
     return kept
 
 
+def _check_states(commands, strikes, seen, errors):
+    """Each check's name and its state for the page: paused, broken, off or ok."""
+    from services.actions.monitor_wake import BROKEN_AT, paused
+    stopped, off = paused(monitor_checks.parse_json(strikes)), set(monitor_checks.parse_json(seen) or [])
+    counts = monitor_checks.parse_json(errors) or {}
+    broken = {n for n, count in counts.items() if isinstance(count, int) and count >= BROKEN_AT}
+
+    def state(name):
+        if name in stopped:
+            return "paused"
+        if name in broken:
+            return "broken"
+        return "off" if name in off else "ok"
+
+    names = [c.get("name") for c in monitor_checks.parse_json(commands) or [] if isinstance(c, dict)]
+    return [{"name": n, "state": state(n)} for n in names if isinstance(n, str)]
+
+
 def _attach_has_checks(cur, monitors):
-    """Mark the monitors whose checks are written (services/actions/monitor_checks.py)."""
+    """Add each monitor's checks, and mark the monitors a check can start early.
+
+    checks: each one's name and state, and never what it read. `off`: it went
+    off, started a run, and has not read healthy since. `paused`: it started
+    two runs that found nothing wrong. `broken`: it could not run twice in a row.
+    has_checks is not set for one whose checks are all paused, and a monitor
+    whose owner has left the org lists none: its heartbeat starts nothing.
+    """
     if not monitor_checks.enabled():
         return
     cur.execute(
-        "SELECT action_id FROM monitor_checks WHERE action_id = ANY(%s::uuid[]) AND state = %s",
+        "SELECT m.action_id, m.commands, m.strikes, m.seen, m.errors FROM monitor_checks m "
+        "JOIN actions a ON a.id = m.action_id "
+        "JOIN users u ON u.id::text = a.created_by::text AND u.org_id::text = a.org_id::text "
+        "WHERE m.action_id = ANY(%s::uuid[]) AND m.state = %s",
         (list(monitors), monitor_checks.STATE_READY),
     )
-    for (action_id,) in cur.fetchall():
-        if str(action_id) in monitors:
-            monitors[str(action_id)]["has_checks"] = True
+    for action_id, commands, strikes, seen, errors in cur.fetchall():
+        monitor = monitors.get(str(action_id))
+        if monitor is None:
+            continue
+        monitor["checks"] = _check_states(commands, strikes, seen, errors)
+        monitor["has_checks"] = any(c["state"] != "paused" for c in monitor["checks"])
+
+
+def _started_by(trigger_context):
+    """Why a run started early, for the page, or None when its schedule or a person started it.
+
+    {"checks": names, "recovered": bool, "lost": connections, "second_look": bool}. recovered: the
+    checks read healthy again. lost: connections none of its checks could reach. second_look: a
+    check's fixer found the check was right.
+    """
+    from services.actions.monitor_wake import SECOND_LOOK, SOURCE, provider_of
+    context = monitor_checks.parse_json(trigger_context)
+    source = context.get("source") if isinstance(context, dict) else None
+    if source not in (SOURCE, SECOND_LOOK):
+        return None
+    recovered = context.get("recovered")
+    names = recovered or context.get("off") or []
+    return {"checks": [n for n in names if isinstance(n, str)], "recovered": bool(recovered),
+            "lost": [provider_of(n) for n in context.get("lost") or [] if isinstance(n, str)],
+            "second_look": source == SECOND_LOOK}
 
 
 def _attach_monitor_results(cur, actions):
-    """Add last_verdict, last_summary, last_run_session_id and has_checks to monitor Actions.
+    """Add last_verdict, last_summary, last_run_session_id, last_run_started_by, checks and has_checks to monitor Actions.
 
     The verdict is read from the final assistant message of the most recent
     finished run's chat session. has_checks: its checks run between its runs
@@ -125,19 +175,19 @@ def _attach_monitor_results(cur, actions):
     monitors = {a["id"]: a for a in actions if is_monitor(a.get("trigger_config"))}
     for a in monitors.values():
         a["last_verdict"], a["last_summary"], a["last_run_session_id"] = None, None, None
-        a["has_checks"] = False
+        a["has_checks"], a["checks"], a["last_run_started_by"] = False, [], None
     if not monitors:
         return
     _attach_has_checks(cur, monitors)
     cur.execute(
-        """SELECT DISTINCT ON (r.action_id) r.action_id, r.chat_session_id, s.messages
+        """SELECT DISTINCT ON (r.action_id) r.action_id, r.chat_session_id, s.messages, r.trigger_context
            FROM action_runs r
            LEFT JOIN chat_sessions s ON s.id = r.chat_session_id
            WHERE r.action_id = ANY(%s::uuid[]) AND r.status IN ('success', 'error')
            ORDER BY r.action_id, r.started_at DESC""",
         (list(monitors),),
     )
-    for action_id, session_id, messages in cur.fetchall():
+    for action_id, session_id, messages, trigger_context in cur.fetchall():
         a = monitors.get(str(action_id))
         if not a:
             continue
@@ -147,6 +197,7 @@ def _attach_monitor_results(cur, actions):
             except ValueError:
                 messages = None
         a["last_run_session_id"] = str(session_id) if session_id else None
+        a["last_run_started_by"] = _started_by(trigger_context)
         a["last_verdict"], a["last_summary"] = verdict_from_messages(messages)
 
 

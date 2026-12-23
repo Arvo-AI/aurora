@@ -5,14 +5,14 @@ through a tool (Datadog, New Relic, Elastic, RabbitMQ, an incident platform), so
 a check may also name a tool, its arguments and a JMESPath to the one value it
 compares.
 
-READ_TOOLS is an allowlist, so a tool added later is not a check until someone
-puts it here. A tool is on it only when every call it can make is a read: a
-tool that also writes (cloudflare_action, jira_add_comment) is not, and neither
-is one whose query language can write (search_splunk: `| outputlookup`,
-`| delete`), nor mcp_call_tool, whose "read-only" is only what the MCP server
-says of its own tools. The tool is still taken from the tool set the monitor's own run
-gets, in Ask mode, so a connector that is not connected, or not open to the
-monitor's owner, has no tool to call.
+A tool can be a check only when it is marked read_only in the agent's tool
+table (_TOOL_METADATA in select_skills.py): every call it can make is a read. A
+tool added later is not a check until someone marks it there. The tool is still
+taken from the tool set the monitor's own run gets, in Ask mode, so a connector
+that is not connected, or not open to the monitor's owner, has no tool to call.
+
+A customer's MCP tool is called through mcp_call_tool under the rules of that
+run: it must be a read, and one that needs no person's yes.
 """
 import json
 from typing import Any, Dict, Optional, Tuple
@@ -21,27 +21,14 @@ import jmespath
 
 from utils.jmespath_query import QueryFailed, search
 
-READ_TOOLS = frozenset({
-    # metrics, logs, traces and alerts
-    "query_datadog", "query_newrelic", "query_dynatrace", "query_sentry", "query_opsgenie",
-    "query_flyio_metrics", "query_cloudflare", "grafana_list_alerts",
-    "elastic_esql", "elastic_search_logs", "elastic_get_alerts", "elastic_get_fields", "elastic_list_indices",
-    "coroot_get_incidents", "coroot_get_incident_detail", "coroot_get_applications", "coroot_get_app_detail",
-    "coroot_get_app_logs", "coroot_get_overview_logs", "coroot_get_traces", "coroot_query_metrics",
-    "coroot_get_nodes", "coroot_get_node_detail", "coroot_get_deployments", "coroot_get_risks",
-    "coroot_get_service_map", "coroot_get_costs",
-    "rabbitmq_list_brokers", "rabbitmq_get_overview", "rabbitmq_list_nodes", "rabbitmq_list_queues",
-    "rabbitmq_get_queue", "rabbitmq_list_connections", "rabbitmq_list_consumers", "rabbitmq_list_exchanges",
-    "rabbitmq_list_bindings", "rabbitmq_health_checks",
-    "thousandeyes_list_tests", "thousandeyes_get_test_detail", "thousandeyes_get_test_results",
-    "thousandeyes_get_alerts", "thousandeyes_get_alert_rules", "thousandeyes_get_agents",
-    "thousandeyes_get_endpoint_agents", "thousandeyes_get_bgp_monitors", "thousandeyes_get_dashboards",
-    "thousandeyes_get_dashboard_widget", "thousandeyes_get_internet_insights",
-    # incidents and tickets
-    "list_incidentio_incidents", "get_incidentio_incident", "list_incidentio_alerts", "get_incidentio_alert",
-    "get_incidentio_timeline", "list_servicenow_incidents", "get_servicenow_incident",
-    "jira_search_issues", "jira_get_issue",
-})
+MCP_TOOL = "mcp_call_tool"
+
+
+def is_read(tool: str) -> bool:
+    """Whether a check may call *tool*."""
+    from chat.backend.agent.orchestrator.select_skills import is_read_only_tool
+    return is_read_only_tool(tool)
+
 
 # Aurora sets these on every tool call, and a tool takes them as given when passed. No tool's schema has
 # them, so a call drops them, but a check must not depend on that: it would run as someone else.
@@ -55,8 +42,9 @@ _MAX_ANSWER = 2_000_000
 
 def problem(tool: str, args: Any, path: str) -> str:
     """Why this tool check cannot be saved, or ''. Calls nothing."""
-    if tool not in READ_TOOLS:
-        return "%s cannot be a check. A check calls one of: %s" % (tool, ", ".join(sorted(READ_TOOLS)))
+    if not is_read(tool):
+        return ("%s cannot be a check: it is not one of Aurora's read-only tools "
+                "(a tool that can also write, or a command runner, is not)" % tool)
     if not isinstance(args, dict):
         return "args must be an object"
     context = _CONTEXT_ARGS & set(args)
@@ -87,10 +75,25 @@ def _json(text: str) -> Any:
 
 
 def _error_of(answer: Any) -> Optional[str]:
-    """What a tool said went wrong, when its answer is the error shape the tools use."""
-    if isinstance(answer, dict) and answer.get("error") and not answer.get("success"):
+    """What a tool said went wrong, when its answer is one of the error shapes the tools use.
+
+    A path would read past these and find nothing wrong: one account of several
+    that failed, and results a tool dropped whole for their size.
+    """
+    if not isinstance(answer, dict):
+        return None
+    if answer.get("error") and not answer.get("success"):
         error = answer.get("message") if answer.get("error") is True else answer.get("error")
-        return str(error or "the tool failed")
+        # An MCP call's refusal names its kind in error and says why in detail.
+        detail = answer.get("detail")
+        return str(error or "the tool failed") + (": %s" % detail if isinstance(detail, str) and detail else "")
+    accounts = answer.get("results_by_account")
+    for account, result in (accounts.items() if isinstance(accounts, dict) else ()):
+        error = _error_of(result)
+        if error:
+            return "%s: %s" % (account, error)
+    if answer.get("truncated_all"):
+        return "the tool's results were too large and were left out: narrow its args"
     return None
 
 
@@ -113,13 +116,20 @@ def reading(raw: Any, path: str) -> Tuple[str, str]:
     if answer is None:
         return "", "the tool's answer is not JSON, so path cannot be applied"
     try:
-        found = search(path, True, answer)
+        found = search(path, False, answer)
     except QueryFailed as failed:
         return "", "path could not be applied: %s" % failed
-    value = _json(found)  # not JSON: a string, printed bare
+    value = _json(found)
     if isinstance(value, list):
-        return "\n".join(item if isinstance(item, str) else json.dumps(item) for item in value), ""
-    return found.strip(), ""
+        return "\n".join(_line(item) for item in value), ""
+    return (value if isinstance(value, str) else found).strip(), ""
+
+
+def _line(item: Any) -> str:
+    """One item of a selected list as one line that `lines` counts: an empty or multi-line string stays one."""
+    if isinstance(item, str) and item.strip() and "\n" not in item and "\r" not in item:
+        return item
+    return json.dumps(item)
 
 
 def describe(check: Dict[str, Any]) -> str:

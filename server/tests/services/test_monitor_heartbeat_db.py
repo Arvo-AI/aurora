@@ -35,9 +35,9 @@ def _ready(d, checks=None, action=None, org=None):
 
 def _row(d, action=None):
     d.cur.execute("SET LOCAL myapp.current_org_id = %s", (d.a_org,))
-    d.cur.execute("SELECT beats, seen, beat_at FROM monitor_checks WHERE action_id = %s", (action or d.action,))
+    d.cur.execute("SELECT seen, beat_at FROM monitor_checks WHERE action_id = %s", (action or d.action,))
     row = d.cur.fetchone()
-    return None if row is None else dict(zip(("beats", "seen", "beat_at"), row))
+    return None if row is None else dict(zip(("seen", "beat_at"), row))
 
 
 def _beat_was(d, minutes):
@@ -150,7 +150,8 @@ def heart(db, monkeypatch):
     from services.detection import execution
 
     h = SimpleNamespace(db=db, judged=[], released=[], verdicts={}, started=[], room=True, spare=True,
-                        incident=False, start_fails=False)
+                        incident=False, start_fails=False, fixers=[], fixer_fails=False, told=[], back=[],
+                        slack=True, looks=[])
     monkeypatch.setattr(hb, "db_pool", _pool(db))
     monkeypatch.setattr(hb, "set_rls_context", _rls(db))
     monkeypatch.setattr(monitor_wake, "_has_room", lambda user_id, keep=0: h.room and (keep == 0 or h.spare))
@@ -173,6 +174,31 @@ def heart(db, monkeypatch):
 
     monkeypatch.setattr(execution, "judge", judge)
     monkeypatch.setattr(execution, "release_pod", lambda user_id, check_id: h.released.append(check_id))
+
+    def start_run(user_id, org_id, action, title, prompt, meta):
+        """The fixer's run: kept in h.fixers in place of a background chat."""
+        if h.fixer_fails:
+            return ""
+        h.fixers.append(SimpleNamespace(user=user_id, prompt=prompt, **meta))
+        return "fixer-%d" % len(h.fixers)
+
+    monkeypatch.setattr(mc, "start_run", start_run)
+
+    def tell_installer(user_id, provider, checks, detail):
+        h.told.append((provider, checks, detail))
+        return "U1" if h.slack else None
+
+    monkeypatch.setattr(hb.access, "tell_installer", tell_installer)
+    resolve = hb.access.resolve
+    monkeypatch.setattr(hb.access, "resolve", lambda cur, org, provider: (h.back.append(provider), resolve(cur, org, provider)))
+
+    from services.actions import executor
+
+    def dispatch_action(action_id, user_id, trigger_context):
+        h.looks.append((action_id, user_id, trigger_context))
+        return "look-%d" % len(h.looks)
+
+    monkeypatch.setattr(executor, "dispatch_action", dispatch_action)
     return h
 
 
@@ -187,7 +213,6 @@ def test_a_heartbeat_runs_every_check_in_order_in_one_pod_given_back_once(heart)
     assert heart.judged == [("orders", heart.db.a_user, pod, 15, True), ("web", heart.db.a_user, pod, 15, True)]
     assert heart.released == [pod]
     assert [(a["name"], a["status"]) for a in answers] == [("orders", "pass"), ("web", "pass")]
-    assert _row(heart.db)["beats"] == 1
 
 
 def test_a_heartbeat_does_not_run_a_monitor_whose_owner_moved_to_another_org(heart):
@@ -195,7 +220,6 @@ def test_a_heartbeat_does_not_run_a_monitor_whose_owner_moved_to_another_org(hea
     heart.db.cur.execute("UPDATE users SET org_id = %s WHERE id = %s", (heart.db.b_org, heart.db.a_user))
     assert _beat(heart) == []
     assert heart.judged == []
-    assert _row(heart.db)["beats"] == 0
 
 
 def test_what_a_check_read_is_redacted_before_it_reaches_the_run(heart, monkeypatch):
@@ -262,7 +286,6 @@ def test_a_heartbeat_queued_before_the_switch_went_off_runs_nothing(heart, monke
     monkeypatch.setenv("MONITOR_CHECKS_ENABLED", "false")
     assert _beat(heart) == []
     assert heart.judged == []
-    assert _row(heart.db)["beats"] == 0
 
 
 # --- the wake (step 3) ---------------------------------------------------------------------------
@@ -281,8 +304,7 @@ def test_a_check_going_off_starts_the_monitors_run_as_its_owner_and_is_then_seen
     _beat(heart)
     action, owner, context = heart.started[0]
     assert (action, owner) == (heart.db.action, heart.db.a_user)
-    assert {k: context[k] for k in ("source", "off", "could_not_run")} == {
-        "source": "checks", "off": ["web"], "could_not_run": []}
+    assert {k: context[k] for k in ("source", "off", "lost")} == {"source": "checks", "off": ["web"], "lost": []}
     # When the list it ran was saved, so the run's strikes go to that list only.
     assert context["saved"] == _saved_at(heart.db)
     assert _row(heart.db)["seen"] == ["web"]
@@ -322,6 +344,20 @@ def test_only_runs_checks_started_in_the_last_day_count_toward_six(heart):
     _run(heart.db, source="checks", hours_ago=25)
     for _ in range(3):
         _run(heart.db, source="schedule")
+    _beat(heart)
+    assert len(heart.started) == 1
+
+
+def test_recovery_runs_do_not_use_up_the_runs_a_failure_needs(heart):
+    _ready(heart.db)
+    heart.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+    for _ in range(6):
+        heart.db.cur.execute(
+            "INSERT INTO action_runs (action_id, org_id, user_id, status, trigger_context) VALUES (%s, %s, %s, %s, %s)",
+            (heart.db.action, heart.db.a_org, heart.db.a_user, "success", '{"source": "checks", "recovered": ["web"]}'),
+        )
+    assert "6 recovery runs" in monitor_wake.why_not(
+        heart.db.cur, heart.db.a_org, heart.db.action, heart.db.a_user, monitor_wake.RECOVERED)
     _beat(heart)
     assert len(heart.started) == 1
 
@@ -417,18 +453,7 @@ def strikes(heart, monkeypatch):
 
     monkeypatch.setattr(monitor_wake, "db_pool", _pool(d))
     monkeypatch.setattr(monitor_wake, "set_rls_context", set_rls)
-    heart.fixers, heart.fixer_fails = [], False
-
-    def start_fixer(user_id, org_id, action, mark, saved, check, read, verdict_line):
-        if heart.fixer_fails:
-            return ""
-        heart.fixers.append(dict(user=user_id, mark=mark, saved=saved, name=check["name"], read=read,
-                                 verdict=verdict_line))
-        return "fixer-%d" % len(heart.fixers)
-
-    monkeypatch.setattr(monitor_fixer, "_start", start_fixer)
-
-    def ended(context, said, user=None):
+    def ended(context, said, user=None, failed=False):
         """A run with this trigger context ended with *said* as its last message. after_run's answer."""
         session, run = "s-" + uuid.uuid4().hex[:12], str(uuid.uuid4())
         d.cur.execute("SET LOCAL myapp.current_org_id = %s", (d.a_org,))
@@ -442,7 +467,7 @@ def strikes(heart, monkeypatch):
                VALUES (%s, %s, %s, %s, 'success', %s, %s)""",
             (run, d.action, d.a_org, d.a_user, json.dumps(context), session),
         )
-        return monitor_wake.after_run(user or d.a_user, d.action, run)
+        return monitor_wake.after_run(user or d.a_user, d.action, run, failed=failed)
 
     def off_then(said, **kwargs):
         """One heartbeat with web off, then the run it started ends with *said*."""
@@ -500,13 +525,133 @@ def test_a_run_with_no_verdict_line_changes_nothing(strikes):
     assert strikes.off_then("I looked around.") == {"web": 1}
 
 
-def test_a_check_that_could_not_run_gets_no_strike(strikes):
+# --- checks that cannot run ----------------------------------------------------------------------
+
+def _state(d):
+    d.cur.execute("SELECT errors, to_fix, lost, strikes, seen, look_again FROM monitor_checks WHERE action_id = %s",
+                  (d.action,))
+    return SimpleNamespace(**dict(zip(("errors", "to_fix", "lost", "strikes", "seen", "look_again"), d.cur.fetchone())))
+
+
+_NOT_FOUND = Verdict(STATUS_ERROR, detail='deployments.apps "web" not found', ran=True)
+_FORBIDDEN = Verdict(STATUS_ERROR, detail="Forbidden", ran=False)
+
+
+def test_the_first_time_a_check_cannot_run_nothing_happens(strikes):
     _ready(strikes.db)
-    strikes.verdicts = {"web": Verdict(STATUS_ERROR, detail="Forbidden", ran=True)}
+    strikes.verdicts = {"web": _NOT_FOUND}
     _beat(strikes)
-    assert strikes.started[0][2]["could_not_run"] == ["web"]
-    assert strikes.ended(strikes.started[0][2], _OK) is None
-    assert _strikes(strikes.db) == {}
+    assert (strikes.started, strikes.fixers, strikes.told) == ([], [], [])
+    state = _state(strikes.db)
+    assert (state.errors, state.to_fix, state.strikes, state.seen) == ({"web": 1}, {}, {}, [])
+    # It runs again: the count starts over, so two drops that are not in a row do nothing either.
+    strikes.verdicts = {}
+    _beat(strikes)
+    assert _state(strikes.db).errors == {}
+
+
+def test_twice_in_a_row_it_goes_to_the_fixer_with_no_strike_and_no_run_of_the_monitor(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": _NOT_FOUND}
+    _beat(strikes)
+    _beat(strikes)
+    assert strikes.started == []
+    fixer, = strikes.fixers
+    assert (fixer.names, fixer.off, fixer.study_mark) == (["web"], [], strikes.db.old)
+    assert '  It could not run twice in a row. It said:\n<<CHECK_READ>>\ndeployments.apps "web" not found\n' in fixer.prompt
+    state = _state(strikes.db)
+    assert (state.errors, state.strikes) == ({"web": 2}, {})
+    # Given to a fixer once: while it still cannot run, no later heartbeat starts another.
+    monitor_fixer.fixer_finished(strikes.db.a_user, strikes.db.action, fixer.fix)
+    _beat(strikes)
+    assert len(strikes.fixers) == 1
+    # Until it has run again and broken again.
+    strikes.verdicts = {}
+    _beat(strikes)
+    strikes.verdicts = {"web": _NOT_FOUND}
+    _beat(strikes)
+    _beat(strikes)
+    assert len(strikes.fixers) == 2
+
+
+def test_a_fixer_that_cannot_start_is_tried_again_on_a_later_heartbeat(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": _NOT_FOUND}
+    strikes.spare = False
+    _beat(strikes)
+    _beat(strikes)
+    assert strikes.fixers == []
+    assert _state(strikes.db).to_fix == {"web": {"read": 'deployments.apps "web" not found', "ran": False}}
+    strikes.spare = True
+    _beat(strikes)
+    assert [f.names for f in strikes.fixers] == [["web"]]
+
+
+def test_every_check_of_a_connection_unreached_twice_starts_one_run_and_tells_the_installer_once(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"orders": _FORBIDDEN, "web": _FORBIDDEN}
+    _beat(strikes)
+    assert (strikes.started, strikes.told) == ([], [])
+    _beat(strikes)
+    (_action, owner, context), = strikes.started
+    assert (owner, context["off"], context["lost"]) == (strikes.db.a_user, [], ["onprem_kubectl c1"])
+    assert strikes.told == [("onprem_kubectl", 2, "Forbidden")]
+    assert _state(strikes.db).lost == ["onprem_kubectl c1"]
+    # Still lost: no second run, no second message, and nothing for the fixer, which could not reach it either.
+    _beat(strikes)
+    _beat(strikes)
+    assert (len(strikes.started), len(strikes.told), strikes.fixers) == (1, 1, [])
+    # That run's OK gives nobody a strike.
+    assert strikes.ended(context, _OK) == {}
+    # One of its checks runs again: the connection is back, and its checks count again.
+    strikes.verdicts = {"web": _FORBIDDEN}
+    _beat(strikes)
+    state = _state(strikes.db)
+    assert (state.lost, strikes.back) == ([], [monitor_wake.notice_key("onprem_kubectl c1")])
+    # Kept apart from the older checks' notice for the same provider.
+    strikes.db.cur.execute("SELECT provider FROM detection_access_alerts WHERE org_id = %s", (strikes.db.a_org,))
+    assert [row[0] for row in strikes.db.cur.fetchall()] == [monitor_wake.notice_key("onprem_kubectl c1")]
+    assert [f.names for f in strikes.fixers] == [["web"]]
+
+
+def test_a_run_for_a_lost_connection_that_cannot_start_is_tried_again(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"orders": _FORBIDDEN, "web": _FORBIDDEN}
+    strikes.room = False
+    _beat(strikes)
+    _beat(strikes)
+    assert (strikes.started, _state(strikes.db).lost) == ([], [])
+    strikes.room = True
+    _beat(strikes)
+    assert strikes.started[0][2]["lost"] == ["onprem_kubectl c1"]
+    assert _state(strikes.db).lost == ["onprem_kubectl c1"]
+
+
+def test_a_notice_that_did_not_go_out_is_sent_by_a_later_heartbeat(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"orders": _FORBIDDEN, "web": _FORBIDDEN}
+    strikes.slack = False
+    _beat(strikes)
+    _beat(strikes)
+    assert len(strikes.told) == 1
+    strikes.slack = True
+    _beat(strikes)
+    _beat(strikes)
+    assert len(strikes.told) == 2  # the one that failed, the one that went out, and then no more
+
+
+def test_a_check_on_a_closed_laptop_is_skipped_and_counts_for_nothing(strikes):
+    laptop = dict(_CHECK, name="web", provider="laptop", target="", command="kubectl get pods -n shop")
+    _ready(strikes.db, [_CHECK, laptop])
+    strikes.db.cur.execute("UPDATE monitor_checks SET seen = '[\"web\"]'")
+    strikes.verdicts = {"web": Verdict(STATUS_ERROR, detail="no laptop is online right now", ran=False, offline=True)}
+    for _ in range(3):
+        answers = _beat(strikes)
+    assert [a["status"] for a in answers] == [STATUS_PASS, monitor_wake.SKIPPED]
+    state = _state(strikes.db)
+    # Not could-not-run, not lost, and not healthy either: it stays seen.
+    assert (state.errors, state.lost, state.to_fix, state.seen) == ({}, [], {}, ["web"])
+    assert (strikes.started, strikes.fixers, strikes.told) == ([], [], [])
 
 
 def test_recovery_and_scheduled_runs_give_no_strikes(strikes):
@@ -577,10 +722,36 @@ def _commands(d):
 def test_an_ok_starts_a_fixer_for_the_check_with_what_it_read_and_the_verdict(strikes):
     _ready(strikes.db)
     strikes.off_then(_OK)
-    assert strikes.fixers == [dict(user=strikes.db.a_user, mark=strikes.db.old, saved=_saved_at(strikes.db),
-                                   name="web", read="0",
-                                   verdict="VERDICT: OK orders were placed in the last ten minutes.")]
-    assert _fixing(strikes.db) == ("web", 1)
+    fixer, = strikes.fixers
+    assert (fixer.user, fixer.study_mark, fixer.names, fixer.off) == (strikes.db.a_user, strikes.db.old, ["web"], ["web"])
+    assert "<<CHECK_READ>>\n0\n<<END_CHECK_READ>>" in fixer.prompt
+    assert "<<RUN_VERDICT>>\nVERDICT: OK orders were placed in the last ten minutes.\n<<END_RUN_VERDICT>>" in fixer.prompt
+    assert _fixing(strikes.db) == (fixer.fix, 1)
+    # It has them now: nothing waits.
+    assert _state(strikes.db).to_fix == {}
+
+
+def test_every_check_that_was_off_goes_to_the_same_fixer_run(strikes):
+    _ready(strikes.db, [_CHECK, dict(_CHECK, name="web"), dict(_CHECK, name="queue")])
+    strikes.verdicts = {name: Verdict(STATUS_FAIL, observed="0") for name in ("orders", "web", "queue")}
+    _beat(strikes)
+    assert strikes.ended(strikes.started[-1][2], _OK) == {"orders": 1, "web": 1, "queue": 1}
+    fixer, = strikes.fixers
+    assert fixer.names == ["orders", "web", "queue"]
+    assert [fixer.prompt.count("Check %d\n" % n) for n in (1, 2, 3, 4)] == [1, 1, 1, 0]
+
+
+def test_a_check_that_was_off_and_one_that_cannot_run_share_a_fixer(strikes):
+    _ready(strikes.db, [_CHECK, dict(_CHECK, name="web"), dict(_CHECK, name="queue")])
+    strikes.spare = False  # no fixer yet
+    strikes.verdicts = {"queue": _NOT_FOUND}
+    _beat(strikes)
+    strikes.verdicts = {"queue": _NOT_FOUND, "web": Verdict(STATUS_FAIL, observed="0")}
+    _beat(strikes)
+    strikes.spare = True
+    strikes.ended(strikes.started[-1][2], _OK)
+    fixer, = strikes.fixers
+    assert (fixer.names, fixer.off) == (["web", "queue"], ["web"])
 
 
 @pytest.mark.parametrize("said", [_PROBLEM, _UNSURE, "I looked around."])
@@ -596,9 +767,10 @@ def test_one_fixer_at_a_time_and_the_next_once_it_ends(strikes):
     strikes.off_then(_OK)
     strikes.off_then(_OK)
     assert len(strikes.fixers) == 1
-    monitor_fixer.fixer_finished(strikes.db.a_user, strikes.db.action, "web")
-    strikes.db.cur.execute("UPDATE monitor_checks SET strikes = '{}'")
-    strikes.off_then(_OK)
+    # The second strike's check waits, and the next heartbeat after the first fixer ends starts its fixer.
+    assert monitor_fixer.pending(_state(strikes.db).to_fix) == ["web"]
+    monitor_fixer.fixer_finished(strikes.db.a_user, strikes.db.action, strikes.fixers[0].fix)
+    _beat(strikes)
     assert len(strikes.fixers) == 2
 
 
@@ -608,6 +780,8 @@ def test_a_fixer_gone_quiet_for_an_hour_no_longer_holds_the_next(strikes):
     strikes.db.cur.execute("UPDATE monitor_checks SET fixing_at = NOW() - INTERVAL '61 minutes', strikes = '{}'")
     strikes.off_then(_OK)
     assert len(strikes.fixers) == 2
+    # The one that went quiet no longer holds the list.
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, strikes.fixers[0].fix, "web", None)
 
 
 def test_at_most_three_fixers_a_day(strikes):
@@ -616,19 +790,23 @@ def test_at_most_three_fixers_a_day(strikes):
     strikes.db.cur.execute("UPDATE monitor_checks SET fixes = " + recent)
     strikes.off_then(_OK)
     assert strikes.fixers == []
-    # One a day old no longer counts, and is dropped.
-    strikes.db.cur.execute("UPDATE monitor_checks SET strikes = '{}', fixes = jsonb_set(fixes, '{2}', "
+    # One a day old no longer counts, and is dropped: the check that waited gets its fixer.
+    strikes.db.cur.execute("UPDATE monitor_checks SET fixes = jsonb_set(fixes, '{2}', "
                            "to_jsonb(NOW() - INTERVAL '25 hours'))")
-    strikes.off_then(_OK)
+    _beat(strikes)
     assert len(strikes.fixers) == 1
-    assert _fixing(strikes.db) == ("web", 3)
+    assert _fixing(strikes.db) == (strikes.fixers[0].fix, 3)
 
 
-def test_a_fixer_that_could_not_start_gives_its_slot_back(strikes):
+def test_a_fixer_that_could_not_start_gives_its_slot_back_and_its_checks_wait_again(strikes):
     _ready(strikes.db)
     strikes.fixer_fails = True
     strikes.off_then(_OK)
     assert _fixing(strikes.db) == (None, 0)
+    assert monitor_fixer.pending(_state(strikes.db).to_fix) == ["web"]
+    strikes.fixer_fails = False
+    _beat(strikes)
+    assert [f.names for f in strikes.fixers] == [["web"]]
 
 
 def test_no_fixer_for_a_monitor_turned_off_meanwhile(strikes):
@@ -642,43 +820,110 @@ def test_no_fixer_for_a_monitor_turned_off_meanwhile(strikes):
     assert strikes.fixers == []
 
 
+def _held(d, token="token-1"):
+    """A fixer holds the list, as its claim leaves it."""
+    d.cur.execute("UPDATE monitor_checks SET fixing = %s, fixing_at = NOW() WHERE action_id = %s", (token, d.action))
+    return token
+
+
 def test_a_fix_replaces_its_one_check_which_starts_afresh_and_leaves_the_others(strikes):
     _ready(strikes.db)
     strikes.db.cur.execute("UPDATE monitor_checks SET strikes = '{\"web\": 1, \"orders\": 1}', "
-                           "seen = '[\"web\", \"orders\"]'")
+                           "seen = '[\"web\", \"orders\"]', errors = '{\"web\": 3, \"orders\": 1}', "
+                           "to_fix = '{\"web\": {\"ran\": false, \"sent\": true}}'")
+    token = _held(strikes.db)
     before = _commands(strikes.db)
     new = dict(before.commands["web"], command="get pods -n shop -o name")
-    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, before.saved, "web", new)
+    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web", new)
     after = _commands(strikes.db)
     assert after.commands["web"]["command"] == "get pods -n shop -o name"
     assert after.commands["orders"] == before.commands["orders"]
     assert (after.state, after.strikes, after.seen) == ("ready", {"orders": 1}, ["orders"])
-    # Only once: the list it was given is no longer the list.
-    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, before.saved, "web", None)
+    state = _state(strikes.db)
+    assert (state.errors, state.to_fix) == ({"orders": 1}, {})
+    # The same fixer goes on to its next check, and no other run can.
+    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "orders", None)
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, "another", "web", None)
+    assert set(_commands(strikes.db).commands) == {"web"}
 
 
 def test_removing_the_last_check_leaves_the_monitor_with_none(strikes):
     _ready(strikes.db, [_CHECK])
-    saved = _commands(strikes.db).saved
-    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, saved, "orders", None)
+    token = _held(strikes.db)
+    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "orders", None)
     after = _commands(strikes.db)
     assert (after.state, after.commands) == ("none", {})
 
 
+def test_a_fixer_that_removed_the_last_check_can_still_add_one(strikes):
+    _ready(strikes.db, [_CHECK])
+    token = _held(strikes.db)
+    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "orders", None)
+    assert monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, token, dict(_CHECK, name="fresh"))
+    after = _commands(strikes.db)
+    assert (after.state, set(after.commands)) == ("ready", {"fresh"})
+    assert not monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, "another", dict(_CHECK, name="b"))
+
+
+def test_a_run_that_fails_while_it_starts_gives_its_checks_back(strikes, monkeypatch):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+
+    def fails_at_once(action_id, user_id, decision):
+        strikes.ended(decision.trigger_context(), "", failed=True)
+        return "run"
+
+    monkeypatch.setattr(monitor_wake, "start", fails_at_once)
+    _beat(strikes)
+    assert "web" not in _row(strikes.db)["seen"]
+
+
+def test_a_run_that_did_not_start_leaves_its_checks_to_start_the_next(strikes, monkeypatch):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+    monkeypatch.setattr(monitor_wake, "start", lambda *a: "")
+    _beat(strikes)
+    assert "web" not in _row(strikes.db)["seen"]
+
+
+def test_a_check_given_to_a_fixer_that_died_is_given_to_the_next(strikes):
+    _ready(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET errors = '{\"web\": 2}', fixing = 'dead', "
+                           "to_fix = '{\"web\": {\"ran\": false, \"sent\": true}}', fixing_at = NOW() - INTERVAL '5 minutes'")
+    strikes.verdicts = {"web": _FORBIDDEN}
+    _beat(strikes)
+    assert strikes.fixers == []  # that fixer may still be going
+    strikes.db.cur.execute("UPDATE monitor_checks SET fixing_at = NOW() - INTERVAL '3 hours'")
+    _beat(strikes)
+    assert [f.names for f in strikes.fixers] == [["web"]]
+
+
 def test_a_fix_is_refused_when_the_sentence_changed_or_the_check_is_gone(strikes):
     _ready(strikes.db)
-    saved = _commands(strikes.db).saved
-    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, saved, "gone", None)
+    token = _held(strikes.db)
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "gone", None)
+    assert not monitor_fixer.was_right(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "gone")
     _new_sentence(strikes.db)
-    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, saved, "web", None)
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web", None)
+    assert not monitor_fixer.was_right(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web")
     assert set(_commands(strikes.db).commands) == {"orders", "web"}
+
+
+def test_a_fix_is_refused_once_the_writer_has_saved_a_new_list(strikes):
+    mark = _ready(strikes.db)
+    token = _held(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET state = 'writing'")
+    assert mc.save(strikes.db.a_user, strikes.db.action, mark, [_CHECK, dict(_CHECK, name="web")])
+    strikes.db.cur.execute("UPDATE monitor_checks SET fixing = NULL")  # as the stale claim ends
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web", None)
 
 
 def test_another_org_cannot_fix_a_check(strikes):
     _ready(strikes.db)
-    saved = _commands(strikes.db).saved
+    token = _held(strikes.db)
     strikes.db.state["org"] = strikes.db.b_org
-    assert not monitor_fixer.replace(strikes.db.b_user, strikes.db.action, strikes.db.old, saved, "web", None)
+    assert not monitor_fixer.replace(strikes.db.b_user, strikes.db.action, strikes.db.old, token, "web", None)
+    assert not monitor_fixer.was_right(strikes.db.b_user, strikes.db.action, strikes.db.old, token, "web")
     strikes.db.state["org"] = strikes.db.a_org
     assert set(_commands(strikes.db).commands) == {"orders", "web"}
 
@@ -687,8 +932,229 @@ def test_strikes_of_a_run_started_before_a_fix_do_not_reach_the_new_check(strike
     _ready(strikes.db)
     strikes.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
     _beat(strikes)
-    saved = _commands(strikes.db).saved
+    token = _held(strikes.db)
     new = dict(_commands(strikes.db).commands["web"], command="get pods -n shop -o name")
-    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, saved, "web", new)
+    assert monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web", new)
     assert strikes.ended(strikes.started[0][2], _OK) is None
     assert _strikes(strikes.db) == {}
+
+
+# --- a run that failed -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["failed", "no verdict"])
+def test_a_run_that_failed_or_gave_no_verdict_lets_the_next_heartbeat_start_another(strikes, how):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+    _beat(strikes)
+    _beat(strikes)
+    assert (len(strikes.started), _state(strikes.db).seen) == (1, ["web"])
+    # The model provider refused the run: nothing has looked at the failure.
+    context = strikes.started[0][2]
+    assert strikes.ended(context, _OK if how == "failed" else "I could not finish.", failed=how == "failed") == {}
+    state = _state(strikes.db)
+    assert (state.seen, state.strikes, state.to_fix) == ([], {}, {})
+    _beat(strikes)
+    assert len(strikes.started) == 2
+
+
+def test_a_failed_run_for_a_lost_connection_is_started_again(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"orders": _FORBIDDEN, "web": _FORBIDDEN}
+    _beat(strikes)
+    _beat(strikes)
+    assert strikes.ended(strikes.started[0][2], "", failed=True) == {}
+    assert _state(strikes.db).lost == []
+    _beat(strikes)
+    assert [context["lost"] for _a, _o, context in strikes.started] == [["onprem_kubectl c1"]] * 2
+    assert len(strikes.told) == 1  # the notice is not sent again
+
+
+# --- the fixer adds a check ------------------------------------------------------------------------
+
+def test_a_fixer_adds_a_check_under_a_new_name_and_only_while_there_is_room(strikes, monkeypatch):
+    _ready(strikes.db)
+    token = _held(strikes.db)
+    new = dict(_CHECK, name="nodes")
+    assert monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, token, new)
+    assert list(_commands(strikes.db).commands) == ["orders", "web", "nodes"]
+    # Not over a check that is there, whatever its case, and not by a run that does not hold the list.
+    assert not monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, token, dict(_CHECK, name="Web"))
+    assert not monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, "another", dict(_CHECK, name="x"))
+    monkeypatch.setattr(mc, "MAX_CHECKS", 3)
+    with pytest.raises(mc.OrgFull):
+        monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, token, dict(_CHECK, name="x"))
+    assert len(_commands(strikes.db).commands) == 3
+
+
+def test_a_list_written_again_is_no_longer_its_old_fixers(strikes):
+    mark = _ready(strikes.db)
+    token = _held(strikes.db)
+    assert mc.save(strikes.db.a_user, strikes.db.action, mark, [_CHECK, dict(_CHECK, name="web")])
+    assert not monitor_fixer.replace(strikes.db.a_user, strikes.db.action, strikes.db.old, token, "web", None)
+    assert not monitor_fixer.add(strikes.db.a_user, strikes.db.action, strikes.db.old, token, dict(_CHECK, name="x"))
+
+
+# --- the check was right: the monitor looks again ------------------------------------------------
+
+def test_a_check_found_right_loses_its_strike_and_the_monitor_runs_once_more_when_the_fixer_ends(strikes):
+    _ready(strikes.db)
+    assert strikes.off_then(_OK) == {"web": 1}
+    fixer, = strikes.fixers
+    assert monitor_fixer.was_right(strikes.db.a_user, strikes.db.action, strikes.db.old, fixer.fix, "web")
+    state = _state(strikes.db)
+    assert (state.strikes, state.look_again, strikes.looks) == ({}, True, [])
+    monitor_fixer.fixer_finished(strikes.db.a_user, strikes.db.action, fixer.fix)
+    # The monitor's ordinary run, as its owner, told nothing about the check.
+    assert strikes.looks == [(strikes.db.action, strikes.db.a_user, {"source": "second_look"})]
+    assert _state(strikes.db).look_again is False
+    # Once.
+    _beat(strikes)
+    assert len(strikes.looks) == 1
+
+
+@pytest.mark.parametrize("blocked", ["a run is going", "no spare room"])
+def test_a_second_look_that_cannot_start_is_started_by_a_later_heartbeat(strikes, blocked):
+    _ready(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET look_again = TRUE")
+    if blocked == "a run is going":
+        _run(strikes.db, status="running")
+    else:
+        strikes.spare = False
+    _beat(strikes)
+    assert strikes.looks == []
+    assert _state(strikes.db).look_again is True
+    strikes.db.cur.execute("UPDATE action_runs SET status = 'success' WHERE action_id = %s", (strikes.db.action,))
+    strikes.spare = True
+    _beat(strikes)
+    assert len(strikes.looks) == 1
+
+
+def test_a_second_look_gives_no_strikes_and_runs_on_the_main_model(strikes):
+    _ready(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET strikes = '{\"web\": 1}'")
+    assert strikes.ended({"source": "second_look"}, _OK) is None
+    assert _strikes(strikes.db) == {"web": 1}
+
+
+def test_no_second_look_while_checks_are_switched_off(strikes, monkeypatch):
+    _ready(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET look_again = TRUE")
+    monkeypatch.setenv("MONITOR_CHECKS_ENABLED", "false")
+    assert monitor_wake.look_again(strikes.db.a_user, strikes.db.action) == ""
+    assert strikes.looks == []
+
+
+def test_no_second_look_for_a_monitor_paused_meanwhile(strikes):
+    _ready(strikes.db)
+    strikes.db.cur.execute("UPDATE monitor_checks SET look_again = TRUE")
+    strikes.db.cur.execute("UPDATE actions SET enabled = false WHERE id = %s", (strikes.db.action,))
+    assert monitor_wake.look_again(strikes.db.a_user, strikes.db.action) == ""
+    assert strikes.looks == []
+
+
+# --- found in review -----------------------------------------------------------------------------
+
+def test_a_list_a_fixer_changed_while_the_checks_ran_gets_none_of_the_old_answers(heart, monkeypatch):
+    from services.detection import execution
+
+    _ready(heart.db)
+    heart.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+    judge = execution.judge
+
+    def replaced_meanwhile(check, *args, **kwargs):
+        heart.db.cur.execute("UPDATE monitor_checks SET updated_at = clock_timestamp()")
+        return judge(check, *args, **kwargs)
+
+    monkeypatch.setattr(execution, "judge", replaced_meanwhile)
+    _beat(heart)
+    assert heart.started == []
+    assert _row(heart.db)["seen"] == []
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE actions SET instructions = 'Tell me if payments stop'",
+    "UPDATE actions SET enabled = false",
+])
+def test_a_monitor_edited_or_paused_while_the_checks_ran_starts_no_run_on_their_answers(heart, monkeypatch, change):
+    from services.detection import execution
+
+    _ready(heart.db)
+    heart.verdicts = {"web": Verdict(STATUS_FAIL, observed="0")}
+    judge = execution.judge
+
+    def changed_meanwhile(check, *args, **kwargs):
+        heart.db.cur.execute(change + " WHERE id = %s", (heart.db.action,))
+        return judge(check, *args, **kwargs)
+
+    monkeypatch.setattr(execution, "judge", changed_meanwhile)
+    _beat(heart)
+    assert heart.started == []
+
+
+def test_a_paused_monitor_cannot_be_saved_into(db):
+    mark = _ready(db)
+    db.cur.execute("UPDATE actions SET enabled = false WHERE id = %s", (db.action,))
+    assert mc.save(db.a_user, db.action, mark, [_CHECK]) is False
+
+
+def _has_checks(d):
+    from routes.actions import actions_routes
+
+    monitors = {d.action: {}}
+    actions_routes._attach_has_checks(d.cur, monitors)
+    return monitors[d.action].get("has_checks", False)
+
+
+def test_the_page_says_sooner_only_while_a_check_can_start_a_run(db):
+    assert not _has_checks(db)
+    _ready(db)
+    assert _has_checks(db)
+    db.cur.execute("UPDATE monitor_checks SET strikes = '{\"orders\": 2, \"web\": 1}'")
+    assert _has_checks(db)
+    db.cur.execute("UPDATE monitor_checks SET strikes = '{\"orders\": 2, \"web\": 2}'")
+    assert not _has_checks(db)
+
+
+def _listed(d):
+    from routes.actions import actions_routes
+
+    monitors = {d.action: {"checks": []}}
+    actions_routes._attach_has_checks(d.cur, monitors)
+    return monitors[d.action]["checks"]
+
+
+def test_the_page_lists_each_check_with_its_state_and_nothing_it_read(db):
+    _ready(db)
+    db.cur.execute("UPDATE monitor_checks SET strikes = '{\"orders\": 2}', seen = '[\"web\"]'")
+    assert _listed(db) == [{"name": "orders", "state": "paused"}, {"name": "web", "state": "off"}]
+    db.cur.execute("UPDATE monitor_checks SET strikes = '{}', seen = '[]'")
+    assert _listed(db) == [{"name": "orders", "state": "ok"}, {"name": "web", "state": "ok"}]
+    # One failed heartbeat is not yet a check that cannot run.
+    db.cur.execute("UPDATE monitor_checks SET errors = '{\"orders\": 1, \"web\": 2}'")
+    assert _listed(db) == [{"name": "orders", "state": "ok"}, {"name": "web", "state": "broken"}]
+
+
+def _by(checks=(), **more):
+    return dict({"checks": list(checks), "recovered": False, "lost": [], "second_look": False}, **more)
+
+
+@pytest.mark.parametrize("context, said", [
+    ({"source": "checks", "off": ["web"], "lost": [], "read": {"web": "0"}}, _by(["web"])),
+    ({"source": "checks", "recovered": ["web"]}, _by(["web"], recovered=True)),
+    ('{"source": "checks", "off": ["web"]}', _by(["web"])),
+    ({"source": "checks", "off": [], "lost": ["onprem_kubectl c1", "aws"]}, _by(lost=["onprem_kubectl", "aws"])),
+    ({"source": "second_look"}, _by(second_look=True)),
+    ({"source": "schedule"}, None),
+    (None, None),
+])
+def test_the_page_is_told_which_checks_started_the_latest_run(context, said):
+    from routes.actions import actions_routes
+
+    assert actions_routes._started_by(context) == said
+
+
+def test_the_page_does_not_say_sooner_once_the_owner_has_left_the_org(db):
+    _ready(db)
+    db.cur.execute("UPDATE users SET org_id = %s WHERE id = %s", (db.b_org, db.a_user))
+    assert not _has_checks(db)
+    assert _listed(db) == []

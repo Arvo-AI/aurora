@@ -23,6 +23,29 @@ export interface ActionItem {
   created_by_name?: string | null;
   /** Its checks run between its runs and can start one early. */
   has_checks?: boolean;
+  checks?: MonitorCheck[];
+  last_run_started_by?: StartedBy | null;
+}
+
+/**
+ * One check of a monitor. off: it started a run and has not read healthy since. paused: it started
+ * two runs that found nothing wrong. broken: it could not run twice in a row.
+ */
+export interface MonitorCheck {
+  name: string;
+  state: 'ok' | 'off' | 'paused' | 'broken';
+}
+
+/**
+ * Why a run started early. recovered: the checks read healthy again while the monitor had a problem
+ * open. lost: what none of its checks could reach. second_look: a check went off, the run found
+ * nothing, and the check turned out to be right.
+ */
+export interface StartedBy {
+  checks: string[];
+  recovered: boolean;
+  lost?: string[];
+  second_look?: boolean;
 }
 
 /** A monitor as a row shows it. */
@@ -48,6 +71,9 @@ export interface Question {
   notify_maker: NotifyMaker;
   /** Whether its checks can start a run before the next one is due. */
   has_checks: boolean;
+  checks: MonitorCheck[];
+  /** The checks that started its latest run, or null when its schedule or a person did. */
+  started_by: StartedBy | null;
 }
 
 /**

@@ -13,8 +13,8 @@ def monitors_are_actions(monkeypatch):
     monkeypatch.setenv("MONITORING_VERSION", "actions")
 
 
-def _action_row(monitor, mode="ask"):
-    return ("a1", "org-1", "Watch disk", "Check disk", mode, {"monitor": True} if monitor else {})
+def _action_row(monitor, mode="ask", enabled=True):
+    return ("a1", "org-1", "Watch disk", "Check disk", mode, {"monitor": True} if monitor else {}, enabled)
 
 
 @pytest.fixture
@@ -135,3 +135,48 @@ def test_a_monitor_always_runs_in_ask_mode(rig, monitor, stored, runs_in):
     task = _session_is_made()
     executor.dispatch_action("a1", "u1")
     assert task.run_background_chat.delay.call_args.kwargs["mode"] == runs_in
+
+
+@pytest.mark.parametrize("context, marked", [
+    ({"source": "second_look"}, True),
+    ({"source": "checks", "off": ["web"]}, False),
+    ({"source": "schedule"}, False),
+])
+def test_only_the_run_a_fixer_asked_for_is_marked_for_the_main_model(rig, monkeypatch, context, marked):
+    _load(rig, True)
+    task = _session_is_made()
+    monkeypatch.setattr(executor, "raised_incidents", lambda user_id, action_id: [])
+    executor.dispatch_action("a1", "u1", context)
+    meta = task.run_background_chat.delay.call_args.kwargs["trigger_metadata"]
+    assert (meta.get("monitor_second_look") is True) is marked
+
+
+@pytest.mark.parametrize("source", ["checks", "second_look"])
+def test_a_paused_monitor_is_not_run_for_its_checks(rig, source):
+    rig.cur.fetchone.return_value = _action_row(True, enabled=False)
+    with pytest.raises(ValueError, match="paused"):
+        executor.dispatch_action("a1", "u1", {"source": source})
+    assert rig.calls["create"] == []
+
+
+def test_a_person_can_still_run_a_paused_monitor(rig):
+    rig.cur.fetchone.return_value = _action_row(True, enabled=False)
+    _session_is_made()
+    assert executor.dispatch_action("a1", "u1", {"source": "manual"}) == "run-1"
+
+
+@pytest.mark.parametrize("written, told", [(("a1",), [("u1", "a1", "run-1")]), (None, [])])
+def test_an_error_is_recorded_once_and_never_over_a_run_that_ended_well(rig, monkeypatch, written, told):
+    from services.actions import monitor_wake
+
+    seen = []
+    pool = executor.db_pool
+    pool.get_admin_connection.return_value = pool.get_connection.return_value
+    rig.cur.execute.side_effect = None
+    rig.cur.fetchone.return_value = written
+    monkeypatch.setattr(monitor_wake, "after_run", lambda user, action, run, failed: seen.append((user, action, run)))
+    assert executor.update_action_run_status("run-1", "error", "u1", "boom") is (written is not None)
+    sql, params = rig.cur.execute.call_args[0]
+    assert "NOT (%s = 'error' AND status IN ('success', 'error'))" in sql
+    assert params[-2:] == ("run-1", "error")
+    assert seen == told

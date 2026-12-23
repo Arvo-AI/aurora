@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
 from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
+from services.actions.monitor_wake import SECOND_LOOK, SOURCE as CHECKS_SOURCE
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 
@@ -31,12 +32,16 @@ def dispatch_action(
                 raise ValueError(f"Action {action_id} not found")
             # Scope by org explicitly: RLS is a no-op when the DB role bypasses it.
             cur.execute(
-                "SELECT id, org_id, name, instructions, mode, trigger_config FROM actions WHERE id = %s AND org_id = %s",
+                "SELECT id, org_id, name, instructions, mode, trigger_config, enabled FROM actions "
+                "WHERE id = %s AND org_id = %s",
                 (action_id, user_org_id),
             )
             row = cur.fetchone()
             if not row:
                 raise ValueError(f"Action {action_id} not found")
+            if not row[6] and trigger_context.get("source") in (CHECKS_SOURCE, SECOND_LOOK):
+                # Paused since its checks asked for this run: a person can still run it by hand.
+                raise ValueError(f"Action {action_id} is paused")
             action = {
                 "id": str(row[0]),
                 "org_id": row[1],
@@ -112,6 +117,9 @@ def dispatch_action(
         # The study run uses the main model, not the monitor model.
         if trigger_context.get("study") is True:
             trigger_meta["monitor_study"] = True
+        # So does the run a check's fixer asked for (monitor_wake.look_again).
+        if trigger_context.get("source") == SECOND_LOOK:
+            trigger_meta["monitor_second_look"] = True
 
     try:
         session_id = create_background_chat_session(
@@ -301,19 +309,30 @@ def update_action_run_status(
     status: str,
     user_id: str,
     error_message: Optional[str] = None,
-) -> None:
-    """Update an action_runs row. Safe to call from Celery workers."""
+) -> bool:
+    """Update an action_runs row. Safe to call from Celery workers. False when nothing was written."""
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
                 set_rls_context(cur, conn, user_id, log_prefix="[Actions]")
                 cur.execute(
-                    "UPDATE action_runs SET status = %s, completed_at = %s, error = %s WHERE id = %s",
-                    (status, datetime.now(timezone.utc), error_message, run_id),
+                    # A run that already ended well stays so: what fails after its result is
+                    # recorded (the step in which a monitor writes its checks) is not its failure.
+                    # And a failure is recorded once, so its checks are given back once.
+                    "UPDATE action_runs SET status = %s, completed_at = %s, error = %s WHERE id = %s "
+                    "AND NOT (%s = 'error' AND status IN ('success', 'error')) RETURNING action_id",
+                    (status, datetime.now(timezone.utc), error_message, run_id, status),
                 )
+                row = cur.fetchone()
                 conn.commit()
     except Exception:
         logger.exception("[Actions] Failed to update run %s status to %s", run_id, status)
+        return False
+    if status == "error" and row:
+        # A monitor's run that its checks started and that failed: they may start another (never raises).
+        from services.actions.monitor_wake import after_run
+        after_run(user_id, str(row[0]), run_id, failed=True)
+    return row is not None
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,9 @@ Celery beat calls heartbeat_due every minute. It claims, per org, the monitors
 whose checks are due and queues one heartbeat each on the detection queue. A
 heartbeat runs the monitor's checks one after another in one terminal pod,
 records that it ran, and starts the monitor's run when a check calls for it
-(monitor_wake.py).
+(monitor_wake.py). It also hands the checks that cannot run to the fixer, says
+so once when a whole connection is lost, and starts again what an earlier
+heartbeat could not: a fixer, and the run a fixer asked for.
 
 The claim is beat_at itself: it is set when the heartbeat is queued, so a
 heartbeat that is lost (a worker killed, a full queue) is simply due again one
@@ -16,8 +18,8 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from celery_config import celery_app
-from services.actions import monitor_checks, monitor_wake
-from services.detection import STATUS_ERROR, STATUS_FAIL
+from services.actions import monitor_checks, monitor_fixer, monitor_wake
+from services.detection import STATUS_ERROR, STATUS_FAIL, access
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -116,16 +118,21 @@ def _load(cur, org_id: str, action_id: str) -> Tuple[Optional[Dict[str, Any]], O
     """(the monitor, its checks row), either None when gone."""
     action = monitor_checks.load_action(cur, org_id, action_id)
     cur.execute(
-        "SELECT study_mark, state, commands FROM monitor_checks WHERE action_id = %s AND org_id = %s",
+        "SELECT study_mark, state, commands, updated_at FROM monitor_checks WHERE action_id = %s AND org_id = %s",
         (action_id, org_id),
     )
     row = cur.fetchone()
-    checks = None if row is None else {"study_mark": row[0], "state": row[1], "commands": row[2] or []}
+    checks = None if row is None else {"study_mark": row[0], "state": row[1], "commands": row[2] or [],
+                                       "saved_at": row[3]}
     return action, checks
 
 
 def _run(user_id: str, action_id: str, checks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Run each check once, one after another, in one pod. [{name, status, observed, detail}]."""
+    """Run each check once, one after another, in one pod. [{name, status, observed, detail, reached}].
+
+    A check whose laptop is closed is skipped. reached: an error came from what the check reads,
+    not from Aurora's way to it.
+    """
     from services.detection.execution import judge, release_pod
 
     answers = []
@@ -134,78 +141,157 @@ def _run(user_id: str, action_id: str, checks: List[Dict[str, Any]]) -> List[Dic
         for check in checks:
             try:
                 verdict = judge(check, user_id, pod, timeout=monitor_checks.CHECK_TIMEOUT_SECONDS, keep_pod=True)
-                status, observed, detail = verdict.status, verdict.observed or "", verdict.detail or ""
+                # Nothing was sent to a laptop that is closed or busy: the check says nothing this time.
+                status = monitor_wake.SKIPPED if verdict.offline or verdict.deferred else verdict.status
+                observed, detail, reached = verdict.observed or "", verdict.detail or "", verdict.ran
                 # What a check read is kept in the run's row and may reach the fixer's model.
                 observed = redact_tool_output("monitor_check", observed, user_id, pod)
                 detail = redact_tool_output("monitor_check", detail, user_id, pod)
             except Exception as exc:
                 # judge keeps its own errors; this is one it did not expect. Only this check is lost.
                 logger.exception("%s A check of monitor %s raised", _LOG, sanitize(action_id))
-                status, observed, detail = STATUS_ERROR, "", type(exc).__name__
+                status, observed, detail, reached = STATUS_ERROR, "", type(exc).__name__, False
             answers.append({"name": check.get("name", ""), "status": status,
-                            "observed": observed[:200], "detail": detail[:200]})
+                            "observed": observed[:200], "detail": detail[:200], "reached": reached})
     finally:
         release_pod(user_id, pod)
     return answers
 
 
-def _record(cur, org_id: str, action_id: str, mark: str):
-    """Count the heartbeat. (seen, wake_at, updated_at, strikes) of the row, or None when it is gone or changed."""
+def _record(cur, org_id: str, action_id: str, mark: str, saved_at):
+    """Lock the row for this heartbeat's answers. Its (seen, strikes, errors, lost, to_fix, look_again,
+    whether its fixer died), or None when it is gone or changed.
+
+    Changed includes a fixer's replacement saved while the checks ran: these
+    answers are the old list's. Gone includes a monitor paused, or its sentence
+    edited, while they ran: locked and read again, so neither can happen under this.
+    """
+    action = monitor_checks.load_action(cur, org_id, action_id, lock=True)
+    if not monitor_checks.is_on(action) or monitor_checks.study_mark(action) != mark:
+        return None
     cur.execute(
-        """UPDATE monitor_checks SET beats = beats + 1
-           WHERE action_id = %s AND org_id = %s AND study_mark = %s AND state = %s
-           RETURNING seen, wake_at, updated_at, strikes""",
-        (action_id, org_id, mark, monitor_checks.STATE_READY),
+        "SELECT seen, strikes, errors, lost, to_fix, look_again, " + monitor_fixer.DIED_SQL + """ FROM monitor_checks
+           WHERE action_id = %s AND org_id = %s AND study_mark = %s AND state = %s AND updated_at = %s
+           FOR UPDATE""",
+        (action_id, org_id, mark, monitor_checks.STATE_READY, saved_at),
     )
-    return cur.fetchone()
+    row = cur.fetchone()
+    return None if row is None else [monitor_checks.parse_json(value) for value in row]
 
 
-def _after(user_id: str, org_id: str, action_id: str, mark: str, answers: List[Dict[str, Any]]) -> str:
-    """Record the heartbeat and start the monitor's run when it calls for one. What happened, for the log."""
-    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
-        if not set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG):
-            return "no org"
-        row = _record(cur, org_id, action_id, mark)
-        if row is None:
-            # A writer replaced the list, or the sentence changed, while the checks ran.
+def _tell_lost(user_id: str, org_id: str, checks: List[Dict[str, Any]], answers: List[Dict[str, Any]],
+               lost: List[str], back: List[str]) -> None:
+    """Say once per outage that a connection is lost, and close the notice of one that is back. Never raises.
+
+    The notice is the old checks' (services/detection/access.py): one per org and provider,
+    to whoever connected Slack, however many monitors lose it.
+    """
+    if not lost and not back:
+        return
+    try:
+        where = {check.get("name"): monitor_wake.connection(check) for check in checks}
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            if not set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG):
+                return
+            for name in back:
+                access.resolve(cur, org_id, monitor_wake.notice_key(name))
             conn.commit()
-            return "list changed"
-        seen, wake_at, saved_at, strikes = row
-        paused = monitor_wake.paused(strikes)
-        decision = monitor_wake.wake_decision(
-            answers, list(seen or []), wake_at,
-            lambda: monitor_wake.incident_is_open(user_id, action_id),
-            paused,
-        )
-        decision.saved = saved_at.isoformat()
-        why = monitor_wake.why_not(cur, org_id, action_id, user_id, decision.kind) if decision.kind else ""
-        conn.commit()
+            for name in lost:
+                said = [a["detail"] for a in answers if where.get(a["name"]) == name]
+                access.announce(cur, conn, user_id, org_id, monitor_wake.provider_of(name), len(said), said[0],
+                                key=monitor_wake.notice_key(name))
+    except Exception:
+        logger.exception("%s Could not send the notice of a lost connection", _LOG)
 
-    run_id = monitor_wake.start(action_id, user_id, decision) if decision.kind and not why else ""
-    seen_now = decision.seen_if_started if run_id else decision.seen_otherwise
 
+def _decide(cur, user_id: str, org_id: str, action_id: str, saved_at, row, checks, answers):
+    """Save what this heartbeat learned and decide on a run, under the row's lock.
+
+    Returns (decision, why no run may start, the row's new state). Under the lock, so neither
+    a run that ends nor a fixer that starts is written over. When a run is to start, seen
+    and the connections found lost are written as they will be once it has: before the run
+    exists, so a run that fails at once finds them there to take back (_not_started undoes
+    them when the run does not start).
+    """
+    seen, strikes, errors, lost_before, to_fix, _owed, died = row
+    lost_before = [name for name in lost_before or [] if isinstance(name, str)]
+    errors, lost, broken = monitor_wake.triage(checks, answers, errors, lost_before)
+    to_fix = monitor_fixer.queued(to_fix, answers, broken, died)
+    paused = monitor_wake.paused(strikes)
+    decision = monitor_wake.wake_decision(
+        answers, list(seen or []),
+        lambda: monitor_wake.incident_is_open(user_id, action_id),
+        paused, [name for name in lost if name not in lost_before],
+    )
+    decision.saved = saved_at.isoformat()
+    why = monitor_wake.why_not(cur, org_id, action_id, user_id, decision.kind) if decision.kind else ""
+    starting = bool(decision.kind and not why)
+    kept = [n for n in lost if n in lost_before]
+    cur.execute(
+        "UPDATE monitor_checks SET errors = %s::jsonb, to_fix = %s::jsonb, lost = %s::jsonb, seen = %s::jsonb "
+        "WHERE action_id = %s AND org_id = %s",
+        (json.dumps(errors), json.dumps(to_fix), json.dumps(kept + decision.lost if starting else kept),
+         json.dumps(decision.seen_if_started if starting else decision.seen_otherwise), action_id, org_id),
+    )
+    back = [name for name in lost_before if name not in lost]
+    return decision, why, {"lost": lost, "back": back, "to_fix": to_fix, "paused": paused, "kept": kept}
+
+
+def _not_started(user_id: str, org_id: str, action_id: str, mark: str, saved_at, decision, kept: List[str]) -> None:
+    """The run did not start: its checks and connections may start one on the next heartbeat."""
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         if set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG):
             # Not over a list the writer saved meanwhile: its save starts seen afresh.
             cur.execute(
-                "UPDATE monitor_checks SET seen = %s::jsonb "
+                "UPDATE monitor_checks SET seen = %s::jsonb, lost = %s::jsonb "
                 "WHERE action_id = %s AND org_id = %s AND study_mark = %s AND updated_at = %s",
-                (json.dumps(seen_now), action_id, org_id, mark, saved_at),
+                (json.dumps(decision.seen_otherwise), json.dumps(kept), action_id, org_id, mark, saved_at),
             )
             conn.commit()
 
-    note = " (paused: %s)" % ", ".join(sorted(paused)) if paused else ""
-    if not decision.kind:
+
+def _said(kind: str, run_id: str, why: str, now: Dict[str, Any]) -> str:
+    """What a heartbeat did, for the log."""
+    note = " (paused: %s)" % ", ".join(sorted(now["paused"])) if now["paused"] else ""
+    note += " (lost: %s)" % ", ".join(now["lost"]) if now["lost"] else ""
+    if not kind:
         return "no run" + note
     if run_id:
-        return "started run %s (%s)%s" % (run_id, decision.kind, note)
-    return "run not started (%s): %s%s" % (decision.kind, why or "start failed", note)
+        return "started run %s (%s)%s" % (run_id, kind, note)
+    return "run not started (%s): %s%s" % (kind, why or "start failed", note)
+
+
+def _after(user_id: str, org_id: str, action_id: str, mark: str, saved_at,
+           checks: List[Dict[str, Any]], answers: List[Dict[str, Any]]) -> str:
+    """Record the heartbeat and start the monitor's run when it calls for one. What happened, for the log."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        if not set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG):
+            return "no org"
+        row = _record(cur, org_id, action_id, mark, saved_at)
+        if row is None:
+            # The monitor was paused or edited, or its list replaced, while the checks ran.
+            conn.commit()
+            return "monitor or list changed"
+        decision, why, now = _decide(cur, user_id, org_id, action_id, saved_at, row, checks, answers)
+        conn.commit()
+
+    run_id = monitor_wake.start(action_id, user_id, decision) if decision.kind and not why else ""
+    if decision.kind and not why and not run_id:
+        _not_started(user_id, org_id, action_id, mark, saved_at, decision, now["kept"])
+
+    _tell_lost(user_id, org_id, checks, answers, now["lost"], now["back"])
+    if monitor_fixer.pending(now["to_fix"]):
+        monitor_fixer.start_pending(user_id, action_id)  # never raises
+    if row[5] and not run_id:
+        monitor_wake.look_again(user_id, action_id)  # never raises
+
+    return _said(decision.kind, run_id, why, now)
 
 
 @celery_app.task(name="services.actions.monitor_heartbeat.beat")
-def beat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, Any]]:
-    """On the detection queue."""
-    return run_heartbeat(action_id, org_id, user_id)
+def beat(action_id: str, org_id: str, user_id: str) -> int:
+    """On the detection queue. How many checks ran: what they read stays out of the task result store."""
+    return len(run_heartbeat(action_id, org_id, user_id))
 
 
 def run_heartbeat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, Any]]:
@@ -227,7 +313,7 @@ def run_heartbeat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, A
             action, row = _load(cur, org_id, action_id)
             if row is None or row["state"] != monitor_checks.STATE_READY:
                 return []
-            if action is None or not action.get("enabled") or not monitor_checks.is_monitor(action["trigger_config"]):
+            if not monitor_checks.is_on(action):
                 return []
             mark = row["study_mark"]
             if mark != monitor_checks.study_mark(action):
@@ -240,7 +326,7 @@ def run_heartbeat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, A
                 conn.commit()
                 logger.info("%s Monitor %s was edited; its old checks are dropped", _LOG, sanitize(action_id))
                 return []
-            checks = row["commands"]
+            checks, saved_at = row["commands"], row["saved_at"]
             conn.commit()  # no connection held while the commands run
     except Exception:
         logger.exception("%s Could not load monitor %s", _LOG, sanitize(action_id))
@@ -251,7 +337,7 @@ def run_heartbeat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, A
     seconds = time.monotonic() - started
 
     try:
-        outcome = _after(user_id, org_id, action_id, mark, answers)
+        outcome = _after(user_id, org_id, action_id, mark, saved_at, checks, answers)
     except Exception:
         logger.exception("%s Could not record the heartbeat of monitor %s", _LOG, sanitize(action_id))
         outcome = "not recorded"

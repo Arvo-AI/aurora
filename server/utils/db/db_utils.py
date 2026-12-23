@@ -1899,11 +1899,15 @@ def initialize_tables():
                 #   state       -- writing, ready, or none (the writer saved nothing)
                 #   tries       -- writers started for this study_mark
                 #   commands    -- [{name, provider, target, command, window_seconds, assertion}]
-                #   wake_at     -- how many checks off start the monitor's run
-                #   beats, beat_at -- heartbeats run, and when the last one ran
+                #   beat_at     -- when the last heartbeat ran
                 #   seen        -- names already counted for a run, until they read healthy again
                 #   strikes     -- {name: runs started for nothing in a row}
-                #   fixing, fixing_at -- the check a fixer run is on, and since when
+                #   errors      -- {name: heartbeats in a row it could not run}
+                #   to_fix      -- {name: {read, ran, verdict, sent}}: checks waiting for a fixer run, and
+                #                  those that could not run and were given to one (sent)
+                #   lost        -- the connections none of whose checks can run, each counted for one run
+                #   look_again  -- a fixer found a check was right: one run on the main model is owed
+                #   fixing, fixing_at -- the fixer run that is going, and since when
                 #   fixes       -- when fixers started, for the last 24 hours
                 "monitor_checks": """
                     CREATE TABLE IF NOT EXISTS monitor_checks (
@@ -1913,10 +1917,12 @@ def initialize_tables():
                         state VARCHAR(16) NOT NULL DEFAULT 'writing',
                         tries INTEGER NOT NULL DEFAULT 1,
                         commands JSONB NOT NULL DEFAULT '[]'::jsonb,
-                        wake_at INTEGER NOT NULL DEFAULT 1,
-                        beats INTEGER NOT NULL DEFAULT 0,
                         seen JSONB NOT NULL DEFAULT '[]'::jsonb,
                         strikes JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        errors JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        to_fix JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        lost JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        look_again BOOLEAN NOT NULL DEFAULT FALSE,
                         fixing VARCHAR(80),
                         fixing_at TIMESTAMPTZ,
                         fixes JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -1924,6 +1930,11 @@ def initialize_tables():
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
                     CREATE INDEX IF NOT EXISTS idx_monitor_checks_due ON monitor_checks(state, beat_at);
+                    ALTER TABLE monitor_checks
+                        ADD COLUMN IF NOT EXISTS errors JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        ADD COLUMN IF NOT EXISTS to_fix JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        ADD COLUMN IF NOT EXISTS lost JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        ADD COLUMN IF NOT EXISTS look_again BOOLEAN NOT NULL DEFAULT FALSE;
                 """,
                 # Detection memory (services/detection). A check is a read-only command
                 # plus an assertion on its output, run on a schedule with no model.

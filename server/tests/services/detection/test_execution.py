@@ -223,6 +223,20 @@ def test_gcp_run_read_is_accepted_for_a_check():
     ("onprem_kubectl", "get pods -l 'x --server=https://elsewhere.example y'"),
     ("aws", "kubectl get pods | grep x --certificate-authority=/tmp/ca.pem"),
     ("aws", "ec2 describe-security-groups --endpoint-url https://elsewhere.example"),
+    ("aws", "ec2 describe-security-groups --no-verify-ssl"),
+    # The aws CLI takes the start of an option's name.
+    ("aws", "ec2 describe-security-groups --e https://elsewhere.example --no-verify"),
+    ("aws", "s3api list-buckets --ca-b /tmp/ca.pem"),
+    ("gcp", "bq --api=https://elsewhere.example ls"),
+    ("gcp", "bq --api https://elsewhere.example ls"),
+    ("gcp", "bq -api=https://elsewhere.example ls"),
+    ("gcp", "bq ls --disable_ssl_validation"),
+    ("gcp", "compute instances list --impersonate-service-account=owner@p.iam.gserviceaccount.com"),
+    ("gcp", "gsutil -i owner@p.iam.gserviceaccount.com ls gs://bucket"),
+    ("gcp", "gsutil -mi owner@p.iam.gserviceaccount.com ls gs://bucket"),
+    ("gcp", "gsutil -o Credentials:gs_json_host=elsewhere.example ls gs://bucket"),
+    ("aws", "helm list --kube-apiserver https://elsewhere.example --kube-insecure-skip-tls-verify"),
+    ("aws", "helm list --kube-token abc"),
 ])
 def test_a_check_cannot_choose_the_endpoint_login_or_tls_it_runs_with(provider, command):
     # Unattended, with the cluster agent's or the cloud's credential: pointed elsewhere, it hands it over.
@@ -232,6 +246,7 @@ def test_a_check_cannot_choose_the_endpoint_login_or_tls_it_runs_with(provider, 
 def test_a_quoted_pipe_does_not_end_what_is_looked_at():
     assert runner.read_only_rejection("onprem_kubectl", "get pods '|' --server=https://elsewhere.example") != ""
     assert runner._target_flag("kubectl get pods '|' --server=https://elsewhere.example") == "--server"
+    assert runner._target_flag("bq --use_gce_service_account ls") == "--use_gce_service_account"
 
 
 def test_a_kubectl_check_may_pick_a_namespace_context_selector_and_filter():
@@ -239,6 +254,100 @@ def test_a_kubectl_check_may_pick_a_namespace_context_selector_and_filter():
     assert runner.read_only_rejection("aws", "kubectl get pods -o name | grep -vc Running") == ""
     # To az, -s is --subscription.
     assert runner.read_only_rejection("azure", "vm list -s sub-1 -o tsv") == ""
+
+
+@pytest.mark.parametrize("provider, command", [
+    ("aws", "eks describe-addon-versions --kubernetes-version 1.31 --no-paginate"),
+    ("aws", "cloudwatch get-metric-statistics --namespace AWS/EC2 --end-time 2026-01-01T00:00:00Z"),
+    ("gcp", "bq ls -n 5 --project_id p"),
+    ("gcp", "bq show --format=json --api_version v2 p:d.t"),
+    ("gcp", "gsutil ls -l gs://bucket"),
+    ("gcp", "gsutil du -s gs://bucket"),
+    ("gcp", "run revisions list --service api --region us-central1"),
+    ("aws", "helm list -A -o json"),
+])
+def test_a_read_whose_options_only_resemble_those_is_kept(provider, command):
+    assert runner.read_only_rejection(provider, command) == ""
+
+
+@pytest.mark.parametrize("command, word", [
+    ("s3api get-object --bucket b --key k /home/appuser/.kube/config", "get-object"),
+    ("aws s3api get-object /home/appuser/.kube/config --bucket b --key k", "get-object"),
+    ("s3api get-object-torrent --bucket b --key k out", "get-object-torrent"),
+    # The scan cannot tell an option's value from the service, so it skips neither.
+    ("--region us-east-1 s3api get-object --bucket b --key k out", "get-object"),
+    ("glacier get-job-output --account-id - --vault-name v --job-id j out", "get-job-output"),
+    ("cloudfront get-function --name f out.js", "get-function"),
+    ("apigateway get-export --rest-api-id a --stage-name s --export-type oas30 out.json", "get-export"),
+])
+def test_an_aws_read_that_writes_its_answer_to_a_local_file_is_refused(command, word):
+    # In the heartbeat's pod the file would be there for the next check: a kubeconfig that runs a program.
+    assert runner.read_only_rejection("aws", command) == "'%s' writes what it reads to a local file" % word
+
+
+@pytest.mark.parametrize("command", [
+    "lambda get-function --function-name f",  # cloudfront's get-function writes a file; lambda's does not
+    "s3api get-object-attributes --bucket b --key k --object-attributes ObjectSize",
+    "s3api list-objects-v2 --bucket b --prefix get-objects/",
+    "logs get-log-events --log-group-name g --log-stream-name s",
+])
+def test_an_aws_read_that_only_shares_a_name_with_one_of_those_is_kept(command):
+    assert runner.read_only_rejection("aws", command) == ""
+
+
+def test_the_aws_operations_that_write_a_file_are_the_ones_botocore_streams():
+    session = pytest.importorskip("botocore.session").get_session()
+    from botocore import xform_name
+
+    streamed = {}
+    for service in session.get_available_services():
+        model = session.get_service_model(service)
+        for name in model.operation_names:
+            operation = model.operation_model(name)
+            if operation.has_streaming_output and not operation.has_event_stream_output:
+                streamed.setdefault("s3api" if service == "s3" else service, set()).add(xform_name(name, "-"))
+    missing = {service: sorted(names - runner._AWS_FILE_OPERATIONS.get(service, frozenset()))
+               for service, names in streamed.items() if names - runner._AWS_FILE_OPERATIONS.get(service, frozenset())}
+    assert missing == {}
+
+
+@pytest.mark.parametrize("command, said", [
+    ("bq query --use_legacy_sql=false 'DELETE FROM d.t WHERE true'", "must be a SELECT"),
+    ("bq query --use_legacy_sql=false '/* x */ DELETE FROM d.t WHERE true'", "must be a SELECT"),
+    ("bq query 'DE/**/LETE FROM d.t WHERE true'", "must be a SELECT"),
+    ("bq query 'CALL d.cleanup()'", "must be a SELECT"),
+    ("bq query 'EXPORT DATA OPTIONS(uri=\"gs://b/*\") AS SELECT 1'", "must be a SELECT"),
+    ("bq query 'SELECT 1; DROP TABLE d.t'", "one statement"),
+    ("bq query 'WITH x AS (SELECT 1) DELETE FROM d.t WHERE true'", "must only read: it has the word DELETE"),
+    ("bq query 'WITH x AS (SELECT 1) SELECT * FROM x; ' --nouse_cache", "the SQL in one pair of quotes"),
+    ("bq query 'SELECT 1 FROM (CALL d.p())'", "must only read: it has the word CALL"),
+    ("bq query 'SELECT 1 -- \"\n; DELETE FROM d.t -- \"'", "one statement"),
+    ("bq query --destination_table=d.t2 'SELECT 1'", "may not use --destination_table"),
+    ("bq query --replace=true 'SELECT 1'", "may not use --replace"),
+    ("bq query --schedule='every 1 hours' 'SELECT 1'", "may not use --schedule"),
+    ("bq query -destination_table=d.t2 'SELECT 1'", "may not use -destination_table"),
+    # An option written apart takes the next word, as bq does: the SQL is the word after it.
+    ("bq query --max_rows 'SELECT 1' 'DELETE FROM d.t WHERE true'", "must be a SELECT"),
+    ("bq query --max_rows 'SELECT 1'", "the SQL in one pair of quotes"),
+    ("bq query SELECT 1", "the SQL in one pair of quotes"),
+    ("bq query 'SELECT 1' --use_cache", "the SQL in one pair of quotes"),
+    ("bq ls query 'DELETE FROM d.t WHERE true'", "the SQL in one pair of quotes"),
+])
+def test_a_bq_query_must_be_one_select_that_can_be_read_whole(command, said):
+    # `query` is a read to the classifier whatever the SQL does, and the org policy's own
+    # check does not run when both of its lists are off.
+    assert said in runner.read_only_rejection("gcp", command)
+
+
+@pytest.mark.parametrize("command", [
+    "bq query --use_legacy_sql=false --format=csv 'SELECT COUNT(*) FROM d.t WHERE status = \"delete\"'",
+    "bq --location=US --project_id=p query --nouse_legacy_sql -q 'WITH x AS (SELECT 1 AS n) SELECT n FROM x;'",
+    "bq query --max_rows=1 --parameter=day:DATE:2026-01-01 '(SELECT 1) UNION ALL (SELECT 2)'",
+    "bq --location US query --format json --max_rows 5 'SELECT 1'",
+    "bq query 'WITH late AS (SELECT update_time, `delete` FROM d.t WHERE op = \"drop\") SELECT COUNT(*) FROM late'",
+])
+def test_a_bq_select_is_kept(command):
+    assert runner.read_only_rejection("gcp", command) == ""
 
 
 def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatch):
@@ -261,7 +370,14 @@ def test_a_laptop_with_no_room_puts_the_run_off_instead_of_failing_it(monkeypatc
     monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
         "success": False, "code": "LAPTOP_OFFLINE", "error": "no laptop is online", "return_code": 1,
     }))
-    assert runner.judge(check, "user-1", "check-1").deferred is False
+    closed = runner.judge(check, "user-1", "check-1")
+    assert closed.deferred is False
+    # Marked, so a monitor's heartbeat can skip the check: nothing was sent to a closed laptop.
+    assert (closed.offline, closed.ran, closed.detail) == (True, False, "no laptop is online")
+    monkeypatch.setattr(laptop_tool, "laptop_exec", lambda command, **kwargs: json.dumps({
+        "success": False, "code": "LAPTOP_REFUSED", "error": "refused", "return_code": 1,
+    }))
+    assert runner.judge(check, "user-1", "check-1").offline is False
 
 
 def _runner_with_task_bodies(monkeypatch):

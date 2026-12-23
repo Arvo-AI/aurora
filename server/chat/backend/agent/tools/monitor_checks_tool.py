@@ -6,7 +6,7 @@ run once before it is saved, the way the heartbeat will run it.
 """
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
 
@@ -26,8 +26,9 @@ _NO_USER_CTX = json.dumps({"error": "No user context available."})
 class MonitorCheck(BaseModel):
     name: str = Field(description="A short name, unique in this list.")
     provider: str = Field(default="", description=(
-        "For a command: where it runs, a cloud_exec provider (aws, gcp, azure, ...), or 'onprem_kubectl' "
-        "for a cluster from get_connected_clusters. Leave empty for a tool check."
+        "For a command: where it runs, a cloud_exec provider (aws, gcp, azure, ...), 'onprem_kubectl' "
+        "for a cluster from get_connected_clusters, or 'laptop' for a command you ran with laptop_exec "
+        "(it is skipped while the laptop is closed). Leave empty for a tool check."
     ))
     target: str = Field(default="", description=(
         "For a command: the cluster_id for onprem_kubectl (required). For a cloud provider, optionally the "
@@ -41,8 +42,9 @@ class MonitorCheck(BaseModel):
         "Leave empty for a tool check."
     ))
     tool: str = Field(default="", description=(
-        "In place of a command: the read tool to call, as you called it in this run (query_datadog, "
-        "query_newrelic, elastic_esql, rabbitmq_get_queue, list_incidentio_incidents, ...)."
+        "In place of a command: the read-only tool to call, as you called it in this run (query_datadog, "
+        "query_newrelic, elastic_esql, rabbitmq_get_queue, list_incidentio_incidents, ..., or "
+        "mcp_call_tool for a read tool of a connected MCP server, with its server, tool and arguments as args)."
     ))
     args: Dict[str, Any] = Field(default_factory=dict, description=(
         "The tool's arguments, as you passed them. A span of time is given relative to now (-1h, "
@@ -98,12 +100,18 @@ def _writer_run() -> Optional[Tuple[str, str]]:
 
 
 def _fixer_run() -> Optional[Dict[str, str]]:
-    """{action_id, study_mark, saved, fix} when this session is the fixer of a check, else None."""
+    """{action_id, study_mark, fix} when this session is a fixer, else None. *fix* is its token."""
     meta = _checks_meta()
     if not monitor_fixer.is_fixer(meta):
         return None
-    run = {k: meta.get(k) for k in ("action_id", "study_mark", "saved", "fix")}
+    run = {k: meta.get(k) for k in ("action_id", "study_mark", "fix")}
     return run if all(isinstance(v, str) and v for v in run.values()) else None
+
+
+def _names(key: str) -> List[str]:
+    """The names under *key* of this fixer's trigger: `names` it was given, `off` those that went off."""
+    names = _checks_meta().get(key)
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
 def _gate_refusal(user_id: str, check: Dict[str, Any]) -> str:
@@ -130,7 +138,7 @@ def _run_all(user_id: str, action_id: str, checks: List[Dict[str, Any]]):
     pod = monitor_checks.pod_id(action_id)
     try:
         for check in checks:
-            # A tool check runs no command. Its tool is one of the read tools (services/detection/tool_check.py).
+            # A tool check runs no command. Its tool is a read-only one (services/detection/tool_check.py).
             why = "" if check.get("tool") else _gate_refusal(user_id, check)
             if why:
                 refused.append({"name": check["name"], "why": why})
@@ -206,17 +214,27 @@ def save_monitor_checks(checks: Optional[List[Any]] = None, user_id: Optional[st
 
 # --- the fixer's tool ----------------------------------------------------------------------------
 
-_NOT_FIXER = json.dumps({"error": "Only the run Aurora starts to fix a monitor's check can change it."})
+_NOT_FIXER = json.dumps({"error": "Only the run Aurora starts to fix a monitor's checks can change them."})
+
+
+REPLACE, REMOVE, WAS_RIGHT, ADD = "replace", "remove", "was_right", "add"
 
 
 class FixMonitorCheckArgs(BaseModel):
+    name: str = Field(description="The name of the check, one of those you were given. For add: a new name.")
+    action: Literal["replace", "remove", "was_right", "add"] = Field(description=(
+        "replace: put the corrected check in its place. remove: take the check away. was_right: for a "
+        "check that went off, it was right and the run missed something, so the monitor looks again. "
+        "add: a new check, for something important that no check covers."
+    ))
     check: Optional[MonitorCheck] = Field(default=None, description=(
-        "The corrected check, which takes the old one's place and keeps its name. "
-        "Leave it out to remove the check."
+        "For replace: the corrected check. It takes the old one's place and keeps its name. "
+        "For add: the new check."
     ))
 
 
-def _tried_fix(user_id: str, action_id: str, name: str, check: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+def _tried_fix(user_id: str, action_id: str, name: str, check: Any,
+               went_off: bool) -> Tuple[Optional[Dict[str, Any]], str]:
     """The corrected check, run once before it is saved: (the check, "") or (None, the error to return)."""
     raw = check.model_dump() if isinstance(check, BaseModel) else dict(check)
     raw["name"] = name
@@ -230,14 +248,60 @@ def _tried_fix(user_id: str, action_id: str, name: str, check: Any) -> Tuple[Opt
         return None, json.dumps({"error": "The check could not be run. Try again."})
     if not_run:
         return None, json.dumps({"error": "Not saved.", "refused": not_run})
-    if off:
+    if off and went_off:
+        # One that could not run before may be off now: the monitor's run then looks.
         return None, json.dumps({"error": "It is off right now, when the run found nothing wrong, so it was not "
-                                          "saved. Correct it, remove the check, or leave it.", "off_now": off})
+                                          "saved. Correct it, remove the check, or say it was right.",
+                                 "off_now": off})
     return kept[0], ""
 
 
-def fix_monitor_check(check: Optional[Any] = None, user_id: Optional[str] = None, **_kwargs) -> str:
-    """Replace or remove the one check this fixer was started for."""
+def _changed(run: Dict[str, str], user_id: str, name: str, action: str, check: Any) -> str:
+    """Do what the fixer asked for one of its checks. The answer it is given."""
+    action_id, went_off = run["action_id"], name in _names("off")
+    if action == WAS_RIGHT:
+        if not went_off:
+            return json.dumps({"error": "was_right is for a check that went off. This one could not run: "
+                                        "replace it, remove it, or leave it."})
+        done = monitor_fixer.was_right(user_id, action_id, run["study_mark"], run["fix"], name)
+        said = {"was_right": name, "note": "Its strike is cleared and the monitor will look again."}
+    else:
+        new_check = None
+        if action == REPLACE:
+            if check is None:
+                return json.dumps({"error": "replace needs the corrected check."})
+            new_check, error = _tried_fix(user_id, action_id, name, check, went_off)
+            if error:
+                return error
+        done = monitor_fixer.replace(user_id, action_id, run["study_mark"], run["fix"], name, new_check)
+        said = {"replaced" if new_check else "removed": name}
+    if not done:
+        return json.dumps({"error": "This monitor's checks or sentence changed since you were started, or the "
+                                    "check is gone, so nothing was changed for it."})
+    return json.dumps(said)
+
+
+def _added(run: Dict[str, str], user_id: str, name: str, check: Any) -> str:
+    """Add a check the fixer found missing. The answer it is given."""
+    if check is None:
+        return json.dumps({"error": "add needs the new check."})
+    # Refused when it is off right now: nothing is known to be wrong.
+    new_check, error = _tried_fix(user_id, run["action_id"], name, check, True)
+    if error:
+        return error
+    try:
+        done = monitor_fixer.add(user_id, run["action_id"], run["study_mark"], run["fix"], new_check)
+    except monitor_checks.OrgFull:
+        return json.dumps({"error": "There is no room for another check. Remove one first, or leave it."})
+    if not done:
+        return json.dumps({"error": "Not added: a check already has that name, or this monitor's checks or "
+                                    "sentence changed since you were started."})
+    return json.dumps({"added": new_check["name"]})
+
+
+def fix_monitor_check(name: str = "", action: str = "", check: Optional[Any] = None,
+                      user_id: Optional[str] = None, **_kwargs) -> str:
+    """Replace or remove one of the checks this fixer was started for, say it was right, or add a missing one."""
     if not user_id:
         return _NO_USER_CTX
     if not monitor_checks.enabled():
@@ -245,18 +309,15 @@ def fix_monitor_check(check: Optional[Any] = None, user_id: Optional[str] = None
     run = _fixer_run()
     if run is None:
         return _NOT_FIXER
-    action_id, name = run["action_id"], run["fix"]
-    new_check = None
-    if check is not None:
-        new_check, error = _tried_fix(user_id, action_id, name, check)
-        if error:
-            return error
+    given = _names("names")
+    if action not in (REPLACE, REMOVE, WAS_RIGHT, ADD):
+        return json.dumps({"error": "action is replace, remove, was_right or add."})
+    if action != ADD and name not in given:
+        return json.dumps({"error": "You were not given a check with that name. Yours: %s." % ", ".join(given)})
     try:
-        changed = monitor_fixer.replace(user_id, action_id, run["study_mark"], run["saved"], name, new_check)
+        if action == ADD:
+            return _added(run, user_id, name, check)
+        return _changed(run, user_id, name, action, check)
     except Exception:
-        logger.exception("%s Could not change a check of monitor %s", _LOG, sanitize(action_id))
+        logger.exception("%s Could not change a check of monitor %s", _LOG, sanitize(run["action_id"]))
         return json.dumps({"error": "The check could not be changed. Try again."})
-    if not changed:
-        return json.dumps({"error": "This monitor's checks or sentence changed since its run started, so nothing "
-                                    "was changed. Stop."})
-    return json.dumps({"replaced" if new_check else "removed": name})

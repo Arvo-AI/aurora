@@ -13,7 +13,11 @@ import pytest
 
 from services.detection import STATUS_ERROR, STATUS_FAIL, STATUS_PASS
 from services.detection import execution
-from services.detection.tool_check import READ_TOOLS, describe, problem, reading
+from chat.backend.agent.orchestrator.select_skills import _TOOL_METADATA
+from services.detection.tool_check import describe, problem, reading
+
+# The tools marked as only ever reading, in the agent's one tool table.
+READ_TOOLS = {name for name, meta in _TOOL_METADATA.items() if meta.get("read_only")}
 
 _TOOLS_DIR = pathlib.Path(__file__).resolve().parents[3] / "chat" / "backend" / "agent" / "tools"
 
@@ -30,6 +34,8 @@ def _registered_tool_names():
         for node in ast.walk(ast.parse(source.read_text())):
             if isinstance(node, ast.Tuple) and len(node.elts) >= 2:
                 value = node.elts[1]
+            elif isinstance(node, ast.Call) and len(node.args) >= 2:
+                value = node.args[1]  # the Notion tools: _spec(func, name, schema, description)
             elif isinstance(node, ast.keyword) and node.arg == "name":
                 value = node.value
             else:
@@ -42,23 +48,39 @@ def _registered_tool_names():
 def test_every_read_tool_is_a_tool_the_agent_has():
     # A renamed tool would leave a name here that no check could ever call.
     assert READ_TOOLS - _registered_tool_names() == set()
+    # Stored webhook events, not the alerts' state now: after a resolve the old row still reads alerting.
+    assert "grafana_list_alerts" not in READ_TOOLS
+    assert len(READ_TOOLS) > 70
+
+
+def test_a_tool_marked_read_only_is_never_one_marked_as_mutating():
+    assert [name for name in READ_TOOLS if _TOOL_METADATA[name].get("mutates")] == []
 
 
 @pytest.mark.parametrize("tool", [
     "cloudflare_action", "jira_add_comment", "jira_create_issue", "post_slack_message",
     "search_splunk",  # SPL can write: `| outputlookup`, `| delete`
-    "mcp_call_tool",  # read-only only by the MCP server's own word, and a check repeats unattended
-    "cloud_exec", "terminal_exec", "on_prem_kubectl", "write_memory", "trigger_rca", "save_monitor_checks",
+    "spinnaker_rca", "bitbucket_pipelines",  # one of their actions starts a pipeline
+    "mcp_list_tools",  # it reads no platform
+    # A command is a check through the command guard, never through its runner.
+    "cloud_exec", "terminal_exec", "on_prem_kubectl", "laptop_exec", "tailscale_ssh",
+    "write_memory", "list_memories", "web_search", "trigger_rca", "save_monitor_checks",
     "a_tool_added_next_year",
 ])
-def test_a_tool_that_can_write_or_that_nobody_has_looked_at_is_not_a_check(tool):
+def test_a_tool_that_can_write_or_that_nobody_has_marked_is_not_a_check(tool):
     assert problem(tool, {}, "").startswith("%s cannot be a check" % tool)
+
+
+@pytest.mark.parametrize("tool", ["query_datadog", "github_rca", "sqlserver_run_query", "notion_search",
+                                  "query_sentry", "mcp_call_tool"])
+def test_a_tool_marked_read_only_can_be_a_check(tool):
+    assert problem(tool, {}, "") == ""
 
 
 @pytest.mark.parametrize("args, said", [
     ({"user_id": "someone-else"}, "args must not set user_id"),
     ({"session_id": "s", "user_id": "u2"}, "args must not set session_id, user_id"),
-    ({"state": "alerting"}, ""),  # a filter of grafana_list_alerts, not Aurora's
+    ({"state": "alerting"}, ""),  # a tool's own filter, not Aurora's
     (["live"], "args must be an object"),
     ({"q": "x" * 4001}, "args must be at most 4000 characters as JSON"),
     ({"q": float("nan")}, ""),  # json.dumps writes NaN; the tool's schema decides
@@ -91,11 +113,42 @@ def test_the_path_picks_the_value_and_a_list_is_one_line_per_item(raw, path, rea
 @pytest.mark.parametrize("raw, said", [
     ('{"error": "Datadog is not connected"}', "Datadog is not connected"),
     ('{"error": true, "message": "rate limited"}', "rate limited"),
+    # An MCP call that was refused says which rule refused it.
+    ('{"error": "read_only_mode", "detail": "\'drop\' writes, and Ask mode is read-only."}',
+     "read_only_mode: 'drop' writes, and Ask mode is read-only."),
     ("not json", "the tool's answer is not JSON, so path cannot be applied"),
-    ('{"x": "%s"}' % ("a" * 2_000_000), "the tool's answer is over 2000000 characters: narrow its args"),
+    # Named: pytest prints a case's values as its name, and CI spent 30 minutes on each 2 MB line.
+    pytest.param('{"x": "%s"}' % ("a" * 2_000_000), "the tool's answer is over 2000000 characters: narrow its args",
+                 id="an answer over the limit"),
 ])
 def test_an_answer_that_is_an_error_or_cannot_be_searched_is_never_read_as_healthy(raw, said):
     assert reading(raw, "length(x)") == ("", said)
+
+
+@pytest.mark.parametrize("answer, said", [
+    # One broker of several is down: the path would count only the ones that answered.
+    ({"results_by_account": {"b1": {"nodes": []}, "b2": {"error": "connection refused"}}}, "b2: connection refused"),
+    # Every result was dropped for its size, so count reads 0.
+    ({"success": True, "results": [], "count": 0, "truncated_all": True}, "the tool's results were too large"),
+])
+def test_an_answer_with_part_of_it_missing_is_never_read_as_healthy(answer, said):
+    output, error = reading(json.dumps(answer), "length(@)")
+    assert output == ""
+    assert error.startswith(said)
+
+
+def test_a_selected_string_is_read_as_the_string_it_is():
+    # Not as the list it spells.
+    assert reading(json.dumps({"message": "[1,2]"}), "message") == ("[1,2]", "")
+
+
+def test_each_item_of_a_selected_list_is_one_line_that_counts():
+    from services.detection.assertion import evaluate
+
+    output, error = reading(json.dumps({"entries": ["db", "first\nsecond", "", {"a": 1}]}), "entries")
+    assert error == ""
+    assert output.split("\n") == ["db", '"first\\nsecond"', '""', '{"a": 1}']
+    assert evaluate({"expect": "lines", "op": "eq", "value": 4}, output).status == STATUS_PASS
 
 
 def test_a_path_that_would_fill_the_servers_memory_runs_apart_and_fails(monkeypatch):
@@ -202,6 +255,23 @@ def test_calls_past_their_limit_hold_their_place_until_they_end(offered, monkeyp
     assert execution.judge(_CHECK, "u1", "c1").status == STATUS_PASS
 
 
+def test_a_tool_set_that_does_not_load_in_time_could_not_run(offered, monkeypatch):
+    # The first build loads the user's MCP servers, and one of those can hang.
+    monkeypatch.setattr(execution, "_TOOLS_SECONDS", 1)
+    offered.tool = _Tool("{}")
+    monkeypatch.setattr(execution, "_read_tool", lambda *args: time.sleep(2) or offered.tool)
+    verdict = execution.judge(_CHECK, "u1", "c1", timeout=1)
+    assert (verdict.status, verdict.ran) == (STATUS_ERROR, False)
+    assert verdict.detail == "the tools did not load within 1s"
+    # Once loaded, the tool is not called for an answer nobody waits for, and its place is given back.
+    deadline = time.monotonic() + 5
+    while not execution._tool_calls.acquire(blocking=False):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    execution._tool_calls.release()
+    assert offered.tool.calls == []
+
+
 def test_args_the_tool_refuses_are_named_without_their_value(offered):
     from pydantic import BaseModel, ValidationError
 
@@ -264,3 +334,37 @@ def test_the_tool_set_is_the_users_read_only_one_and_the_callers_context_comes_b
     finally:
         for field in ("user_id", "session_id", "mode", "state"):
             cloud_utils._set_ctx(field, None)
+
+
+def test_an_mcp_check_is_called_under_the_rules_of_a_monitors_run(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    asked = {}
+
+    class Named:
+        def __init__(self, name):
+            self.name = name
+
+    def get_custom_mcp_tools(user_id, **rules):
+        asked.update(rules, user_id=user_id)
+        return [Named("mcp_list_tools"), Named("mcp_call_tool")]
+
+    cloud_tools = ModuleType("chat.backend.agent.tools.cloud_tools")
+    cloud_tools.run_async_in_thread = object()
+    mcp_tools = ModuleType("chat.backend.agent.tools.custom_mcp_tools")
+    mcp_tools.get_custom_mcp_tools = get_custom_mcp_tools
+    for module in (cloud_tools, mcp_tools):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    assert execution._read_tool("mcp_call_tool", "u1", "detection-check-c1").name == "mcp_call_tool"
+    # In the background a tool that needs a person's yes is refused, and in Ask mode one that is not a read.
+    assert asked == {"user_id": "u1", "is_background": True, "mode": "ask",
+                     "run_async_in_thread": cloud_tools.run_async_in_thread}
+
+
+def test_a_tools_error_that_reads_like_lost_access_did_not_reach_what_it_reads(offered):
+    offered.tool = _Tool(json.dumps({"error": "401 Unauthorized"}))
+    assert execution.judge(_CHECK, "u1", "c1").ran is False
+    offered.tool = _Tool(json.dumps({"error": "no incident with that id"}))
+    assert execution.judge(_CHECK, "u1", "c1").ran is True

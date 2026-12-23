@@ -359,17 +359,7 @@ def watch_access():
         access.resolve_recovered(cur, org_id)
         conn.commit()
         for provider, checks, detail in access.providers_gone_blind(cur, org_id):
-            # Claim first and commit: two workers must not both send the message.
-            claim = access.open_alert(cur, org_id, provider, detail)
-            conn.commit()
-            if not claim:
-                continue
-            if access.tell_installer(user_id, provider, checks, detail):
-                access.mark_delivered(cur, org_id, provider, claim)
-            else:
-                # Not delivered (no Slack, send failed): let a later pass try again.
-                access.release_alert(cur, org_id, provider, claim)
-            conn.commit()
+            access.announce(cur, conn, user_id, org_id, provider, checks, detail)
 
     _for_each_org(_watch, "watching access")
 

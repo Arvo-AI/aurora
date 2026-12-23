@@ -9,7 +9,24 @@ import { formatTimeAgo } from '@/lib/utils/time-format';
 import { LIST_ROW, LIST_ROW_HOVER, RowText } from '@/components/ui/list';
 import { PriorityTag, Tag } from '@/components/ui/tag';
 import { COL, Field, HEALTH_LABEL, HEALTH_TONES, type Health } from './row';
-import { NOTIFY_MAKER_OPTIONS, notifyMakerHelp, notifyMakerOf, type NotifyMaker, type Question } from './types';
+import { NOTIFY_MAKER_OPTIONS, notifyMakerHelp, notifyMakerOf, type NotifyMaker, type Question, type StartedBy } from './types';
+
+/** Why the latest run started before it was due: "Started early by the check orders_ready." */
+function startedBy(by: StartedBy): string {
+  const names = by.checks.join(', ');
+  const noun = by.checks.length === 1 ? 'check' : 'checks';
+  if (by.second_look) return 'Started for a second look: a check went off, and the run before this one found nothing.';
+  if (by.recovered) return `Started early because the ${noun} ${names} read healthy again.`;
+  if (names) return `Started early by the ${noun} ${names}.`;
+  if (by.lost?.length) return `Started early because its checks could not reach ${by.lost.join(', ')}.`;
+  return 'Started early by a check.';
+}
+
+const CHECK_STATES = {
+  off: { label: 'Off', tone: 'amber', title: 'It went off and started a run. It can start another once it has read healthy again.' },
+  broken: { label: "Can't run", tone: 'amber', title: 'It could not run the last two times or more. Aurora tries to repair it, and says so when the connection it reads through is lost.' },
+  paused: { label: 'Paused', tone: 'zinc', title: 'It started two runs that found nothing wrong, so it no longer starts runs.' },
+} as const;
 
 /** The health a monitor counts as in the Status filter and in sorting. */
 export function questionHealth(q: Question): Health {
@@ -198,6 +215,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             </Field>
             <Field label="Latest result">
               {q.answer ?? 'No result yet'}
+              {q.started_by && <span className="block text-zinc-500">{startedBy(q.started_by)}</span>}
               {q.session_id && (
                 <>
                   {' '}
@@ -208,6 +226,25 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
               )}
             </Field>
             <Field label="Set up by">{q.maker ?? 'Unknown'}</Field>
+            {q.checks.length > 0 && (
+              <div className="sm:col-span-2">
+                <Field label={`Checks (${q.checks.length})`}>
+                  <span className="mb-1.5 block text-zinc-500">
+                    Read-only commands Aurora runs every 15 minutes between this monitor&apos;s runs. One that goes off starts a run early.
+                  </span>
+                  <ul className="flex flex-wrap gap-x-4 gap-y-1.5">
+                    {q.checks.map((c) => (
+                      <li key={c.name} className="flex items-center gap-1.5">
+                        <span className={c.state === 'paused' ? 'text-zinc-500' : ''}>{c.name}</span>
+                        {c.state !== 'ok' && (
+                          <Tag tone={CHECK_STATES[c.state].tone} title={CHECK_STATES[c.state].title}>{CHECK_STATES[c.state].label}</Tag>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </Field>
+              </div>
+            )}
             <Field label="Slack message to the person who set it up">
               <Select
                 value={notify}

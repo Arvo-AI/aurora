@@ -1,8 +1,7 @@
 """A monitor's checks: the writer that writes them, and the tool it saves them with (DEV-1880, step 1)."""
 import json
-import sys
 from contextlib import contextmanager
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,6 +36,14 @@ def test_checks_are_on_by_default_and_off_with_their_own_switch(monkeypatch):
     assert not monitor_checks.enabled()
 
 
+@pytest.mark.parametrize("value, count", [(None, 25), ("40", 40), ("0", 1), ("900", 50), ("many", 25)])
+def test_an_install_may_set_how_many_checks_a_monitor_has_within_what_a_heartbeat_can_run(monkeypatch, value, count):
+    monkeypatch.delenv("MONITOR_CHECKS_MAX", raising=False)
+    if value is not None:
+        monkeypatch.setenv("MONITOR_CHECKS_MAX", value)
+    assert monitor_checks._env_count("MONITOR_CHECKS_MAX", 25, 50) == count
+
+
 def test_the_legacy_checks_switch_does_not_turn_them_off(monkeypatch):
     monkeypatch.setenv("DETECTION_CHECKS_ENABLED", "false")
     assert monitor_checks.enabled()
@@ -55,6 +62,13 @@ def test_the_mark_is_the_one_the_monitors_study_is_saved_under():
 
 # --- what the writer may save --------------------------------------------------------------------
 
+def test_a_read_on_a_laptop_can_be_a_check():
+    check, problem = monitor_checks.clean_command(
+        _check(provider="laptop", target="", command="kubectl get pods -n shop -o name"))
+    assert problem == ""
+    assert (check["provider"], check["command"]) == ("laptop", "kubectl get pods -n shop -o name")
+
+
 def test_a_read_with_a_healthy_answer_is_kept():
     check, problem = monitor_checks.clean_command(_check())
     assert problem == ""
@@ -68,7 +82,9 @@ def test_a_read_with_a_healthy_answer_is_kept():
 @pytest.mark.parametrize("changed, said", [
     ({"command": "delete deployment orders-worker -n shop"}, "not read-only"),
     ({"command": "get pods -n shop -w"}, "answer once"),
-    ({"provider": "laptop"}, "not a laptop"),
+    # A laptop takes a whole command with no shell, and only its own read-only ones.
+    ({"provider": "laptop", "command": "kubectl get pods -n shop | wc -l"}, "runs with no shell"),
+    ({"provider": "laptop", "command": "kubectl delete pod web -n shop"}, "not read-only"),
     ({"target": ""}, "cluster_id"),
     ({"op": "about"}, "op for a number"),
     ({"name": ""}, "name"),
@@ -229,13 +245,16 @@ Choose them across everything connected that bears on the person's sentence, not
 Save them with save_monitor_checks. It runs every command once. One that cannot run is refused.
 One that is off right now is reported back: correct its healthy answer, unless what it shows is a
 real problem. Calling it again replaces the whole list, so send the full corrected list.
-Change nothing, and do not open an incident: the monitor's own run does that."""
+Change nothing, open no incident and give no new verdict: the one above stands."""
 
 
 def test_the_writer_is_given_the_specs_prompt_word_for_word_and_told_a_check_may_call_a_tool():
     prompt = monitor_checks.writer_prompt(" Check for security failures or security breaches.\n", "STUDY TEXT\n")
-    assert prompt.startswith(_SPEC_PROMPT + "\n\n")
-    assert prompt[len(_SPEC_PROMPT):] == (
+    # It is a step of the monitor's own run, after its verdict: one line says so, and the verdict
+    # reader takes nothing from that line on.
+    lead = "One more step, now that your verdict above is given and recorded.\nIt is about what the person asked you to watch:\n\n"
+    assert prompt.startswith(lead + _SPEC_PROMPT + "\n\n")
+    assert prompt[len(lead) + len(_SPEC_PROMPT):] == (
         "\n\nA command can also be one call of a read tool you used in this run (Datadog, New Relic, Elastic,"
         "\nRabbitMQ, an incident platform, ...): give its tool, args and a path to the one value it reads.")
 
@@ -275,7 +294,7 @@ def test_a_tool_check_that_writes_or_could_never_be_read_is_refused_before_it_ru
 # --- starting the writer -------------------------------------------------------------------------
 
 _ACTION = {"id": "a1", "name": "Security", "instructions": "Check for security failures",
-           "trigger_config": {"monitor": True}, "enabled": True}
+           "trigger_config": {"monitor": True}, "enabled": True, "owner": "u1"}
 
 
 @pytest.fixture
@@ -289,61 +308,46 @@ def rig(monkeypatch):
 
     monkeypatch.setattr(monitor_checks, "_org_cursor", org_cursor)
     rig = SimpleNamespace(cur=cur, conn=conn, action=dict(_ACTION), study="STUDY", claimed=True)
-    monkeypatch.setattr(monitor_checks, "load_action", lambda c, org_id, action_id: rig.action)
+    monkeypatch.setattr(monitor_checks, "load_action", lambda c, org_id, action_id, lock=False: rig.action)
     monkeypatch.setattr(monitor_checks, "saved_study", lambda user_id, action: rig.study)
     monkeypatch.setattr(monitor_checks, "_claim", lambda c, org_id, action_id, mark: rig.claimed)
-    task = ModuleType("chat.background.task")
-    task.is_background_chat_allowed = MagicMock(return_value=True)
-    task.create_background_chat_session = MagicMock(return_value="s1")
-    task.run_background_chat = MagicMock()
-    monkeypatch.setitem(sys.modules, "chat.background.task", task)
-    rig.task = task
     return rig
 
 
-def test_a_studied_monitor_with_no_checks_gets_its_writer(rig):
-    assert monitor_checks.after_monitor_run("u1", "a1") == "s1"
-    meta = {"source": "monitor_checks", "action_id": "a1", "study_mark": monitor_checks.study_mark(_ACTION)}
-    rig.task.create_background_chat_session.assert_called_once_with(
-        user_id="u1", title="Checks: Security", trigger_metadata=meta, org_id="org-1",
-    )
-    sent = rig.task.run_background_chat.delay.call_args.kwargs
-    assert sent["trigger_metadata"] == meta
-    assert sent["mode"] == "ask"
-    assert sent["send_notifications"] is False
-    assert sent["rail_text"] == "Check for security failures"
-    assert sent["initial_message"].startswith("Check for security failures\n\n----- study -----\nSTUDY\n")
+def test_a_studied_monitor_with_no_checks_is_given_the_step_that_writes_them(rig):
+    prompt, meta = monitor_checks.after_monitor_run("u1", "a1")
+    assert meta == {"source": "monitor_checks", "action_id": "a1", "study_mark": monitor_checks.study_mark(_ACTION)}
+    assert prompt == monitor_checks.writer_prompt("Check for security failures", "STUDY")
+    rig.conn.commit.assert_called()
 
 
-@pytest.mark.parametrize("what", ["not a monitor", "paused during its run", "not studied",
-                                  "already has checks or a writer", "switched off"])
-def test_no_writer_starts_when_there_is_nothing_to_write(rig, monkeypatch, what):
+@pytest.mark.parametrize("what", ["not a monitor", "paused during its run", "run by someone else", "not studied",
+                                  "already has checks or a writer", "switched off",
+                                  "runs as often as its checks would", "its org has no room"])
+def test_no_step_is_given_when_there_is_nothing_to_write(rig, monkeypatch, what):
     if what == "paused during its run":
         rig.action["enabled"] = False
+    elif what == "run by someone else":
+        # Its checks run as its owner, so the checks are written in its owner's run.
+        rig.action["owner"] = "u2"
     elif what == "not a monitor":
         rig.action["trigger_config"] = {"interval_seconds": 3600}
     elif what == "not studied":
         rig.study = None
+    elif what == "runs as often as its checks would":
+        rig.action["trigger_config"] = {"monitor": True, "interval_seconds": 900}
+    elif what == "its org has no room":
+        monkeypatch.setattr(monitor_checks, "_org_room", lambda cur, org_id, action_id: 0)
     elif what == "already has checks or a writer":
         rig.claimed = False
     else:
         monkeypatch.setenv("MONITOR_CHECKS_ENABLED", "false")
-    assert monitor_checks.after_monitor_run("u1", "a1") == ""
-    rig.task.run_background_chat.delay.assert_not_called()
+    assert monitor_checks.after_monitor_run("u1", "a1") is None
 
 
-def test_a_writer_that_could_not_start_leaves_the_monitor_to_try_again_after_its_next_run(rig):
-    rig.task.is_background_chat_allowed.return_value = False
-    assert monitor_checks.after_monitor_run("u1", "a1") == ""
-    sql = rig.cur.execute.call_args.args[0]
-    assert sql.startswith("DELETE FROM monitor_checks")
-    rig.conn.commit.assert_called()
-
-
-def test_a_failure_to_start_the_writer_never_reaches_the_monitor_run(rig):
-    rig.task.run_background_chat.delay.side_effect = RuntimeError("broker down")
-    assert monitor_checks.after_monitor_run("u1", "a1") == ""
-    assert rig.cur.execute.call_args.args[0].startswith("DELETE FROM monitor_checks")
+def test_a_failure_to_give_the_step_never_reaches_the_monitor_run(rig, monkeypatch):
+    monkeypatch.setattr(monitor_checks, "_claim", MagicMock(side_effect=RuntimeError("database down")))
+    assert monitor_checks.after_monitor_run("u1", "a1") is None
 
 
 def test_the_claim_takes_a_row_only_for_a_new_study_or_a_writer_gone_quiet():
@@ -423,7 +427,7 @@ def test_a_tool_check_runs_no_command_so_the_command_gate_is_not_asked(tool):
 
 def test_nothing_is_saved_when_no_check_could_run(tool):
     tool.verdicts = {"a": Verdict(STATUS_ERROR, detail="denied", ran=False)}
-    answer = _save(tool, [_check(name="a"), _check(name="b", provider="laptop")])
+    answer = _save(tool, [_check(name="a"), _check(name="b", command="delete pod web")])
     assert answer["error"] == "None of these checks could be saved."
     assert len(answer["refused"]) == 2
     assert tool.saved == []

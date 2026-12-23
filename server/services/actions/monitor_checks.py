@@ -1,19 +1,20 @@
 """A monitor's checks: read-only commands and read tool calls Aurora runs with no model between the monitor's runs.
 
-After a monitor has studied what it watches (monitor_study.py), a background run
-of its own, the writer, reads the person's sentence and the study and saves up
-to 25 checks, each with the answer it gives while healthy
-(save_monitor_checks). The writer is not a run of the monitor: it has no
-action_runs row, so it is never shown as one and never moves the schedule.
+After a monitor has studied what it watches (monitor_study.py), its run writes
+them itself: once its verdict is given and recorded, the same conversation gets
+one more step, on the main model, in which it saves up to 25 checks, each with
+the answer it gives while healthy (save_monitor_checks). It has just looked at
+everything, so it does not look again. The step is called the writer below.
 
 The checks decide when the monitor's run looks. They never decide what it
-sees: no run that gives a verdict is told about them.
+sees: a run is told about them only after its verdict, and the step changes
+neither the verdict nor the run's row.
 
 One row per monitor in monitor_checks. Its study_mark is the mark its study is
 saved under, so a new sentence, which gets a new study, gets new checks:
-    writing  a writer was started for this study
-    ready    the writer saved at least one check
-    none     the writer finished and saved none; the monitor runs on its schedule only
+    writing  a run was given the step for this study
+    ready    it saved at least one check
+    none     the step ended with none saved; the monitor runs on its schedule only
 """
 import json
 import logging
@@ -22,7 +23,8 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from services.actions.monitor_study import saved_study, study_title
-from services.actions.monitor_verdict import MONITOR_MODE, is_monitor, monitors_are_actions
+from services.actions.schedule import stored_interval
+from services.actions.monitor_verdict import CHECKS_STEP, MONITOR_MODE, is_monitor, monitors_are_actions
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -36,16 +38,27 @@ SAVE_TOOL = "save_monitor_checks"
 
 STATE_WRITING, STATE_READY, STATE_NONE = "writing", "ready", "none"
 
-MAX_CHECKS = 25
-# Across all of an org's monitors, as for the legacy checks (detection store.MAX_ACTIVE_CHECKS_PER_ORG):
-# every heartbeat runs on the shared detection queue, so one org cannot fill it.
-MAX_CHECKS_PER_ORG = 200
 # How often the checks run. A check that reads a span of time reads at least this much.
 HEARTBEAT_SECONDS = 900
 # How long one check may take, when it is saved and on every heartbeat.
 CHECK_TIMEOUT_SECONDS = 15
-# A writer started at most twice for one study: once, and again if the first
-# left its row writing for an hour (a worker that died).
+
+
+def _env_count(name: str, default: int, most: int) -> int:
+    """A whole number from 1 to *most* set by the install, or *default*."""
+    try:
+        return min(max(int(os.getenv(name) or default), 1), most)
+    except ValueError:
+        return default
+
+
+# Per monitor. No more than a heartbeat can run one after another, each to its limit, before the next is due.
+MAX_CHECKS = _env_count("MONITOR_CHECKS_MAX", 25, HEARTBEAT_SECONDS // CHECK_TIMEOUT_SECONDS - 10)
+# Across all of an org's monitors (40 full ones): every heartbeat runs on the shared
+# detection queue, so one org cannot fill it.
+MAX_CHECKS_PER_ORG = _env_count("MONITOR_CHECKS_MAX_PER_ORG", 1000, 10000)
+# The step is given at most twice for one study: once, and again if the first
+# left its row writing for an hour (it failed, or its worker died).
 MAX_TRIES = 2
 _STUCK_MINUTES = 60
 
@@ -75,6 +88,9 @@ def pod_id(action_id: str) -> str:
 
 def writer_prompt(sentence: str, study: str) -> str:
     return "\n".join([
+        CHECKS_STEP,
+        "It is about what the person asked you to watch:",
+        "",
         sentence.strip(),
         "",
         "----- study -----",
@@ -100,7 +116,7 @@ def writer_prompt(sentence: str, study: str) -> str:
         "Save them with save_monitor_checks. It runs every command once. One that cannot run is refused.",
         "One that is off right now is reported back: correct its healthy answer, unless what it shows is a",
         "real problem. Calling it again replaces the whole list, so send the full corrected list.",
-        "Change nothing, and do not open an incident: the monitor's own run does that.",
+        "Change nothing, open no incident and give no new verdict: the one above stands.",
         "",
         # Not in the spec: checks were commands only when it was written.
         "A command can also be one call of a read tool you used in this run (Datadog, New Relic, Elastic,",
@@ -131,7 +147,6 @@ def clean_command(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     The command must be one the read-only classifier takes, answer once, and,
     when it reads a span of time, read at least the time between heartbeats.
     """
-    from services.detection import PROVIDER_LAPTOP
     from services.detection.store import command_problem
 
     name = _clean(raw.get("name"))
@@ -145,9 +160,6 @@ def clean_command(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     provider = _clean(raw.get("provider")).lower()
     if not provider:
         return None, "provider is required"
-    if provider == PROVIDER_LAPTOP:
-        # A laptop is online only some of the time: its checks could not run on most heartbeats.
-        return None, "a check runs on a connected cluster or a cloud provider, not a laptop"
     target = _clean(raw.get("target"))
     if len(target) > _MAX_TARGET:
         return None, "target must be at most %d characters" % _MAX_TARGET
@@ -239,16 +251,29 @@ def parse_json(value: Any) -> Any:
     return value
 
 
-def load_action(cur, org_id: str, action_id: str) -> Optional[Dict[str, Any]]:
+def load_action(cur, org_id: str, action_id: str, lock: bool = False) -> Optional[Dict[str, Any]]:
+    """The action, or None. *lock*: it cannot be edited, paused or deleted until the caller commits."""
     cur.execute(
-        "SELECT id, name, instructions, trigger_config, enabled FROM actions WHERE id = %s AND org_id = %s",
+        "SELECT id, name, instructions, trigger_config, enabled, created_by FROM actions "
+        "WHERE id = %s AND org_id = %s" + (" FOR SHARE" if lock else ""),
         (action_id, org_id),
     )
     row = cur.fetchone()
     if not row:
         return None
     return {"id": str(row[0]), "name": row[1], "instructions": row[2] or "",
-            "trigger_config": parse_json(row[3]), "enabled": row[4]}
+            "trigger_config": parse_json(row[3]), "enabled": row[4], "owner": str(row[5] or "")}
+
+
+def is_on(action: Optional[Dict[str, Any]]) -> bool:
+    """Whether the action is there, enabled, and a monitor that checks could start sooner.
+
+    Not one that runs at least as often as its checks would.
+    """
+    if not (action and action["enabled"] and is_monitor(action["trigger_config"])):
+        return False
+    interval = stored_interval(action["trigger_config"].get("interval_seconds"))
+    return interval is None or interval > HEARTBEAT_SECONDS
 
 
 # The row is taken for a new writer when it is for another study, or when its writer
@@ -260,7 +285,9 @@ _CLAIM_SQL = """
     SET tries = CASE WHEN monitor_checks.study_mark = EXCLUDED.study_mark
                      THEN monitor_checks.tries + 1 ELSE 1 END,
         study_mark = EXCLUDED.study_mark, state = 'writing', commands = '[]'::jsonb,
-        seen = '[]'::jsonb, strikes = '{}'::jsonb, beats = 0, beat_at = NULL, updated_at = NOW()
+        seen = '[]'::jsonb, strikes = '{}'::jsonb, errors = '{}'::jsonb, to_fix = '{}'::jsonb,
+        lost = '[]'::jsonb, look_again = FALSE, fixing = NULL, fixing_at = NULL, beat_at = NULL,
+        updated_at = NOW()
     WHERE monitor_checks.study_mark <> EXCLUDED.study_mark
        OR (monitor_checks.state = 'writing'
            AND monitor_checks.updated_at < NOW() - %s * INTERVAL '1 minute'
@@ -289,6 +316,12 @@ WHERE org_id = %s AND state = %s AND action_id <> %s
 """
 
 
+def _org_room(cur, org_id: str, action_id: str) -> int:
+    """How many checks the org's other monitors leave for this one."""
+    cur.execute(_ORG_COUNT_SQL, (org_id, STATE_READY, action_id))
+    return max(0, MAX_CHECKS_PER_ORG - int(cur.fetchone()[0]))
+
+
 def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) -> bool:
     """Replace the monitor's checks with *checks*. False when its sentence was changed, or the monitor deleted, meanwhile.
 
@@ -296,23 +329,25 @@ def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) 
     """
     with _org_cursor(user_id, "save") as (cur, conn, org_id):
         # The row keeps the old mark until the monitor's next run, so ask the monitor itself.
-        action = load_action(cur, org_id, action_id)
-        if action is None or study_mark(action) != mark:
+        # Locked, so neither can change under this save: a pause that follows drops what it saved.
+        action = load_action(cur, org_id, action_id, lock=True)
+        if not is_on(action) or study_mark(action) != mark:
+            conn.commit()
             return False
         # One save at a time per org, so two writers cannot both take the last room.
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("monitor_checks:" + org_id,))
-        cur.execute(_ORG_COUNT_SQL, (org_id, STATE_READY, action_id))
-        room = max(0, MAX_CHECKS_PER_ORG - int(cur.fetchone()[0]))
+        room = _org_room(cur, org_id, action_id)
         if len(checks) > room:
             conn.commit()  # nothing was written; this ends the lock
             raise OrgFull(room)
         cur.execute(
             """UPDATE monitor_checks
                SET commands = %s::jsonb, state = %s, seen = '[]'::jsonb, strikes = '{}'::jsonb,
-                   updated_at = NOW()
-               WHERE action_id = %s AND org_id = %s AND study_mark = %s AND state IN (%s, %s)
+                   errors = '{}'::jsonb, to_fix = '{}'::jsonb, lost = '[]'::jsonb, look_again = FALSE,
+                   fixing = NULL, fixing_at = NULL, updated_at = NOW()
+               WHERE action_id = %s AND org_id = %s AND study_mark = %s
                RETURNING 1""",
-            (json.dumps(checks), STATE_READY, action_id, org_id, mark, STATE_WRITING, STATE_READY),
+            (json.dumps(checks), STATE_READY, action_id, org_id, mark),
         )
         saved = cur.fetchone() is not None
         conn.commit()
@@ -322,41 +357,46 @@ def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) 
 _DROP_IF_OFF_SQL = """
 DELETE FROM monitor_checks m USING actions a
 WHERE m.action_id = %s AND a.id = m.action_id AND a.org_id = m.org_id
-  AND NOT (a.enabled AND COALESCE(a.trigger_config->>'monitor', '') = 'true')
+  AND NOT (a.enabled AND COALESCE(a.trigger_config->>'monitor', '') = 'true'
+           AND NOT (a.trigger_config->>'interval_seconds' ~ '^[0-9]+$'
+                    AND (a.trigger_config->>'interval_seconds')::numeric <= %s))
 """
 
 
 def drop_if_off(cur, action_id: str) -> None:
-    """Drop the checks of a monitor that is paused or is no longer a monitor.
+    """Drop the checks of a monitor that is paused, is no longer a monitor, or now runs as often as they would.
 
     They would not run, and they would hold room under MAX_CHECKS_PER_ORG. Once it is
     on again, its next run writes new ones. The caller commits.
     """
-    cur.execute(_DROP_IF_OFF_SQL, (action_id,))
+    cur.execute(_DROP_IF_OFF_SQL, (action_id, HEARTBEAT_SECONDS))
 
 
 def writer_finished(user_id: str, action_id: str, mark: str) -> None:
-    """A writer ended with success. If it saved nothing, the monitor has none. Never raises."""
+    """The step that writes the checks ended well. If it saved nothing, the monitor has none. Never raises.
+
+    Unless the org had no room for any: then the row goes, and a run that finds room is given the step.
+    """
     try:
         with _org_cursor(user_id, "finished") as (cur, conn, org_id):
-            cur.execute(
-                "UPDATE monitor_checks SET state = %s, updated_at = NOW() "
-                "WHERE action_id = %s AND org_id = %s AND study_mark = %s AND state = %s",
-                (STATE_NONE, action_id, org_id, mark, STATE_WRITING),
-            )
+            where = "WHERE action_id = %s AND org_id = %s AND study_mark = %s AND state = %s"
+            row = (action_id, org_id, mark, STATE_WRITING)
+            if _org_room(cur, org_id, action_id):
+                cur.execute("UPDATE monitor_checks SET state = %s, updated_at = NOW() " + where, (STATE_NONE,) + row)
+            else:
+                cur.execute("DELETE FROM monitor_checks " + where, row)
             conn.commit()
     except Exception:
         logger.exception("%s Could not record the end of the writer of monitor %s", _LOG, sanitize(action_id))
 
 
-# --- starting the writer -------------------------------------------------------------------------
+# --- the fixer's run, and the step that writes the checks ----------------------------------------
 
 def start_run(user_id: str, org_id: str, action: Dict[str, Any], title: str, prompt: str,
               meta: Dict[str, Any]) -> str:
-    """Start a background run of the writer's kind for *action*. Its session id, or '' at the owner's cap.
+    """Start a background run for *action* that is not a run of the monitor. Its session id, or '' at the owner's cap.
 
-    The writer and the fixer are such runs: read-only, not a run of the monitor, and
-    nothing is sent to anyone when they end.
+    The fixer is such a run: read-only, on the main model, and nothing is sent to anyone when it ends.
     """
     from chat.background.task import (
         create_background_chat_session,
@@ -380,52 +420,43 @@ def start_run(user_id: str, org_id: str, action: Dict[str, Any], title: str, pro
     return session_id
 
 
-def _start_writer(user_id: str, org_id: str, action: Dict[str, Any], study: str, mark: str) -> str:
-    """Start the writer. Its session id, or '' when it did not start."""
-    return start_run(user_id, org_id, action, "Checks", writer_prompt(action["instructions"], study),
-                     {"study_mark": mark})
+def after_monitor_run(user_id: str, action_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """A monitor run ended with success: (the step's prompt, its trigger metadata) when it is to write
+    the checks of its study, else None. Never raises.
 
-
-def after_monitor_run(user_id: str, action_id: str) -> str:
-    """A monitor run ended with success: start its writer if its study has no checks yet. Never raises.
-
-    So a new monitor gets checks after its study, one that already exists after
-    its next run, and an edited sentence new ones after its new study.
-    Returns the writer's session id, or ''.
+    So a new monitor gets checks at the end of its study, one that already exists at the end
+    of its next run, and an edited sentence new ones after its new study. The row is taken
+    here: the caller runs the step and calls writer_finished when it ended well. One that
+    failed leaves its row writing, and a run an hour later is given the step again.
     """
     if not enabled() or not action_id:
-        return ""
+        return None
     try:
         with _org_cursor(user_id, "find") as (cur, _conn, org_id):
             action = load_action(cur, org_id, action_id)
-        if not action or not action["enabled"] or not is_monitor(action["trigger_config"]):
-            # Paused while this run was going: a paused monitor gets no checks.
-            return ""
+        if not is_on(action):
+            # Paused while this run was going, or it runs as often as its checks would: no checks.
+            return None
+        if action["owner"] != str(user_id):
+            # Someone else ran it by hand. Its checks run as its owner, so its owner's run writes them.
+            return None
         study = saved_study(user_id, action)
         if not study:
-            return ""
+            return None
         mark = study_mark(action)
         with _org_cursor(user_id, "claim") as (cur, conn, org_id):
-            claimed = _claim(cur, org_id, action_id, mark)
+            # Locked and read again: a pause or an edit that came first leaves nothing to claim
+            # for this study, and one that comes after waits, then drops the row.
+            # No step for an org with no room: it could save nothing.
+            locked = load_action(cur, org_id, action_id, lock=True)
+            claimed = (is_on(locked) and study_mark(locked) == mark
+                       and _org_room(cur, org_id, action_id) > 0 and _claim(cur, org_id, action_id, mark))
             conn.commit()
         if not claimed:
-            return ""
-        session_id = ""
-        try:
-            session_id = _start_writer(user_id, org_id, action, study, mark)
-        finally:
-            if not session_id:
-                # Not started (rate limit or a failure): the next run tries again.
-                with _org_cursor(user_id, "unclaim") as (cur, conn, org_id):
-                    cur.execute(
-                        "DELETE FROM monitor_checks WHERE action_id = %s AND org_id = %s "
-                        "AND study_mark = %s AND state = %s",
-                        (action_id, org_id, mark, STATE_WRITING),
-                    )
-                    conn.commit()
-        if session_id:
-            logger.info("%s Writer started for monitor %s", _LOG, sanitize(action_id))
-        return session_id
+            return None
+        logger.info("%s Monitor %s writes its checks", _LOG, sanitize(action_id))
+        return (writer_prompt(action["instructions"], study),
+                {"source": SOURCE, "action_id": action["id"], "study_mark": mark})
     except Exception:
-        logger.exception("%s Could not start the writer of monitor %s", _LOG, sanitize(action_id))
-        return ""
+        logger.exception("%s Could not give monitor %s the step that writes its checks", _LOG, sanitize(action_id))
+        return None

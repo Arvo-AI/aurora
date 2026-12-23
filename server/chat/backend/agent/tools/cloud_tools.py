@@ -1086,7 +1086,7 @@ def get_cloud_tools():
     is_monitor_request = getattr(state_context, 'is_monitor_request', False) if state_context else False
     is_question_look = (getattr(state_context, 'trigger_source', None) == 'monitor_question') if state_context else False
     # The writer of a monitor's checks (services/actions/monitor_checks.py) is the only run given its tool.
-    # Its fixer (services/actions/monitor_fixer.py) is that kind of run, marked with the check it fixes,
+    # Its fixer (services/actions/monitor_fixer.py) is that kind of run, marked with a token of its own,
     # and gets the fixer's tool in its place.
     from services.actions.monitor_checks import SOURCE as _CHECKS_SOURCE
     from services.actions.monitor_fixer import is_fixer
@@ -2334,9 +2334,10 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             if is_check_fixer:
                 _func, _name, _schema = _mct.fix_monitor_check, FIX_TOOL, _mct.FixMonitorCheckArgs
                 _description = (
-                    "Only for the run Aurora starts to fix one of a monitor's checks: replace that check "
-                    "with a corrected one, or remove it by sending no check. A replacement is run once "
-                    "first and is not saved if it cannot run or is off right now."
+                    "Only for the run Aurora starts to fix a monitor's checks. Call it once for each check "
+                    "you were given, by name: replace it with a corrected one, remove it, or say it was "
+                    "right. It can also add a check for something no check covers. A new or corrected "
+                    "check is run once first and is not saved if it cannot run."
                 )
             else:
                 _func, _name, _schema = _mct.save_monitor_checks, _monitor_checks.SAVE_TOOL, _mct.SaveMonitorChecksArgs

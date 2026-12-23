@@ -192,6 +192,9 @@ def test_a_save_that_would_take_the_org_past_its_cap_saves_nothing(db, monkeypat
     ("UPDATE actions SET name = 'Renamed'", True),
     ("UPDATE actions SET enabled = false", False),
     ("UPDATE actions SET trigger_config = '{\"interval_seconds\": 3600}'", False),
+    # It now runs as often as its checks would.
+    ("UPDATE actions SET trigger_config = '{\"monitor\": true, \"interval_seconds\": 900}'", False),
+    ("UPDATE actions SET trigger_config = '{\"monitor\": true, \"interval_seconds\": 1800}'", True),
 ])
 def test_a_paused_monitor_or_an_action_that_is_no_longer_one_loses_its_checks(db, change, kept):
     _claim(db)
@@ -227,13 +230,22 @@ def test_a_finished_writer_with_nothing_saved_leaves_none_and_one_that_saved_sta
     _claim(db)
     mc.writer_finished(db.a_user, db.action, db.old)
     assert _row(db)["state"] == "none"
-    assert mc.save(db.a_user, db.action, db.old, [_CHECK]) is False
+    # Another step of the same study still holds the row, and may save.
+    assert mc.save(db.a_user, db.action, db.old, [_CHECK])
+    assert _row(db)["state"] == "ready"
 
     _new_sentence(db)
     _claim(db, db.new)
     assert mc.save(db.a_user, db.action, db.new, [_CHECK])
     mc.writer_finished(db.a_user, db.action, db.new)
     assert _row(db)["state"] == "ready"
+
+
+def test_a_writer_that_ended_with_the_org_full_gives_the_row_back_for_when_there_is_room(db, monkeypatch):
+    _claim(db)
+    monkeypatch.setattr(mc, "MAX_CHECKS_PER_ORG", 0)
+    mc.writer_finished(db.a_user, db.action, db.old)
+    assert _row(db) is None
 
 
 def test_an_old_writer_finishing_does_not_close_the_new_ones_row(db):
@@ -244,27 +256,19 @@ def test_an_old_writer_finishing_does_not_close_the_new_ones_row(db):
     assert _row(db)["state"] == "writing"
 
 
-def test_a_writer_that_could_not_start_gives_the_row_back(db, monkeypatch):
+def test_the_step_is_given_for_the_monitor_as_it_is_now_and_once(db, monkeypatch):
     monkeypatch.setattr(mc, "saved_study", lambda user_id, action: "STUDY")
-    tried = []
-    monkeypatch.setattr(mc, "_start_writer", lambda *args: tried.append(_row(db)["state"]) or "")
-    assert mc.after_monitor_run(db.a_user, db.action) == ""
-    assert tried == ["writing"]
-    assert _row(db) is None
-
-
-def test_the_writer_is_started_for_the_monitor_as_it_is_now(db, monkeypatch):
-    started = []
-    monkeypatch.setattr(mc, "saved_study", lambda user_id, action: "STUDY")
-    monkeypatch.setattr(mc, "_start_writer",
-                        lambda user_id, org_id, action, study, mark: started.append((org_id, action["instructions"], mark)) or "s1")
-    assert mc.after_monitor_run(db.a_user, db.action) == "s1"
+    prompt, meta = mc.after_monitor_run(db.a_user, db.action)
     action = {"id": db.action, "instructions": "Tell me if orders stop"}
-    assert started == [(db.a_org, "Tell me if orders stop", mc.study_mark(action))]
-    assert _row(db)["study_mark"] == mc.study_mark(action)
-    # Its next run finds the row taken.
-    assert mc.after_monitor_run(db.a_user, db.action) == ""
-    assert len(started) == 1
+    assert meta == {"source": "monitor_checks", "action_id": db.action, "study_mark": mc.study_mark(action)}
+    assert "Tell me if orders stop\n\n----- study -----\nSTUDY\n" in prompt
+    assert (_row(db)["state"], _row(db)["study_mark"]) == ("writing", mc.study_mark(action))
+    # Its next run finds the row taken: a step that failed is given again only after an hour.
+    assert mc.after_monitor_run(db.a_user, db.action) is None
+    db.cur.execute("UPDATE monitor_checks SET updated_at = NOW() - INTERVAL '61 minutes'")
+    assert mc.after_monitor_run(db.a_user, db.action) is not None
+    db.cur.execute("UPDATE monitor_checks SET updated_at = NOW() - INTERVAL '61 minutes'")
+    assert mc.after_monitor_run(db.a_user, db.action) is None  # twice for one study, no more
 
 
 def test_deleting_the_monitor_deletes_its_checks(db):
@@ -283,7 +287,8 @@ def as_app_role(db):
     if not db.cur.fetchone():
         db.cur.execute("CREATE ROLE %s NOLOGIN NOSUPERUSER NOBYPASSRLS" % _PROBE_ROLE)
     db.cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON monitor_checks TO %s" % _PROBE_ROLE)
-    db.cur.execute("GRANT SELECT ON actions TO %s" % _PROBE_ROLE)
+    # UPDATE, as the app's own role has: a save locks the action's row (FOR SHARE).
+    db.cur.execute("GRANT SELECT, UPDATE ON actions TO %s" % _PROBE_ROLE)
     _claim(db)
     mc.save(db.a_user, db.action, db.old, [_CHECK])
     db.cur.execute("SET LOCAL ROLE %s" % _PROBE_ROLE)
@@ -326,14 +331,11 @@ def test_another_org_cannot_take_the_row_over(as_app_role):
 def test_a_run_naming_another_orgs_monitor_starts_and_saves_nothing_even_without_rls(db, monkeypatch):
     # The test's database user bypasses RLS: this is the org_id in each query on its own.
     _claim(db)
-    started = []
     monkeypatch.setattr(mc, "saved_study", lambda user_id, action: "STUDY")
-    monkeypatch.setattr(mc, "_start_writer", lambda *args: started.append(args) or "s1")
     db.state["org"] = db.b_org
-    assert mc.after_monitor_run(db.b_user, db.action) == ""
+    assert mc.after_monitor_run(db.b_user, db.action) is None
     assert mc.save(db.b_user, db.action, db.old, [{"name": "x"}]) is False
     mc.writer_finished(db.b_user, db.action, db.old)
-    assert started == []
     db.state["org"] = db.a_org
     row = _row(db)
     assert (row["state"], row["commands"]) == ("writing", [])

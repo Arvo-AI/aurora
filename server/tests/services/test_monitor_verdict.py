@@ -77,6 +77,20 @@ def test_final_assistant_text_takes_last_bot_message_with_text():
     assert verdict_from_messages(messages) == ("ok", "new")
 
 
+def test_the_step_that_writes_the_checks_is_not_the_runs_answer():
+    from services.actions.monitor_checks import writer_prompt
+    messages = [
+        {"sender": "user", "text": "Tell me if orders stop"},
+        {"sender": "bot", "text": "Orders flow.\nVERDICT: OK orders were placed."},
+        {"sender": "user", "text": writer_prompt("Tell me if orders stop", "STUDY")},
+        {"sender": "bot", "text": "Saved 12 checks.\nVERDICT: PROBLEM not a verdict"},
+    ]
+    assert verdict_from_messages(messages) == ("ok", "orders were placed.")
+    # A person's own message that only quotes the line is an ordinary message.
+    messages[2] = {"sender": "bot", "text": messages[2]["text"]}
+    assert verdict_from_messages(messages)[0] == "problem"
+
+
 def test_malformed_messages():
     assert verdict_from_messages(None) == (None, None)
     assert verdict_from_messages("not a list") == (None, None)

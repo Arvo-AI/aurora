@@ -339,7 +339,7 @@ def rig(monkeypatch):
 
 
 def _dispatch(rig, config):
-    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch shop", "Watch the shop", "ask", config)
+    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch shop", "Watch the shop", "ask", config, True)
     executor.dispatch_action("a1", "u1", None)
     return rig.task.run_background_chat.delay.call_args.kwargs["initial_message"]
 
