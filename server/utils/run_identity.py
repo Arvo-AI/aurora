@@ -51,7 +51,7 @@ def session_is_auroras(cursor, session_id: Optional[str]) -> bool:
 # what started an action is on its run, what opened an incident on the incident.
 # ``ui_state`` can be edited by the chat's owner, so a run that only says there
 # what started it (a pull request review, a prediscovery) stays the person's, and
-# so does a postmortem, whose run doesn't say.
+# so do a postmortem and a monitor's incident, which don't say.
 BACKFILL_SQL = """
     UPDATE chat_sessions cs SET started_by_aurora = TRUE
     WHERE EXISTS (
@@ -62,5 +62,5 @@ BACKFILL_SQL = """
        OR EXISTS (
             SELECT 1 FROM incidents i
             WHERE i.aurora_chat_session_id::text = cs.id AND i.org_id = cs.org_id
-              AND i.source_type <> 'chat')
+              AND i.source_type NOT IN ('chat', 'monitor'))
 """

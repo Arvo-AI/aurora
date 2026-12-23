@@ -78,6 +78,7 @@ def test_backfill_uses_only_what_the_server_recorded(cur):
     action_run(session(False), {"source": "schedule"}, org="o2")
     incident(session(True, claims="chat"), "grafana")
     incident(session(False), "chat")
+    incident(session(False), "monitor")                                # doesn't say who ran it
     incident(session(False), "grafana", org="o2")
     cur.execute(BACKFILL_SQL)
     cur.execute("SELECT id, started_by_aurora FROM chat_sessions")
