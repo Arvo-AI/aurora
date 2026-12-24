@@ -144,3 +144,16 @@ def test_an_incident_the_agent_opens_belongs_to_who_started_its_run(monkeypatch,
 
     trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
     assert json.loads(cur.execute.call_args.args[1][-1])["by_aurora"] is by_aurora
+    assert "access_as" not in _incident_metadata(cur)
+
+    # A guest's limit is kept on the incident, where a continuation reads it.
+    from utils.auth import connector_access
+    monkeypatch.setattr(connector_access, "load_grants", lambda _uid: [])
+    with connector_access.pin_sender_access("u1", "general_viewer"):
+        trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
+    assert _incident_metadata(cur)["access_as"] == "general_viewer"
+
+
+def _incident_metadata(cur):
+    insert = [c.args[1] for c in cur.execute.call_args_list if "INSERT INTO incidents" in c.args[0]][-1]
+    return json.loads(insert[-1])

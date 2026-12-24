@@ -465,3 +465,42 @@ def test_an_unreadable_unfinished_state_raises_so_the_summary_retries(monkeypatc
     monkeypatch.setattr(summarization, "db_pool", pool)
     with pytest.raises(RuntimeError):
         summarization._read_unfinished_state(INCIDENT, USER)
+
+
+@pytest.mark.parametrize("access_as, roles", [("general_viewer", ["viewer"]), (None, None)])
+def test_the_recurrence_check_keeps_the_runs_connector_limit(monkeypatch, access_as, roles):
+    """It uses connectors too, in a task that did not inherit the run's limit."""
+    from chat.background import summarization
+    from services.correlation import recurrence_agent
+    from utils.auth import connector_access
+    from utils.notifications import dispatcher
+
+    citations = MagicMock()
+    citations.return_value.extract_citations_from_session.return_value = []
+    citations.return_value.merge_citations.return_value = []
+    plan = SimpleNamespace(unfinished_reason=None, include_recorded_steps=False, keeps_earlier_report=False)
+    for name, value in {
+        "_fetch_incident_basics": lambda *a, **k: {
+            "source_type": "chat", "alert_title": "t", "severity": "high", "service": "s"},
+        "_read_unfinished_state": lambda *a: (None, 0),
+        "_plan_summary": lambda *a: plan,
+        "CitationExtractor": citations,
+        "_build_summary_prompt_with_chat": lambda **k: "prompt",
+        "_completed_report_text": lambda _r: "report",
+    }.items():
+        monkeypatch.setattr(summarization, name, value)
+    for name in ("_fetch_chat_transcript", "_fetch_fix_suggestions", "_fetch_agent_reasoning",
+                 "_fetch_reviewed_conclusion", "create_chat_model", "tracked_invoke", "_update_incident_summary",
+                 "db_pool", "set_rls_context"):
+        monkeypatch.setattr(summarization, name, MagicMock(return_value=None), raising=False)
+    monkeypatch.setattr("utils.hooks.get_hook", lambda _n: lambda *_a: (True, ""))
+    monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _u: "org-1")
+    monkeypatch.setattr(dispatcher, "notify_investigation_completed", MagicMock())
+    monkeypatch.setattr(connector_access, "load_grants", lambda _u: [])
+    seen = []
+    monkeypatch.setattr(recurrence_agent, "run_recurrence_check",
+                        lambda **_k: seen.append(connector_access.pinned_roles()))
+
+    summarization.generate_incident_summary_from_chat.run(INCIDENT, USER, SESSION, access_as=access_as)
+    assert seen == [roles]
+    assert connector_access.pinned_roles() is None

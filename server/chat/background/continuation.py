@@ -101,7 +101,8 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
 
     The caller has already checked that *requested_by* may write incidents in
     *org_id*; RLS scopes the claim (and its undo) to that same org. Runs as the incident's
-    owner, like the original RCA, so it uses the same connectors and session.
+    owner, like the original RCA, so it uses the same connectors and session. An
+    RCA that was limited to what a general viewer may use stays limited to it.
     Raises ContinueRefused when the investigation cannot be continued.
     """
     # A refusal is raised after the connection is released: raised inside, the
@@ -114,14 +115,15 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
                 # The row lock makes two clicks start one continuation, not two.
                 cursor.execute(
                     """SELECT user_id, aurora_chat_session_id, aurora_status, status,
-                              rca_unfinished_reason, rca_continuations, aurora_summary, alert_title
+                              rca_unfinished_reason, rca_continuations, aurora_summary, alert_title,
+                              alert_metadata->>'access_as'
                        FROM incidents WHERE id = %s FOR UPDATE""",
                     (incident_id,),
                 )
                 row = cursor.fetchone()
             session_status = None
             if row:
-                owner_id, session_id, aurora_status, status, reason, used, report, alert = row
+                owner_id, session_id, aurora_status, status, reason, used, report, alert, access_as = row
                 refusal = _refusal(status, aurora_status, reason, session_id, used)
                 if refusal is None:
                     # A follow-up chat may be running in the session right now.
@@ -164,12 +166,15 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
 
     from chat.background.task import run_background_chat
 
+    trigger_metadata = {"source": CONTINUE_SOURCE, "requested_by": requested_by}
+    if access_as == "general_viewer":
+        trigger_metadata["access_as"] = access_as
     try:
         run_background_chat.delay(
             user_id=owner_id,
             session_id=str(session_id),
             initial_message=continuation_prompt(reason, report, alert),
-            trigger_metadata={"source": CONTINUE_SOURCE, "requested_by": requested_by},
+            trigger_metadata=trigger_metadata,
             incident_id=incident_id,
             # The started card would announce a new investigation; the finished
             # report updates the existing card instead (see task.py).

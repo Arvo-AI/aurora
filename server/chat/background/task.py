@@ -920,6 +920,7 @@ def run_background_chat(
                         announce_completion=owns_rca,
                         include_recorded_steps=is_continued,
                         finishes_rca=owns_rca,
+                        access_as=(trigger_metadata or {}).get("access_as"),
                     )
                 except Exception:
                     logger.exception("[BackgroundChat] Failed to enqueue post-RCA summarization for incident %s", incident_id)
@@ -1998,6 +1999,7 @@ async def _execute_background_chat(
                     announce_completion=owns_rca,
                     include_recorded_steps=is_continuation(trigger_metadata),
                     finishes_rca=owns_rca,
+                    access_as=(trigger_metadata or {}).get("access_as"),
                 )
             except Exception as e:
                 logger.exception("[BackgroundChat] Failed to enqueue post-RCA summarization")

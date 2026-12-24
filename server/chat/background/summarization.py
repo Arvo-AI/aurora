@@ -902,6 +902,7 @@ def generate_incident_summary_from_chat(
     unfinished_reason: Optional[str] = None,
     include_recorded_steps: bool = False,
     finishes_rca: bool = False,
+    access_as: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Regenerate incident summary after RCA using the RCA chat transcript with citations.
 
@@ -913,6 +914,9 @@ def generate_incident_summary_from_chat(
     include_recorded_steps: also cite every tool call recorded for the
     incident, not only those in this session's context. Set for a continuation,
     whose context holds only its own run.
+
+    access_as: the run's own limit on connectors. The recurrence check, which
+    can use connectors too, keeps it.
 
     unfinished_reason: set when the RCA was stopped before it finished
     (a key of UNFINISHED_REASONS). The summary then covers the partial evidence
@@ -1147,12 +1151,14 @@ def generate_incident_summary_from_chat(
             }
         try:
             from services.correlation.recurrence_agent import run_recurrence_check
-            recurrence_outcome = run_recurrence_check(
-                incident_id=incident_id,
-                user_id=user_id,
-                session_id=session_id,
-                decision_point="after",
-            )
+            from utils.auth.connector_access import pin_sender_access
+            with pin_sender_access(user_id, access_as):
+                recurrence_outcome = run_recurrence_check(
+                    incident_id=incident_id,
+                    user_id=user_id,
+                    session_id=session_id,
+                    decision_point="after",
+                )
         except Exception:
             logger.exception(
                 f"{_LOG_PREFIX} Recurrence check failed for {incident_id}; proceeding to notify"
