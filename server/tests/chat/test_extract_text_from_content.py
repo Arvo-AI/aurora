@@ -76,6 +76,7 @@ def test_non_string_non_list_content_is_stringified():
     {"type": "thinking", "thinking": "", "signature": "abc"},
     {"type": "redacted_thinking", "data": "abc"},
     {"type": "reasoning_content", "reasoning_content": {"text": "hm", "signature": "abc"}},
+    {"type": "reasoning_content", "reasoning_content": {"redacted_content": "abc"}},
 ])
 def test_signed_thinking_is_dropped_from_a_continued_chat(signed):
     text = {"type": "text", "text": "Looking at the disk."}

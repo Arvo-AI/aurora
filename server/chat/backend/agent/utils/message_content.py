@@ -96,5 +96,5 @@ def _is_signed_thinking(block: Any) -> bool:
     kind = block.get("type")
     if kind == "reasoning_content":  # Bedrock Converse
         inner = block.get("reasoning_content")
-        return isinstance(inner, dict) and bool(inner.get("signature"))
+        return isinstance(inner, dict) and bool(inner.get("signature") or inner.get("redacted_content"))
     return kind == "redacted_thinking" or (kind == "thinking" and bool(block.get("signature")))
