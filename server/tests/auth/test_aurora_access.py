@@ -70,6 +70,19 @@ def test_a_slack_guest_is_still_a_viewer(rules):
         assert ca.may_use("u1", "aws") is False
 
 
+def test_a_look_into_something_said_in_a_channel_sees_what_any_member_may(rules):
+    from services.detection.chat_intake import _meta
+    from utils.run_identity import started_by_aurora
+
+    meta = _meta({"id": "r1"})
+    assert started_by_aurora(meta) is True  # the audit log still names Aurora
+    with ca.pin_run_access("u1", meta):
+        assert ca.pinned_roles() == ["viewer"]
+        assert ca.running_as_aurora() is False
+        assert ca.may_use("u1", "aws") is False
+        assert ca.may_use("u1", "github") is True
+
+
 def test_a_failed_rule_read_denies(rules, monkeypatch):
     def fail(*_a):
         raise ca.GrantLoadError("down")

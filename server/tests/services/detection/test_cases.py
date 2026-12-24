@@ -107,11 +107,17 @@ def test_a_case_opened_on_a_later_try_still_says_who_ran_the_check(monkeypatch, 
 def test_an_incident_confirmed_from_a_chat_report_is_auroras(monkeypatch):
     from chat.backend.agent.tools import trigger_rca_tool
     from services.detection import chat_intake
+    from utils.auth import connector_access
 
-    rca = MagicMock(return_value='{"incident_id": "i1"}')
+    seen = []
+    rca = MagicMock(side_effect=lambda **_k: seen.append(connector_access.pinned_roles()) or '{"incident_id": "i1"}')
     monkeypatch.setattr(trigger_rca_tool, "trigger_rca", rca)
+    monkeypatch.setattr(connector_access, "load_grants", lambda _uid: [])
     assert chat_intake.open_incident({"id": "r1", "claim": "checkout is slow"}, "u1", "o1", "", "", "", "") == "i1"
     assert rca.call_args.kwargs["by_aurora"] is True
+    # A retry opens it outside the look, where nothing else limits it.
+    assert seen == [["viewer"]]
+    assert connector_access.pinned_roles() is None
 
 
 @pytest.mark.parametrize("run, internal, by_aurora", [

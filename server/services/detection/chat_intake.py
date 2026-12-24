@@ -561,7 +561,8 @@ def _tie(user_id: str, org_id: str, report_id: str, session_id: Optional[str]) -
 
 
 def _meta(report: Dict[str, Any]) -> Dict[str, Any]:
-    return {"source": "detection_chat_report", "report_id": report["id"]}
+    # What it finds may be posted in the channel, so it sees only what any member may see.
+    return {"source": "detection_chat_report", "report_id": report["id"], "access_as": "general_viewer"}
 
 
 def _open_session(investigator: str, org_id: str, report: Dict[str, Any]) -> Optional[str]:
@@ -619,19 +620,22 @@ def open_incident(report: Dict[str, Any], user_id: str, org_id: str, asset: str,
     import json
 
     from chat.backend.agent.tools.trigger_rca_tool import trigger_rca
+    from utils.auth.connector_access import pin_sender_access
 
     try:
-        raw = trigger_rca(
-            issue_description=incident_description(report["claim"], asset, summary),
-            title=(title or "Reported in chat: %s" % report["claim"])[:200],
-            service=asset or "unknown",
-            severity=severity if severity in _SEVERITIES else "medium",
-            user_id=user_id,
-            expected_org_id=org_id,
-            # Stable: a retry after a crash finds the same incident.
-            dedupe_key="detection-report:%s" % report["id"],
-            by_aurora=True,  # nobody asked for the look that confirmed it
-        )
+        # The investigation keeps the look's access, also on a retry outside the look.
+        with pin_sender_access(user_id, "general_viewer"):
+            raw = trigger_rca(
+                issue_description=incident_description(report["claim"], asset, summary),
+                title=(title or "Reported in chat: %s" % report["claim"])[:200],
+                service=asset or "unknown",
+                severity=severity if severity in _SEVERITIES else "medium",
+                user_id=user_id,
+                expected_org_id=org_id,
+                # Stable: a retry after a crash finds the same incident.
+                dedupe_key="detection-report:%s" % report["id"],
+                by_aurora=True,  # nobody asked for the look that confirmed it
+            )
         result = json.loads(raw)
     except Exception:
         logger.exception("%s Failed to open an incident for report %s", _LOG, sanitize(report["id"]))
