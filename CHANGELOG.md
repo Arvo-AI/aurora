@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A new monitor gets its checks again on Claude models that refuse a changed
+  conversation ("The block is bound to a different conversation"). Aurora no
+  longer sends Claude's signed thinking back when it continues a chat, so a
+  follow-up message cannot fail this way either.
+
 ## [1.5.40] - 2026-12-21
 
 ### Upgrade notes

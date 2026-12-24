@@ -18,6 +18,7 @@ from chat.backend.agent.utils.cache_control import (
 )
 from chat.backend.agent.utils.usage_normalizer import NormalizedUsage, normalize_usage
 from chat.backend.agent.prompt.prompt_builder import build_prompt_segments, assemble_system_prompt_parts, register_prompt_cache_breakpoints
+from chat.backend.agent.utils.message_content import without_signed_thinking
 from chat.backend.agent.utils.llm_usage_tracker import LLMUsageTracker, LLMUsage
 from services.memory.injector import MemoryPrefetch
 import time
@@ -856,6 +857,7 @@ class Agent:
                     if isinstance(msg, HumanMessage):
                         chat_history.append(msg)
                     elif isinstance(msg, AIMessage):
+                        msg = msg.model_copy(update={"content": without_signed_thinking(msg.content)})
                         if hasattr(msg, 'tool_calls') and msg.tool_calls:
                             # Preserve the full AIMessage so tool_call ids are kept
                             chat_history.append(msg)
