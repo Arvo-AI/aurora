@@ -339,7 +339,7 @@ def rig(monkeypatch):
 
 
 def _dispatch(rig, config):
-    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch shop", "Watch the shop", "ask", config)
+    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch shop", "Watch the shop", "ask", config, True)
     executor.dispatch_action("a1", "u1", None)
     return rig.task.run_background_chat.delay.call_args.kwargs["initial_message"]
 
@@ -359,3 +359,35 @@ def test_a_run_still_starts_when_its_incidents_cannot_be_read(rig):
     rig.raised.side_effect = RuntimeError("database gone")
     assert "## Incidents" not in _dispatch(rig, {"monitor": True})
     rig.task.run_background_chat.delay.assert_called_once()
+
+
+@pytest.mark.parametrize("source_type, charged", [("monitor", False), ("chat", True)])
+def test_a_monitors_incident_takes_no_second_background_slot(monkeypatch, source_type, charged):
+    # Its run took one. Charged again, a failure that wakes many monitors at once loses incidents.
+    import importlib
+
+    from chat.backend.agent.tools import trigger_rca_tool
+    from utils.db.connection_pool import db_pool
+
+    # The module the code's own import gets, which another test may have replaced.
+    task = importlib.import_module("chat.background.task")
+    asked = []
+    monkeypatch.setattr(task, "is_background_chat_allowed", lambda user_id: asked.append(user_id) or False)
+    monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid: "org-a")
+    reached = []
+
+    def connection():
+        reached.append(True)
+        raise RuntimeError("stop before the incident is written")
+
+    monkeypatch.setattr(db_pool, "get_admin_connection", connection)
+    result = json.loads(trigger_rca_tool.trigger_rca(
+        issue_description="checkout is down", user_id="user-1", expected_org_id="org-a",
+        source_type=source_type, dedupe_key="monitor-run:r1",
+    ))
+    assert asked == (["user-1"] if charged else [])
+    assert bool(reached) is not charged
+    if charged:
+        assert "Rate limited" in result["error"]
+    else:
+        assert "Rate limited" not in result.get("error", "")

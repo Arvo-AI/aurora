@@ -107,3 +107,15 @@ def test_asking_whether_there_is_room_takes_no_slot(monkeypatch):
     assert redis.counts == {"background_chat_rate_limit:user-1": 2}
     # Another user has their own count.
     assert background_chat_has_room("user-2", redis) is True
+
+
+def test_room_can_be_asked_for_with_slots_to_spare(monkeypatch):
+    monkeypatch.setenv("BACKGROUND_CHAT_RATE_LIMIT_MAX", "4")
+    redis = _FakeRedis()
+    consume_background_chat_slot("user-1", redis)
+    consume_background_chat_slot("user-1", redis)
+    # 2 of 4 used: room for one more, and with one to spare, but not with two.
+    assert background_chat_has_room("user-1", redis) is True
+    assert background_chat_has_room("user-1", redis, keep=1) is True
+    assert background_chat_has_room("user-1", redis, keep=2) is False
+    assert redis.counts == {"background_chat_rate_limit:user-1": 2}

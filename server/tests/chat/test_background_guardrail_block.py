@@ -50,7 +50,7 @@ def run(monkeypatch):
         "main_chatbot": _module("main_chatbot", process_workflow_async=_process),
         "services.actions.executor": _module(
             "services.actions.executor",
-            update_action_run_status=lambda **k: calls["action_status"].append(k["status"]),
+            update_action_run_status=lambda **k: calls["action_status"].append(k["status"]) or True,
             dispatch_on_incident_actions=lambda *a, **k: None,
         ),
         "services.actions.monitor_incidents": _module(

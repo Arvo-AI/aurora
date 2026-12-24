@@ -332,7 +332,10 @@ _RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk
                 'monitor_request',
                 # A scheduled look into a standing question: the RCA's rules and the
                 # connected integrations' skills (services/detection/questions.py).
-                'monitor_question'}
+                'monitor_question',
+                # The writer of a monitor's checks: the connected integrations' skills,
+                # to find and run the commands it saves (services/actions/monitor_checks.py).
+                'monitor_checks'}
 
 def _monitor_model_for_run() -> str:
     """Model for a monitor Action run: MONITOR_MODEL, else Haiku where the provider mode has it."""
@@ -392,9 +395,9 @@ def is_background_chat_allowed(user_id: str) -> bool:
     return consume_background_chat_slot(user_id, _redis_client)
 
 
-def has_background_chat_room(user_id: str) -> bool:
-    """True while this user is under that cap. Asking takes no slot."""
-    return background_chat_has_room(user_id, _redis_client)
+def has_background_chat_room(user_id: str, keep: int = 0) -> bool:
+    """True while this user is under that cap with *keep* slots to spare. Asking takes no slot."""
+    return background_chat_has_room(user_id, _redis_client, keep)
 
 
 def _get_connected_integrations(user_id: str) -> Dict[str, bool]:
@@ -1048,13 +1051,15 @@ def run_background_chat(
         if trigger_metadata and trigger_metadata.get('source') == 'action':
             try:
                 from services.actions.executor import update_action_run_status
-                update_action_run_status(run_id=trigger_metadata['run_id'], status='error',
-                                         error_message=timeout_error, user_id=user_id)
+                failed = update_action_run_status(run_id=trigger_metadata['run_id'], status='error',
+                                                  error_message=timeout_error, user_id=user_id)
             except Exception:
+                failed = True
                 logger.debug("Failed to update action run status after timeout")
             try:
                 from utils.notifications.dispatcher import notify_action_completed
-                notify_action_completed(user_id, trigger_metadata, session_id, status='error', error_message=timeout_error)
+                if failed:  # not for a run whose result was already recorded and sent
+                    notify_action_completed(user_id, trigger_metadata, session_id, status='error', error_message=timeout_error)
             except Exception:
                 logger.debug("[BackgroundChat] Failed to send action completed notification after timeout")
         return {
@@ -1100,13 +1105,15 @@ def run_background_chat(
         if trigger_metadata and trigger_metadata.get('source') == 'action':
             try:
                 from services.actions.executor import update_action_run_status
-                update_action_run_status(run_id=trigger_metadata['run_id'], status='error',
-                                         error_message=str(e), user_id=user_id)
+                failed = update_action_run_status(run_id=trigger_metadata['run_id'], status='error',
+                                                  error_message=str(e), user_id=user_id)
             except Exception:
+                failed = True
                 logger.debug("Failed to update action run status during error handling")
             try:
                 from utils.notifications.dispatcher import notify_action_completed
-                notify_action_completed(user_id, trigger_metadata, session_id, status='error', error_message=str(e))
+                if failed:  # not for a run whose result was already recorded and sent
+                    notify_action_completed(user_id, trigger_metadata, session_id, status='error', error_message=str(e))
             except Exception:
                 logger.debug("[BackgroundChat] Failed to send action completed notification during error handling")
         return {
@@ -1119,6 +1126,11 @@ def run_background_chat(
         if _access_token is not None:
             from utils.auth.connector_access import pop_connector_access
             pop_connector_access(_access_token)
+        from services.actions.monitor_fixer import fixer_finished, is_fixer
+        if is_fixer(trigger_metadata):
+            # A fixer that ended, however it ended (refused, failed, timed out), lets the next
+            # one start. One whose worker died is let go after an hour.
+            fixer_finished(user_id, trigger_metadata.get('action_id'), trigger_metadata.get('fix'))
         # Guarantee the chat "Thinking…" placeholder is always resolved. If the
         # happy-path send was skipped (task crash, cancellation, result
         # serialization failure), post a best-effort reply here so a Slack/
@@ -1228,6 +1240,10 @@ def run_background_chat(
                             if cursor.rowcount > 0:
                                 conn.commit()
                                 logger.warning("[BackgroundChat] Finally block marked action run as error")
+                                # Its checks may start another run (never raises).
+                                from services.actions.monitor_wake import after_run as release_checks
+                                release_checks(user_id, trigger_metadata.get('action_id'),
+                                               trigger_metadata['run_id'], failed=True)
                 except Exception:
                     logger.debug("Failed to mark action run as error in finally block")
 
@@ -1241,7 +1257,7 @@ _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 
 # A look for the Monitoring page is given an investigation's context to read
 # with. It is not an incident's investigation, so it has no findings to file.
-_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question'})
+_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question', 'monitor_checks'})
 
 
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
@@ -1562,6 +1578,72 @@ async def _run_jira_action(
     logger.info(f"[JiraAction] Completed for {session_id}")
 
 
+async def _write_monitor_checks(
+    *,
+    session_id: str,
+    user_id: str,
+    action_id: Optional[str],
+    provider_preference: Optional[List[str]],
+    rail_text: str,
+    wf,
+    background_ws,
+) -> None:
+    """A monitor's run ended with its verdict recorded: have it write its checks. Never raises.
+
+    One more step of the same conversation, on the main model, for a monitor whose study has
+    no checks yet (services/actions/monitor_checks.py). The run has just looked at everything,
+    so it does not look again. Only this step is given save_monitor_checks.
+    """
+    from chat.backend.agent.llm import ModelConfig
+    from chat.backend.agent.tools.cloud_tools import set_user_context
+    from chat.backend.agent.utils.state import State
+    from main_chatbot import process_workflow_async
+    from services.actions import monitor_checks
+
+    step = monitor_checks.after_monitor_run(user_id, action_id)
+    if not step:
+        return
+    prompt, meta = step
+    before = _snapshot_session_messages(session_id, user_id=user_id)
+    try:
+        # So the step loads the whole run from the database.
+        from chat.backend.agent.utils.persistence.context_manager import ContextManager
+        await ContextManager.flush_session(session_id)
+        state = State(
+            user_id=user_id,
+            session_id=session_id,
+            provider_preference=provider_preference,
+            selected_project_id=None,
+            messages=[HumanMessage(content=prompt)],
+            # The only part a person wrote: what the input rail should look at.
+            question=rail_text,
+            model=ModelConfig.MAIN_MODEL,
+            mode=monitor_checks.MONITOR_MODE,
+            is_background=True,
+            rca_context=_build_rca_context(user_id=user_id, trigger_metadata=meta,
+                                           provider_preference=provider_preference),
+            trigger_source=monitor_checks.SOURCE,
+            trigger_metadata=meta,
+            permitted_tools=_resolve_permitted_tools(user_id),
+        )
+        set_user_context(user_id=user_id, session_id=session_id, provider_preference=provider_preference,
+                         selected_project_id=None, mode=monitor_checks.MONITOR_MODE, state=state, workflow=wf)
+        succeeded = await process_workflow_async(wf, state, background_ws, user_id, incident_id=None)
+        if hasattr(wf, '_wait_for_ongoing_tool_calls'):
+            await wf._wait_for_ongoing_tool_calls()
+        failed = wf._get_state_attr(wf._last_state, "agent_error") if wf._last_state else None
+        if succeeded and not failed and not was_guardrail_blocked(wf, state):
+            # A step that saved nothing leaves its monitor on its schedule only. One that
+            # stopped on an error keeps its row, so a later run is given the step again.
+            monitor_checks.writer_finished(user_id, action_id, meta["study_mark"])
+    except Exception:
+        logger.exception("[BackgroundChat] The step that writes a monitor's checks failed")
+    finally:
+        # The step saves the run again in a shortened form: put the run's own messages back, then the step's.
+        _merge_investigation_messages(session_id, before, followup_prompt_prefix=prompt[:80], user_id=user_id)
+        _update_session_status(session_id, "completed", user_id=user_id)
+
+
 def _action_has_system_key(action_id: Optional[str], system_key: str,
                            user_id: Optional[str] = None) -> bool:
     """Whether action_id is the built-in system action with this system_key.
@@ -1739,9 +1821,12 @@ async def _execute_background_chat(
             # A monitor a person asked for gets the strongest model; see monitor_model().
             model=(ModelConfig.monitor_model()
                    if _is_monitor_request or _tm_source == "monitor_question"
-                   # A monitor's first run, the study, is done once on the main model.
+                   # A monitor's first run, the study, the writer of its checks, and the run
+                   # a check's fixer asked for are done on the main model.
                    else ModelConfig.MAIN_MODEL
-                   if _tm_source == "action" and (trigger_metadata or {}).get("monitor_study") is True
+                   if (_tm_source == "action" and ((trigger_metadata or {}).get("monitor_study") is True
+                                                   or (trigger_metadata or {}).get("monitor_second_look") is True))
+                   or _tm_source == "monitor_checks"
                    # A monitor Action run (MONITORING_VERSION=actions); see _monitor_model_for_run().
                    else _monitor_model_for_run()
                    if _tm_source == "action" and (trigger_metadata or {}).get("monitor") is True
@@ -1947,8 +2032,8 @@ async def _execute_background_chat(
             _append_block_message(session_id, user_id, block_text)
 
         action_notification_sent = False
+        action_status = None
         if trigger_metadata and trigger_metadata.get('source') == 'action':
-            action_status = None
             action_error_msg = None
             try:
                 from services.actions.executor import update_action_run_status
@@ -1972,6 +2057,9 @@ async def _execute_background_chat(
                     after_run(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'], session_id)
                 except Exception:
                     logger.exception("[BackgroundChat] Could not act on the monitor's verdict")
+                # A run its checks started for nothing gives them a strike (never raises).
+                from services.actions.monitor_wake import after_run as count_strikes
+                count_strikes(user_id, trigger_metadata.get('action_id'), trigger_metadata['run_id'])
 
             if action_status:
                 try:
@@ -1980,6 +2068,15 @@ async def _execute_background_chat(
                     action_notification_sent = True
                 except Exception as e:
                     logger.warning(f"[BackgroundChat] Failed to send action completed notification: {e}")
+
+        if action_status == 'success' and trigger_metadata.get('monitor'):
+            # Last, so its verdict is recorded and sent first: a monitor whose study has no
+            # checks yet writes them, as one more step of this conversation.
+            await _write_monitor_checks(
+                session_id=session_id, user_id=user_id, action_id=trigger_metadata.get('action_id'),
+                provider_preference=provider_preference, rail_text=rail_question, wf=wf,
+                background_ws=background_ws,
+            )
 
         # Dispatch after_rca actions before returning (same reason as above).
         if incident_id and trigger_metadata and trigger_metadata.get('source') != 'action':

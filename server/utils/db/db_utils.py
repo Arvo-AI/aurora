@@ -1893,6 +1893,49 @@ def initialize_tables():
                     CREATE INDEX IF NOT EXISTS idx_action_runs_action ON action_runs(action_id);
                     CREATE INDEX IF NOT EXISTS idx_action_runs_status ON action_runs(org_id, status);
                 """,
+                # A monitor's checks (services/actions/monitor_checks.py): read-only commands
+                # Aurora runs with no model between the monitor's runs. One row per monitor.
+                #   study_mark  -- the mark of the study they were written from; a new study replaces them
+                #   state       -- writing, ready, or none (the writer saved nothing)
+                #   tries       -- writers started for this study_mark
+                #   commands    -- [{name, provider, target, command, window_seconds, assertion}]
+                #   beat_at     -- when the last heartbeat ran
+                #   seen        -- names already counted for a run, until they read healthy again
+                #   strikes     -- {name: runs started for nothing in a row}
+                #   errors      -- {name: heartbeats in a row it could not run}
+                #   to_fix      -- {name: {read, ran, verdict, sent}}: checks waiting for a fixer run, and
+                #                  those that could not run and were given to one (sent)
+                #   lost        -- the connections none of whose checks can run, each counted for one run
+                #   look_again  -- a fixer found a check was right: one run on the main model is owed
+                #   fixing, fixing_at -- the fixer run that is going, and since when
+                #   fixes       -- when fixers started, for the last 24 hours
+                "monitor_checks": """
+                    CREATE TABLE IF NOT EXISTS monitor_checks (
+                        action_id UUID PRIMARY KEY REFERENCES actions(id) ON DELETE CASCADE,
+                        org_id VARCHAR(255) NOT NULL,
+                        study_mark VARCHAR(16) NOT NULL,
+                        state VARCHAR(16) NOT NULL DEFAULT 'writing',
+                        tries INTEGER NOT NULL DEFAULT 1,
+                        commands JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        seen JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        strikes JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        errors JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        to_fix JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        lost JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        look_again BOOLEAN NOT NULL DEFAULT FALSE,
+                        fixing VARCHAR(80),
+                        fixing_at TIMESTAMPTZ,
+                        fixes JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        beat_at TIMESTAMPTZ,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_monitor_checks_due ON monitor_checks(state, beat_at);
+                    ALTER TABLE monitor_checks
+                        ADD COLUMN IF NOT EXISTS errors JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        ADD COLUMN IF NOT EXISTS to_fix JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        ADD COLUMN IF NOT EXISTS lost JSONB NOT NULL DEFAULT '[]'::jsonb,
+                        ADD COLUMN IF NOT EXISTS look_again BOOLEAN NOT NULL DEFAULT FALSE;
+                """,
                 # Detection memory (services/detection). A check is a read-only command
                 # plus an assertion on its output, run on a schedule with no model.
                 #
@@ -2345,6 +2388,7 @@ def initialize_tables():
             rls_tables.append("rca_findings")
             rls_tables.append("actions")
             rls_tables.append("action_runs")
+            rls_tables.append("monitor_checks")
             rls_tables.append("postmortem_versions")
             rls_tables.append("artifacts")
             rls_tables.append("artifact_versions")

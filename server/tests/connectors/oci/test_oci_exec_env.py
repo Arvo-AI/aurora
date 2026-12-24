@@ -243,27 +243,27 @@ def test_any_other_result_that_is_not_json_is_withheld(command):
     "ceil(`1e999`)",                                    # an error jmespath does not call its own
 ])
 def test_a_query_runs_apart_from_the_server_and_within_limits(query, monkeypatch):
-    from connectors.oci_connector import exec_env
-    monkeypatch.setattr(exec_env, "QUERY_MEMORY_BYTES", 256 * 1024 * 1024)
-    monkeypatch.setattr(exec_env, "QUERY_CPU_SECONDS", 2)
+    from utils import jmespath_query
+    monkeypatch.setattr(jmespath_query, "QUERY_MEMORY_BYTES", 256 * 1024 * 1024)
+    monkeypatch.setattr(jmespath_query, "QUERY_CPU_SECONDS", 2)
     returncode, stdout, stderr = finish_oci_result(_output(" --query '%s'" % query), 0, PRINTED, "")
     assert (returncode, stdout) == (1, "")
     assert stderr.startswith("Aurora could not apply --query: it failed.")
 
 
 def test_the_process_that_runs_a_query_is_given_nothing_of_the_servers(monkeypatch):
-    from connectors.oci_connector import exec_env
+    from utils import jmespath_query
     seen = {}
-    real = exec_env.subprocess.run
+    real = jmespath_query.subprocess.run
 
     def run(argv, **kwargs):
         seen.update(kwargs, argv=argv)
         return real(argv, **kwargs)
 
     monkeypatch.setenv("VAULT_TOKEN", "server-secret")
-    monkeypatch.setattr(exec_env.subprocess, "run", run)
+    monkeypatch.setattr(jmespath_query.subprocess, "run", run)
     assert finish_oci_result(_output(" --query 'data[0]'"), 0, ATTACHMENT, "")[0] == 0
-    assert seen["env"] == {"PATH": exec_env.os.defpath}
+    assert seen["env"] == {"PATH": jmespath_query.os.defpath}
     assert seen["argv"][1] == "-I"                      # no PYTHON* variable, no user site, no current directory
     assert "hunter2" not in seen["input"].decode()      # it is handed the result without its secrets
 

@@ -24,6 +24,13 @@ _CLOUD_PROVIDERS = frozenset({"aws", "gcp", "azure", "ovh", "scaleway", "oci"})
 # Capability tag dispatch table for the most-commonly-used RCA tools.
 # Tools NOT listed here default to: mutates=False, cacheable=False, capability_tags=[]
 # (i.e. they stay available to the lead but excluded from sub-agent tool subsets).
+#
+# read_only: every call the tool can make is a read, so a monitor's check may call it with
+# no model (services/detection/tool_check.py). Stricter than mutates=False, which a tool that
+# is not listed also has. Left unmarked: a tool with a write among its actions
+# (spinnaker_rca, the bitbucket tools), one whose query language can write (search_splunk),
+# the command runners (a check runs a command through its own guard), and reads of
+# Aurora's own memory.
 _TOOL_METADATA: dict = {
     # Generic CLI execution. mutates=False because mutation safety is enforced
     # per-command by the guardrails layer (signature matcher + LLM judge), not
@@ -36,21 +43,21 @@ _TOOL_METADATA: dict = {
     "terminal_exec": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": False},
     "tailscale_ssh": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": False},
     # Observability platforms — read-only query tools
-    "query_datadog": {"capability_tags": ["metrics", "observability", "error_tracking", "logs"], "mutates": False, "cacheable": True},
-    "query_newrelic": {"capability_tags": ["metrics", "observability", "error_tracking"], "mutates": False, "cacheable": True},
-    "query_dynatrace": {"capability_tags": ["metrics", "observability", "error_tracking"], "mutates": False, "cacheable": True},
-    "query_opsgenie": {"capability_tags": ["on_call", "ticket_history"], "mutates": False, "cacheable": True},
+    "query_datadog": {"capability_tags": ["metrics", "observability", "error_tracking", "logs"], "mutates": False, "cacheable": True, "read_only": True},
+    "query_newrelic": {"capability_tags": ["metrics", "observability", "error_tracking"], "mutates": False, "cacheable": True, "read_only": True},
+    "query_dynatrace": {"capability_tags": ["metrics", "observability", "error_tracking"], "mutates": False, "cacheable": True, "read_only": True},
+    "query_opsgenie": {"capability_tags": ["on_call", "ticket_history"], "mutates": False, "cacheable": True, "read_only": True},
     "search_splunk": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "list_splunk_indexes": {"capability_tags": ["logs"], "mutates": False, "cacheable": True},
-    "list_splunk_sourcetypes": {"capability_tags": ["logs"], "mutates": False, "cacheable": True},
-    "elastic_list_indices": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "elastic_get_fields": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "elastic_search_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "elastic_esql": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "elastic_get_alerts": {"capability_tags": ["logs", "observability", "error_tracking"], "mutates": False, "cacheable": True},
+    "list_splunk_indexes": {"capability_tags": ["logs"], "mutates": False, "cacheable": True, "read_only": True},
+    "list_splunk_sourcetypes": {"capability_tags": ["logs"], "mutates": False, "cacheable": True, "read_only": True},
+    "elastic_list_indices": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "elastic_get_fields": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "elastic_search_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "elastic_esql": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "elastic_get_alerts": {"capability_tags": ["logs", "observability", "error_tracking"], "mutates": False, "cacheable": True, "read_only": True},
     "spinnaker_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     # Source control — read-only
-    "github_rca": {"capability_tags": ["source_control_read", "ci_cd"], "mutates": False, "cacheable": True},
+    "github_rca": {"capability_tags": ["source_control_read", "ci_cd"], "mutates": False, "cacheable": True, "read_only": True},
     "get_connected_repos": {"capability_tags": ["source_control_read"], "mutates": False, "cacheable": False},
     # Write tools — excluded from sub-agents
     "github_commit": {"capability_tags": ["source_control_write"], "mutates": True, "cacheable": False},
@@ -58,7 +65,7 @@ _TOOL_METADATA: dict = {
     # github_apply_fix is NOT exposed to agents — see note in cloud_tools.py.
     "iac_tool": {"capability_tags": ["iac"], "mutates": True, "cacheable": False},
     # Runbooks + memory
-    "confluence_runbook_parse": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
+    "confluence_runbook_parse": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
     "list_memories": {"capability_tags": ["memory", "runbooks"], "mutates": False, "cacheable": True},
     "read_memory": {"capability_tags": ["memory", "runbooks"], "mutates": False, "cacheable": True},
     "write_memory": {"capability_tags": ["memory"], "mutates": True, "cacheable": False},
@@ -69,14 +76,14 @@ _TOOL_METADATA: dict = {
     "list_detection_checks": {"capability_tags": ["memory"], "mutates": False, "cacheable": False},
     "retire_detection_check": {"capability_tags": ["memory"], "mutates": True, "cacheable": False},
     # Ticket / incident history
-    "list_incidentio_incidents": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "get_incidentio_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "get_incidentio_timeline": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "list_incidentio_alerts": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "get_incidentio_alert": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "get_incidentio_call_transcript": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "list_servicenow_incidents": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
-    "get_servicenow_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True},
+    "list_incidentio_incidents": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "get_incidentio_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "get_incidentio_timeline": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "list_incidentio_alerts": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "get_incidentio_alert": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "get_incidentio_call_transcript": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "list_servicenow_incidents": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
+    "get_servicenow_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": False, "cacheable": True, "read_only": True},
     "servicenow_add_work_note": {"capability_tags": ["ticket_history", "on_call"], "mutates": True, "cacheable": False},
     "servicenow_create_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": True, "cacheable": False},
     "servicenow_update_incident": {"capability_tags": ["ticket_history", "on_call"], "mutates": True, "cacheable": False},
@@ -89,76 +96,88 @@ _TOOL_METADATA: dict = {
     "bitbucket_pipelines": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
     "bitbucket_issues": {"capability_tags": ["ticket_history"], "mutates": False, "cacheable": True},
     # CI/CD providers (alongside spinnaker_rca above)
-    "cloudbees_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
-    "jenkins_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
+    "cloudbees_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True, "read_only": True},
+    "jenkins_rca": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True, "read_only": True},
     # Cloudflare — read-only query tools; cloudflare_action mutates
-    "query_cloudflare": {"capability_tags": ["metrics", "observability", "logs"], "mutates": False, "cacheable": True},
-    "cloudflare_list_zones": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
+    "query_cloudflare": {"capability_tags": ["metrics", "observability", "logs"], "mutates": False, "cacheable": True, "read_only": True},
+    "cloudflare_list_zones": {"capability_tags": ["observability"], "mutates": False, "cacheable": True, "read_only": True},
     "cloudflare_action": {"capability_tags": [], "mutates": True, "cacheable": False},
     # Confluence runbook-search (confluence_runbook_parse already above)
-    "confluence_search_similar": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "confluence_search_runbooks": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "confluence_fetch_page": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
+    "confluence_search_similar": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "confluence_search_runbooks": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "confluence_fetch_page": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
     # Coroot — observability platform
-    "coroot_get_incidents": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_incident_detail": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_applications": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_app_detail": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_app_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_traces": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_service_map": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "coroot_query_metrics": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_deployments": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True},
-    "coroot_get_nodes": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "coroot_get_overview_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True},
-    "coroot_get_node_detail": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "coroot_get_risks": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
+    "coroot_get_incidents": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_incident_detail": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_applications": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_app_detail": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_app_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_traces": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_service_map": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_query_metrics": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_deployments": {"capability_tags": ["ci_cd"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_nodes": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_overview_logs": {"capability_tags": ["logs", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_node_detail": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "coroot_get_risks": {"capability_tags": ["observability"], "mutates": False, "cacheable": True, "read_only": True},
     # SQL Server. mutates=False: the agent picks an admin-approved query, never SQL,
     # and every run is rolled back (sqlserver_connector.client.run), so none keeps a change.
-    "sqlserver_list_queries": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "sqlserver_run_query": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": False},
+    "sqlserver_list_queries": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "sqlserver_run_query": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": False, "read_only": True},
     # RabbitMQ — read-only management API
-    "rabbitmq_get_overview": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_nodes": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_queues": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "rabbitmq_get_queue": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_exchanges": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_bindings": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_connections": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_consumers": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "rabbitmq_health_checks": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True},
-    "rabbitmq_list_brokers": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
+    "rabbitmq_get_overview": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_nodes": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_queues": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_get_queue": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_exchanges": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_bindings": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_connections": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_consumers": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_health_checks": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "rabbitmq_list_brokers": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
     # Jira — ticket history (read) vs mutate (write)
-    "jira_search_issues": {"capability_tags": ["ticket_history"], "mutates": False, "cacheable": True},
-    "jira_get_issue": {"capability_tags": ["ticket_history"], "mutates": False, "cacheable": True},
+    "jira_search_issues": {"capability_tags": ["ticket_history"], "mutates": False, "cacheable": True, "read_only": True},
+    "jira_get_issue": {"capability_tags": ["ticket_history"], "mutates": False, "cacheable": True, "read_only": True},
     "jira_add_comment": {"capability_tags": [], "mutates": True, "cacheable": False},
     "jira_create_issue": {"capability_tags": [], "mutates": True, "cacheable": False},
     "jira_update_issue": {"capability_tags": [], "mutates": True, "cacheable": False},
     "jira_link_issues": {"capability_tags": [], "mutates": True, "cacheable": False},
     # Notion — read-only investigation tools (write tools default to mutates=True via the catch-all below)
-    "notion_search": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "notion_fetch": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "notion_query_database": {"capability_tags": ["memory"], "mutates": False, "cacheable": True},
-    "notion_query_data_source": {"capability_tags": ["memory"], "mutates": False, "cacheable": True},
-    "notion_get_block_children": {"capability_tags": ["memory"], "mutates": False, "cacheable": True},
+    "notion_search": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "notion_fetch": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "notion_query_database": {"capability_tags": ["memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "notion_query_data_source": {"capability_tags": ["memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "notion_get_block_children": {"capability_tags": ["memory"], "mutates": False, "cacheable": True, "read_only": True},
     # SharePoint
-    "sharepoint_search": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "sharepoint_fetch_page": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
-    "sharepoint_fetch_document": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True},
+    "sharepoint_search": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "sharepoint_fetch_page": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
+    "sharepoint_fetch_document": {"capability_tags": ["runbooks", "memory"], "mutates": False, "cacheable": True, "read_only": True},
     "sharepoint_create_page": {"capability_tags": [], "mutates": True, "cacheable": False},
     # ThousandEyes — network observability
-    "thousandeyes_list_tests": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_test_detail": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_test_results": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_alerts": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_alert_rules": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_agents": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_endpoint_agents": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_internet_insights": {"capability_tags": ["observability", "metrics"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_dashboards": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_dashboard_widget": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True},
-    "thousandeyes_get_bgp_monitors": {"capability_tags": ["observability"], "mutates": False, "cacheable": True},
+    "thousandeyes_list_tests": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_test_detail": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_test_results": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_alerts": {"capability_tags": ["ticket_history", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_alert_rules": {"capability_tags": ["observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_agents": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_endpoint_agents": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_internet_insights": {"capability_tags": ["observability", "metrics"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_dashboards": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_dashboard_widget": {"capability_tags": ["metrics", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "thousandeyes_get_bgp_monitors": {"capability_tags": ["observability"], "mutates": False, "cacheable": True, "read_only": True},
+    # Reads with no capability tag: the lead agent's only, and a monitor's check may call them.
+    "query_sentry": {"capability_tags": [], "mutates": False, "cacheable": False, "read_only": True},
+    "query_flyio_metrics": {"capability_tags": [], "mutates": False, "cacheable": False, "read_only": True},
+    "coroot_get_costs": {"capability_tags": [], "mutates": False, "cacheable": False, "read_only": True},
+    # A customer's MCP tool. Called for a check as a monitor's run calls it: in the background
+    # and in Ask mode, where only a tool that reads, and that needs no person's yes, is run.
+    "mcp_call_tool": {"capability_tags": [], "mutates": False, "cacheable": False, "read_only": True},
 }
+
+
+def is_read_only_tool(name: str) -> bool:
+    """Whether every call the tool *name* can make is a read: what a monitor's check may call."""
+    return _TOOL_METADATA.get(name, {}).get("read_only") is True
 
 
 def _get_tool_meta(tool) -> dict:

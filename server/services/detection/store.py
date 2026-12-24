@@ -153,7 +153,7 @@ def streaming_flag(command: str) -> str:
     return ""
 
 
-def _command_problem(definition: Dict[str, Any], window_seconds: Any, lag_seconds: Any) -> str:
+def command_problem(definition: Dict[str, Any], window_seconds: Any, lag_seconds: Any) -> str:
     """Why the command cannot be saved, or ''. Sets the definition's window and lag.
 
     Expects definition['interval_seconds'] to be set already: a window is
@@ -208,7 +208,7 @@ def normalize_definition(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]],
             MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
     definition["interval_seconds"] = interval
 
-    problem = _command_problem(
+    problem = command_problem(
         definition, raw.get("window_seconds") or 0, raw.get("lag_seconds") or 0,
     )
     if problem:

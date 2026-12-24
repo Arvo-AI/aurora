@@ -57,6 +57,9 @@ class Verdict:
     # run is put off to a later tick and leaves no record: it says nothing
     # about the check or about Aurora's access.
     deferred: bool = False
+    # True when nothing was sent because the laptop that runs the command is
+    # closed. A monitor's heartbeat skips the check; it says nothing about it.
+    offline: bool = False
 
 
 def _as_number(value: Any) -> Optional[float]:
