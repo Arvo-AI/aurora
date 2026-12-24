@@ -99,29 +99,32 @@ class ContextSafetyMiddleware(AgentMiddleware):
             f"(limit: {max_tokens}) across {len(request.messages)} messages"
         )
 
-        # Related alerts outlive the messages around them, unless they are what fills the window.
+        # Related alerts outlive the messages around them, but not at the cost of the
+        # evidence: they go when they fill half the window or leave no room for the rest.
         updates = [update for update, _ in self._updates]
-        updates_tokens = count_tokens_approximately(updates)
-        if updates_tokens > max_tokens // 2:
-            updates, updates_tokens = [], 0
         rest = [msg for msg in request.messages if not _in(msg, updates)]
-
-        trimmed = trim_messages(
-            rest,
-            strategy="last",
-            token_counter=count_tokens_approximately,
-            max_tokens=max_tokens - updates_tokens,
-        )
-
-        # Drop orphaned ToolMessages whose AIMessage (tool_use) was trimmed.
-        trimmed = _drop_orphaned_tool_messages(trimmed)
+        trimmed: List = []
+        for kept in (updates, []):
+            kept_tokens = count_tokens_approximately(kept)
+            if kept_tokens > max_tokens // 2:
+                continue
+            trimmed = trim_messages(
+                rest,
+                strategy="last",
+                token_counter=count_tokens_approximately,
+                max_tokens=max_tokens - kept_tokens,
+            )
+            # Drop orphaned ToolMessages whose AIMessage (tool_use) was trimmed.
+            trimmed = _drop_orphaned_tool_messages(trimmed)
+            if trimmed:
+                break
 
         if not trimmed:
             logger.warning("[ContextSafety] Trim produced empty list, keeping last 6 messages")
             trimmed = _drop_orphaned_tool_messages(rest[-6:])
 
-        dropped = rest[:len(rest) - len(trimmed)]
-        trimmed = [msg for msg in request.messages if not _in(msg, dropped)]
+        kept_ids = {id(msg) for msg in [*kept, *rest[len(rest) - len(trimmed):]]}
+        trimmed = [msg for msg in request.messages if id(msg) in kept_ids]
 
         logger.info(
             f"[ContextSafety] Trimmed: {len(request.messages)} -> {len(trimmed)} messages, "

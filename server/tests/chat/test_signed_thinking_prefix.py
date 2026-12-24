@@ -145,6 +145,19 @@ def test_a_trimmed_run_keeps_the_alert_update(updates):
     assert {m.tool_call_id for m in sent if isinstance(m, ToolMessage)} == called
 
 
+@pytest.mark.parametrize("evidence, alert, budget", [
+    (300, 120, 100),    # fits alone, not beside the alert
+    (300, 2000, 100),   # the alert is over the window by itself
+    (2000, 60, 100),    # the evidence is over the window by itself
+])
+def test_an_alert_update_never_takes_the_place_of_the_evidence(updates, evidence, alert, budget):
+    updates.queue.append(HumanMessage("r" * alert))
+    updates.send([HumanMessage("alert", id="h")])
+    updates.middleware.max_tokens = budget
+    dossier = [HumanMessage("e" * evidence)]
+    assert updates.send(dossier) == dossier
+
+
 def test_the_reply_to_a_tool_directive_loses_its_signed_thinking_afterwards(monkeypatch):
     # Only the first request has the directive, so later ones cannot vouch for that reply.
     module = _load("middleware/force_tool", monkeypatch, _LANGCHAIN)
