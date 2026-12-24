@@ -602,14 +602,16 @@ def run_background_chat(
         if _run_id:
             from services.actions.executor import mark_action_run_started
             mark_action_run_started(_run_id, user_id)
-        # A Slack sender with no Aurora account keeps this user for credentials
-        # and the session. Connector and memory checks use a general viewer.
-        if (trigger_metadata or {}).get("access_as") == "general_viewer":
-            from utils.auth.connector_access import general_viewer_access, push_connector_access
-            _access_token = push_connector_access(general_viewer_access(user_id))
+        # This user stays the one for credentials and the session. Connectors are
+        # checked as a general viewer for a Slack sender with no Aurora account,
+        # and as the Aurora team for a run Aurora started.
+        from utils.auth.connector_access import push_connector_access, run_access
+        _pinned_access = run_access(user_id, trigger_metadata)
+        if _pinned_access is not None:
+            _access_token = push_connector_access(_pinned_access)
             logger.info(
-                "[BackgroundChat] Connector access forced to general viewer for session %s",
-                session_id,
+                "[BackgroundChat] Connector access checked as %s for session %s",
+                _pinned_access.checked_as(), session_id,
             )
 
         # Link session and Celery task ID to incident if provided

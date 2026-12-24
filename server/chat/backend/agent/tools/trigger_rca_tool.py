@@ -219,10 +219,13 @@ def trigger_rca(
         trigger_metadata = {"source": "chat", "incident_id": incident_id}
         if by_aurora:
             trigger_metadata["by_aurora"] = True
-        from utils.auth.connector_access import pinned_roles
-        # The child task is a new process, so the guest pin does not follow it.
+        from utils.auth.connector_access import pinned_roles, running_as_aurora
+        from utils.run_identity import AURORA_ID
+        # The child task is a new process, so the pin does not follow it.
         if pinned_roles() is not None:
             trigger_metadata["access_as"] = "general_viewer"
+        elif running_as_aurora():
+            trigger_metadata["access_as"] = AURORA_ID
 
         chat_title = f"RCA: {incident_title}"
         rca_session_id = create_background_chat_session(

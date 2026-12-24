@@ -106,11 +106,12 @@ def dispatch_action(
         "action_id": action_id,
         "run_id": run_id,
     }
+    from utils.run_identity import PERSON_TRIGGERS
     # What started it (schedule, on_incident, ...). Absent when a person ran it.
     if trigger_context.get("source"):
-        # The scan after a discovery someone started by hand is theirs too.
-        by_hand = trigger_context.get("trigger") == "manual"
-        trigger_meta["trigger"] = "manual" if by_hand else trigger_context["source"]
+        # The scan after a discovery someone caused is theirs too.
+        caused = trigger_context.get("trigger")
+        trigger_meta["trigger"] = caused if caused in PERSON_TRIGGERS else trigger_context["source"]
     # Read by the background task to pick the monitor model.
     if (action.get("trigger_config") or {}).get("monitor") is True:
         trigger_meta["monitor"] = True

@@ -17,6 +17,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
+from utils.run_identity import AURORA_ID
 from routes.audit_routes import record_audit_event
 
 logger = logging.getLogger(__name__)
@@ -302,16 +303,26 @@ def _write_plan(cur, org_id: str, user_id: str, team_id: str, connector: str, st
         )
 
 
-def _fresh_catalog(user_id: str, team_id: str) -> list:
-    from utils.auth.connector_access import load_grants, load_team_grants
+def _general_grants(user_id: str, team_id: str) -> list:
+    """The everyone rules a team starts from. Aurora starts from no limits."""
+    from utils.auth.connector_access import load_grants
 
-    fresh = _catalog(user_id, load_grants(user_id))
+    return [] if team_id == AURORA_ID else load_grants(user_id)
+
+
+def _fresh_catalog(user_id: str, team_id: str) -> list:
+    from utils.auth.connector_access import load_team_grants
+
+    fresh = _catalog(user_id, _general_grants(user_id, team_id))
     if team_id:
         fresh = _overlay(fresh, load_team_grants(user_id, team_id))
     return fresh
 
 
 def _team_in_org(cur, org_id: str, team_id: str) -> bool:
+    # Every org has Aurora's rules, with no team row behind them.
+    if team_id == AURORA_ID:
+        return True
     cur.execute(
         "SELECT 1 FROM org_teams WHERE org_id = %s AND id = %s",
         (org_id, team_id),
@@ -436,10 +447,10 @@ def list_access(user_id: str):
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No org context"}), 400
-    from utils.auth.connector_access import load_grants, load_team_grants
+    from utils.auth.connector_access import load_team_grants
 
     team_id = str(request.args.get("teamId") or "")
-    general = load_grants(user_id)
+    general = _general_grants(user_id, team_id)
     catalog = _catalog(user_id, general)
     if not team_id:
         return jsonify({"connectors": catalog})
@@ -472,10 +483,8 @@ def save_access(user_id: str, connector: str):
     if not isinstance(raw, list):
         return jsonify({"error": "`grants` must be a list"}), 400
 
-    from utils.auth.connector_access import load_grants
-
     team_id = str(body.get("teamId") or "")
-    general = load_grants(user_id)
+    general = _general_grants(user_id, team_id)
     catalog = {c["id"]: c for c in _catalog(user_id, general)}
     entry = catalog.get(connector)
     if entry is None:
@@ -517,9 +526,7 @@ def save_access_batch(user_id: str):
         return jsonify({"error": "`updates` must be a list of connector changes"}), 400
     team_id = str(body.get("teamId") or "")
 
-    from utils.auth.connector_access import load_grants
-
-    general = load_grants(user_id)
+    general = _general_grants(user_id, team_id)
     catalog = {c["id"]: c for c in _catalog(user_id, general)}
     plans = []
     seen = set()
