@@ -163,7 +163,7 @@ reason reaches a log line, and interpolating the matched credential word there
 trips CodeQL's clear-text-logging rule for no gain, since the agent can already
 see the command it sent.
 
-Six rules keep the gate fail-closed:
+Seven rules keep the gate fail-closed:
 1. **Credential/token reads are denied** even though they mutate nothing. Rather
    than an ever-incomplete per-service list, any credential word (`key`, `keys`,
    `secret`, `credential`, `password`, `token`, `sas`, …) in the operation path
@@ -202,6 +202,15 @@ Six rules keep the gate fail-closed:
    (unbalanced quotes) is blocked rather than guessed at.
 6. **Boolean switches don't swallow the verb** — `kubectl
    --insecure-skip-tls-verify get pods` stays read-only.
+
+7. **A read cannot choose where it connects or who it acts as.** `kubectl
+   --server` (`-s`, `-As`), `--token`, `--as`, `aws --endpoint-url`, `gcloud
+   --impersonate-service-account`, `bq --api`, `helm --kube-apiserver` and their
+   relatives are refused, and so is a leading variable that is not in
+   `_READ_VARIABLES`: each can send Aurora's own credentials to an address the
+   command names. The list is `utils/security/target_flags.py`, shared with saved
+   checks. `kubectl get --raw` is limited to health, version and metrics paths.
+   `--context` and `--kubeconfig` stay allowed.
 
 ### Oracle Cloud (`oci`) has its own grammar
 

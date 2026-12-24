@@ -154,7 +154,8 @@ def is_rate_limit_exempt() -> bool:
     """Allow health checks, metrics, and trusted internal traffic to skip limits."""
     if request.endpoint == "auth.login" or request.path.rstrip("/") == "/api/auth/login":
         return False
-    if _get_remote_ip() in {"127.0.0.1", "localhost", "::1"}:
+    # Who is connected, not who a forwarded header says: anyone can send one.
+    if _peer() in {"127.0.0.1", "::1"}:
         return True
 
     # Exempt Kubernetes health probe endpoints regardless of blueprint/function naming

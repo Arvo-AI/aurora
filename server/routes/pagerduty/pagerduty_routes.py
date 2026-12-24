@@ -7,7 +7,6 @@ For webhook configuration, use the PagerDuty Webhook Subscriptions API.
 import json
 import logging
 import os
-import urllib.parse
 from flask import Blueprint, jsonify, request, redirect
 
 from utils.flags.feature_flags import is_pagerduty_oauth_enabled
@@ -230,7 +229,9 @@ def oauth_login(user_id):
         return jsonify({"error": "PagerDuty OAuth is not enabled"}), 403
     
     try:
-        oauth_url = get_auth_url(state=urllib.parse.quote(user_id))
+        from utils.auth.oauth2_state_cache import issue_oauth_state
+
+        oauth_url = get_auth_url(state=issue_oauth_state(user_id, "pagerduty"))
         return jsonify({"oauth_url": oauth_url})
     except Exception as e:
         return jsonify({"error": "OAuth init failed"}), 500
@@ -254,7 +255,11 @@ def oauth_callback():
         return redirect(f"{callback_url}?oauth=failed&error={error_code}")
     
     try:
-        user_id = urllib.parse.unquote(state)
+        from utils.auth.oauth2_state_cache import redeem_oauth_state
+
+        user_id = redeem_oauth_state(state, "pagerduty")
+        if not user_id:
+            return redirect(f"{callback_url}?oauth=failed&error=invalid")
         token_data = exchange_code_for_token(code)
         
         if not token_data or not (access_token := token_data.get("access_token")):

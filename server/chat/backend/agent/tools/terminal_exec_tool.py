@@ -53,9 +53,17 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
             return command
 
     try:
-        tokens = shlex.split(command)
+        shlex.split(command)
     except ValueError:
         return command  # Can't parse, return as-is
+
+    # Words as the caller typed them, quotes included. The result is run by a
+    # shell again, so a word rebuilt without its quotes could end the ssh
+    # command and start another one (`ssh -J b t "uptime; id"`).
+    words = list(re.finditer(
+        r"""(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+""", command, re.DOTALL))
+    raw = [word.group() for word in words]
+    tokens = [shlex.split(word)[0] for word in raw]
 
     if not tokens or tokens[0] != 'ssh':
         return command
@@ -66,7 +74,7 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     target_port = None
     other_options = []
     target = None
-    remote_command = []
+    rest = ""
 
     i = 1
     while i < len(tokens):
@@ -74,11 +82,11 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
 
         # -i <keyfile>
         if tok == '-i' and i + 1 < len(tokens):
-            identity_file = tokens[i + 1]
+            identity_file = raw[i + 1]
             i += 2
             continue
         if tok.startswith('-i') and len(tok) > 2:
-            identity_file = tok[2:]
+            identity_file = raw[i][2:] if raw[i].startswith('-i') else shlex.quote(tok[2:])
             i += 1
             continue
 
@@ -94,36 +102,35 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
 
         # -p <port>
         if tok == '-p' and i + 1 < len(tokens):
-            target_port = tokens[i + 1]
+            target_port = raw[i + 1]
             i += 2
             continue
         if tok.startswith('-p') and len(tok) > 2:
-            target_port = tok[2:]
+            target_port = shlex.quote(tok[2:])
             i += 1
             continue
 
         # Other -o options (preserve them)
         if tok == '-o' and i + 1 < len(tokens):
-            other_options.extend(['-o', tokens[i + 1]])
+            other_options.extend(['-o', raw[i + 1]])
             i += 2
             continue
         if tok.startswith('-o'):
-            other_options.append(tok)
+            other_options.append(raw[i])
             i += 1
             continue
 
         # Skip other flags (single letter options)
         if tok.startswith('-') and len(tok) == 2:
-            other_options.append(tok)
+            other_options.append(raw[i])
             i += 1
             continue
 
         # First non-option is target
         if target is None:
-            target = tok
-            i += 1
-            # Everything after target is remote command
-            remote_command = tokens[i:]
+            target = raw[i]
+            # Everything after target is the remote command, exactly as typed.
+            rest = command[words[i].end():]
             break
 
         i += 1
@@ -148,10 +155,16 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     if not jump_target_is_host(jump_spec) or not jump_port.isdigit():
         return command
 
+    # The key's path also goes inside the double-quoted ProxyCommand, which a
+    # second shell reads, so a path that is not plain is quoted for both.
+    proxy_identity = identity_file
+    if identity_file and not re.fullmatch(r"[A-Za-z0-9_./~$@%+:,=-]+", identity_file):
+        proxy_identity = re.sub(r'([\\"$`])', r'\\\1', shlex.quote(shlex.split(identity_file)[0]))
+
     # Build ProxyCommand
     proxy_parts = ["ssh"]
     if identity_file:
-        proxy_parts.extend(["-i", identity_file])
+        proxy_parts.extend(["-i", proxy_identity])
     proxy_parts.extend(["-o", "StrictHostKeyChecking=no"])
     proxy_parts.extend(["-o", "UserKnownHostsFile=/dev/null"])
     proxy_parts.append("-W %h:%p")
@@ -170,10 +183,8 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     if target_port:
         final_parts.extend(["-p", target_port])
     final_parts.append(target)
-    if remote_command:
-        final_parts.extend(remote_command)
 
-    return " ".join(final_parts)
+    return " ".join(final_parts) + rest
 
 
 def terminal_exec(

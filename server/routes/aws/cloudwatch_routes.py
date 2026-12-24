@@ -6,12 +6,17 @@ AWS SNS delivers CloudWatch alarm state changes as HTTP POSTs containing
 either a subscription-confirmation message or an alarm-state-change notification
 wrapped in an SNS envelope. This route handles both cases.
 
-Webhook URL format: /aws/cloudwatch/webhook/<user_id>
+Webhook URL format: /aws/cloudwatch/webhook/<user_id>?code=<setup code>
+The setup code is only needed to approve a topic; a topic that is already
+approved keeps delivering to the older address without one.
 """
 
 import base64
+import hashlib
+import hmac
 import json
 import logging
+import os
 import re
 import string
 from contextlib import contextmanager
@@ -273,9 +278,23 @@ def _read_cloudwatch_binding(user_id: str) -> tuple[bool, dict | None]:
     return True, get_token_data(user_id, "cloudwatch", raise_on_error=True) or {}
 
 
-def _bind_delivery(user_id: str, topic_arn: str, notification_id: str | None) -> dict | None:
+def _setup_code(owner_id: str) -> str:
+    """Proof that a webhook URL was issued by this install. An SNS signature only proves AWS sent it."""
+    key = os.environ.get("FLASK_SECRET_KEY", "")
+    if not key:
+        raise RuntimeError("FLASK_SECRET_KEY is required to issue a CloudWatch webhook URL")
+    return hmac.new(key.encode(), f"cloudwatch-webhook:{owner_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def _bind_delivery(user_id: str, topic_arn: str, notification_id: str | None, setup_code: str) -> dict | None:
     _, binding = _read_cloudwatch_binding(user_id)
     if binding is None or binding.get("approved_topic_arn"):
+        return binding
+    if not hmac.compare_digest(_setup_code(user_id).encode(), setup_code.encode()):
+        logger.warning(
+            "[CLOUDWATCH] Refused a new SNS topic for user %s: the webhook URL has no valid setup code. "
+            "Subscribe the topic again with the URL shown in Aurora.", sanitize(user_id),
+        )
         return binding
 
     # A different notification, subscription confirmation or manual connect may
@@ -395,7 +414,7 @@ def get_webhook_url(user_id):
 
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/aws/cloudwatch/webhook/{webhook_owner_id}"
+    webhook_url = f"{base_url}/aws/cloudwatch/webhook/{webhook_owner_id}?code={_setup_code(webhook_owner_id)}"
 
     return jsonify({
         "webhookUrl": webhook_url,
@@ -454,7 +473,7 @@ def cloudwatch_alarm_webhook(user_id: str):
         return jsonify({"error": "Missing SNS MessageId"}), 400
 
     try:
-        binding = _bind_delivery(user_id, topic_arn, message_id if is_notification else None)
+        binding = _bind_delivery(user_id, topic_arn, message_id if is_notification else None, request.args.get("code", ""))
     except Exception:
         logger.exception("[CLOUDWATCH] Could not verify the saved SNS topic for user %s", sanitize(user_id))
         return jsonify({"error": "CloudWatch connection unavailable"}), 503

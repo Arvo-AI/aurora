@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -151,14 +152,19 @@ class TestStart:
 
 
 class TestCallbackDispatch:
-    def test_in_app_state_never_enters_signup(self, slack_app):
+    def test_in_app_state_never_enters_signup(self, slack_app, monkeypatch):
         app, mod, routes = slack_app
+        monkeypatch.setitem(sys.modules, "utils.auth.oauth2_state_cache", SimpleNamespace(
+            redeem_oauth_state=lambda state, provider: {("state-1", "slack"): "user-123"}.get((state, provider))))
         with patch.object(mod, "handle_signup_callback") as signup, \
              patch.object(routes, "exchange_code_for_token", return_value=_TOKEN_DATA), \
              patch.object(routes, "complete_slack_connection", return_value=None) as connect:
-            resp = app.test_client().get("/slack/callback?code=c&state=user-123")
+            resp = app.test_client().get("/slack/callback?code=c&state=state-1")
+            forged = app.test_client().get("/slack/callback?code=c&state=user-123")
         signup.assert_not_called()
+        connect.assert_called_once()
         assert connect.call_args.args[0] == "user-123"
+        assert "error=invalid_state" in forged.location
         assert "/slack/manage?slack_auth=success" in resp.location
 
     def test_github_signup_state_is_not_a_slack_signup_state(self, slack_app, monkeypatch):

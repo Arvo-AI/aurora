@@ -20,6 +20,9 @@ from services.detection import window
 from services.detection.assertion import Verdict, evaluate
 from utils.log_sanitizer import sanitize
 from utils.security.read_only_classifier import describe_rejection
+from utils.security.target_flags import (
+    HELM_PREFIX, SHORTHANDS, TARGET_FLAGS, aws_target_flag, refused_shorthand,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,38 +47,6 @@ def _is_onprem(provider: str) -> bool:
 
 def _is_laptop(provider: str) -> bool:
     return provider == PROVIDER_LAPTOP
-
-
-# Flags that choose the endpoint, the login or the TLS checks. A check runs
-# unattended with the cluster agent's or the cloud's credential, and
-# `--server=https://elsewhere --insecure-skip-tls-verify` would send it elsewhere.
-_TARGET_FLAGS = frozenset({
-    "--server", "--kubeconfig", "--kuberc", "--proxy-url",
-    "--token", "--username", "--password", "--as", "--as-group", "--as-uid",
-    "--client-certificate", "--client-key", "--certificate-authority", "--tls-server-name",
-    "--insecure-skip-tls-verify", "--no-verify-ssl", "--ca-bundle", "--cert-bundle",  # kubectl, aws, oci
-    "--endpoint-url", "--endpoint", "--api-endpoint-overrides",  # aws, oci, gcloud
-    "--impersonate-service-account", "--access-token-file", "--flags-file",  # gcloud
-    # bq
-    "--api", "--apilog", "--universe_domain", "--discovery_file", "--flagfile", "--bigqueryrc",
-    "--proxy_address", "--proxy_port", "--proxy_username", "--proxy_password",
-    "--disable_ssl_validation", "--ca_certificates_file", "--mtls",
-    "--oauth_access_token", "--credential_file", "--application_default_credential_file",
-    "--service_account", "--service_account_credential_file", "--service_account_private_key_file",
-    "--use_gce_service_account", "--use_google_auth", "--use_gcloud_config",
-})
-# helm names its own after kubectl's: --kube-apiserver, --kube-token, --kube-as-user, ...
-_TARGET_PREFIX = "--kube-"
-# The aws CLI takes any unambiguous start of an option's name: `--e https://elsewhere`.
-_AWS_TARGET_FLAGS = ("--endpoint-url", "--no-verify-ssl", "--ca-bundle")
-# Per CLI: the one-letter options that take no value, and the ones a check may
-# not use. In a cluster (`-As x`) the letter after a valueless one is another
-# option; any other letter takes the rest of the word as its value.
-_SHORTHANDS = {
-    "kubectl": ("AwRitqh", "s"),  # --server; to az, -s is --subscription
-    # -i acts as another service account; -o overrides a boto setting (host, proxy)
-    "gsutil": ("Dmqv", "io"),
-}
 
 
 # aws operations whose answer is written to a local file named on the command line (in botocore,
@@ -213,35 +184,16 @@ def _target_flag(command: str) -> str:
     shell_words = _shell_words(command)
     agent_words = [w.strip("\"'") for w in command.split()]
     clis = set(shell_words[:1] + agent_words[:1])
-    valueless, refused = next((_SHORTHANDS[cli] for cli in _SHORTHANDS if cli in clis), ("", ""))
+    valueless, refused = next((SHORTHANDS[cli] for cli in SHORTHANDS if cli in clis), ("", ""))
     for word in shell_words + agent_words:
         flag = word.partition("=")[0]
         if "bq" in clis and re.match(r"-\w\w", flag):
             flag = "-" + flag  # bq reads -api as --api
-        if flag in _TARGET_FLAGS or flag.startswith(_TARGET_PREFIX):
+        if flag in TARGET_FLAGS or flag.startswith(HELM_PREFIX):
             return flag
-        found = ("aws" in clis and _aws_target_flag(flag)) or _refused_shorthand(word, valueless, refused)
+        found = ("aws" in clis and aws_target_flag(flag)) or refused_shorthand(word, valueless, refused)
         if found:
             return found
-    return ""
-
-
-def _aws_target_flag(flag: str) -> str:
-    """The aws option *flag* is the start of, when a check may not use it, or ''."""
-    if len(flag) < 3 or not flag.startswith("--"):
-        return ""
-    return next((name for name in _AWS_TARGET_FLAGS if name.startswith(flag)), "")
-
-
-def _refused_shorthand(word: str, valueless: str, refused: str) -> str:
-    """The one-letter option of *refused* that *word* sets, or '': `-s`, `-shttps://host`, `-As host`."""
-    if not word.startswith("-") or word.startswith("--"):
-        return ""
-    for letter in word[1:]:
-        if letter in refused:
-            return "-" + letter
-        if letter not in valueless:
-            return ""  # it takes the rest of the word as its value
     return ""
 
 
@@ -258,12 +210,12 @@ def read_only_rejection(provider: str, command: str) -> str:
     # `gcloud run services list` as Cloud Run, and a bare `run services list`
     # as the verb `run`.
     gated = gated_form(provider, command)
-    rejection = describe_rejection(gated)
-    if rejection:
-        return rejection
     flag = _target_flag(gated)
     if flag:
         return "%s is refused: a check runs against the endpoint and login it was saved with" % flag
+    rejection = describe_rejection(gated)
+    if rejection:
+        return rejection
     operation = _aws_file_operation(gated)
     if operation:
         return "'%s' writes what it reads to a local file" % operation

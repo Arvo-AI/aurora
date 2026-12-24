@@ -73,7 +73,9 @@ def slack_connect(user_id):
     """POST /slack - Initiate OAuth connection (returns oauth_url)"""
     try:
         # Generate OAuth authorization URL
-        oauth_url = get_auth_url(state=user_id)
+        from utils.auth.oauth2_state_cache import issue_oauth_state
+
+        oauth_url = get_auth_url(state=issue_oauth_state(user_id, "slack"))
         return jsonify({
             "oauth_url": oauth_url,
             "message": "Redirect to Slack for authentication"
@@ -248,11 +250,11 @@ def slack_callback():
     try:
         # Get the authorization code from query parameters
         code = request.args.get("code")
-        state = request.args.get("state")  # Contains user_id
+        state = request.args.get("state")
 
         # Website one-click installs and "Sign in with Slack" share this
-        # redirect URL; their state is a signed token that a bare user id can
-        # never verify as.
+        # redirect URL; their state is a signed token that the random
+        # state of a connect started in Aurora can never verify as.
         if state:
             from routes.slack.slack_signin import handle_signin_callback, load_signin_state
             from routes.slack.slack_signup import handle_signup_callback, load_signup_state
@@ -267,7 +269,11 @@ def slack_callback():
             logging.error("No code or state provided in Slack callback")
             return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=no_code_or_state")
         
-        user_id = state
+        from utils.auth.oauth2_state_cache import redeem_oauth_state
+
+        user_id = redeem_oauth_state(state, "slack")
+        if not user_id:
+            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=invalid_state")
         
         # Exchange code for token
         try:

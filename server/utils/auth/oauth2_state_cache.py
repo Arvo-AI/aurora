@@ -25,6 +25,7 @@ Example:
 import json
 import logging
 import os
+import secrets
 import time
 from typing import Dict, Optional, Any
 
@@ -172,6 +173,22 @@ def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
     except json.JSONDecodeError as e:
         logger.error(f"Failed to decode OAuth2 state data: {e}")
         return None
+
+
+def issue_oauth_state(user_id: str, provider: str) -> str:
+    """Start a sign-in at *provider*: a random one-time state that stands for *user_id*."""
+    state = secrets.token_urlsafe(32)
+    store_oauth2_state(state=state, user_id=user_id, endpoint=provider)
+    return state
+
+
+def redeem_oauth_state(state: str, provider: str) -> Optional[str]:
+    """The user who started this sign-in, or None. A state works once, for the provider it was issued for."""
+    data = retrieve_oauth2_state(state)
+    if not data or data.get("endpoint") != provider:
+        logger.warning("Refused an OAuth callback for %s: unknown, expired or reused state", provider)
+        return None
+    return data.get("user_id")
 
 
 def clear_oauth2_states() -> None:

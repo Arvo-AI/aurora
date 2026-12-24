@@ -30,7 +30,7 @@ import re
 import shlex
 from typing import NamedTuple, Optional
 
-from utils.security import vercel_cli_grammar
+from utils.security import target_flags, vercel_cli_grammar
 
 # Verbs that read. A hyphenated operation matches on its leading word, so
 # `describe-health-check` -> 'describe'.
@@ -1264,6 +1264,60 @@ def _ssh_segments_rejection(segments: list[list[str]], facts: list, _ssh_depth: 
     return _ssh_remote_rejection(segments[0], _ssh_depth)
 
 
+# `--kubeconfig` is how the OVH skill names its cluster. Skipping the TLS check
+# leaves the address as it was.
+_ASK_KUBECTL_FLAGS = target_flags.KUBECTL_FLAGS - {'--kubeconfig', '--insecure-skip-tls-verify'}
+
+# Variables a read may set for itself. Others can move the endpoint, the proxy,
+# the identity or the program (AWS_ENDPOINT_URL, HTTPS_PROXY, CLOUDSDK_API_ENDPOINT_OVERRIDES_*, PATH).
+_READ_VARIABLES = frozenset({
+    'LANG', 'LC_ALL', 'TZ', 'NO_COLOR', 'KUBECONFIG',
+    'AWS_PAGER', 'AWS_PROFILE', 'AWS_REGION', 'AWS_DEFAULT_REGION',
+    'CLOUDSDK_CORE_PROJECT', 'CLOUDSDK_COMPUTE_REGION', 'CLOUDSDK_COMPUTE_ZONE',
+})
+
+
+def _redirects(word: str, cli: Optional[str]) -> bool:
+    """Whether *word* is an option of *cli* that moves its endpoint or identity."""
+    flag = word.partition('=')[0]
+    if flag in target_flags.CLOUD_FLAGS:
+        return True
+    if cli == 'kubectl':
+        valueless, refused = target_flags.SHORTHANDS['kubectl']
+        # kubectl reads `_` in an option's name as `-`.
+        return flag.replace('_', '-') in _ASK_KUBECTL_FLAGS or bool(
+            target_flags.refused_shorthand(word, valueless, refused))
+    if cli == 'aws':
+        return bool(target_flags.aws_target_flag(flag))
+    if cli == 'bq':
+        # bq reads -api as --api.
+        return '--' + flag.lstrip('-') in target_flags.BQ_FLAGS and flag.startswith('-')
+    if cli == 'helm':
+        return flag.startswith(target_flags.HELM_PREFIX)
+    # `-i` is what cloud_exec itself inserts for an impersonated connection.
+    return cli == 'gsutil' and bool(target_flags.refused_shorthand(word, 'Dmqvi', 'o'))
+
+
+def _redirect_rejection(tokens: list[str], facts) -> str:
+    """Why this read could send Aurora's credentials elsewhere, or ''."""
+    for token in tokens:
+        if not _is_assignment(token):
+            break
+        if token.split('=', 1)[0] not in _READ_VARIABLES:
+            return 'it sets a variable that can change where the command connects or who it acts as'
+    # The cluster agent splits on whitespace and ignores quotes, so an option
+    # inside a quoted word is an option to it.
+    words = tokens + [part.strip('"\'') for token in tokens if len(token.split()) > 1 for part in token.split()]
+    if any(_redirects(word, facts.executable) for word in words):
+        return ('it passes an option that changes where the command connects or who it acts '
+                'as (such as --server, --as or --endpoint-url)')
+    if facts.executable == 'kubectl':
+        # `get --raw` can read any API path, Secrets included.
+        from services.laptop.readonly import _kubectl_raw_rejection
+        return _kubectl_raw_rejection(words, facts.verb) or ''
+    return ''
+
+
 def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     """`describe_rejection` for a command already split into its segments."""
     facts = [analyze_segment(seg) for seg in segments]
@@ -1289,6 +1343,7 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     }
 
     for reason in (_credential_rejection(facts, flag_names),
+                   next(filter(None, map(_redirect_rejection, segments, facts)), ''),
                    _write_rejection(facts),
                    next((f.group_rejection for f in facts if f.group_rejection), ''),
                    _pipeline_rejection(facts)):

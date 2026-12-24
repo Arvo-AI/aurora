@@ -128,11 +128,11 @@ def test_resource_graph_follows_skip_tokens(monkeypatch):
     ]
     calls = []
 
-    def fake_run(cmd):
+    def fake_run(cmd, env):
         calls.append(cmd)
         return pages[len(calls) - 1]
 
-    monkeypatch.setattr(mod, "_az_login", lambda creds: None)
+    monkeypatch.setattr(mod, "_az_login", lambda creds, env: None)
     monkeypatch.setattr(mod, "_run_graph_query", fake_run)
 
     out = mod._query_resource_graph({"subscription_id": "S1"}, ["S1"])
@@ -152,11 +152,11 @@ def test_resource_graph_truncation_fails_closed(monkeypatch):
 
     calls = []
 
-    def never_ends(cmd):
+    def never_ends(cmd, env):
         calls.append(cmd)
         return {"data": [{"id": str(len(calls))}], "skipToken": f"tok{len(calls)}"}
 
-    monkeypatch.setattr(mod, "_az_login", lambda creds: None)
+    monkeypatch.setattr(mod, "_az_login", lambda creds, env: None)
     monkeypatch.setattr(mod, "_run_graph_query", never_ends)
 
     with pytest.raises(mod.ResourceGraphTruncatedError):
@@ -181,8 +181,8 @@ def test_resource_graph_batches_subscriptions(monkeypatch):
     from services.discovery.providers import azure_asset_discovery as mod
 
     calls = []
-    monkeypatch.setattr(mod, "_az_login", lambda creds: None)
-    monkeypatch.setattr(mod, "_run_graph_query", lambda cmd: calls.append(cmd) or {"data": []})
+    monkeypatch.setattr(mod, "_az_login", lambda creds, env: None)
+    monkeypatch.setattr(mod, "_run_graph_query", lambda cmd, env: calls.append(cmd) or {"data": []})
 
     subs = [f"S{i}" for i in range(mod._SUBSCRIPTION_BATCH_SIZE * 2 + 1)]
     mod._query_resource_graph({}, subs)
@@ -607,12 +607,12 @@ def test_resource_graph_repeated_token_fails_closed(monkeypatch):
 
     calls = []
 
-    def stalled(cmd):
+    def stalled(cmd, env):
         calls.append(cmd)
         # Same token every time: the service is not advancing.
         return {"data": [{"id": str(len(calls))}], "skipToken": "stuck"}
 
-    monkeypatch.setattr(mod, "_az_login", lambda creds: None)
+    monkeypatch.setattr(mod, "_az_login", lambda creds, env: None)
     monkeypatch.setattr(mod, "_run_graph_query", stalled)
 
     with pytest.raises(mod.ResourceGraphTruncatedError):

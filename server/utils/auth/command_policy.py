@@ -338,8 +338,8 @@ _UNSPLITTABLE_SHELL_RE = re.compile(r"<<-?\s*\w+|<\(|>\(")
 def _split_compound_command(compound: str) -> List[str]:
     """Quote-aware split of a shell expression into atomic commands.
 
-    Splits on ; && || | while respecting single/double quotes and backslash
-    escapes.  Recursively extracts commands from $(...) and backtick subshells
+    Splits on ; & && || | and newlines while respecting single/double quotes and
+    backslash escapes.  Recursively extracts commands from $(...) and backtick subshells
     so they are evaluated independently.
 
     Falls back to evaluating the full string when heredocs or process
@@ -365,7 +365,9 @@ def _split_compound_command(compound: str) -> List[str]:
 
         # Backslash escape (not inside single quotes)
         if c == "\\" and not sq and i + 1 < n:
-            buf += [c, compound[i + 1]]
+            # The shell removes a backslash-newline, joining the two lines.
+            if compound[i + 1] != "\n":
+                buf.append(compound[i : i + 2])
             i += 2
             continue
 
@@ -381,8 +383,9 @@ def _split_compound_command(compound: str) -> List[str]:
             i += 1
             continue
 
-        # Everything inside quotes is literal
-        if sq or dq:
+        # Everything inside quotes is literal, except that the shell still runs
+        # $(...) and backticks inside double quotes.
+        if sq or (dq and c != "`" and compound[i : i + 2] != "$("):
             buf.append(c)
             i += 1
             continue
@@ -395,9 +398,19 @@ def _split_compound_command(compound: str) -> List[str]:
             i += 2
             continue
 
-        if c in (";", "|"):
+        # A lone & also ends a command, unless it is part of a redirect
+        # (2>&1, <&3, &>file).
+        lone_amp = c == "&" and compound[i + 1 : i + 2] != ">" and compound[i - 1 : i] not in (">", "<")
+        if c in ";|\n" or lone_amp:
             _flush()
             i += 1
+            continue
+
+        # A comment runs to the end of its line. Its quotes are not quotes, so
+        # reading them as such would hide the lines below it.
+        if c == "#" and (not buf or buf[-1].isspace()):
+            end = compound.find("\n", i)
+            i = n if end == -1 else end
             continue
 
         # $(...) subshell - extract inner commands for separate evaluation

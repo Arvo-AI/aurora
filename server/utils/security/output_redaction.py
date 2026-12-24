@@ -52,6 +52,27 @@ from utils.security._generated_patterns import (
 
 logger = logging.getLogger(__name__)
 
+# Rules of our own. ``_generated_patterns`` is a frozen upstream snapshot.
+_AURORA_RULES = (
+    Rule(
+        id="aurora-token",
+        regex=re.compile(r"(?<![A-Za-z0-9])(aurora_(?:mcp|cli|kubectl)_(?=[a-z_-]*[A-Z0-9])[A-Za-z0-9_-]{20,})"),
+        keywords=("aurora_mcp_", "aurora_cli_", "aurora_kubectl_"),
+        entropy_min=3.0,
+        allowlist=(),
+        stopwords=(),
+    ),
+    # A digit (above, or a capital) is required so prose ("bearer authentication-configuration") stays.
+    Rule(
+        id="bearer-token",
+        regex=re.compile(r"(?i)\bbearer[ \t]+(?=[a-z._~+/=-]*[0-9])([a-z0-9._~+/=-]{20,})"),
+        keywords=("bearer",),
+        entropy_min=3.0,
+        allowlist=(),
+        stopwords=(),
+    ),
+)
+
 _REDACTION_FMT = "[REDACTED:{rule_id}]"
 _REDACTION_SCAN = re.compile(r"\[REDACTED:[a-z0-9][a-z0-9-]{0,64}\]")
 
@@ -139,7 +160,7 @@ def _scan_unsafe(text: str) -> list[Finding]:
     lowered = text.lower()
     seen: set[tuple[int, int]] = set()
     findings: list[Finding] = []
-    for rule in RULES:
+    for rule in (*RULES, *_AURORA_RULES):
         if rule.keywords and not any(k in lowered for k in rule.keywords):
             continue
         for match in rule.regex.finditer(text):
