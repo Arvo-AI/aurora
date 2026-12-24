@@ -53,6 +53,14 @@ def test_a_lost_connection_starts_one_run_that_names_it():
     assert decision.trigger_context() == {"source": "checks", "off": [], "lost": ["aws"], "read": {}, "saved": ""}
 
 
+def test_a_check_that_could_not_run_twice_counts_as_off():
+    answers = [{"name": "a", "status": "error", "detail": "not found"}, {"name": "b", "status": "pass"}]
+    decision = wake_decision(answers, [], lambda: False, broken=["a"])
+    assert (decision.kind, decision.off, decision.read) == (OFF, ["a"], {"a": "not found"})
+    # Once its run has started, it starts no other while it still cannot run.
+    assert wake_decision(answers, decision.seen_if_started, lambda: False, broken=["a"]).kind is None
+
+
 def test_a_check_that_stays_off_starts_no_second_run():
     decision, _ = _decide(_answers(a="fail"), seen=["a"])
     assert decision.kind is None

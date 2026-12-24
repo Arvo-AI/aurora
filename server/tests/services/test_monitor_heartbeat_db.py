@@ -550,28 +550,32 @@ def test_the_first_time_a_check_cannot_run_nothing_happens(strikes):
     assert _state(strikes.db).errors == {}
 
 
-def test_twice_in_a_row_it_goes_to_the_fixer_with_no_strike_and_no_run_of_the_monitor(strikes):
+def test_twice_in_a_row_it_starts_one_run_and_that_runs_ok_sends_it_to_the_fixer(strikes):
+    _ready(strikes.db)
+    strikes.verdicts = {"web": _NOT_FOUND}
+    _beat(strikes)
+    assert strikes.started == []
+    _beat(strikes)
+    (_action, _owner, context), = strikes.started
+    assert (context["off"], context["lost"]) == (["web"], [])
+    # What it reads may be gone, so no fixer touches it before the run has looked, and one run is enough.
+    _beat(strikes)
+    assert (len(strikes.started), strikes.fixers, _state(strikes.db).to_fix) == (1, [], {})
+    assert strikes.ended(context, _OK) == {"web": 1}
+    fixer, = strikes.fixers
+    assert (fixer.names, fixer.off, fixer.study_mark) == (["web"], ["web"], strikes.db.old)
+    assert '<<CHECK_READ>>\ndeployments.apps "web" not found\n' in fixer.prompt
+
+
+@pytest.mark.parametrize("said", [_PROBLEM, _UNSURE])
+def test_a_check_that_cannot_run_goes_to_no_fixer_when_its_run_does_not_say_ok(strikes, said):
     _ready(strikes.db)
     strikes.verdicts = {"web": _NOT_FOUND}
     _beat(strikes)
     _beat(strikes)
-    assert strikes.started == []
-    fixer, = strikes.fixers
-    assert (fixer.names, fixer.off, fixer.study_mark) == (["web"], [], strikes.db.old)
-    assert '  It could not run twice in a row. It said:\n<<CHECK_READ>>\ndeployments.apps "web" not found\n' in fixer.prompt
-    state = _state(strikes.db)
-    assert (state.errors, state.strikes) == ({"web": 2}, {})
-    # Given to a fixer once: while it still cannot run, no later heartbeat starts another.
-    monitor_fixer.fixer_finished(strikes.db.a_user, strikes.db.action, fixer.fix)
+    assert strikes.ended(strikes.started[-1][2], said) == {}
     _beat(strikes)
-    assert len(strikes.fixers) == 1
-    # Until it has run again and broken again.
-    strikes.verdicts = {}
-    _beat(strikes)
-    strikes.verdicts = {"web": _NOT_FOUND}
-    _beat(strikes)
-    _beat(strikes)
-    assert len(strikes.fixers) == 2
+    assert (len(strikes.started), strikes.fixers) == (1, [])
 
 
 def test_a_fixer_that_cannot_start_is_tried_again_on_a_later_heartbeat(strikes):
@@ -580,8 +584,9 @@ def test_a_fixer_that_cannot_start_is_tried_again_on_a_later_heartbeat(strikes):
     strikes.spare = False
     _beat(strikes)
     _beat(strikes)
+    strikes.ended(strikes.started[-1][2], _OK)
     assert strikes.fixers == []
-    assert _state(strikes.db).to_fix == {"web": {"read": 'deployments.apps "web" not found', "ran": False}}
+    assert _state(strikes.db).to_fix["web"]["read"] == 'deployments.apps "web" not found'
     strikes.spare = True
     _beat(strikes)
     assert [f.names for f in strikes.fixers] == [["web"]]
@@ -611,7 +616,8 @@ def test_every_check_of_a_connection_unreached_twice_starts_one_run_and_tells_th
     # Kept apart from the older checks' notice for the same provider.
     strikes.db.cur.execute("SELECT provider FROM detection_access_alerts WHERE org_id = %s", (strikes.db.a_org,))
     assert [row[0] for row in strikes.db.cur.fetchall()] == [monitor_wake.notice_key("onprem_kubectl c1")]
-    assert [f.names for f in strikes.fixers] == [["web"]]
+    # The one that still cannot run is a broken check now: the monitor's run looks at it.
+    assert (strikes.started[-1][2]["off"], len(strikes.started), strikes.fixers) == (["web"], 2, [])
 
 
 def test_a_run_for_a_lost_connection_that_cannot_start_is_tried_again(strikes):
@@ -741,17 +747,17 @@ def test_every_check_that_was_off_goes_to_the_same_fixer_run(strikes):
     assert [fixer.prompt.count("Check %d\n" % n) for n in (1, 2, 3, 4)] == [1, 1, 1, 0]
 
 
-def test_a_check_that_was_off_and_one_that_cannot_run_share_a_fixer(strikes):
+def test_a_check_that_was_off_and_one_that_cannot_run_share_a_run_and_a_fixer(strikes):
     _ready(strikes.db, [_CHECK, dict(_CHECK, name="web"), dict(_CHECK, name="queue")])
-    strikes.spare = False  # no fixer yet
     strikes.verdicts = {"queue": _NOT_FOUND}
     _beat(strikes)
     strikes.verdicts = {"queue": _NOT_FOUND, "web": Verdict(STATUS_FAIL, observed="0")}
     _beat(strikes)
-    strikes.spare = True
-    strikes.ended(strikes.started[-1][2], _OK)
+    (_action, _owner, context), = strikes.started
+    assert context["off"] == ["web", "queue"]
+    strikes.ended(context, _OK)
     fixer, = strikes.fixers
-    assert (fixer.names, fixer.off) == (["web", "queue"], ["web"])
+    assert (fixer.names, fixer.off) == (["web", "queue"], ["web", "queue"])
 
 
 @pytest.mark.parametrize("said", [_PROBLEM, _UNSURE, "I looked around."])

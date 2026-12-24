@@ -16,7 +16,8 @@ seen as it was: the next heartbeat tries again. A recovery run also waits while
 the owner has used half that cap: no failure waits on it.
 
 A check that could not run starts nothing the first time. Twice in a row, it
-is handed to the fixer (services/actions/monitor_fixer.py). When every check
+counts as off: what it reads may be down or gone, so the monitor's run looks
+before a fixer (services/actions/monitor_fixer.py) does. When every check
 on one connection has not reached it twice in a row, the connection is lost:
 the run is started once for it, the person who connected Slack is told once
 (services/detection/access.py), and its checks wait until one of them runs again.
@@ -25,8 +26,8 @@ A check whose laptop is closed is skipped: it counts for nothing.
 Strikes (step 4): when a run the checks started ends OK, each check that was
 off gets a strike; PROBLEM or UNSURE clears them. A check with 2 strikes in a
 row is paused until the checks are written again: it still runs and is
-recorded, but starts nothing. A check that could not run gets no strike, and
-a recovery run, which carries no off list, gives none. After an OK, a fixer
+recorded, but starts nothing. A lost connection gives no strike, and neither
+does a recovery run, which carries no off list. After an OK, a fixer
 run looks at the checks that were off. When it finds one was right, the
 monitor is run once more on the main model (look_again).
 """
@@ -124,11 +125,11 @@ def notice_key(connection_name: str) -> str:
 
 def triage(checks: List[Dict[str, Any]], answers: List[Dict[str, Any]],
            errors: Any, lost_before: Any = ()) -> Tuple[Dict[str, int], List[str], List[str]]:
-    """(the count of each check that cannot run, the connections that are lost, the checks to fix). Pure.
+    """(the count of each check that cannot run, the connections that are lost, the checks that are broken). Pure.
 
     The count is heartbeats in a row; a skipped check keeps its own. A
     connection is lost when every check on it has not reached it BROKEN_AT
-    heartbeats in a row. A check to fix could not run that many in a row on a
+    heartbeats in a row. A broken check could not run that many in a row on a
     connection that is not lost.
     """
     before = errors if isinstance(errors, dict) else {}
@@ -160,23 +161,24 @@ def triage(checks: List[Dict[str, Any]], answers: List[Dict[str, Any]],
 
 def wake_decision(answers: List[Dict[str, Any]], seen: List[str],
                   incident_open: Callable[[], bool], paused_names: Optional[Set[str]] = None,
-                  lost: Optional[List[str]] = None) -> Decision:
+                  lost: Optional[List[str]] = None, broken: Optional[List[str]] = None) -> Decision:
     """Decide from one heartbeat's answers and the seen list. Pure, but for *incident_open*.
 
     A paused check is left out, as if it were not in the list. *lost*: the
-    connections found lost by this heartbeat, which start one run.
+    connections found lost by this heartbeat, which start one run. *broken*: the
+    checks that could not run twice in a row, which count as off: what they read may be gone.
     """
     answers = [a for a in answers if a["name"] not in (paused_names or set())]
     names = {a["name"] for a in answers}
     healthy = {a["name"] for a in answers if a["status"] == STATUS_PASS}
-    off = [a["name"] for a in answers if a["status"] == STATUS_FAIL]
+    off = [a["name"] for a in answers if a["status"] == STATUS_FAIL or a["name"] in (broken or ())]
     # A check no longer in the list is forgotten.
     seen = [n for n in _unique(seen) if n in names]
     still_seen = [n for n in seen if n not in healthy]
 
     if lost or any(n not in seen for n in off):
         read = {a["name"]: str(a.get("observed") or a.get("detail") or "")[:200]
-                for a in answers if a["status"] == STATUS_FAIL}
+                for a in answers if a["name"] in off}
         return Decision(OFF, off=off, lost=list(lost or []), read=read,
                         # Not started: a check that recovered meanwhile is kept, so the next heartbeat
                         # can still ask for its recovery run.

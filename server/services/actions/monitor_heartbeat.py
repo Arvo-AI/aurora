@@ -4,9 +4,9 @@ Celery beat calls heartbeat_due every minute. It claims, per org, the monitors
 whose checks are due and queues one heartbeat each on the detection queue. A
 heartbeat runs the monitor's checks one after another in one terminal pod,
 records that it ran, and starts the monitor's run when a check calls for it
-(monitor_wake.py). It also hands the checks that cannot run to the fixer, says
-so once when a whole connection is lost, and starts again what an earlier
-heartbeat could not: a fixer, and the run a fixer asked for.
+(monitor_wake.py). It also says so once when a whole connection is lost, and
+starts again what an earlier heartbeat could not: a fixer, and the run a fixer
+asked for.
 
 The claim is beat_at itself: it is set when the heartbeat is queued, so a
 heartbeat that is lost (a worker killed, a full queue) is simply due again one
@@ -216,12 +216,13 @@ def _decide(cur, user_id: str, org_id: str, action_id: str, saved_at, row, check
     seen, strikes, errors, lost_before, to_fix, _owed, died = row
     lost_before = [name for name in lost_before or [] if isinstance(name, str)]
     errors, lost, broken = monitor_wake.triage(checks, answers, errors, lost_before)
-    to_fix = monitor_fixer.queued(to_fix, answers, broken, died)
+    # A broken check starts the monitor's run first. Its fixer comes after an OK (monitor_wake._settle).
+    to_fix = monitor_fixer.queued(to_fix, answers, [], died)
     paused = monitor_wake.paused(strikes)
     decision = monitor_wake.wake_decision(
         answers, list(seen or []),
         lambda: monitor_wake.incident_is_open(user_id, action_id),
-        paused, [name for name in lost if name not in lost_before],
+        paused, [name for name in lost if name not in lost_before], broken,
     )
     decision.saved = saved_at.isoformat()
     why = monitor_wake.why_not(cur, org_id, action_id, user_id, decision.kind) if decision.kind else ""

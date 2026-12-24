@@ -1,15 +1,15 @@
 """The fixer: a run that may rewrite or remove the checks of a monitor that are broken (DEV-1880, step 4).
 
-Two kinds of check wait for it, in the row's to_fix: one that was off when the
-monitor's run then found nothing wrong, and one that could not run twice in a
-row. One background run is started for all that wait, since they are often
-broken for the same reason. It is given the monitor's sentence and, for each
-check, what it runs, what it read or said, and the verdict line of the run it
-started, never that run's transcript, so it judges each check on its own. For
-each it may replace the check, remove it, say the check was right, or leave
-it. It changes no other check. It is also handed the study and pointed at the
-monitor's notes, and may add a check for something important that no check
-covers: a study that could not reach part of what is watched leaves it bare.
+The checks that wait for it, in the row's to_fix, were off, or could not run
+twice in a row, when the monitor's run then found nothing wrong. One background
+run is started for all that wait, since they are often broken for the same
+reason. It is given the monitor's sentence and, for each check, what it runs,
+what it read or said, and the verdict line of the run it started, never that
+run's transcript, so it judges each check on its own. For each it may replace
+the check, remove it, say the check was right, or leave it. It changes no other
+check. It is also handed the study and pointed at the monitor's notes, and may
+add a check for something important that no check covers: a study that could
+not reach part of what is watched leaves it bare.
 
 Saying a check was right clears its strike and has the monitor run once more
 on the main model (monitor_wake.look_again). That run is told nothing of it.
