@@ -605,14 +605,16 @@ def run_background_chat(
         if _run_id:
             from services.actions.executor import mark_action_run_started
             mark_action_run_started(_run_id, user_id)
-        # A Slack sender with no Aurora account keeps this user for credentials
-        # and the session. Connector and memory checks use a general viewer.
-        if (trigger_metadata or {}).get("access_as") == "general_viewer":
-            from utils.auth.connector_access import general_viewer_access, push_connector_access
-            _access_token = push_connector_access(general_viewer_access(user_id))
+        # This user stays the one for credentials and the session. Connectors are
+        # checked as a general viewer for a Slack sender with no Aurora account,
+        # and as the Aurora team for a run Aurora started.
+        from utils.auth.connector_access import push_connector_access, run_access
+        _pinned_access = run_access(user_id, trigger_metadata)
+        if _pinned_access is not None:
+            _access_token = push_connector_access(_pinned_access)
             logger.info(
-                "[BackgroundChat] Connector access forced to general viewer for session %s",
-                session_id,
+                "[BackgroundChat] Connector access checked as %s for session %s",
+                _pinned_access.checked_as(), session_id,
             )
 
         # Link session and Celery task ID to incident if provided
@@ -3049,9 +3051,10 @@ def create_background_chat_session(
                     initial_messages.append({"sender": "user", "text": question})
 
                 from utils.auth.viewer_run import new_chat_share_token
+                from utils.run_identity import started_by_aurora
                 cursor.execute("""
-                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id, share_token)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO chat_sessions (id, user_id, org_id, title, messages, ui_state, created_at, updated_at, is_active, status, incident_id, share_token, started_by_aurora)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     session_id,
                     user_id,
@@ -3065,6 +3068,7 @@ def create_background_chat_session(
                     "in_progress",
                     incident_id,
                     new_chat_share_token(org_id, cursor),
+                    started_by_aurora(trigger_metadata),
                 ))
             conn.commit()
             

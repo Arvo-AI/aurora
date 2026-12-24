@@ -2052,7 +2052,8 @@ def initialize_tables():
                         nudge_ts VARCHAR(64),
                         nudge_clear_noted BOOLEAN NOT NULL DEFAULT FALSE,
                         nudge_clear_attempts INTEGER NOT NULL DEFAULT 0,
-                        replayed BOOLEAN NOT NULL DEFAULT FALSE
+                        replayed BOOLEAN NOT NULL DEFAULT FALSE,
+                        by_hand BOOLEAN NOT NULL DEFAULT FALSE
                     );
                     CREATE INDEX IF NOT EXISTS idx_detection_check_fires_check
                         ON detection_check_fires(check_id, fired_at DESC);
@@ -2417,7 +2418,8 @@ def initialize_tables():
             try:
                 cursor.execute("""
                     ALTER TABLE detection_check_fires
-                    ADD COLUMN IF NOT EXISTS case_claimed_at TIMESTAMPTZ;
+                    ADD COLUMN IF NOT EXISTS case_claimed_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS by_hand BOOLEAN NOT NULL DEFAULT FALSE;
                     ALTER TABLE detection_chat_cursors
                     ADD COLUMN IF NOT EXISTS noted_ts VARCHAR(64);
                     ALTER TABLE detection_access_alerts
@@ -3295,6 +3297,36 @@ def initialize_tables():
             except Exception as e:
                 logging.warning(f"Error adding share_token column: {e}")
                 conn.rollback()
+
+            # Migration: started_by_aurora. TRUE when nobody asked for the run
+            # (utils/run_identity.py). Existing sessions are filled in when the
+            # column is added, in the same transaction: a boot that can't do
+            # both does neither and stops, since every new session writes the
+            # column. The restart tries again.
+            try:
+                cursor.execute(
+                    """SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'chat_sessions'
+                          AND column_name = 'started_by_aurora'"""
+                )
+                if cursor.fetchone() is None:
+                    from utils.run_identity import BACKFILL_SQL
+                    cursor.execute("""
+                        ALTER TABLE chat_sessions
+                        ADD COLUMN IF NOT EXISTS started_by_aurora BOOLEAN NOT NULL DEFAULT FALSE;
+                    """)
+                    # FORCE RLS would hide every row from the update.
+                    backfill_tables = ("chat_sessions", "action_runs", "incidents")
+                    for table in backfill_tables:
+                        cursor.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+                    cursor.execute(BACKFILL_SQL)
+                    logging.info(f"Marked {cursor.rowcount} existing sessions as started by Aurora.")
+                    for table in backfill_tables:
+                        cursor.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+                conn.commit()
+            except Exception as e:
+                conn.rollback()
+                raise RuntimeError("Required started_by_aurora migration failed") from e
 
             # Migration: Add security_tainted column. When NeMo's input rail
             # blocks the opening user message in a foreground chat, we mark

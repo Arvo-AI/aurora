@@ -938,9 +938,19 @@ _SOURCE_FIELD = Field(
     default=None,
     description="Where the chat came from: web, slack, google_chat, teams, rca, action, scheduled, or background.",
 )
-_USER_FIELD = Field(default=None, description="A user id (from a previous result) to limit to that user's chats.")
+_USER_FIELD = Field(default=None, description="A user id (from a previous result) to limit to that user's chats; aurora for runs Aurora started itself.")
 _LIMIT_FIELD = Field(default=20, description="Max results (1–50, default 20).")
 _OFFSET_FIELD = Field(default=0, description="Skip this many results, for the next page (rounded down to a multiple of limit).")
+
+
+def _who(row: dict) -> dict:
+    """Who did it. For a run Aurora started itself, also the account whose access it used."""
+    from utils.run_identity import AURORA_ID, AURORA_NAME
+
+    account = row["user"].get("email") or row["user"].get("name")
+    if row.get("started_by_aurora"):
+        return {"user": AURORA_NAME, "user_id": AURORA_ID, "ran_with_access_of": account}
+    return {"user": account, "user_id": row["user"].get("id")}
 
 
 class SearchToolCallsArgs(BaseModel):
@@ -984,7 +994,7 @@ def search_tool_calls(
     for r in result["tool_calls"]:
         call = {
             "started_at": r["started_at"], "tool": r["tool_name"], "status": r["status"], "issue": r["category"],
-            "user": r["user"].get("email") or r["user"].get("name"), "user_id": r["user"].get("id"),
+            **_who(r),
             "source": r["source"], "link": r["link"],
         }
         # Commands, reasons and chat titles carry other people's words.
@@ -1044,7 +1054,7 @@ def search_conversations(
         chats.append({
             "id": c["id"],
             **({"title": c["title"]} if private else {}),   # titles are users' first messages
-            "user": c["user"].get("email") or c["user"].get("name"), "user_id": c["user"].get("id"),
+            **_who(c),
             "source": c["source"], "status": c["status"],
             "started_at": c["created_at"], "updated_at": c["updated_at"],
             "messages": c["message_count"], "issues": c["issues"], "failed_tool_calls": c["failed_tool_calls"],
@@ -1124,7 +1134,7 @@ def get_conversation(conversation_id, query=None, message_index=None, *, user_id
     out = {
         "conversation": {
             "id": chat["id"], **({"title": chat["title"]} if private else {}),
-            "user": chat["user"].get("email") or chat["user"].get("name"),
+            **_who(chat),
             "source": chat["source"], "status": chat["status"],
             "started_at": chat["created_at"], "updated_at": chat["updated_at"],
             "messages": chat["message_count"], "link": chat["link"],

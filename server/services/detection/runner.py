@@ -213,7 +213,7 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
             # Re-checked under the write: the fire may have cleared or been given
             # a case since the tick selected it, and another worker may hold it.
             reserved = reserve_case(cur, fire_id)
-            cur.execute("SELECT fired_at FROM detection_check_fires WHERE id = %s", (fire_id,))
+            cur.execute("SELECT fired_at, by_hand FROM detection_check_fires WHERE id = %s", (fire_id,))
             fired = cur.fetchone()
             existing = cases.find_open_case(cur, org_id, check["asset"]) if reserved else None
             if existing:
@@ -224,7 +224,7 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
 
         incident_id = cases.open_case(
             check, observed, user_id, org_id=org_id, fire_id=fire_id,
-            fired_at=fired[0] if fired else None,
+            fired_at=fired[0] if fired else None, by_aurora=not (fired and fired[1]),
         )
         if not incident_id:
             return
@@ -238,8 +238,11 @@ def _open_or_join_case(fire_id: str, check_id: str, org_id: str, user_id: str, o
 
 
 @celery_app.task(name="services.detection.runner.run_check")
-def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None):
-    """Execute one claimed check, record the result, and open a case if it earned one."""
+def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None, by_hand: bool = False):
+    """Execute one claimed check, record the result, and open a case if it earned one.
+
+    *by_hand*: a person asked for this run, so a case it opens is theirs, not Aurora's.
+    """
     # Checked here too: runs queued before the switch was turned off must not
     # execute commands after it.
     if not checks_run():
@@ -284,6 +287,9 @@ def run_check(check_id: str, org_id: str, user_id: str, claim: str | None = None
                 cur, check_id, org_id, verdict, duration_ms,
                 revision=check["revision"], claim=claim,
             )
+            if by_hand and recorded.fire_id:
+                # Kept on the fire: its case may only open on a later try, by the schedule.
+                cur.execute("UPDATE detection_check_fires SET by_hand = TRUE WHERE id = %s", (recorded.fire_id,))
             conn.commit()
     except Exception:
         logger.exception("%s Failed to run check %s", _LOG, sanitize(check_id))

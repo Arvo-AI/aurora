@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 
 from services.detection.store import PRIORITIES
 from utils.log_sanitizer import sanitize
+from utils.run_identity import session_is_auroras
 
 logger = logging.getLogger(__name__)
 
@@ -463,12 +464,13 @@ def prompt(question: Dict[str, Any]) -> str:
     }
 
 
-def start_run(org_id: str, question_id: str, asked_by: str) -> str:
+def start_run(org_id: str, question_id: str, asked_by: str, by_hand: bool = False) -> str:
     """Start one look into the question. Returns its session id, or '' when none started
     (retired, already being looked into, or too many background runs just now).
 
     *asked_by* only opens the database context; the look runs as the person
-    who asked for the question, like a check runs as its creator.
+    who asked for the question, like a check runs as its creator. *by_hand* is
+    a person asking now, not the schedule: that run is theirs, not Aurora's.
     """
     from chat.background.task import (
         create_background_chat_session,
@@ -486,7 +488,7 @@ def start_run(org_id: str, question_id: str, asked_by: str) -> str:
         return ""
 
     investigator = question["created_by"]
-    meta = {"source": SOURCE, "question_id": question_id}
+    meta = {"source": SOURCE, "question_id": question_id, "trigger": "manual" if by_hand else "schedule"}
     session_id = ""
     try:
         if is_background_chat_allowed(investigator):
@@ -541,13 +543,31 @@ def incident_description(question: Dict[str, Any], answer: str, evidence: str) -
     ))
 
 
+def _found_by_aurora(org_cursor, user_id: str, org_id: str, run_id: str) -> bool:
+    """Whether the look that wrote this answer was one no person asked for."""
+    with org_cursor(user_id, org_id) as (cur, _conn):
+        if cur is None:
+            return False
+        cur.execute(
+            "SELECT session_id FROM detection_question_runs WHERE id = %s AND org_id = %s", (run_id, org_id),
+        )
+        row = cur.fetchone()
+        return session_is_auroras(cur, row[0] if row else None)
+
+
 def open_incident(question: Dict[str, Any], user_id: str, org_id: str, run_id: str, answer: str,
-                  evidence: str, asset: str, title: str) -> Optional[str]:
-    """Open the incident for a problem found for the first time. Its id, or None."""
+                  evidence: str, asset: str, title: str, *, by_person: bool = False) -> Optional[str]:
+    """Open the incident for a problem found for the first time. Its id, or None.
+
+    It is Aurora's when the look that found the problem was, unless *by_person*:
+    someone was in the chat when it was found.
+    """
     from chat.backend.agent.tools.trigger_rca_tool import trigger_rca
+    from services.detection.runner import _org_cursor
 
     priority = question.get("priority")
     try:
+        by_aurora = not by_person and _found_by_aurora(_org_cursor, user_id, org_id, run_id)
         raw = trigger_rca(
             issue_description=incident_description(question, answer, evidence),
             title=(title or question["title"])[:200],
@@ -557,6 +577,7 @@ def open_incident(question: Dict[str, Any], user_id: str, org_id: str, run_id: s
             expected_org_id=org_id,
             # Stable: a retry finds the same incident.
             dedupe_key="detection-question-run:%s" % run_id,
+            by_aurora=by_aurora,
         )
         result = json.loads(raw)
     except Exception:

@@ -101,7 +101,7 @@ def get_chat_sessions(user_id):
                        CASE WHEN cs.ui_state IS NULL THEN '{}'::jsonb ELSE cs.ui_state END as ui_state,
                        COALESCE(cs.status, 'active') as status,
                        cs.user_id,
-                       u.name as user_name
+                       CASE WHEN cs.started_by_aurora THEN 'Aurora' ELSE u.name END as user_name
                 FROM chat_sessions cs
                 LEFT JOIN users u ON cs.user_id = u.id
                 WHERE cs.org_id = %s AND cs.is_active = true

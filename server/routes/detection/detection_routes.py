@@ -221,7 +221,7 @@ def _dispatch_runs(org_id, user_id, claimed):
     sent = []
     try:
         for check_id, owner, claim in claimed:
-            run_check.delay(check_id, org_id, owner, claim)
+            run_check.delay(check_id, org_id, owner, claim, by_hand=True)
             sent.append(check_id)
     except Exception:
         logger.exception("[Detection] Failed to start runs")
@@ -265,7 +265,7 @@ def run_questions(user_id):
         return jsonify({"error": _ERR_NO_ORG}), 403
     wanted = list(dict.fromkeys(ids))
     try:
-        queued = [qid for qid in wanted if monitor_questions.start_run(org_id, qid, user_id)]
+        queued = [qid for qid in wanted if monitor_questions.start_run(org_id, qid, user_id, by_hand=True)]
     except Exception:
         logger.exception("[Detection] Failed to start looks into questions")
         return jsonify({"error": _ERR_INTERNAL}), 500

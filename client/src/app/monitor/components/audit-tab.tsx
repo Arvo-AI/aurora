@@ -127,7 +127,12 @@ export default function AuditTab({ period, onPeriod }: Readonly<{ period: Period
                   {data.events.map((evt, i) => (
                     <tr key={evt.id ?? `${evt.action}-${evt.created_at}-${i}`} className={TR}>
                       <td className={`${TD} whitespace-nowrap text-xs tabular-nums text-zinc-500`}>{formatTimestamp(evt.created_at)}</td>
-                      <td className={`${TD} max-w-[160px] truncate text-xs font-medium text-zinc-300`}>{evt.user_id}</td>
+                      <td className={`${TD} max-w-[160px] truncate text-xs font-medium text-zinc-300`}>
+                        {evt.user_id === 'aurora' ? 'Aurora' : evt.user_id}
+                        {evt.user_id === 'aurora' && typeof evt.detail?.account === 'string' && (
+                          <span className="block whitespace-normal break-all font-normal text-zinc-500">with the access of {evt.detail.account}</span>
+                        )}
+                      </td>
                       <td className={TD}>{actionBadge(evt.action)}</td>
                       <td className={`${TD} text-xs text-zinc-400`}>{evt.resource_type}</td>
                       <td className={`${TD} max-w-[140px] truncate font-mono text-xs text-zinc-500`}>{evt.resource_id || '—'}</td>

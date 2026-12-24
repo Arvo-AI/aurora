@@ -630,6 +630,7 @@ def open_incident(report: Dict[str, Any], user_id: str, org_id: str, asset: str,
             expected_org_id=org_id,
             # Stable: a retry after a crash finds the same incident.
             dedupe_key="detection-report:%s" % report["id"],
+            by_aurora=True,  # nobody asked for the look that confirmed it
         )
         result = json.loads(raw)
     except Exception:
