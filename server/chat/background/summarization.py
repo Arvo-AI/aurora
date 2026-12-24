@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from uuid import UUID
 
 from celery_config import celery_app
@@ -566,6 +566,7 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                     "triggered_at": triggered_at,
                     "correlated_alert_count": correlated_alert_count or 0,
                     "source_observations": _source_observations(source_type, metadata or {}),
+                    "access_as": (metadata or {}).get("access_as"),
                     "resolved": incident_status == "resolved",
                     "resolved_at": iso_utc(resolved_at) if incident_status == "resolved" else None,
                     # The report describes the incident as it was now. A resolve
@@ -880,15 +881,12 @@ def generate_incident_summary(
         }
 
 
-def _check_recurrence(incident_id: str, user_id: str, session_id: str, access_as: Optional[str]):
-    """The recurrence check, with the connector limit of the run it follows."""
-    from services.correlation.recurrence_agent import run_recurrence_check
+def _limited(owner_id: str, access_as: Optional[str], work: Callable, /, **arguments):
+    """Do work that can use connectors, with the connector limit of the run it follows."""
     from utils.auth.connector_access import pin_sender_access
 
-    with pin_sender_access(user_id, access_as):
-        return run_recurrence_check(
-            incident_id=incident_id, user_id=user_id, session_id=session_id, decision_point="after",
-        )
+    with pin_sender_access(owner_id, access_as):
+        return work(**arguments)
 
 
 @celery_app.task(
@@ -926,8 +924,9 @@ def generate_incident_summary_from_chat(
     incident, not only those in this session's context. Set for a continuation,
     whose context holds only its own run.
 
-    access_as: the run's own limit on connectors. The recurrence check, which
-    can use connectors too, keeps it.
+    access_as: the run's own limit on connectors. What uses connectors here,
+    the recommendations and the recurrence check, keeps it. Without one, the
+    limit saved on the incident counts: a run that was stopped does not send it.
 
     unfinished_reason: set when the RCA was stopped before it finished
     (a key of UNFINISHED_REASONS). The summary then covers the partial evidence
@@ -973,6 +972,7 @@ def generate_incident_summary_from_chat(
                 f"{_LOG_PREFIX} Incident {incident_id} not found; skipping chat-based summary"
             )
             return {"incident_id": incident_id, "status": "not_found"}
+        access_as = access_as or basics.get("access_as")
 
         prior_reason, continuations = _read_unfinished_state(incident_id, user_id)
         plan = _plan_summary(unfinished_reason, finishes_rca, prior_reason, continuations)
@@ -1098,7 +1098,8 @@ def generate_incident_summary_from_chat(
         try:
             trace_citations = used_citations if used_citations else all_citations
             if trace_citations:
-                suggestions = generate_recommendations(
+                suggestions = _limited(
+                    user_id, access_as, generate_recommendations,
                     incident_id=incident_id,
                     citations=trace_citations,
                     agent_reasoning=agent_reasoning or "",
@@ -1161,7 +1162,14 @@ def generate_incident_summary_from_chat(
                 "citations_count": len(used_citations),
             }
         try:
-            recurrence_outcome = _check_recurrence(incident_id, user_id, session_id, access_as)
+            from services.correlation.recurrence_agent import run_recurrence_check
+            recurrence_outcome = _limited(
+                user_id, access_as, run_recurrence_check,
+                incident_id=incident_id,
+                user_id=user_id,
+                session_id=session_id,
+                decision_point="after",
+            )
         except Exception:
             logger.exception(
                 f"{_LOG_PREFIX} Recurrence check failed for {incident_id}; proceeding to notify"

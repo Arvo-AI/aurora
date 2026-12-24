@@ -468,14 +468,23 @@ def test_an_unreadable_unfinished_state_raises_so_the_summary_retries(monkeypatc
 
 
 @pytest.mark.parametrize("access_as, roles", [("general_viewer", ["viewer"]), (None, None)])
-def test_the_recurrence_check_keeps_the_runs_connector_limit(monkeypatch, access_as, roles):
-    """It uses connectors too, in a task that did not inherit the run's limit."""
-    from chat.background import summarization
-    from services.correlation import recurrence_agent
+def test_work_after_a_run_keeps_the_runs_connector_limit(monkeypatch, access_as, roles):
+    """The recommendations and the recurrence check run in a task that did not inherit it."""
     from utils.auth import connector_access
 
     monkeypatch.setattr(connector_access, "load_grants", lambda _u: [])
-    monkeypatch.setattr(recurrence_agent, "run_recurrence_check", lambda **_k: connector_access.pinned_roles())
-
-    assert summarization._check_recurrence(INCIDENT, USER, SESSION, access_as) == roles
+    assert summarization._limited(USER, access_as, lambda user_id: (user_id, connector_access.pinned_roles()),
+                                  user_id=USER) == (USER, roles)
     assert connector_access.pinned_roles() is None
+
+
+@pytest.mark.parametrize("metadata, access_as", [({"access_as": "general_viewer"}, "general_viewer"), (None, None)])
+def test_the_summary_reads_the_limit_saved_on_the_incident(monkeypatch, metadata, access_as):
+    """A run that was stopped early does not send its limit along."""
+    pool = MagicMock()
+    cursor = pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("chat", "t", "high", "api", None, 0, metadata, "analyzed", None, None)
+    monkeypatch.setattr(summarization, "db_pool", pool)
+    monkeypatch.setattr(summarization, "set_rls_context", lambda *_a, **_k: "org")
+
+    assert summarization._fetch_incident_basics(INCIDENT, USER)["access_as"] == access_as
