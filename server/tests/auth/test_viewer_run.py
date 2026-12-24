@@ -286,3 +286,73 @@ def test_only_a_real_refusal_is_coded_as_denied(monkeypatch):
     assert memory_edit_refusal("uid", "")[0] == MEMORY_ORG_UNKNOWN
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: [])
     assert memory_edit_refusal("uid", "org")[0] == MEMORY_EDIT_DENIED
+
+
+# ---------------------------------------------------------------------------
+# may_read_incident_run — the cross-org gate for incident run data.
+# incident_thoughts / incident_citations have no row-level security, so an
+# endpoint that selects them by incident_id alone leaks them across orgs. The
+# gate resolves the incident in the caller's org first, then applies History's
+# rule (may_read_chat) for the incident-linked run.
+# ---------------------------------------------------------------------------
+
+class _FakeCursor:
+    def __init__(self, row, *, raises=False):
+        self._row = row
+        self._raises = raises
+        self.executed = []
+
+    def execute(self, sql, params=None):
+        if self._raises:
+            raise RuntimeError("db down")
+        self.executed.append((sql, params))
+
+    def fetchone(self):
+        return self._row
+
+
+def test_incident_run_gate_blocks_a_caller_from_another_org(monkeypatch):
+    from utils.auth import viewer_run
+
+    called = []
+    monkeypatch.setattr(viewer_run, "may_read_chat",
+                        lambda *a, **k: called.append(a) or True)
+    # Incident not present in the caller's org → no row resolved.
+    cur = _FakeCursor(None)
+    assert viewer_run.may_read_incident_run(cur, "uid", "other-org", "inc-1") is False
+    # The History rule is never consulted once the org check fails.
+    assert called == []
+
+
+def test_incident_run_gate_defers_to_history_for_a_same_org_caller(monkeypatch):
+    from utils.auth import viewer_run
+
+    seen = {}
+
+    def _spy(user_id, org_id, owner_id, incident_linked, action_run):
+        seen.update(dict(user_id=user_id, org_id=org_id, owner_id=owner_id,
+                         incident_linked=incident_linked, action_run=action_run))
+        return True
+
+    monkeypatch.setattr(viewer_run, "may_read_chat", _spy)
+    cur = _FakeCursor((1,))  # incident exists in the caller's org
+    assert viewer_run.may_read_incident_run(cur, "uid", "org", "inc-1") is True
+    # Treated as an incident-linked run, exactly as History treats one.
+    assert seen == dict(user_id="uid", org_id="org", owner_id=None,
+                        incident_linked=True, action_run=False)
+
+
+def test_incident_run_gate_honours_a_history_denial(monkeypatch):
+    from utils.auth import viewer_run
+    monkeypatch.setattr(viewer_run, "may_read_chat", lambda *a, **k: False)
+    cur = _FakeCursor((1,))
+    assert viewer_run.may_read_incident_run(cur, "uid", "org", "inc-1") is False
+
+
+def test_incident_run_gate_fails_closed_on_missing_args_or_db_error(monkeypatch):
+    from utils.auth import viewer_run
+    monkeypatch.setattr(viewer_run, "may_read_chat", lambda *a, **k: True)
+    assert viewer_run.may_read_incident_run(_FakeCursor((1,)), "", "org", "inc") is False
+    assert viewer_run.may_read_incident_run(_FakeCursor((1,)), "uid", "", "inc") is False
+    assert viewer_run.may_read_incident_run(_FakeCursor((1,)), "uid", "org", "") is False
+    assert viewer_run.may_read_incident_run(_FakeCursor(None, raises=True), "uid", "org", "inc") is False

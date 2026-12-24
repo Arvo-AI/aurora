@@ -16,6 +16,7 @@ from chat.backend.agent.utils.tool_call_history import (
 )
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
+from utils.auth.viewer_run import may_read_incident_run
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import hash_for_log, sanitize
 from utils.storage.storage import get_storage_manager
@@ -37,7 +38,9 @@ def list_findings(user_id, incident_id: str):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                if not may_read_incident_run(cursor, user_id, org_id, incident_id):
+                    return jsonify({"error": "Incident not found"}), 404
                 cursor.execute(
                     """
                     SELECT agent_id, role_name, purpose, status, self_assessed_strength,
@@ -96,7 +99,9 @@ def get_finding_body(user_id, incident_id: str, agent_id: str):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                if not may_read_incident_run(cursor, user_id, org_id, incident_id):
+                    return jsonify({"error": "Finding not found"}), 404
                 cursor.execute(
                     "SELECT storage_uri, status, tool_call_history, user_id "
                     "FROM rca_findings WHERE incident_id = %s AND agent_id = %s",
