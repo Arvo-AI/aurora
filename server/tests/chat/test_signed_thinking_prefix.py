@@ -63,7 +63,7 @@ def _signed(messages):
     return [m.id for m in messages if isinstance(m, AIMessage) and without_signed_thinking(m.content) != m.content]
 
 
-@pytest.fixture()
+@pytest.fixture
 def updates(monkeypatch):
     """send(messages) is one model call; an update queued in ``queue`` arrives with the next one."""
     queue = []
