@@ -42,7 +42,7 @@ def get_metrics_summary(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             # Total / active / resolved counts
             cursor.execute("""
@@ -58,7 +58,8 @@ def get_metrics_summary(user_id):
                         AND analyzed_at >= NOW() - %s::interval
                     ) as analyzed
                 FROM incidents
-            """, (period, period, period))
+                WHERE org_id = %s
+            """, (period, period, period, org_id))
             counts = cursor.fetchone()
             total_incidents = counts[0] or 0
             active_incidents = counts[1] or 0
@@ -71,10 +72,11 @@ def get_metrics_summary(user_id):
                     COALESCE(resolved_at, analyzed_at) - started_at
                 )))
                 FROM incidents
-                WHERE resolved_at IS NOT NULL
+                WHERE org_id = %s
+                  AND resolved_at IS NOT NULL
                   AND status = 'resolved'
                   AND resolved_at >= NOW() - %s::interval
-            """, (period,))
+            """, (org_id, period))
             avg_mttr = cursor.fetchone()[0]
 
             # Avg MTTS (seconds) — Mean Time to Solution: how fast Aurora
@@ -82,9 +84,10 @@ def get_metrics_summary(user_id):
             cursor.execute("""
                 SELECT AVG(EXTRACT(EPOCH FROM (analyzed_at - started_at)))
                 FROM incidents
-                WHERE analyzed_at IS NOT NULL
+                WHERE org_id = %s
+                  AND analyzed_at IS NOT NULL
                   AND analyzed_at >= NOW() - %s::interval
-            """, (period,))
+            """, (org_id, period))
             avg_mtts = cursor.fetchone()[0]
 
             # Avg MTTD (seconds) — fall back to created_at vs started_at for
@@ -92,10 +95,11 @@ def get_metrics_summary(user_id):
             cursor.execute("""
                 SELECT AVG(EXTRACT(EPOCH FROM (investigation_started_at - started_at)))
                 FROM incidents
-                WHERE investigation_started_at IS NOT NULL
+                WHERE org_id = %s
+                  AND investigation_started_at IS NOT NULL
                   AND started_at >= NOW() - %s::interval
                   AND investigation_started_at >= started_at
-            """, (period,))
+            """, (org_id, period))
             avg_mttd = cursor.fetchone()[0]
 
             # Change Failure Rate (window_hours validated above)
@@ -103,13 +107,15 @@ def get_metrics_summary(user_id):
                 WITH deploys AS (
                     SELECT id, service, received_at
                     FROM jenkins_deployment_events
-                    WHERE received_at >= NOW() - %s::interval
+                    WHERE org_id = %s
+                      AND received_at >= NOW() - %s::interval
                 ),
                 deploy_failures AS (
                     SELECT DISTINCT d.id
                     FROM deploys d
                     JOIN incidents i ON (
-                        i.alert_service = d.service
+                        i.org_id = %s
+                        AND i.alert_service = d.service
                         AND i.started_at BETWEEN d.received_at AND d.received_at + make_interval(hours => %s)
                         AND i.status != 'merged'
                     )
@@ -117,7 +123,7 @@ def get_metrics_summary(user_id):
                 SELECT
                     (SELECT COUNT(*) FROM deploys) as total,
                     (SELECT COUNT(*) FROM deploy_failures) as failures
-            """, (period, window_hours))
+            """, (org_id, period, org_id, window_hours))
             cfr_row = cursor.fetchone()
             total_deploys = cfr_row[0] or 0
             failed_deploys = cfr_row[1] or 0
@@ -127,13 +133,14 @@ def get_metrics_summary(user_id):
             cursor.execute("""
                 SELECT alert_service, COUNT(*) as cnt
                 FROM incidents
-                WHERE started_at >= NOW() - %s::interval
+                WHERE org_id = %s
+                  AND started_at >= NOW() - %s::interval
                   AND alert_service IS NOT NULL
                   AND status != 'merged'
                 GROUP BY alert_service
                 ORDER BY cnt DESC
                 LIMIT 10
-            """, (period,))
+            """, (org_id, period))
             top_services = [{"service": r[0], "count": r[1]} for r in cursor.fetchall()]
 
         return jsonify({
@@ -165,14 +172,15 @@ def get_mttr(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             where_clauses = [
+                "org_id = %s",
                 "resolved_at IS NOT NULL",
                 "status = 'resolved'",
                 "resolved_at >= NOW() - %s::interval",
             ]
-            params = [period]
+            params = [org_id, period]
 
             if severity_filter:
                 where_clauses.append("severity = %s")
@@ -256,13 +264,14 @@ def get_mtts(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             where_clauses = [
+                "org_id = %s",
                 "analyzed_at IS NOT NULL",
                 "analyzed_at >= NOW() - %s::interval",
             ]
-            params = [period]
+            params = [org_id, period]
 
             if severity_filter:
                 where_clauses.append("severity = %s")
@@ -332,7 +341,7 @@ def get_mttd(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             cursor.execute("""
                 SELECT
@@ -346,12 +355,13 @@ def get_mttd(user_id):
                         ORDER BY EXTRACT(EPOCH FROM (investigation_started_at - started_at))
                     ) as p95_mttd
                 FROM incidents
-                WHERE investigation_started_at IS NOT NULL
+                WHERE org_id = %s
+                  AND investigation_started_at IS NOT NULL
                   AND started_at >= NOW() - %s::interval
                   AND investigation_started_at >= started_at
                 GROUP BY source_type
                 ORDER BY count DESC
-            """, (period,))
+            """, (org_id, period))
 
             by_source = []
             for row in cursor.fetchall():
@@ -385,7 +395,7 @@ def get_incident_frequency(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             cursor.execute(f"""
                 SELECT
@@ -393,11 +403,12 @@ def get_incident_frequency(user_id):
                     COALESCE({group_col}, 'unknown') as group_value,
                     COUNT(*) as count
                 FROM incidents
-                WHERE started_at >= NOW() - %s::interval
+                WHERE org_id = %s
+                  AND started_at >= NOW() - %s::interval
                   AND status != 'merged'
                 GROUP BY day, group_value
                 ORDER BY day ASC, count DESC
-            """, (period,))
+            """, (org_id, period))
 
             data = [
                 {"date": str(row[0]), "group": row[1], "count": row[2]}
@@ -423,19 +434,21 @@ def get_change_failure_rate(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             cursor.execute("""
                 WITH deploys AS (
                     SELECT id, service, received_at
                     FROM jenkins_deployment_events
-                    WHERE received_at >= NOW() - %s::interval
+                    WHERE org_id = %s
+                      AND received_at >= NOW() - %s::interval
                 ),
                 deploy_failures AS (
                     SELECT DISTINCT d.id as deploy_id, d.service
                     FROM deploys d
                     JOIN incidents i ON (
-                        i.alert_service = d.service
+                        i.org_id = %s
+                        AND i.alert_service = d.service
                         AND i.started_at BETWEEN d.received_at AND d.received_at + make_interval(hours => %s)
                         AND i.status != 'merged'
                     )
@@ -449,7 +462,7 @@ def get_change_failure_rate(user_id):
                 WHERE d.service IS NOT NULL
                 GROUP BY d.service
                 ORDER BY total_deployments DESC
-            """, (period, window_hours))
+            """, (org_id, period, org_id, window_hours))
 
             by_service = []
             total_all = 0
@@ -562,11 +575,12 @@ def get_agent_execution(user_id):
                         COUNT(DISTINCT c.incident_id) as incidents_used
                     FROM incident_citations c
                     JOIN incidents i ON c.incident_id = i.id
-                    WHERE i.started_at >= NOW() - %s::interval
+                    WHERE i.org_id = %s
+                      AND i.started_at >= NOW() - %s::interval
                       AND c.tool_name IS NOT NULL
                     GROUP BY c.tool_name
                     ORDER BY total_calls DESC
-                """, (period,))
+                """, (org_id, period))
 
                 tool_stats = [
                     {"toolName": row[0], "totalCalls": row[1], "incidentsUsed": row[2]}
@@ -582,20 +596,22 @@ def get_agent_execution(user_id):
                             (SELECT COUNT(*) FROM incident_thoughts t WHERE t.incident_id = i.id) +
                             (SELECT COUNT(*) FROM incident_citations c WHERE c.incident_id = i.id) as step_count
                         FROM incidents i
-                        WHERE i.aurora_status = 'complete'
+                        WHERE i.org_id = %s
+                          AND i.aurora_status = 'complete'
                           AND i.started_at >= NOW() - %s::interval
                     ) sub
                     WHERE step_count > 0
-                """, (period,))
+                """, (org_id, period))
                 avg_steps = cursor.fetchone()[0]
 
                 # Total RCAs completed
                 cursor.execute("""
                     SELECT COUNT(*)
                     FROM incidents
-                    WHERE aurora_status = 'complete'
+                    WHERE org_id = %s
+                      AND aurora_status = 'complete'
                       AND started_at >= NOW() - %s::interval
-                """, (period,))
+                """, (org_id, period))
                 total_rcas = cursor.fetchone()[0] or 0
 
                 return jsonify({

@@ -1,3 +1,5 @@
+import pytest
+
 from utils.auth.connector_access import Access, pin_sender_access
 from utils.auth.viewer_run import (
     flag_enabled,
@@ -371,10 +373,15 @@ def test_incident_run_gate_honours_a_history_denial(monkeypatch):
     assert viewer_run.may_read_incident_run(cur, "uid", "org-v", "inc-1") is False
 
 
-def test_incident_run_gate_fails_closed_on_missing_args_or_db_error(monkeypatch):
+def test_incident_run_gate_fails_closed_on_missing_args(monkeypatch):
     from utils.auth import viewer_run
     monkeypatch.setattr(viewer_run, "may_read_chat", lambda *a, **k: True)
     assert viewer_run.may_read_incident_run(_IncidentsTable(), "", "org-v", "inc-1") is False
     assert viewer_run.may_read_incident_run(_IncidentsTable(), "uid", "", "inc-1") is False
     assert viewer_run.may_read_incident_run(_IncidentsTable(), "uid", "org-v", "") is False
-    assert viewer_run.may_read_incident_run(_IncidentsTable(raises=True), "uid", "org-v", "inc-1") is False
+
+
+def test_incident_run_gate_does_not_report_a_failed_lookup_as_missing():
+    from utils.auth import viewer_run
+    with pytest.raises(RuntimeError):
+        viewer_run.may_read_incident_run(_IncidentsTable(raises=True), "uid", "org-v", "inc-1")

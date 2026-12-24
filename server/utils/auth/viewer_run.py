@@ -218,20 +218,16 @@ def may_read_incident_run(cursor, user_id: str, org_id: str, incident_id: str) -
     (``may_read_chat``): the run follows its incident, which the incident page
     already shows to ``incidents:read`` members of the incident's own org. A
     caller in another org never resolves the incident, so this returns False and
-    the route answers 404. Fails closed; expects the caller's RLS context to be
-    set on ``cursor``.
+    the route answers 404. A failed lookup raises, so the route answers 500 rather
+    than "not found". Expects the caller's RLS context to be set on ``cursor``.
     """
     if not user_id or not org_id or not incident_id:
         return False
-    try:
-        cursor.execute(
-            "SELECT 1 FROM incidents WHERE id = %s AND org_id = %s",
-            (incident_id, org_id),
-        )
-        if cursor.fetchone() is None:
-            return False
-    except Exception:
-        logger.exception("Could not resolve incident run access for org %s", sanitize(org_id))
+    cursor.execute(
+        "SELECT 1 FROM incidents WHERE id = %s AND org_id = %s",
+        (incident_id, org_id),
+    )
+    if cursor.fetchone() is None:
         return False
     # The run is an incident-linked chat; apply History's rule for one. There is
     # no single owner for a run, and incident_linked=True makes may_read_chat
