@@ -5,7 +5,8 @@ Primary context management happens upstream — tool outputs are capped/summariz
 before entering the ReAct message list (see utils/tool_output_cap.py).
 
 This middleware provides two functions:
-1. Injects correlated RCA context updates into background sessions.
+1. Injects correlated RCA context updates into background sessions, and keeps
+   them in place for the rest of the run.
 2. Safety net: if accumulated messages still exceed the model's context window
    (e.g., 200+ iterations on a 200K model), trims to the most recent messages.
 """
@@ -19,6 +20,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.utils import trim_messages, count_tokens_approximately
 
 from ..utils.chat_context_manager import ChatContextManager
+from ..utils.message_content import without_signed_thinking
 from utils.cloud.cloud_utils import get_state_context
 from chat.background.context_updates import apply_rca_context_updates
 
@@ -50,6 +52,8 @@ class ContextSafetyMiddleware(AgentMiddleware):
         self.model_name = model_name
         self.max_tokens = self._budget(model_name)
         self._per_model = {id(client): self._budget(name) for client, name in per_model}
+        # (the message it came after, the update), for every update of this run
+        self._updates: List[tuple] = []
         logger.info(
             f"ContextSafetyMiddleware initialized: model={model_name}, "
             f"max_tokens={self.max_tokens}"
@@ -64,12 +68,18 @@ class ContextSafetyMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        # 1. Inject correlated incident updates into background RCA sessions.
+        # 1. Inject correlated incident updates into background RCA sessions. Each
+        # one stays where it was for the rest of the run: Claude signs its thinking
+        # for the exact messages before it, and refuses a request that lost one.
+        if self._updates:
+            request = request.override(messages=self._with_updates(request.messages))
         state = get_state_context()
         update_message = apply_rca_context_updates(state)
         if update_message:
             try:
-                request = request.override(messages=[*request.messages, update_message])
+                messages = [*request.messages, update_message]
+                self._updates.append((request.messages[-1] if request.messages else None, update_message))
+                request = request.override(messages=messages)
                 logger.info(
                     f"[ContextSafety] Appended RCA context update "
                     f"(messages={len(request.messages)})"
@@ -107,7 +117,32 @@ class ContextSafetyMiddleware(AgentMiddleware):
             f"~{estimated_tokens} -> ~{count_tokens_approximately(trimmed)} tokens"
         )
 
+        # What is left no longer follows what Claude signed its thinking for.
+        trimmed = [
+            msg.model_copy(update={"content": without_signed_thinking(msg.content)})
+            if isinstance(msg, AIMessage) else msg
+            for msg in trimmed
+        ]
         return await handler(request.override(messages=trimmed))
+
+    def _with_updates(self, messages: List) -> List:
+        """*messages* with this run's updates back in the places they were added.
+
+        A conversation without the message an update came after (the router's
+        hand-off, a retried run) gets it before the first model turn, which is the
+        same place on every call.
+        """
+        messages = list(messages)
+        for after, update in self._updates:
+            at = next((i + 1 for i, msg in enumerate(messages) if _same(msg, after)), None)
+            if at is None:
+                at = next((i for i, msg in enumerate(messages) if isinstance(msg, AIMessage)), len(messages))
+            messages.insert(at, update)
+        return messages
+
+
+def _same(a, b) -> bool:
+    return a is b or (a is not None and b is not None and a.id is not None and a.id == b.id)
 
 
 def _drop_orphaned_tool_messages(messages: List) -> List:

@@ -10,6 +10,8 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest
 
+from chat.backend.agent.utils.message_content import without_signed_thinking
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,6 +112,7 @@ class ForceToolChoice(AgentMiddleware):
         self._tool_name = tool_name
         self._provider = provider
         self._fired = False
+        self._nudged_at: int | None = None  # where the reply to the directive is
 
     @staticmethod
     def _match_provider(module: str, name: str, llm_type: str) -> str | None:
@@ -205,7 +208,9 @@ class ForceToolChoice(AgentMiddleware):
 
     def _fallback_request(self, request: ModelRequest) -> ModelRequest:
         """Rebuild ``request`` with tool_choice=auto plus the in-prompt directive."""
-        messages = self._nudged_messages(getattr(request, "messages", None), self._tool_name)
+        messages = getattr(request, "messages", None)
+        self._nudged_at = len(messages) if isinstance(messages, list) else None
+        messages = self._nudged_messages(messages, self._tool_name)
         override = getattr(request, "override", None)
         if callable(override):
             # ``messages`` may be absent on some ModelRequest versions — only override
@@ -218,6 +223,20 @@ class ForceToolChoice(AgentMiddleware):
         if messages is not None:
             request.messages = messages
         return request
+
+    def _after_directive(self, request: ModelRequest) -> ModelRequest:
+        """Later calls do not repeat the directive, so Claude's signed thinking in the
+        reply to it, bound to a conversation that had it, has to go too."""
+        at = self._nudged_at
+        if at is None or len(request.messages) <= at:
+            return request
+        reply = request.messages[at]
+        content = without_signed_thinking(reply.content)
+        if content == reply.content:
+            return request
+        messages = list(request.messages)
+        messages[at] = reply.model_copy(update={"content": content})
+        return request.override(messages=messages)
 
     def _should_force(self, request: ModelRequest) -> bool:
         """Skip forcing entirely for a model already known to reject it."""
@@ -235,9 +254,9 @@ class ForceToolChoice(AgentMiddleware):
         )
 
     def wrap_model_call(self, request, call_next):
-        # Already fired (turn 2+) — this middleware is done, pass through untouched.
+        # Already fired (turn 2+) — nothing left to force.
         if self._fired:
-            return call_next(request)
+            return call_next(self._after_directive(request))
 
         # Model is known to reject forcing — go straight to the auto + prompt-directive
         # path and skip the guaranteed 400.
@@ -256,7 +275,7 @@ class ForceToolChoice(AgentMiddleware):
     async def awrap_model_call(self, request, call_next):
         # Same three-path logic as the sync version; see wrap_model_call.
         if self._fired:
-            return await call_next(request)
+            return await call_next(self._after_directive(request))
 
         if not self._should_force(request):
             self._fired = True

@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation ("The block is bound to a different conversation"). Aurora no
   longer sends Claude's signed thinking back when it continues a chat, so a
   follow-up message cannot fail this way either.
+- The same error can no longer end an investigation part-way: when a related
+  alert arrives while it runs, when it is long enough that old messages are
+  dropped, or when a model has to be asked in words to call a tool. A related
+  alert also stays in view for the rest of the investigation. Before, the model
+  was shown it once.
 
 ## [1.5.40] - 2026-12-21
 
