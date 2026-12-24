@@ -160,9 +160,9 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     # double quotes "$HOME/my key" still has to expand, as it does for the target.
     proxy_identity = identity_file
     unquoted = (identity_file or "").replace('"', "")
-    if re.fullmatch(r"[A-Za-z0-9_./~$@%+:,=-]+", unquoted):
+    if re.fullmatch(r"[A-Za-z0-9_./~@%+:,=-]+", unquoted):
         proxy_identity = unquoted
-    elif re.fullmatch(r"[A-Za-z0-9_./~$@%+:,= -]+", unquoted):
+    elif re.fullmatch(r"(?:[A-Za-z0-9_./~@%+:,= -]|\$\w+|\$\{\w+\})+", unquoted):
         proxy_identity = f'\\"{unquoted}\\"'
     elif identity_file:
         proxy_identity = re.sub(r'([\\"$`])', r'\\\1', shlex.quote(shlex.split(identity_file)[0]))

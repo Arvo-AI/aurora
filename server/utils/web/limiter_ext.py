@@ -150,14 +150,20 @@ def get_public_auth_rate_limit_key() -> str:
     return f"email:{hashlib.sha256(email.encode('utf-8')).hexdigest()}"
 
 
+def _is_local() -> bool:
+    """Who is connected, not who a forwarded header says: anyone can send one.
+
+    A proxy on this host also connects from here, but it names the caller it forwards.
+    """
+    forwarded = request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP")
+    return _peer() in {"127.0.0.1", "::1"} and not forwarded
+
+
 def is_rate_limit_exempt() -> bool:
     """Allow health checks, metrics, and trusted internal traffic to skip limits."""
     if request.endpoint == "auth.login" or request.path.rstrip("/") == "/api/auth/login":
         return False
-    # Who is connected, not who a forwarded header says: anyone can send one.
-    # A proxy on this host also connects from here, but it names the caller it forwards.
-    forwarded = request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP")
-    if _peer() in {"127.0.0.1", "::1"} and not forwarded:
+    if _is_local():
         return True
 
     # Exempt Kubernetes health probe endpoints regardless of blueprint/function naming
