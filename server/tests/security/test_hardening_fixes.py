@@ -406,17 +406,25 @@ def test_the_jump_rewrite_keeps_remote_text_remote(command, tmp_path):
     '-i "$HOME/.ssh/key"', '-i"$HOME/.ssh/key"', '-i $HOME/.ssh/key', '-i "$HOME/my keys/key"', "-i '/h/my keys/key'",
     '-i "${HOME}/.ssh/key"', '-i"${HOME}/my keys/key"',
 ])
-@pytest.mark.parametrize("home", ["/h", "/h/my home"])
+@pytest.mark.parametrize("home", ["/h", "/h/my home", "/h/$(echo RAN)`echo RAN`"])
 def test_the_jump_host_gets_the_same_key_as_the_target(typed, home):
     if '"' not in typed and "$" in typed and " " in home:
         pytest.skip("the caller's own shell splits this one")
     from tests.security.test_terminal_exec_tool import _transform_ssh_jump_to_proxy
     rewritten = _transform_ssh_jump_to_proxy(f"ssh {typed} -J u@b u@t uptime")
-    script = (f'HOME="{home}"; ' 'ssh() { echo "target:$2"; for a in "$@"; do case "$a" in ProxyCommand=*) '
+    script = (f"export HOME={shlex.quote(home)}; " 'ssh() { echo "target:$2"; for a in "$@"; do case "$a" in ProxyCommand=*) '
               'sh -c "ssh() { echo \\"jump:\\$2\\"; }; ${a#ProxyCommand=}";; esac; done; }; ' + rewritten)
     target, jump = _run(script).stdout.split("\n")[:2]
     assert target.removeprefix("target:") == jump.removeprefix("jump:")
     assert target.startswith("target:/h/")
+
+
+def test_a_long_variable_name_in_a_key_path_is_read_quickly():
+    import time
+    from tests.security.test_terminal_exec_tool import _transform_ssh_jump_to_proxy
+    started = time.perf_counter()
+    _transform_ssh_jump_to_proxy('ssh -i "$' + "a" * 5000 + '!" -J u@b u@t')
+    assert time.perf_counter() - started < 5
 
 
 def test_the_jump_rewrite_keeps_what_follows_as_typed():
