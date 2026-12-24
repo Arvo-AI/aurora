@@ -100,15 +100,22 @@ def test_an_alert_update_stays_in_place_for_the_rest_of_the_run(updates):
     assert (sent.count(first), sent.count(second)) == (1, 1)
 
 
-def test_an_alert_update_keeps_one_place_in_a_conversation_the_router_rebuilt(updates):
+def test_a_conversation_that_never_had_the_update_gets_it_after_what_is_signed(updates):
+    # A routed run: the alert arrives while the strong model reviews, and the review
+    # sends the cheap model back to a conversation it already signed.
+    gather = [HumanMessage("alert", id="h"), *_turn(1)]
+    updates.send(gather)
     update = HumanMessage("related")
     updates.queue.append(update)
-    updates.send([HumanMessage("alert", id="h"), *_turn(1)])
+    review = [HumanMessage("the evidence so far")]
+    assert updates.send(review) == [*review, update]
 
-    handoff = [HumanMessage("the evidence so far", id="handoff")]
-    first = updates.send(handoff)
-    assert first == [*handoff, update]
-    assert updates.send([*handoff, *_turn(2)])[:2] == first
+    gather = [*gather, HumanMessage("check the disk too")]
+    sent = updates.send(gather)
+    assert sent == [*gather, update]
+    gather = [*gather, *_turn(2)]
+    assert updates.send(gather)[:len(sent)] == sent
+    assert updates.send([*review, AIMessage("noted")])[:2] == [*review, update]
 
 
 def test_a_trimmed_run_carries_no_signed_thinking(updates):
@@ -120,6 +127,22 @@ def test_a_trimmed_run_carries_no_signed_thinking(updates):
     assert 0 < len(sent) < len(run)
     assert _signed(sent) == []
     assert _signed(run) == ["ai1", "ai2", "ai3"]    # the run's own messages are untouched
+
+
+def test_a_trimmed_run_keeps_the_alert_update(updates):
+    run = [HumanMessage("alert", id="h"), *_turn(1)]
+    update = HumanMessage("related")
+    updates.queue.append(update)
+    updates.send(run)
+
+    updates.middleware.max_tokens = 80
+    run = [*run, *_turn(2), *_turn(3), *_turn(4)]
+    sent = updates.send(run)
+    assert update in sent
+    assert run[0] not in sent
+    assert sent[-1] is run[-1]
+    called = {call["id"] for m in sent if isinstance(m, AIMessage) for call in m.tool_calls}
+    assert {m.tool_call_id for m in sent if isinstance(m, ToolMessage)} == called
 
 
 def test_the_reply_to_a_tool_directive_loses_its_signed_thinking_afterwards(monkeypatch):

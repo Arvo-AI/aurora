@@ -409,7 +409,10 @@ def apply_rca_context_updates(state: Any) -> Optional[HumanMessage]:
     )
 
     content = _format_updates_for_prompt(updates)
-    update_message = HumanMessage(content=_format_updates_for_model(updates))
+    # People see the alert's card, not this message
+    update_message = HumanMessage(
+        content=_format_updates_for_model(updates), additional_kwargs={"is_rca_scaffold": True}
+    )
 
     try:
         if hasattr(state, "messages") and isinstance(state.messages, list):

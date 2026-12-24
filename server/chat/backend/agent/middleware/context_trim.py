@@ -52,7 +52,8 @@ class ContextSafetyMiddleware(AgentMiddleware):
         self.model_name = model_name
         self.max_tokens = self._budget(model_name)
         self._per_model = {id(client): self._budget(name) for client, name in per_model}
-        # (the message it came after, the update), for every update of this run
+        # (the update, the message it comes after in each conversation of this run).
+        # A routed run has several: the gatherer's, the review, the conclusion.
         self._updates: List[tuple] = []
         logger.info(
             f"ContextSafetyMiddleware initialized: model={model_name}, "
@@ -78,7 +79,7 @@ class ContextSafetyMiddleware(AgentMiddleware):
         if update_message:
             try:
                 messages = [*request.messages, update_message]
-                self._updates.append((request.messages[-1] if request.messages else None, update_message))
+                self._updates.append((update_message, request.messages[-1:]))
                 request = request.override(messages=messages)
                 logger.info(
                     f"[ContextSafety] Appended RCA context update "
@@ -98,11 +99,18 @@ class ContextSafetyMiddleware(AgentMiddleware):
             f"(limit: {max_tokens}) across {len(request.messages)} messages"
         )
 
+        # Related alerts outlive the messages around them, unless they are what fills the window.
+        updates = [update for update, _ in self._updates]
+        updates_tokens = count_tokens_approximately(updates)
+        if updates_tokens > max_tokens // 2:
+            updates, updates_tokens = [], 0
+        rest = [msg for msg in request.messages if not _in(msg, updates)]
+
         trimmed = trim_messages(
-            request.messages,
+            rest,
             strategy="last",
             token_counter=count_tokens_approximately,
-            max_tokens=max_tokens,
+            max_tokens=max_tokens - updates_tokens,
         )
 
         # Drop orphaned ToolMessages whose AIMessage (tool_use) was trimmed.
@@ -110,7 +118,10 @@ class ContextSafetyMiddleware(AgentMiddleware):
 
         if not trimmed:
             logger.warning("[ContextSafety] Trim produced empty list, keeping last 6 messages")
-            trimmed = _drop_orphaned_tool_messages(request.messages[-6:])
+            trimmed = _drop_orphaned_tool_messages(rest[-6:])
+
+        dropped = rest[:len(rest) - len(trimmed)]
+        trimmed = [msg for msg in request.messages if not _in(msg, dropped)]
 
         logger.info(
             f"[ContextSafety] Trimmed: {len(request.messages)} -> {len(trimmed)} messages, "
@@ -128,21 +139,21 @@ class ContextSafetyMiddleware(AgentMiddleware):
     def _with_updates(self, messages: List) -> List:
         """*messages* with this run's updates back in the places they were added.
 
-        A conversation without the message an update came after (the router's
-        hand-off, a retried run) gets it before the first model turn, which is the
-        same place on every call.
+        A conversation an update was not in yet gets it at the end, where nothing
+        signed follows it, and keeps it there from then on.
         """
         messages = list(messages)
-        for after, update in self._updates:
-            at = next((i + 1 for i, msg in enumerate(messages) if _same(msg, after)), None)
+        for update, places in self._updates:
+            at = next((i for i, msg in enumerate(messages) if _in(msg, places)), None)
             if at is None:
-                at = next((i for i, msg in enumerate(messages) if isinstance(msg, AIMessage)), len(messages))
-            messages.insert(at, update)
+                at = len(messages) - 1
+                places.extend(messages[-1:])
+            messages.insert(at + 1, update)
         return messages
 
 
-def _same(a, b) -> bool:
-    return a is b or (a is not None and b is not None and a.id is not None and a.id == b.id)
+def _in(message, messages: List) -> bool:
+    return any(message is m or (m.id is not None and message.id == m.id) for m in messages)
 
 
 def _drop_orphaned_tool_messages(messages: List) -> List:

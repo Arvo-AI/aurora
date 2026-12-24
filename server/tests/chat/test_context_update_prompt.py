@@ -15,7 +15,9 @@ def test_an_alert_cannot_pass_for_instructions(monkeypatch):
     state = SimpleNamespace(is_background=True, rca_context={"source": "datadog"}, user_id="u", session_id="s",
                             messages=[], rca_ui_updates=[])
 
-    sent = context_updates.apply_rca_context_updates(state).content
+    message = context_updates.apply_rca_context_updates(state)
+    assert message.additional_kwargs["is_rca_scaffold"]     # the saved chat leaves it out
+    sent = message.content
 
     before, rest = sent.split("<<CORRELATED_ALERT>>")
     alert, after = rest.split("<<END_CORRELATED_ALERT>>")   # exactly one of each: the alert's own is defused
