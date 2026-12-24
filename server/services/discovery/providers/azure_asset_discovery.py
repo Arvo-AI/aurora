@@ -276,8 +276,8 @@ def _az_login(credentials, env):
     """Log in to Azure CLI using service principal credentials.
 
     Required before running az graph query since env vars alone
-    are not sufficient for Azure CLI authentication. The secret is read from a
-    file (`@path`), because a process's arguments are visible to every other one.
+    are not sufficient for Azure CLI authentication. The secret goes in over stdin
+    (`@-`), because a process's arguments are visible to every other one.
     """
     tenant_id = credentials.get("tenant_id")
     client_id = credentials.get("client_id")
@@ -287,27 +287,21 @@ def _az_login(credentials, env):
         # Without a login of its own the query must not run at all.
         raise ValueError("Azure credentials are incomplete; reconnect Azure")
 
-    secret_file = os.path.join(env["AZURE_CONFIG_DIR"], "client-secret")
-    with open(os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-        handle.write(client_secret)
-
     cmd = [
         "az", "login",
         "--service-principal",
         "--username", client_id,
-        "--password", f"@{secret_file}",
+        "--password", "@-",
         "--tenant", tenant_id,
         "--output", "none",
     ]
 
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=True, env=env)
+        subprocess.run(cmd, input=client_secret, capture_output=True, text=True, timeout=30, check=True, env=env)
         logger.info("Azure CLI login successful for tenant %s", tenant_id)
     except subprocess.CalledProcessError as exc:
         logger.error("Azure CLI login failed: %s", exc.stderr)
         raise
-    finally:
-        os.unlink(secret_file)
 
 
 def _resource_to_node(resource):

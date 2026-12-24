@@ -196,7 +196,8 @@ _RANDOM = "q83Xa2nLv9P4f7Jv6TmRzW8b1K2cDhG5sY0iR3dA9kLp"
 def test_aurora_and_bearer_tokens_are_masked(text):
     from utils.security.output_redaction import redact
     masked, findings = redact(text)
-    assert findings and _RANDOM not in masked
+    assert findings
+    assert _RANDOM not in masked
     assert redact(masked)[0] == masked
 
 
@@ -330,7 +331,8 @@ def test_working_dir_cannot_run_a_command(monkeypatch, tmp_path, folder, arrives
     (tmp_path / "a b").mkdir()
     ran = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                          env={**os.environ, "HOME": str(tmp_path)})
-    assert "INJECTED" not in ran.stdout and "INJECTED\n" != ran.stderr[:9]
+    assert "INJECTED" not in ran.stdout
+    assert not ran.stderr.startswith("INJECTED\n")
     assert (ran.returncode == 0) is arrives
 
 
@@ -368,9 +370,9 @@ def test_azure_discovery_uses_a_private_login_and_hides_the_secret(monkeypatch):
     monkeypatch.setenv("POSTGRES_PASSWORD", "server-secret")
     calls = []
 
-    def run(cmd, env=None, **_kwargs):
+    def run(cmd, env=None, input=None, **_kwargs):
         password = cmd[cmd.index("--password") + 1] if "--password" in cmd else None
-        seen = open(password[1:]).read() if password and password.startswith("@") else password
+        seen = input if password == "@-" else password
         calls.append((cmd, env or dict(os.environ), seen))
         return SimpleNamespace(stdout=json.dumps({"data": []}), stderr="", returncode=0)
 
@@ -393,4 +395,6 @@ def test_azure_discovery_stops_without_a_full_login(monkeypatch):
                         lambda cmd, **k: ran.append(cmd) or SimpleNamespace(stdout="{}", stderr=""))
     monkeypatch.setattr(mod, "get_all_user_connections", lambda *a: [])
     result = mod.discover("u", {"tenant_id": "t"})
-    assert ran == [] and result["errors"] and result["nodes"] == []
+    assert ran == []
+    assert result["errors"]
+    assert result["nodes"] == []
