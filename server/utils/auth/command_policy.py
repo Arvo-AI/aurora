@@ -716,10 +716,14 @@ def read_only_allow_covers(org_id: str, command: str) -> bool:
     return True
 
 
-def ask_mode_permits(user_id: Optional[str], command: str) -> bool:
-    """Ask mode runs a recognised read, or a command the org marked read-only."""
-    from utils.security.read_only_classifier import is_read_only_command
-    if is_read_only_command(command):
+def ask_mode_permits(user_id: Optional[str], command: str, *, shell: bool = False) -> bool:
+    """Ask mode runs a recognised read, or a command the org marked read-only.
+
+    *shell* says a shell runs the command, so a `$(...)` in it runs as well. Only
+    the org's rules, which judge each command inside it, can allow one.
+    """
+    from utils.security.read_only_classifier import has_substitution, is_read_only_command
+    if is_read_only_command(command) and not (shell and has_substitution(command)):
         return True
     if not user_id:
         return False

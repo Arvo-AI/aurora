@@ -185,6 +185,10 @@ Seven rules keep the gate fail-closed:
 3. **Each shell segment is classified separately.** A write behind `&&`, `;`, a
    pipe, a newline, or a `$(...)`/backtick substitution blocks the whole command,
    so `kubectl get pods && kubectl delete pod x` is not read-only.
+   A substitution inside double quotes stays part of its argument here, which is
+   right for `cloud_exec` (it runs an argument list). `terminal_exec` runs a
+   shell, so for ssh commands it refuses any substitution the org's rules do not
+   allow.
 4. **A read cannot be used as a payload source.** Every segment downstream of the
    first must be a recognised text filter (`grep`, `jq`, `sort`, `head`, `awk`,
    `wc`, …). That's an allowlist, so an interpreter or exfil tool needs no

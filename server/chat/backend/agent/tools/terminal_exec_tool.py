@@ -270,6 +270,7 @@ def terminal_exec(
         COMMAND_WRAPPERS,
         analyze_segment,
         describe_rejection,
+        has_substitution,
         is_read_only_command,
         split_segments,
     )
@@ -349,13 +350,18 @@ def terminal_exec(
         has_ssh_client = program in ssh_clients or any(
             _segment_runs_ssh(segment) for segment in segments
         )
+    # `echo "$(ssh host reboot)"` runs a client the segments show as quoted text.
+    if not has_ssh_client and has_substitution(command):
+        has_ssh_client = bool(re.search(r"(?<![\w.-])(?:ssh|scp|sftp)(?![\w.-])", command))
     if has_ssh_client:
         from utils.cloud.cloud_utils import get_mode_from_context
         mode = get_mode_from_context()
         if (mode or "").strip().lower() == "ask":
             from chat.backend.agent.access.mode_access_controller import ModeAccessController
             allowed, message = ModeAccessController.ensure_cloud_command_allowed(
-                mode, ask_mode_permits(user_id, command), command, describe_rejection(command),
+                mode, ask_mode_permits(user_id, command, shell=True), command,
+                describe_rejection(command)
+                or "it runs another command inside $(...) or backticks; run that one first and use its result",
             )
             if not allowed:
                 # The classifier only says there is no read verb. Name the deny rule that beat an allow.

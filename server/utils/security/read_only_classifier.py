@@ -264,6 +264,16 @@ class SegmentFacts(NamedTuple):
     listed_read: bool = False  # one of READ_OPERATIONS, typed with no option inside it
 
 
+def has_substitution(command: str) -> bool:
+    """Whether a shell could run a command inside *command*: `$(...)` or backticks.
+
+    The segments below keep a quoted `"$(...)"` as plain text, which is right for
+    a tool that runs an argument list. A tool that runs a shell has to ask this too.
+    """
+    joined = command.replace('\\\n', '')
+    return '$(' in joined or '`' in joined
+
+
 def split_segments(command: str) -> Optional[list[list[str]]]:
     """Tokenize *command* and split it into shell segments.
 
