@@ -49,6 +49,7 @@ def test_an_admins_rule_limits_aurora_and_only_that_connector(rules):
     # Aurora started these, but somebody wrote what they do.
     {"source": "action", "trigger": "schedule"},
     {"source": "action", "trigger": "on_incident"},
+    {"source": "monitor_checks"},  # the fixer of a monitor's checks
     {"source": "monitor_question", "trigger": "schedule"},
     {"source": "chat", "by_aurora": True},  # the investigation of an incident one opened
 ])

@@ -46,10 +46,10 @@ def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
     return source != "action" or bool(meta.get("trigger"))
 
 
-# Runs that follow instructions somebody wrote: an action (monitors included) or
-# a monitor question. With Aurora's access, its author could have it do what
+# Runs that follow instructions somebody wrote: an action (monitors included), the
+# fixer of a monitor's checks, or a monitor question. With Aurora's access, its author could have it do what
 # their own access doesn't allow.
-WRITTEN_SOURCES = ("action", "monitor_question")
+WRITTEN_SOURCES = ("action", "monitor_checks", "monitor_question")
 
 
 def uses_aurora_access(trigger_metadata: Optional[Dict[str, Any]]) -> bool:

@@ -143,6 +143,8 @@ celery_app.conf.update(
         "services.detection.chat_intake.read_chat_for_org": {"queue": "detection"},
         # A model call that only words the Monitoring page: never ahead of an RCA.
         "services.detection.runner.describe_checks": {"queue": "detection"},
+        # A monitor's heartbeat runs its checks with no model: the same queue as the checks above.
+        "services.actions.monitor_heartbeat.beat": {"queue": "detection"},
     },
     # Explicitly include task modules from their new locations
     include=[
@@ -190,6 +192,7 @@ celery_app.conf.update(
         'routes.teams.teams_channel_metadata',
         'utils.repo_metadata',
         'services.actions.scheduler',
+        'services.actions.monitor_heartbeat',
         'services.detection.runner',
         'services.detection.chat_intake',
         'services.connectors.heal',
@@ -230,6 +233,11 @@ celery_app.conf.update(
         'run-scheduled-actions': {
             'task': 'services.actions.scheduler.run_scheduled_actions',
             'schedule': 60.0,  # Check every minute
+        },
+        # A monitor's checks (DEV-1880): due every 15 minutes each, looked for every minute.
+        'run-due-monitor-heartbeats': {
+            'task': 'services.actions.monitor_heartbeat.heartbeat_due',
+            'schedule': 60.0,
         },
         # Detection checks: saved read-only commands, run with no model.
         'run-due-detection-checks': {

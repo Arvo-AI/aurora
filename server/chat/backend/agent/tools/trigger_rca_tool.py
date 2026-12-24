@@ -113,7 +113,10 @@ def trigger_rca(
 
     try:
         from chat.background.task import is_background_chat_allowed
-        if not is_background_chat_allowed(user_id):
+        from services.actions.monitor_incidents import MONITOR_SOURCE
+        # A monitor's incident comes from a run that already took its slot. Charged a
+        # second one, a failure that wakes many monitors at once loses incidents to it.
+        if source_type != MONITOR_SOURCE and not is_background_chat_allowed(user_id):
             return json.dumps({
                 "error": "Rate limited — too many RCA investigations in the last 5 minutes. "
                 "Please wait a moment and try again."

@@ -527,6 +527,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "sqlserver",
+      name: "SQL Server",
+      description: "Let a team run the SQL Server queries an admin approved, from chat or Slack, with a time limit, a row limit and a log of every run.",
+      iconPath: "/sqlserver.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Infrastructure",
+      path: "/sqlserver/auth",
+      storageKey: "isSQLServerConnected",
+    });
+
+    this.register({
       id: "jenkins",
       name: "Jenkins",
       description: "Connect to Jenkins to view jobs, builds, pipeline status, and build agents. Read-only access to your CI/CD server.",

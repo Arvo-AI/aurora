@@ -136,3 +136,4 @@ PyJWT[crypto]>=2.12.0  # avoid CVE in <2.12.0 (unknown crit header acceptance)
 # inbound ingress/TLS endpoint is required. The HTTP Events API path is
 # unaffected and remains the default.
 slack_sdk>=3.27.0
+pyodbc==5.5.0  # SQL Server connector; needs msodbcsql18 from the Dockerfile

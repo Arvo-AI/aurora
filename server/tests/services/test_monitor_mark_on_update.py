@@ -126,3 +126,9 @@ def test_the_row_sends_the_option_alone_and_keeps_the_saved_interval(cur):
     body = {"trigger_config": {"notify_maker": "cause"}}
     assert _saved_config(cur, {"interval_seconds": 3600, "monitor": True}, body) == \
         {"interval_seconds": 3600, "monitor": True, "notify_maker": "cause"}
+
+
+def test_every_update_drops_the_checks_of_a_monitor_it_leaves_off(cur):
+    cur.fetchone.side_effect = [(ACTION_ID,)]
+    assert _call({"enabled": False}) == "the action"
+    assert any(sql.lstrip().startswith("DELETE FROM monitor_checks") for sql in _statements(cur))

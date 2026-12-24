@@ -108,6 +108,39 @@ def resolve_recovered(cursor, org_id: str) -> int:
     return cursor.rowcount
 
 
+def resolve(cursor, org_id: str, provider: str) -> None:
+    """Close the alert of one provider that is reached again."""
+    cursor.execute(
+        "UPDATE detection_access_alerts SET resolved_at = NOW() "
+        "WHERE org_id = %s AND provider = %s AND resolved_at IS NULL",
+        (org_id, provider),
+    )
+
+
+def announce(cursor, conn, user_id: str, org_id: str, provider: str, checks: int, detail: str,
+             key: str = "") -> bool:
+    """Tell the installer, once per outage, that *provider* cannot be reached. Whether this call told them.
+
+    Claims first and commits, so two workers never both send the message. A
+    message that did not go out (no Slack, a failed send) gives the claim back,
+    and a later call sends it. *key*: the name the outage is kept under when it
+    is not these checks' own (a monitor's checks keep theirs apart, so neither
+    kind closes or holds back the other's notice).
+    """
+    key = key or provider
+    claim = open_alert(cursor, org_id, key, detail)
+    conn.commit()
+    if not claim:
+        return False
+    told = bool(tell_installer(user_id, provider, checks, detail))
+    if told:
+        mark_delivered(cursor, org_id, key, claim)
+    else:
+        release_alert(cursor, org_id, key, claim)
+    conn.commit()
+    return told
+
+
 def blind_message(provider: str, checks: int, detail: str) -> str:
     from services.detection.attention import slack_text
 

@@ -26,16 +26,14 @@ Nothing in this module logs, and no value it builds may be logged.
 """
 
 import json
-import os
 import re
 import shlex
-import subprocess
-import sys
 from typing import Mapping, NamedTuple
 
 import jmespath
 
 from connectors.oci_connector.redact import redact
+from utils.jmespath_query import QueryFailed, search as _query
 from utils.kubectl.text_filters import MAX_INPUT_CHARS, FilterError, apply, parse
 from utils.security.oci_cli_grammar import (
     OUTPUT_FLAG, STREAMED_READS, oci_connector_rejection, parse_oci, split_output_options,
@@ -202,65 +200,8 @@ def build_oci_env(token_data: Mapping | None, environ: Mapping[str, str]) -> dic
     }
 
 
-# The --query of a command, run by a child process: this text is its program.
-# argv: where jmespath is installed, then the limits on memory (bytes), CPU
-# (seconds) and output (characters). stdin: {"query", "raw", "data"} as JSON.
-# Exit 3 is a query the data does not fit (reason on stderr), 4 a result over
-# the output limit; killed or out of memory is anything else.
-_QUERY_PROGRAM = r"""
-import json, resource, sys
-memory, seconds, limit = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
-sys.path.append(sys.argv[1])
-import jmespath
-from jmespath.exceptions import JMESPathError
-job = json.loads(sys.stdin.buffer.read())
-try:
-    found = jmespath.search(job["query"], job["data"])
-except JMESPathError as refused:
-    sys.stderr.write(str(refused)[:300])
-    sys.exit(3)
-if found is not None:
-    text = found if job["raw"] and isinstance(found, str) else json.dumps(
-        found, indent=2, allow_nan=False, ensure_ascii=False)
-    if len(text) > limit:
-        sys.exit(4)
-    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
-"""
-QUERY_MEMORY_BYTES = 768 * 1024 * 1024
-QUERY_CPU_SECONDS = 5
-QUERY_WALL_SECONDS = 20
-# A query can repeat what it selects, so its result may be larger than the
-# CLI's output, within reason.
-QUERY_OUTPUT_FLOOR = 1_000_000
-
-
-class QueryFailed(ValueError):
-    """The --query could not be applied. Its text is for the agent."""
-
-
 class _TooLarge(ValueError):
     """A result too large to parse in this process."""
-
-
-def _query(expression: str, raw: bool, data) -> str:
-    """What the JMESPath *expression* selects from *data*, as the CLI would print it. Raises QueryFailed."""
-    job = json.dumps({"query": expression, "raw": raw, "data": data}, ensure_ascii=False)
-    try:
-        child = subprocess.run(
-            [sys.executable, "-I", "-c", _QUERY_PROGRAM, os.path.dirname(os.path.dirname(jmespath.__file__)),
-             str(QUERY_MEMORY_BYTES), str(QUERY_CPU_SECONDS), str(QUERY_OUTPUT_FLOOR + 2 * len(job))],
-            input=job.encode("utf-8"), capture_output=True, timeout=QUERY_WALL_SECONDS,
-            env={"PATH": os.defpath}, cwd="/", check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        raise QueryFailed("it did not finish in time. Use a simpler query.") from None
-    if child.returncode == 0:
-        return child.stdout.decode("utf-8", "replace")
-    if child.returncode == 3:
-        raise QueryFailed(child.stderr.decode("utf-8", "replace")[:300])
-    raise QueryFailed("it failed. Its result is too large, or it needs too much memory or time, or "
-                      "a value in it cannot be printed. Use a simpler query.")
 
 
 def _shown(output: OciOutput, stdout: str) -> str:

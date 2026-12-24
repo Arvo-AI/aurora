@@ -91,10 +91,25 @@ def parse_verdict(text: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+# The first line of the step in which a monitor's run writes its checks, after its verdict
+# (services/actions/monitor_checks.py). What follows it in the conversation is not the run's answer.
+CHECKS_STEP = "One more step, now that your verdict above is given and recorded."
+
+
+def _is_checks_step(msg: Any) -> bool:
+    text = (msg.get("text") or msg.get("content")) if isinstance(msg, dict) else None
+    return isinstance(text, str) and msg.get("sender") == "user" and text.startswith(CHECKS_STEP)
+
+
 def final_assistant_text(messages: Any) -> Optional[str]:
-    """Text of the last bot message in a chat session's UI messages that has any."""
+    """Text of the last bot message in a chat session's UI messages that has any.
+
+    Of a monitor's run: the last before the step that writes its checks.
+    """
     if not isinstance(messages, list):
         return None
+    step = next((i for i, msg in enumerate(messages) if _is_checks_step(msg)), len(messages))
+    messages = messages[:step]
     for msg in reversed(messages):
         if not isinstance(msg, dict) or msg.get("sender") != "bot":
             continue

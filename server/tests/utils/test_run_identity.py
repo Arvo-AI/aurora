@@ -18,6 +18,7 @@ CASES = [
     ({"source": "prediscovery", "trigger": "scheduled"}, True),
     ({"source": "prediscovery", "trigger": "manual"}, False),
     ({"source": "prediscovery", "trigger": "new_connector"}, False),
+    ({"source": "monitor_checks"}, True),                # a check's fixer
     ({"source": "monitor_question", "trigger": "schedule"}, True),
     ({"source": "monitor_question", "trigger": "manual"}, False),
     ({"source": "action", "trigger": "schedule"}, True),
@@ -59,6 +60,7 @@ REVIEWED_STARTERS = {
     "routes/teams/teams_events_helpers.py",
     "routes/text_inbound.py",
     "services/actions/executor.py",
+    "services/actions/monitor_checks.py",
     "services/actions/postmortem_action.py",
     "services/detection/chat_intake.py",
     "services/detection/questions.py",

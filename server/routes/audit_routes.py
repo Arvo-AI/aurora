@@ -46,6 +46,20 @@ def record_audit_event(org_id, user_id, action, resource_type,
         logger.exception("[AUDIT] Failed to record audit event: %s/%s", action, resource_type)
 
 
+def _hide_private_detail(row: dict) -> None:
+    """Leave out what a SQL Server query ran, where, and with which values: admins read
+    it on its own page. The resource id names the host and database, which a viewer
+    may not have been granted."""
+    from connectors.sqlserver_connector.runner import LOG_ACTIONS, PRIVATE_DETAIL
+
+    if row.get("action") not in LOG_ACTIONS:
+        return
+    row["resource_id"] = None
+    detail = row.get("detail")
+    if isinstance(detail, dict):
+        row["detail"] = {k: v for k, v in detail.items() if k not in PRIVATE_DETAIL}
+
+
 def _synthetic_events(cur, org_id, pg_interval):
     """Pull activity from core tables to fill gaps in the audit_log."""
     events = []
@@ -183,6 +197,7 @@ def get_audit_log(user_id):
             for k, v in row.items():
                 if hasattr(v, "isoformat"):
                     row[k] = iso_utc(v)
+            _hide_private_detail(row)
 
         all_events = audit_rows + synthetic
 

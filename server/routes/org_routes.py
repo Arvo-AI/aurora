@@ -9,6 +9,7 @@ from services.actions.ownership import reassign_actions_to_admin
 from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
 from utils.auth.token_management import purge_mcp_user_credentials
+from utils.auth.service_tokens import revoke_member_mcp_tokens
 from utils.secrets.pending_deletions import drain_secret_deletions
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
@@ -103,6 +104,9 @@ def _cleanup_empty_org(cursor, org_id: str) -> bool:
                 cursor.execute(f'DELETE FROM "{tbl}" WHERE org_id = %s', (org_id,))
             except Exception as e:
                 logger.warning("Failed to clean up %s for empty org %s: %s", tbl, org_id, e)
+        # Not user-scoped (they stay with their org), so not in the list above.
+        cursor.execute("DELETE FROM mcp_token_calls WHERE org_id = %s", (org_id,))
+        cursor.execute("DELETE FROM mcp_tokens WHERE org_id = %s", (org_id,))
         cursor.execute("DELETE FROM organizations WHERE id = %s", (org_id,))
         logger.info("Cleaned up empty org %s and its data", org_id)
         return True
@@ -132,6 +136,33 @@ _SHARED_ORG_TABLES = frozenset({
     # A link to one of the old org's servers means nothing in the new org.
     "mcp_user_credentials",
 })
+
+
+# Connectors whose credentials belong to the org, not to the member who saved them:
+# its other members keep using them, and what goes with them (SQL Server's approved
+# queries) stays in the org. Other connectors move or go with the member.
+_ORG_OWNED_PROVIDERS = ("sqlserver",)
+
+
+def _hand_over_org_owned(cursor, user_id: str, old_org_id: str) -> None:
+    """Give the org-owned credentials this member saved to a member who stays, an
+    admin first, so moving or deleting the leaver's data leaves them in the org.
+    With nobody left, they stay with the leaver and go with the empty org."""
+    cursor.execute(
+        "SELECT id FROM users WHERE org_id = %s AND id != %s "
+        "ORDER BY (role = 'admin') DESC, created_at, id LIMIT 1",
+        (old_org_id, user_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return
+    for table in ("user_tokens", "user_connections"):
+        cursor.execute(
+            f'UPDATE "{table}" SET user_id = %s '
+            f"WHERE user_id = %s AND org_id = %s AND provider = ANY(%s)",
+            (row[0], user_id, old_org_id, list(_ORG_OWNED_PROVIDERS)),
+        )
+    logger.info("Handed over org-owned credentials of user %s in org %s", sanitize(user_id), sanitize(old_org_id))
 
 
 def _migrate_user_data_only(cursor, user_id: str, new_org_id: str, old_org_id: str):
@@ -197,6 +228,7 @@ def _transfer_user_to_org(cursor, user_id: str, old_org_id, new_org_id: str, new
     logger.info("[DBG] _transfer_user_to_org: user=%s old_org=%s new_org=%s is_new_org=%s", sanitize(user_id), sanitize(old_org_id), sanitize(new_org_id), is_new_org)
 
     if old_org_id and old_org_id != new_org_id:
+        _hand_over_org_owned(cursor, user_id, old_org_id)
         should_migrate = is_new_org
         if not should_migrate:
             cursor.execute(
@@ -215,6 +247,7 @@ def _transfer_user_to_org(cursor, user_id: str, old_org_id, new_org_id: str, new
         else:
             logger.info("[DBG] _transfer_user_to_org: BRANCH=delete_all (leaving established org)")
             _delete_user_org_data(cursor, user_id, old_org_id)
+        revoke_member_mcp_tokens(cursor, user_id, old_org_id)
         cursor.execute(
             "UPDATE users SET org_id = %s, role = %s WHERE id = %s RETURNING id, email, name",
             (new_org_id, new_role, user_id),
@@ -514,11 +547,7 @@ def remove_member(user_id, target_user_id):
                     laptop_store.revoke_user_installs(cursor, rls_org, target_user_id)
                 # A token acts as its owner. Leaving it active would keep the
                 # removed member's access to the org alive from outside.
-                cursor.execute(
-                    "UPDATE mcp_tokens SET status = 'revoked' "
-                    "WHERE user_id = %s AND org_id = %s AND status = 'active'",
-                    (target_user_id, org_id),
-                )
+                revoke_member_mcp_tokens(cursor, target_user_id, org_id)
                 # Their own Entra links go with them. The secrets are queued in this
                 # transaction and deleted after it commits, or retried later.
                 mcp_links = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)

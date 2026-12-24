@@ -95,7 +95,7 @@ def rig(monkeypatch):
 
 
 def _dispatch(rig, config, context=None):
-    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch disk", "Check disk", "ask", config)
+    rig.cur.fetchone.return_value = ("a1", "org-1", "Watch disk", "Check disk", "ask", config, True)
     executor.dispatch_action("a1", "u1", context)
     return rig.task.run_background_chat.delay.call_args.kwargs
 

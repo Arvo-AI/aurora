@@ -1,11 +1,12 @@
 """incident.io investigation tools for RCA agent.
 
-Provides five tools for RCA:
+Provides six tools for RCA:
 - list_incidentio_incidents: Find recent/related incidents for pattern analysis
 - list_incidentio_alerts: Find recent alerts, then look one up by the id this returns
 - get_incidentio_incident: Deep-dive a specific incident (status, roles, custom fields, timestamps)
 - get_incidentio_timeline: Fetch timeline updates for an incident to understand sequence of events
 - get_incidentio_alert: Look up an alert by incident.io alert id or source deduplication key
+- get_incidentio_call_transcript: Read what responders said on the incident's Scribe calls
 """
 
 import json
@@ -16,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from chat.backend.agent.utils.tool_output_cap import PASS_THROUGH_CHARS
 from utils.auth.token_management import get_token_data
 
 _ERR_NO_USER = json.dumps({"error": "No user context available"})
@@ -69,6 +71,19 @@ class GetIncidentArgs(BaseModel):
 class GetTimelineArgs(BaseModel):
     """Arguments for get_incidentio_timeline."""
     incident_id: str = Field(description="The incident.io incident ID to get timeline for.")
+
+
+class GetCallTranscriptArgs(BaseModel):
+    """Arguments for get_incidentio_call_transcript."""
+    incident_id: str = Field(description="The incident.io incident ID whose calls to read.")
+    call_session_id: Optional[str] = Field(
+        default=None,
+        description="Leave empty to start at the first call. To read on, pass next.call_session_id from the previous result.",
+    )
+    after: Optional[str] = Field(
+        default=None,
+        description="Leave empty to start at the first call. To read on, pass next.after from the previous result.",
+    )
 
 
 class GetAlertArgs(BaseModel):
@@ -170,6 +185,8 @@ def _format_incident_summary(incident: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "id": incident.get("id"),
+        # The number people know the incident by (INC-123); the API takes only the id.
+        "reference": incident.get("reference"),
         "name": incident.get("name"),
         "status": incident.get("status"),
         "severity": severity.get("name") if isinstance(severity, dict) else str(severity),
@@ -580,3 +597,226 @@ def get_incidentio_timeline(
         "updates": formatted,
         "total_returned": len(formatted),
     })
+
+
+# Call transcripts. A long call can run to thousands of entries, so one tool call
+# returns at most a budget of speech and a `next` cursor to read on from.
+_TRANSCRIPT_PAGE_SIZE = 250  # API maximum
+# The whole result must pass cap_tool_output untouched: above PASS_THROUGH_CHARS
+# the agent gets a summary instead of the words, and a cursor past what it read.
+# The margin holds the incident id, the notes, the cursor and an error.
+_TRANSCRIPT_CHAR_BUDGET = PASS_THROUGH_CHARS - 4_000
+_TRANSCRIPT_MAX_REQUESTS = 10
+_CALL_SESSIONS_MAX_PAGES = 4  # 1,000 calls; each restart of a call is a new one
+_MAX_ENTRY_CHARS = 4_000
+_MAX_NAME_CHARS = 100
+_MAX_API_ID_LEN = 100
+
+_TRANSCRIPT_ERRORS = {
+    402: "incident.io refused for billing: the organization has no credits left for this feature",
+    403: (
+        "The incident.io API key cannot read call transcripts. It needs the "
+        "'View call sessions and the transcripts Scribe captured for them' permission, "
+        "and access to private incidents to read a private incident's calls. "
+        "Add it to the key in incident.io (Settings, API keys), or create a key with it "
+        "and reconnect incident.io in Aurora."
+    ),
+}
+_NO_CALLS_NOTE = "No call with Scribe was recorded for this incident; a call held without Scribe would not appear."
+_EMPTY_CALLS_NOTE = (
+    "The calls have no transcript: Scribe may not have joined them, "
+    "or the organization has turned off viewing transcripts."
+)
+_MORE_NOTE = "This is not the whole transcript. Call again with next.call_session_id and next.after to read on."
+_LIVE_NOTE = "The latest call is still going, so more may be said after this. Call again later to read it."
+_CUT_MARK = " [cut: the rest of this entry is not available]"
+
+
+def _is_api_id(value: Any) -> bool:
+    """An incident.io id: short, printable, no whitespace."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= _MAX_API_ID_LEN
+        and value.isprintable()
+        and not any(ch.isspace() for ch in value)
+    )
+
+
+def _transcript_error(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The API error, with the permission and credit failures spelled out."""
+    status = result.get("status_code")
+    if status in _TRANSCRIPT_ERRORS:
+        return {"error": _TRANSCRIPT_ERRORS[status], "status_code": status}
+    return result
+
+
+def _transcript_line(entry: Dict[str, Any]) -> str:
+    """One entry as '[timestamp] Speaker: what they said'."""
+    name = str(entry.get("participant_name") or "Unknown")[:_MAX_NAME_CHARS]
+    if entry.get("medium") == "call_chat":
+        name += " (in-call chat)"
+    content = str(entry.get("content") or "")
+    if len(content) > _MAX_ENTRY_CHARS:
+        content = content[:_MAX_ENTRY_CHARS] + _CUT_MARK
+    # incident.io stamps microseconds; seconds are enough and every line is shorter.
+    stamp = str(entry.get("timestamp") or "?")
+    whole, dot, fraction = stamp.partition(".")
+    if dot and fraction[:-1].isdigit() and fraction.endswith("Z"):
+        stamp = whole + "Z"
+    return f"[{stamp}] {name}: {content}"
+
+
+class _TranscriptReader:
+    """Reads transcript entries within one tool call's request and size budget."""
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.chars_left = _TRANSCRIPT_CHAR_BUDGET
+        self.requests_left = _TRANSCRIPT_MAX_REQUESTS
+        self.error: Optional[Dict[str, Any]] = None
+
+    def read_call(self, session_id: str, after: Optional[str]):
+        """Lines of one call from after on, as (lines, done, resume_after).
+
+        done is false when the budget ran out or a request failed; reading on
+        resumes after the entry id resume_after (None: from the call's start).
+        """
+        lines: list = []
+        while self.requests_left > 0:
+            self.requests_left -= 1
+            params: Dict[str, Any] = {"call_session_id": session_id, "page_size": _TRANSCRIPT_PAGE_SIZE}
+            if after:
+                params["after"] = after
+            page = _api_request(self.api_key, "GET", "/call_transcript_entries", params=params)
+            if "error" in page:
+                self.error = page
+                return lines, False, after
+            for entry in page.get("call_transcript_entries") or []:
+                line = _transcript_line(entry)
+                # Measured as it is sent, with its ", " separator.
+                size = _json_len(line) + 2
+                if size >= self.chars_left:
+                    self.chars_left = 0
+                    return lines, False, after
+                lines.append(line)
+                self.chars_left -= size
+                after = entry.get("id") or after
+            # The API says to page until `after` is gone, not until a short page.
+            following = (page.get("pagination_meta") or {}).get("after")
+            if not following:
+                return lines, True, None
+            after = following
+        return lines, False, after
+
+    def read_calls(self, sessions: list, after: Optional[str]):
+        """Read sessions in order from the first, as (calls, next or None)."""
+        calls = []
+        for session in sessions:
+            # The call's own fields count too; a call that does not fit is left for next time.
+            self.chars_left -= _json_len(_call_summary(session, [])) + 2
+            if self.chars_left <= 0:
+                return calls, {"call_session_id": session["id"], "after": after}
+            lines, done, resume = self.read_call(session["id"], after)
+            after = None  # a cursor belongs to the first call only
+            calls.append(_call_summary(session, lines))
+            if not done:
+                return calls, {"call_session_id": session["id"], "after": resume}
+        return calls, None
+
+
+def _json_len(value: Any) -> int:
+    """Length of value as the tool returns it."""
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _transcript_args_error(incident_id: Any, call_session_id: Any, after: Any) -> Optional[str]:
+    """Why the arguments are refused, or None when they can be sent."""
+    if not _is_api_id(incident_id):
+        return _ERR_INVALID_ID
+    if call_session_id is not None and not _is_api_id(call_session_id):
+        return json.dumps({"error": "Invalid call_session_id"})
+    if after is not None and not (call_session_id and _is_api_id(after)):
+        return json.dumps({"error": "Invalid after: pass it with the call_session_id it came from"})
+    return None
+
+
+def _call_summary(session: Dict[str, Any], lines: list) -> Dict[str, Any]:
+    return {
+        "call_session_id": session.get("id"),
+        "started_at": session.get("started_at"),
+        "ended_at": session.get("ended_at"),  # null while the call is still going
+        # One line per entry, so the result reads line by line when a person opens it.
+        "transcript": lines,
+    }
+
+
+def _list_call_sessions(api_key: str, incident_id: str):
+    """Every call of the incident, oldest first, as (sessions, error or None)."""
+    listed: list = []
+    after = None
+    for _ in range(_CALL_SESSIONS_MAX_PAGES):
+        params: Dict[str, Any] = {"incident_id": incident_id, "page_size": _TRANSCRIPT_PAGE_SIZE}
+        if after:
+            params["after"] = after
+        page = _api_request(api_key, "GET", "/call_sessions", params=params)
+        if "error" in page:
+            return [], page
+        listed.extend(page.get("call_sessions") or [])
+        after = (page.get("pagination_meta") or {}).get("after")
+        if not after:
+            # The API lists newest first; a transcript reads in the order it happened.
+            return [s for s in reversed(listed) if s.get("id")], None
+    limit = _CALL_SESSIONS_MAX_PAGES * _TRANSCRIPT_PAGE_SIZE
+    return [], {"error": f"This incident has more than {limit} calls, more than Aurora reads"}
+
+
+def get_incidentio_call_transcript(
+    incident_id: str,
+    call_session_id: Optional[str] = None,
+    after: Optional[str] = None,
+    user_id: Optional[str] = None,
+    **kwargs,
+) -> str:
+    """What responders said on the incident's Scribe calls, oldest call first."""
+    if not user_id:
+        return _ERR_NO_USER
+
+    api_key = _get_incidentio_credentials(user_id)
+    if not api_key:
+        return _ERR_NOT_CONNECTED
+
+    refused = _transcript_args_error(incident_id, call_session_id, after)
+    if refused:
+        return refused
+
+    sessions, failed = _list_call_sessions(api_key, incident_id)
+    if failed:
+        return json.dumps(_transcript_error(failed))
+    ids = [s["id"] for s in sessions]
+    if call_session_id and call_session_id not in ids:
+        return json.dumps({"error": "That call_session_id is not one of this incident's calls"})
+    start = ids.index(call_session_id) if call_session_id else 0
+
+    reader = _TranscriptReader(api_key)
+    calls, following = reader.read_calls(sessions[start:], after)
+    read_any = any(call["transcript"] for call in calls)
+    if reader.error and not read_any:
+        return json.dumps(_transcript_error(reader.error))
+
+    # Notes and the cursor come before the calls: a person opening the result
+    # reads from the top, and must see that it is partial before the transcript.
+    result: Dict[str, Any] = {"incident_id": incident_id, "total_calls": len(sessions)}
+    if reader.error:
+        result["error"] = _transcript_error(reader.error)["error"]
+    if following:
+        result["note"] = _MORE_NOTE
+        result["next"] = following
+    elif not sessions:
+        result["note"] = _NO_CALLS_NOTE
+    elif not sessions[-1].get("ended_at"):
+        result["note"] = _LIVE_NOTE
+    elif not read_any:
+        result["note"] = _EMPTY_CALLS_NOTE
+    result["calls"] = calls
+    # Unescaped, so a line in any script costs about its own length against the cap.
+    return json.dumps(result, ensure_ascii=False, default=str)

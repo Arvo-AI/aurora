@@ -28,6 +28,8 @@ WORKDIR /app
 
 # Disable HTTP pipelining to prevent CDN hash mismatches.
 # tini is the celery worker's PID 1; this image has no init of its own.
+# msodbcsql18 is Microsoft's ODBC driver for the SQL Server connector (pyodbc).
+# Their repo package installs the signing key that matches this Debian release.
 RUN echo 'Acquire::http::Pipeline-Depth "0";' > /etc/apt/apt.conf.d/99fixhash && \
     apt-get update && apt-get install -y \
     libpq-dev \
@@ -46,6 +48,11 @@ RUN echo 'Acquire::http::Pipeline-Depth "0";' > /etc/apt/apt.conf.d/99fixhash &&
     dnsutils \
     tini \
     --no-install-recommends && \
+    . /etc/os-release && \
+    curl -fsSL --proto '=https' -o /tmp/packages-microsoft-prod.deb \
+        "https://packages.microsoft.com/config/debian/${VERSION_ID}/packages-microsoft-prod.deb" && \
+    dpkg -i /tmp/packages-microsoft-prod.deb && rm /tmp/packages-microsoft-prod.deb && \
+    apt-get update && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 unixodbc && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Download and install uv to a system-wide location (accessible by non-root users)

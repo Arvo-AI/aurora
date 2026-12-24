@@ -107,12 +107,21 @@ from .incidentio_tool import (
     get_incidentio_incident,
     get_incidentio_timeline,
     get_incidentio_alert,
+    get_incidentio_call_transcript,
     is_incidentio_connected,
     ListIncidentsArgs,
     ListAlertsArgs,
     GetIncidentArgs,
     GetTimelineArgs,
     GetAlertArgs,
+    GetCallTranscriptArgs,
+)
+from .sqlserver_tool import (
+    sqlserver_list_queries,
+    sqlserver_run_query,
+    is_sqlserver_connected,
+    SQLServerListQueriesArgs,
+    SQLServerRunQueryArgs,
 )
 from .rabbitmq_tool import (
     rabbitmq_get_overview,
@@ -1076,6 +1085,14 @@ def get_cloud_tools():
     # a question. An RCA's tool list is the same with or without them.
     is_monitor_request = getattr(state_context, 'is_monitor_request', False) if state_context else False
     is_question_look = (getattr(state_context, 'trigger_source', None) == 'monitor_question') if state_context else False
+    # The writer of a monitor's checks (services/actions/monitor_checks.py) is the only run given its tool.
+    # Its fixer (services/actions/monitor_fixer.py) is that kind of run, marked with a token of its own,
+    # and gets the fixer's tool in its place.
+    from services.actions.monitor_checks import SOURCE as _CHECKS_SOURCE
+    from services.actions.monitor_fixer import is_fixer
+    _checks_run = (getattr(state_context, 'trigger_source', None) == _CHECKS_SOURCE) if state_context else False
+    is_check_fixer = _checks_run and is_fixer(getattr(state_context, 'trigger_metadata', None))
+    is_checks_writer = _checks_run and not is_check_fixer
     is_rca_context = _is_background_rca(state_context, is_background)
     _action_id = getattr(state_context, 'trigger_action_id', None) if state_context else None
     _incident_id = getattr(state_context, 'incident_id', None) if state_context else None
@@ -1090,6 +1107,8 @@ def get_cloud_tools():
     # RabbitMQ connect/disconnect happens in the API process. The chatbot and
     # worker keep their own tool cache, so the credential bit has to be in the key.
     rabbitmq_connected = is_rabbitmq_connected(user_id)
+    # Same reason as RabbitMQ: a database is added in the API process.
+    sqlserver_connected = is_sqlserver_connected(user_id)
     # Role grants change which connectors are offered, independent of credentials.
     from utils.auth.connector_access import access_for
     access = access_for(user_id)
@@ -1112,7 +1131,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:sqlserver={int(sqlserver_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}:checks_writer={int(is_checks_writer)}:check_fixer={int(is_check_fixer)}"
     
     current_time = time.time()
     if (
@@ -2304,6 +2323,38 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     except Exception as e:
         logging.warning(f"Failed to add the standing question tool: {e}")
 
+    # The writer of a monitor's checks saves them with one tool, and its fixer replaces or
+    # removes its one check with another. Only that run gets its tool, and the tool acts
+    # only for the monitor the run was started for.
+    try:
+        from services.actions import monitor_checks as _monitor_checks
+        if (is_checks_writer or is_check_fixer) and _monitor_checks.enabled():
+            from chat.backend.agent.tools import monitor_checks_tool as _mct
+            from services.actions.monitor_fixer import FIX_TOOL
+            if is_check_fixer:
+                _func, _name, _schema = _mct.fix_monitor_check, FIX_TOOL, _mct.FixMonitorCheckArgs
+                _description = (
+                    "Only for the run Aurora starts to fix a monitor's checks. Call it once for each check "
+                    "you were given, by name: replace it with a corrected one, remove it, or say it was "
+                    "right. It can also add a check for something no check covers. A new or corrected "
+                    "check is run once first and is not saved if it cannot run."
+                )
+            else:
+                _func, _name, _schema = _mct.save_monitor_checks, _monitor_checks.SAVE_TOOL, _mct.SaveMonitorChecksArgs
+                _description = (
+                    "Only for the run Aurora starts to write a monitor's checks: save the full list of "
+                    "read-only commands Aurora runs every 15 minutes with no model, each with its healthy "
+                    "answer. Each is run once first; one that cannot run is refused, and one that is off "
+                    "right now is reported back."
+                )
+            _checks_tool = with_completion_notification(with_user_context(_func))
+            tools.append(StructuredTool.from_function(
+                func=wrap_func_with_capture(_checks_tool, _name) if tool_capture else _checks_tool,
+                name=_name, description=_description, args_schema=_schema,
+            ))
+    except Exception as e:
+        logging.warning(f"Failed to add the monitor checks tool: {e}")
+
     # The answer tool of a chat-report investigation. Only background sessions
     # get it, and it only works inside the session started for that report.
     try:
@@ -2811,6 +2862,23 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 "incident id; use this when that lookup 404s or the id came from an alert."
             ),
             args_schema=GetAlertArgs,
+        ))
+
+        context_wrapped_transcript = with_user_context(get_incidentio_call_transcript)
+        notification_wrapped_transcript = with_completion_notification(context_wrapped_transcript)
+        final_transcript_func = wrap_func_with_capture(notification_wrapped_transcript, "get_incidentio_call_transcript") if tool_capture else notification_wrapped_transcript
+
+        tools.append(StructuredTool.from_function(
+            func=final_transcript_func,
+            name="get_incidentio_call_transcript",
+            description=(
+                "Read what responders said on an incident.io incident's calls, as transcribed "
+                "by Scribe: who said what and when, oldest call first. Shows what responders "
+                "saw, suspected, tried and decided, which the timeline often leaves out. "
+                "Takes an incident id. A long call comes back in parts: when the result has "
+                "'next', call again with its call_session_id and after to read on."
+            ),
+            args_schema=GetCallTranscriptArgs,
         ))
 
         context_wrapped_alerts = with_user_context(list_incidentio_alerts)
@@ -3429,6 +3497,33 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             logging.debug(f"RabbitMQ tools not added - user {user_id} not connected to RabbitMQ")
     except Exception as e:
         logging.warning(f"Failed to add RabbitMQ tools (treating as not connected): {e}")
+
+    # SQL Server: approved queries only. No tool takes SQL text. Not in PR reviews:
+    # the pull request's text steers that agent, and its summary is posted back.
+    try:
+        if sqlserver_connected and _open("sqlserver") and not is_pr_review:
+            _sqlserver_tools = [
+                (sqlserver_list_queries, "sqlserver_list_queries", SQLServerListQueriesArgs,
+                 ("List the SQL Server databases this user may query and the approved queries, with each "
+                  "query's description and parameters. Call this first. Only these queries can run.")),
+                (sqlserver_run_query, "sqlserver_run_query", SQLServerRunQueryArgs,
+                 ("Run one approved SQL Server query by name, with its parameter values, and return the rows. "
+                  "Show the rows as a table. Any other SQL is refused: if no approved query answers the question, "
+                  "say which query an admin would need to add.")),
+            ]
+            for _func, _name, _schema, _desc in _sqlserver_tools:
+                _ctx = with_forced_context(_func)
+                _notif = with_completion_notification(_ctx)
+                _final = wrap_func_with_capture(_notif, _name) if tool_capture else _notif
+                tools.append(StructuredTool.from_function(
+                    func=_final,
+                    name=_name,
+                    description=_desc,
+                    args_schema=_schema,
+                ))
+            logging.info("Added SQL Server tools for user %s", user_id)
+    except Exception as e:
+        logging.warning(f"Failed to add SQL Server tools (treating as not connected): {e}")
 
     # Add ThousandEyes network intelligence tools if connected
     try:
