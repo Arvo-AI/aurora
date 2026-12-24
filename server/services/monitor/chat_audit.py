@@ -41,6 +41,7 @@ from services.monitor.issue_classifier import (
 from utils.db.chat_audit_indexes import SEARCH_DOC_SQL  # identical to the GIN index expression
 from utils.metrics_periods import PERIOD_MAP
 from utils.query_helpers import clamp_int, fetch_dicts, iso_utc
+from utils.run_identity import AURORA_ID, AURORA_NAME
 from utils.security.output_redaction import redact
 from utils.text.text_utils import truncate
 
@@ -421,10 +422,14 @@ END)"""
 _MESSAGES_ARRAY = "(CASE WHEN jsonb_typeof(cs.messages) = 'array' THEN cs.messages ELSE '[]'::jsonb END)"
 _MESSAGE_COUNT = f"jsonb_array_length({_MESSAGES_ARRAY})"
 
-# The user filter takes a user id (from a facet) or an email (typed), so any
-# member can be picked even when the facet list is capped.
+# Who a chat is attributed to: Aurora for a run nobody asked for, else the account.
+ACTOR_SQL = f"(CASE WHEN cs.started_by_aurora THEN '{AURORA_ID}' ELSE cs.user_id END)"
+
+# The user filter takes a user id (from a facet; ``AURORA_ID`` for Aurora's own
+# runs) or an email (typed), so any member can be picked even when the facet
+# list is capped. A person's runs leave out those Aurora started on their account.
 USER_MATCH_SQL = (
-    "(cs.user_id = %s OR cs.user_id IN (SELECT um.id FROM users um "
+    f"({ACTOR_SQL} = %s OR {ACTOR_SQL} IN (SELECT um.id FROM users um "
     "WHERE um.org_id = cs.org_id AND lower(um.email) = lower(%s)))"
 )
 
@@ -547,6 +552,25 @@ def private_answer_channel(trigger_metadata: Optional[dict], *, is_background: b
         return str(meta.get("channel") or "").startswith("D")
     # The web app: an interactive chat with no trigger at all.
     return not meta and not is_background
+
+
+def _attribution(r: dict) -> dict:
+    """Who a row is attributed to, and the account whose access it used.
+
+    ``user`` is always the account (callers check chat ownership on it), so a
+    view that names who did something must look at ``started_by_aurora`` first.
+    """
+    return {
+        "user": {"id": r.get("user_id"), "email": r.get("user_email"), "name": r.get("user_name")},
+        "started_by_aurora": bool(r.get("started_by_aurora")),
+    }
+
+
+def _facet_person(actor_id: str, email: Optional[str], name: Optional[str]) -> dict:
+    """A user facet's email and name; Aurora's row must not carry an account's."""
+    if actor_id == AURORA_ID:
+        return {"email": None, "name": AURORA_NAME}
+    return {"email": email, "name": name}
 
 
 def _shape_failure(r: dict) -> dict:
@@ -682,7 +706,7 @@ def list_tool_calls(cur, org_id: str, raw: dict) -> dict:
     cur.execute(
         f"""SELECT es.id, es.tool_name, es.tool_input, es.status, es.error_message, es.started_at,
                    es.tool_call_id, es.incident_id, {ROOT_SESSION_SQL} AS chat_id,
-                   cs.title AS chat_title, cs.user_id, {SOURCE_SQL} AS source,
+                   cs.title AS chat_title, cs.user_id, cs.started_by_aurora, {SOURCE_SQL} AS source,
                    u.email AS user_email, u.name AS user_name
             {from_sql}
             LEFT JOIN users u ON u.id = cs.user_id
@@ -697,7 +721,7 @@ def list_tool_calls(cur, org_id: str, raw: dict) -> dict:
             "link": link_for(r.get("chat_id"), str(r["incident_id"]) if r.get("incident_id") else None),
             "chat_title": scrub(r.get("chat_title")) or "Untitled chat",
             "source": r.get("source"),
-            "user": {"id": r.get("user_id"), "email": r.get("user_email"), "name": r.get("user_name")},
+            **_attribution(r),
         }
         for r in fetch_dicts(cur)
     ]
@@ -733,7 +757,7 @@ def list_tool_calls(cur, org_id: str, raw: dict) -> dict:
         "issue_counts": _issue_totals(cur, org_id, f.period, counts_where, scope_params),
         "tools": _step_facet(cur, org_id, f.period, "es.tool_name", named, skip="tool"),
         "sources": _step_facet(cur, org_id, f.period, SOURCE_SQL, named, skip="source"),
-        "users": _step_facet(cur, org_id, f.period, "cs.user_id", named, skip="user",
+        "users": _step_facet(cur, org_id, f.period, ACTOR_SQL, named, skip="user",
                              with_user=True),
         "labels": {"sources": SOURCE_LABELS, "issues": CATEGORY_LABELS, "statuses": STEP_STATUS_LABELS},
     }
@@ -762,7 +786,7 @@ def _step_facet(cur, org_id: str, period: str, expr: str, named: dict[str, tuple
             continue
         item = {"value": row[0], "count": row[1]}
         if with_user:
-            item.update(email=row[2], name=row[3])
+            item.update(_facet_person(row[0], row[2], row[3]))
         out.append(item)
     return out
 
@@ -885,7 +909,7 @@ def _snippets_for(cur, org_id: str, chat_ids: list[str], query: str) -> dict[str
     return out
 
 
-_CHAT_COLUMNS = f"""cs.id, cs.title, cs.user_id, u.email AS user_email, u.name AS user_name,
+_CHAT_COLUMNS = f"""cs.id, cs.title, cs.user_id, cs.started_by_aurora, u.email AS user_email, u.name AS user_name,
     {SOURCE_SQL} AS source, {_TRIGGER_SRC} AS trigger_source, {STATUS_SQL} AS status,
     cs.created_at, cs.updated_at, cs.incident_id, {_MESSAGE_COUNT} AS message_count"""
 
@@ -894,7 +918,7 @@ def _chat_summary(r: dict) -> dict:
     return {
         "id": r["id"],
         "title": scrub(r.get("title")) or "Untitled chat",
-        "user": {"id": r.get("user_id"), "email": r.get("user_email"), "name": r.get("user_name")},
+        **_attribution(r),
         "source": r["source"],
         "trigger_source": r.get("trigger_source") or None,
         "status": r["status"],
@@ -1000,13 +1024,13 @@ def _source_facet(cur, org_id: str, f: ChatFilters) -> list[dict]:
 def _user_facet(cur, org_id: str, f: ChatFilters) -> list[dict]:
     where, params = _chat_where(f, org_id, skip=("user",))
     cur.execute(
-        f"""SELECT cs.user_id, MAX(u.email), MAX(u.name), COUNT(*)
+        f"""SELECT {ACTOR_SQL}, MAX(u.email), MAX(u.name), COUNT(*)
             FROM chat_sessions cs LEFT JOIN users u ON u.id = cs.user_id
             WHERE {where}
-            GROUP BY cs.user_id ORDER BY COUNT(*) DESC LIMIT %s""",
+            GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT %s""",
         tuple(params + [USERS_FACET_LIMIT]),
     )
-    return [{"id": uid, "email": email, "name": name, "count": n} for uid, email, name, n in cur.fetchall()]
+    return [{"id": uid, **_facet_person(uid, email, name), "count": n} for uid, email, name, n in cur.fetchall()]
 
 
 # ---------------------------------------------------------------------------

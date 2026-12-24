@@ -5,6 +5,14 @@ The title is the one field the Slack routing prompt always carries, so the
 trigger has to be readable from it alone.
 """
 
+import json
+import sys
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
 from services.detection.cases import case_description, case_title, origin_sentence
 
 _CHECK = {
@@ -47,8 +55,6 @@ def test_an_unrecorded_origin_is_stated_rather_than_invented():
 def test_an_incident_is_refused_rather_than_created_in_another_org(monkeypatch):
     # A check's owner moved orgs. Opening the case as them would put the old
     # org's command and output into the new org's incident.
-    import json
-
     from chat.backend.agent.tools import trigger_rca_tool
 
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid: "org-b")
@@ -71,3 +77,64 @@ def test_a_windowed_check_is_handed_over_with_the_span_that_failed():
     description = case_description(windowed, "81", fired_at)
     assert "timestamp>=2026-11-10T14:03:00Z AND timestamp<=2026-11-10T14:13:00Z" in description
     assert "{from}" not in description
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+def test_a_case_opened_on_a_later_try_still_says_who_ran_the_check(monkeypatch, by_hand):
+    # The schedule retries a case that did not open. What it knows is on the fire.
+    from services.detection import runner
+
+    cur = MagicMock()
+    cur.fetchone.return_value = (None, by_hand)
+
+    @contextmanager
+    def org_cursor(*_a):
+        yield cur, MagicMock()
+
+    opened = MagicMock(return_value="i1")
+    monkeypatch.setattr(runner, "_org_cursor", org_cursor)
+    monkeypatch.setattr(runner, "_org_of", lambda *_a: "o1")
+    monkeypatch.setattr(runner, "get_check_for_case", lambda *_a: dict(_CHECK, state=runner.STATE_PROVEN))
+    monkeypatch.setattr(runner, "reserve_case", lambda *_a: True)
+    monkeypatch.setattr(runner, "link_fire_to_case", MagicMock())
+    monkeypatch.setattr(runner.cases, "find_open_case", lambda *_a: None)
+    monkeypatch.setattr(runner.cases, "open_case", opened)
+
+    runner._open_or_join_case("f1", "c1", "o1", "u1", "3")
+    assert opened.call_args.kwargs["by_aurora"] is not by_hand
+
+
+def test_an_incident_confirmed_from_a_chat_report_is_auroras(monkeypatch):
+    from chat.backend.agent.tools import trigger_rca_tool
+    from services.detection import chat_intake
+
+    rca = MagicMock(return_value='{"incident_id": "i1"}')
+    monkeypatch.setattr(trigger_rca_tool, "trigger_rca", rca)
+    assert chat_intake.open_incident({"id": "r1", "claim": "checkout is slow"}, "u1", "o1", "", "", "", "") == "i1"
+    assert rca.call_args.kwargs["by_aurora"] is True
+
+
+@pytest.mark.parametrize("run, internal, by_aurora", [
+    ({"source": "action", "trigger": "schedule"}, False, True),
+    ({"source": "action"}, False, False),                          # Run now
+    ({"source": "slack"}, False, False),
+    ({"source": "action", "trigger": "schedule"}, True, False),    # says so itself
+])
+def test_an_incident_the_agent_opens_belongs_to_who_started_its_run(monkeypatch, run, internal, by_aurora):
+    from chat.backend.agent.tools import trigger_rca_tool
+
+    pool = MagicMock()
+    cur = pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cur.fetchone.return_value = None  # stop once the incident is written
+    state = SimpleNamespace(is_background=True, incident_id=None, trigger_metadata=run)
+    # Whole modules: other tests leave stand-ins for some of them.
+    for name, contents in {
+        "utils.db.connection_pool": {"db_pool": pool},
+        "utils.auth.stateless_auth": {"get_org_id_for_user": lambda _uid: "o1", "set_rls_context": MagicMock()},
+        "chat.background.task": {"is_background_chat_allowed": lambda _uid: True},
+        "chat.backend.agent.tools.cloud_tools": {"get_state_context": lambda: state},
+    }.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**contents))
+
+    trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
+    assert json.loads(cur.execute.call_args.args[1][-1])["by_aurora"] is by_aurora

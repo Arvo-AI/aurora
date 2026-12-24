@@ -319,3 +319,12 @@ def test_background_chats_carry_their_trigger_metadata_into_state():
                   trigger_metadata={"source": "slack", "channel": "C0123"})
     assert audit.private_answer_channel(state.trigger_metadata, is_background=state.is_background) is False
     assert "trigger_metadata" in State.model_fields
+
+
+def test_a_run_aurora_started_is_reported_as_aurora_with_the_account_it_used():
+    from chat.backend.agent.tools.introspection_tools import _who
+
+    row = {"user": {"id": "u2", "email": "b@x.io", "name": "B"}}
+    assert _who(row) == {"user": "b@x.io", "user_id": "u2"}
+    assert _who({**row, "started_by_aurora": True}) == {
+        "user": "Aurora", "user_id": "aurora", "ran_with_access_of": "b@x.io"}

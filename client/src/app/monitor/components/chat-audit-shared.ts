@@ -69,3 +69,21 @@ export const ISSUE_SHORT: Record<string, string> = {
 };
 
 export interface IssueCount { category: string; label: string; calls: number; chats: number }
+
+interface Attributed {
+  /** The account whose access the run used, not always who started it. */
+  user: { email: string | null; name: string | null };
+  /** Nobody asked for this run: an alert, a schedule or an event started it. */
+  started_by_aurora: boolean;
+}
+
+/** Who a chat is attributed to. */
+export function ranBy({ user, started_by_aurora }: Attributed): string {
+  return started_by_aurora ? 'Aurora' : user.name || user.email || '—';
+}
+
+/** Tooltip for the above: the person's email, or whose access Aurora used. */
+export function accountTitle({ user, started_by_aurora }: Attributed): string | undefined {
+  const account = user.email ?? user.name ?? undefined;
+  return started_by_aurora && account ? `Used the access of ${account}` : account;
+}

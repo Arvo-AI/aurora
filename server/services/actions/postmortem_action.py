@@ -65,6 +65,7 @@ def dispatch_postmortem_action(
     user_id: str,
     incident_id: str,
     custom_instructions: Optional[str] = None,
+    trigger: str = "manual",
 ) -> str:
     """Dispatch the postmortem generation as a background agent session.
 
@@ -72,6 +73,7 @@ def dispatch_postmortem_action(
         user_id: The user who owns the incident
         incident_id: The incident to generate a postmortem for
         custom_instructions: Optional user-customized instructions (layered on top of defaults)
+        trigger: What started it; "manual" when a person asked for it
 
     Returns:
         session_id of the dispatched background chat (used by frontend to poll progress)
@@ -116,6 +118,7 @@ def dispatch_postmortem_action(
     trigger_meta = {
         "source": "postmortem_generation",
         "incident_id": incident_id,
+        "trigger": trigger,
     }
 
     # Record an action_run for tracking

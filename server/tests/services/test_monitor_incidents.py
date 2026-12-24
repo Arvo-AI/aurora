@@ -174,6 +174,12 @@ def test_a_problem_with_nothing_open_opens_an_incident_and_starts_its_investigat
     db.conn.commit.assert_called()
 
 
+@pytest.mark.parametrize("session, by_aurora", [((True,), True), ((False,), False), (None, False)])
+def test_the_investigation_is_auroras_only_when_the_run_was(db, session, by_aurora):
+    _finish(db, "VERDICT: PROBLEM orders stopped.", alert=session)
+    assert db.rca.call_args.kwargs["by_aurora"] is by_aurora
+
+
 # --- an incident is the monitor's own only when one of its runs opened it --------------------------
 
 def _marks(db):
@@ -292,7 +298,7 @@ def test_an_incident_that_could_not_be_opened_leaves_the_run_unlinked_so_the_nex
 def test_settings_and_messages_stored_as_text_are_read(db):
     run = ("Watch shop", "Watch the shop", json.dumps(CONFIG),
            json.dumps(_messages("VERDICT: PROBLEM orders stopped.")))
-    db.cur.fetchone.side_effect = [run, None]
+    db.cur.fetchone.side_effect = [run, None, (True,)]
     assert monitor_incidents.after_run("u1", "a1", "run-1", "s1") == ("opened", "i-new")
 
 

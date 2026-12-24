@@ -17,6 +17,7 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
+from utils.run_identity import AURORA_ID
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,9 @@ def create_team(user_id: str):
     name = str((request.get_json(silent=True) or {}).get("name") or "").strip()
     if not _NAME.match(name):
         return jsonify({"error": "Team name must start with a letter or number"}), 400
+    # The Access tab already lists Aurora itself under this name.
+    if name.lower() == AURORA_ID:
+        return jsonify({"error": "A team with that name already exists"}), 400
     try:
         with db_pool.get_connection() as conn:
             with conn.cursor() as cur:
