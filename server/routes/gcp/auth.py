@@ -88,13 +88,13 @@ def callback():
             
             if result and result[0]:
                 clear_secret_cache(result[0])
-                logging.info(f"Cleared Redis cache after OAuth reconnect for user {user_id}")
+                logging.info("Cleared Redis cache after GCP OAuth reconnect")
         except Exception as e:
             logging.warning(f"Failed to clear Redis cache: {e}")
 
         # Kick off async setup tasks
         task = gcp_post_auth_setup_task.delay(user_id)
-        logging.info(f"GCP auth callback completed, dispatched async setup task {task.id} for user {user_id}")
+        logging.info(f"GCP auth callback completed, dispatched async setup task {task.id}")
 
         redirect_url = f"{FRONTEND_URL}?login=gcp_setup_pending&task_id={task.id}"
         return redirect(redirect_url)

@@ -32,7 +32,6 @@ from typing import Dict, Optional, Any
 import redis
 
 from utils.cache.redis_client import get_redis_ssl_kwargs
-from utils.log_sanitizer import sanitize
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +120,7 @@ def store_oauth2_state(
             1800,  # 30 minutes TTL
             json.dumps(data)
         )
-        logger.debug(f"Stored OAuth2 state in Redis: {state[:10]}... (expires in 30min)")
+        logger.debug("Stored OAuth2 state in Redis (expires in 30min)")
     except redis.exceptions.RedisError as e:
         logger.error(f"Failed to store OAuth2 state in Redis: {e}")
         raise
@@ -163,12 +162,12 @@ def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
         value = results[0]
 
     if not value:
-        logger.warning(f"State token not found in Redis: {sanitize(state)[:10]}... (expired or invalid)")
+        logger.warning("OAuth2 state not found in Redis (expired or invalid)")
         return None
 
     try:
         data = json.loads(value)
-        logger.debug(f"Retrieved OAuth2 state from Redis: {state[:10]}...")
+        logger.debug("Retrieved OAuth2 state from Redis")
         return data
     except json.JSONDecodeError as e:
         logger.error(f"Failed to decode OAuth2 state data: {e}")
