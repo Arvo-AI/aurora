@@ -217,7 +217,8 @@ def test_aurora_and_bearer_tokens_are_masked(text):
     from utils.security.output_redaction import redact
     masked, findings = redact(text)
     assert findings
-    assert _RANDOM not in masked and _RANDOM[20:32] not in masked
+    assert _RANDOM not in masked
+    assert _RANDOM[20:32] not in masked
     assert redact(masked)[0] == masked
 
 
@@ -415,7 +416,7 @@ def test_the_jump_rewrite_keeps_remote_text_remote(command, tmp_path):
 
 @pytest.mark.parametrize("typed", [
     '-i "$HOME/.ssh/key"', '-i"$HOME/.ssh/key"', '-i $HOME/.ssh/key', '-i "$HOME/my keys/key"', "-i '/h/my keys/key'",
-    '-i "${HOME}/.ssh/key"', '-i"${HOME}/my keys/key"',
+    '"-i$HOME/.ssh/key"', '"-i${HOME}/my keys/key"', '-i "${HOME}/.ssh/key"', '-i"${HOME}/my keys/key"',
 ])
 @pytest.mark.parametrize("home", ["/h", "/h/my home", "/h/$(echo RAN)`echo RAN`"])
 def test_the_jump_host_gets_the_same_key_as_the_target(typed, home):
@@ -430,7 +431,7 @@ def test_the_jump_host_gets_the_same_key_as_the_target(typed, home):
     assert target.startswith("target:/h/")
 
 
-@pytest.mark.parametrize("typed, port", [('-p"${PORT:-2222}"', "2222"), ("-p2222", "2222"), ('"-p2222"', "2222")])
+@pytest.mark.parametrize("typed, port", [('-p"${PORT:-2222}"', "2222"), ('"-p${PORT:-2222}"', "2222"), ("'-p2222'", "2222"), ("-p2222", "2222"), ('"-p2222"', "2222")])
 def test_a_glued_port_is_expanded_by_the_shell(typed, port):
     from tests.security.test_terminal_exec_tool import _transform_ssh_jump_to_proxy
     rewritten = _transform_ssh_jump_to_proxy(f"ssh {typed} -J u@b u@t uptime")

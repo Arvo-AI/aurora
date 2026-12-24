@@ -51,7 +51,10 @@ def _load_function(name: str, extra_globals: dict | None = None):
 _has_shell_metacharacters = _load_function("_has_shell_metacharacters")
 _transform_ssh_jump_to_proxy = _load_function(
     "_transform_ssh_jump_to_proxy",
-    extra_globals={"re": re, "shlex": shlex},
+    extra_globals={
+        "re": re, "shlex": shlex,
+        "_glued_value": _load_function("_glued_value", extra_globals={"shlex": shlex}),
+    },
 )
 
 

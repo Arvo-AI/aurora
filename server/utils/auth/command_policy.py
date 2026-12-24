@@ -365,7 +365,7 @@ _BLANKS = " \t\n"
 _WORD_ENDS = _BLANKS + ";&|()<>"
 
 # What may stand ahead of `case` when it opens a case statement.
-_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|!|\{)[ \t\n]+|\([ \t\n]*)*")
+_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|[!{])[ \t\n]+|\([ \t\n]*)*")
 _ESAC_RE = re.compile(r"esac(?![^ \t\n;&|()<>])")
 _LATE_ESAC_RE = re.compile(r"[ \t\n;&|()<>]esac(?![^ \t\n;&|()<>])")
 

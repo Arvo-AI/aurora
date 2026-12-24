@@ -29,6 +29,15 @@ def _has_shell_metacharacters(command: str) -> bool:
     return any(pat in command for pat in patterns) or command.lstrip().startswith((">", "2>", ">>", "<"))
 
 
+def _glued_value(raw: str, token: str) -> str:
+    """The value of `-p22` or `"-p$PORT"` as typed, so the shell still expands it."""
+    if raw.startswith(token[:2]):
+        return raw[2:]
+    if raw.startswith('"' + token[:2]):
+        return '"' + raw[3:]
+    return shlex.quote(token[2:])
+
+
 def _transform_ssh_jump_to_proxy(command: str) -> str:
     """
     Transform SSH -J commands to ProxyCommand for proper key propagation.
@@ -86,7 +95,7 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
             i += 2
             continue
         if tok.startswith('-i') and len(tok) > 2:
-            identity_file = raw[i][2:] if raw[i].startswith('-i') else shlex.quote(tok[2:])
+            identity_file = _glued_value(raw[i], tok)
             i += 1
             continue
 
@@ -106,7 +115,7 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
             i += 2
             continue
         if tok.startswith('-p') and len(tok) > 2:
-            target_port = raw[i][2:] if raw[i].startswith('-p') else shlex.quote(tok[2:])
+            target_port = _glued_value(raw[i], tok)
             i += 1
             continue
 
