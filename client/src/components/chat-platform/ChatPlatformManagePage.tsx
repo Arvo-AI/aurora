@@ -275,6 +275,20 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
     loadStatus();
   }, [loadStatus]);
 
+  // The Slack callback sends a failed or expired connection back here.
+  useEffect(() => {
+    const url = new URL(globalThis.window.location.href);
+    if (url.searchParams.get("slack_auth") !== "failed") return;
+    toast({
+      title: "Slack was not connected",
+      description: "The connection failed or expired. Please connect again.",
+      variant: "destructive",
+    });
+    url.searchParams.delete("slack_auth");
+    url.searchParams.delete("error");
+    globalThis.window.history.replaceState(null, "", url);
+  }, [toast]);
+
   useEffect(() => {
     if (!platformStatus?.connected) {
       setIsLoadingPrefs(false);

@@ -20,6 +20,8 @@ import os
 gcp_auth_bp = Blueprint("gcp_auth_bp", __name__)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL") + "/chat"
+# Says what happened and offers to connect again.
+FAILED_URL = os.getenv("FRONTEND_URL") + "/gcp/auth?login=failed"
 
 @gcp_auth_bp.route("/", methods=["GET"])
 def home():
@@ -57,14 +59,14 @@ def callback():
 
         user_id = redeem_oauth_state(state, "gcp")
         if not user_id:
-            return redirect(f"{FRONTEND_URL}?login=failed")
+            return redirect(FAILED_URL)
         org_id = get_org_id_for_user(user_id)
         from time import time  # local import to avoid global dependency loop
 
         token_data = exchange_code_for_token(code)
         if not token_data:
             logging.error("Failed to exchange OAuth code for tokens")
-            return redirect(f"{FRONTEND_URL}?login=failed")
+            return redirect(FAILED_URL)
 
         token_data["expires_at"] = int(time()) + token_data.get("expires_in", 3600)
 
@@ -100,7 +102,7 @@ def callback():
         return redirect(redirect_url)
     except Exception as e:
         logging.error(f"Error during OAuth callback: {e}", exc_info=True)
-        return redirect(f"{FRONTEND_URL}?login=gcp_failed")
+        return redirect(FAILED_URL)
 
 
 @gcp_auth_bp.route("/gcp/setup/status/<task_id>", methods=["GET"])

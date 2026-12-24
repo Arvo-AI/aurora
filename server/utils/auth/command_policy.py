@@ -351,12 +351,26 @@ def _split_compound_command(compound: str) -> List[str]:
 
     commands: List[str] = []
     _scan_commands(compound, 0, False, commands)
-    if "$(" in compound and re.search(r"\bcase\b", compound):
-        # The `)` of a case pattern looks like the end of a $(...), after which
-        # a quoted remainder would pass for text. Read it unquoted as well,
-        # with each `)` ending a command.
-        _scan_commands(re.sub(r"[\"']", "", compound).replace(")", ";"), 0, False, commands)
     return commands
+
+
+# What may stand ahead of `case` when it opens a case statement.
+_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|!|\{)\s+|\(\s*)*")
+
+
+def _last_words(buf: List[str]) -> Tuple[str, str]:
+    """The last word of a segment and the one before it. A long word is cut short."""
+    words = []
+    end = len(buf)
+    for _ in range(2):
+        while end and buf[end - 1].isspace():
+            end -= 1
+        start = end
+        while start and end - start < 5 and not buf[start - 1].isspace():
+            start -= 1
+        words.append("".join(buf[start:end]))
+        end = start
+    return words[0], words[1]
 
 
 def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -> int:
@@ -366,15 +380,30 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
     read by this same scan, so a quoted, escaped or nested `)` does not end it.
     """
     buf: List[str] = []
+    own: List[int] = []  # where this level's commands are, not the nested ones
     dq = False
-    depth = braces = 0
+    braces = 0
+    # How many case statements are open, for each open parenthesis.
+    cases = [0]
+    opens_case: Optional[bool] = None  # whether this segment does; None until known
+    # `$((...))` calculates and runs nothing itself: its first parenthesis
+    # closes right before the last. *inner_end* is where that one closed.
+    maybe_arithmetic = substitution and text[i : i + 1] == "("
+    inner_end = -1
     n = len(text)
 
     def _flush() -> None:
+        nonlocal opens_case
         s = "".join(buf).strip()
         if s:
+            own.append(len(commands))
             commands.append(s)
+            if opens_case and _last_words(buf) != ("esac", "in"):
+                cases[-1] += 1
+            elif cases[-1] and re.match(r"esac\b", s):
+                cases[-1] -= 1
         buf.clear()
+        opens_case = None
 
     while i < n:
         c = text[i]
@@ -448,14 +477,38 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
             braces -= 1
         if c == "#" and not braces and (not buf or buf[-1].isspace()):
             end = text.find("\n", i)
-            i = n if end == -1 else end
+            end = n if end == -1 else end
+            if maybe_arithmetic:
+                # There a # is text, and a substitution after it runs.
+                _scan_commands(text[i + 1 : end], 0, False, commands)
+            i = end
             continue
 
-        if substitution and c in "()":
-            if c == ")" and not depth:
+        if c.isspace() and opens_case is None and buf[-4:] == ["c", "a", "s", "e"]:
+            opens_case = bool(_BEFORE_CASE_RE.fullmatch("".join(buf[:-4]).lstrip()))
+
+        if c == "(":
+            last = _last_words(buf)
+            # `(a)` in a case is a pattern, not a subshell.
+            if not (opens_case and last[0] == "in") and not (cases[-1] and not last[0]):
+                cases.append(0)
+        elif c == ")":
+            last = _last_words(buf)
+            if last != ("esac", "") and (cases[-1] or opens_case and last != ("esac", "in")):
+                # The end of a case pattern: a command follows.
                 _flush()
+                i += 1
+                continue
+            if len(cases) > 1:
+                cases.pop()
+                if len(cases) == 1 and inner_end < 0:
+                    inner_end = i
+            elif substitution:
+                _flush()
+                if maybe_arithmetic and inner_end == i - 1:
+                    for index in reversed(own):
+                        del commands[index]
                 return i + 1
-            depth += 1 if c == "(" else -1
 
         buf.append(c)
         i += 1

@@ -3,7 +3,11 @@
 Entries are encrypted with a key derived from FLASK_SECRET_KEY, which the
 containers share and Redis does not hold. Without that key nothing is cached and
 every read goes to the secrets backend. An entry this process cannot decrypt
-(another key, or plain text from an earlier release) counts as a miss.
+(another key) counts as a miss.
+
+Earlier releases kept plain text under ``secret:<name>``. Encrypted entries have
+their own prefix, so during an upgrade or after a rollback an older process
+never takes one for the secret itself.
 """
 import base64
 import hashlib
@@ -19,6 +23,8 @@ from utils.cache.redis_client import get_redis_client
 logger = logging.getLogger(__name__)
 
 DEFAULT_SECRET_CACHE_TTL_SECONDS = 300  # 5 minutes - TTL for cached secrets
+_PREFIX = "secret:enc:"
+_PLAIN_PREFIX = "secret:"  # earlier releases
 
 
 def _cipher() -> Optional[Fernet]:
@@ -38,7 +44,7 @@ def get_cached_secret(secret_name: str) -> Optional[str]:
         return None
     
     try:
-        cache_key = f"secret:{secret_name}"
+        cache_key = f"{_PREFIX}{secret_name}"
         value = redis_client.get(cache_key)
         if value:
             logger.debug(f"  Cache HIT for secret: {secret_name[:60]}...")
@@ -66,8 +72,9 @@ def update_secret_cache(secret_name: str, secret_value: str, ttl_seconds: Option
         if ttl_seconds is None:
             ttl_seconds = DEFAULT_SECRET_CACHE_TTL_SECONDS
         
-        cache_key = f"secret:{secret_name}"
+        cache_key = f"{_PREFIX}{secret_name}"
         redis_client.setex(cache_key, ttl_seconds, cipher.encrypt(secret_value.encode()).decode())
+        redis_client.delete(f"{_PLAIN_PREFIX}{secret_name}")
         logger.info(f"  Cached secret '{secret_name[:60]}...' with TTL {ttl_seconds}s")
     except Exception as e:
         logger.warning(f"Redis set failed: {e}")
@@ -82,8 +89,7 @@ def clear_secret_cache(secret_name: Optional[str] = None):
     
     try:
         if secret_name:
-            cache_key = f"secret:{secret_name}"
-            deleted = redis_client.delete(cache_key)
+            deleted = redis_client.delete(f"{_PREFIX}{secret_name}", f"{_PLAIN_PREFIX}{secret_name}")
             if deleted:
                 logger.info(f"  Cleared cache for secret: {secret_name[:60]}...")
             else:

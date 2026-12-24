@@ -1275,7 +1275,8 @@ def _redirects(word: str, cli: Optional[str]) -> bool:
         # bq reads -api as --api.
         return '--' + flag.lstrip('-') in target_flags.BQ_FLAGS and flag.startswith('-')
     if cli == 'helm':
-        return flag.startswith(target_flags.HELM_PREFIX)
+        # --kube-context picks a cluster by name, as kubectl's --context does.
+        return flag.startswith(target_flags.HELM_PREFIX) and flag != '--kube-context'
     # cloud_exec adds its own `-i` after this check, so one seen here is the caller's.
     return cli == 'gsutil' and bool(target_flags.refused_shorthand(word, *target_flags.SHORTHANDS['gsutil']))
 

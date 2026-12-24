@@ -267,28 +267,28 @@ def slack_callback():
 
         if not code or not state:
             logging.error("No code or state provided in Slack callback")
-            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=no_code_or_state")
+            return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=failed&error=no_code_or_state")
         
         from utils.auth.oauth2_state_cache import redeem_oauth_state
 
         user_id = redeem_oauth_state(state, "slack")
         if not user_id:
-            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=invalid_state")
+            return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=failed&error=invalid_state")
         
         # Exchange code for token
         try:
             token_data = exchange_code_for_token(code)
         except Exception as e:
             logging.error(f"Token exchange failed: {e}", exc_info=True)
-            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=token_exchange_failed")
+            return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=failed&error=token_exchange_failed")
 
         error = complete_slack_connection(user_id, token_data)
         if error:
-            return redirect(f"{FRONTEND_URL}?slack_auth=failed&error={quote(error)}")
+            return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=failed&error={quote(error)}")
         
         # Redirect to frontend with success (frontend reads team name from status endpoint)
         return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=success")
     
     except Exception as e:
         logging.error("Error during Slack callback", exc_info=True)
-        return redirect(f"{FRONTEND_URL}?slack_auth=failed&error=unexpected_error")
+        return redirect(f"{FRONTEND_URL}/slack/manage?slack_auth=failed&error=unexpected_error")

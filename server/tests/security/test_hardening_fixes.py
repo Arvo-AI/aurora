@@ -189,7 +189,7 @@ def test_cached_secrets_are_not_readable_in_redis(monkeypatch):
 
     monkeypatch.setenv("FLASK_SECRET_KEY", "other-key")
     assert cache.get_cached_secret("ref") is None
-    store.data["secret:old"] = "plain text from an earlier release"
+    store.data["secret:enc:old"] = "encrypted with another key"
     assert cache.get_cached_secret("old") is None
 
     monkeypatch.delenv("FLASK_SECRET_KEY")
@@ -259,6 +259,9 @@ def test_ask_mode_storage_reads_act_as_the_connections_own_account(monkeypatch, 
     'echo "$(echo $(echo ")"); rm x)"', "echo $(echo hi # )\nrm x)", 'echo "`echo \\`echo a\\`; rm x`"',
     'echo "$(case a in a) rm x;; esac)"', "echo $'\\''; rm x; echo '",
     "echo ${v:- # $(rm x)}",
+    "case a in a) rm x;; esac", "echo $(case a in b) ;; (a) rm x;; esac)", 'echo "$( (case a in a) ls;; esac); rm x )"',
+    'echo "$(case a in esac)"; rm x', 'echo "$(case a in a) ls;; esac)"; rm x',
+    'echo "$((1 + $(rm x)))"', 'echo "$(( 1 # $(rm x)\n))"', "echo $((echo a); rm x)", 'echo "$((1+2))"; rm x',
 ])
 def test_a_second_command_is_judged_on_its_own(command):
     from utils.auth.command_policy import _split_compound_command
@@ -267,7 +270,7 @@ def test_a_second_command_is_judged_on_its_own(command):
 
 @pytest.mark.parametrize("command", [
     "kubectl get pods 2>&1", "kubectl get pods &> out", "kubectl get pods >& out",
-    "echo 'a\nb'", "curl 'http://h/?a=1&b=2'", "echo a#b",
+    "echo 'a\nb'", "echo 'case $(literal)'", 'echo "$((1+2))"', "echo $(( (1+2) * 3 ))", "curl 'http://h/?a=1&b=2'", "echo a#b",
 ])
 def test_one_command_stays_one(command):
     from utils.auth.command_policy import _split_compound_command
@@ -285,6 +288,7 @@ def test_a_continued_line_is_one_command():
     ("203.0.113.9", {"X-Forwarded-For": "127.0.0.1"}, False),
     ("203.0.113.9", {"X-Real-IP": "127.0.0.1"}, False),
     ("127.0.0.1", {}, True),
+    ("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"}, False),
 ])
 def test_only_a_local_connection_skips_the_rate_limit(monkeypatch, peer, headers, exempt):
     from werkzeug.middleware.proxy_fix import ProxyFix
@@ -323,7 +327,8 @@ def test_ask_mode_refuses_reads_that_send_credentials_elsewhere(command):
 @pytest.mark.parametrize("command", [
     "kubectl get pods -A -o json", "kubectl get pods --kubeconfig /tmp/k --context prod -n app",
     "kubectl logs web --since=1h --tail 50 -c app", "kubectl get pods -l app=web --sort-by .metadata.name",
-    "kubectl get --raw /readyz", "kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes",
+    "kubectl get --raw /readyz", "kubectl get --raw /metrics", "helm list --kube-context prod",
+    "kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes",
     "aws cloudwatch get-metric-statistics --end-time 2026-01-01 --namespace AWS/EC2",
     "az sql db list --server db1 -g rg", "CLOUDSDK_CORE_PROJECT=p gcloud compute instances list",
     "gsutil ls gs://b", "aws ec2 describe-instances --next-token abc", "gcloud compute instances list --project p",
@@ -336,7 +341,7 @@ def test_ask_mode_still_runs_ordinary_reads(command):
 # --- Shell quoting ----------------------------------------------------------
 
 def _run(command, **_kwargs):
-    return subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    return subprocess.run(["bash", "-c", command], capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
 
 
 def test_iac_directory_cannot_run_a_command(monkeypatch, tmp_path, aws_sdk):
@@ -354,7 +359,8 @@ def test_iac_directory_cannot_run_a_command(monkeypatch, tmp_path, aws_sdk):
 
 @pytest.mark.parametrize("folder,arrives", [
     ("/tmp; echo INJECTED; cd /tmp", False), ("$(echo INJECTED >&2)", False),
-    ("~/$(echo INJECTED >&2)", False), ("~", True), ("~/a b", True), (None, True),
+    ("~/$(echo INJECTED >&2)", False), ("~", True), ("~/a b", True), ("$HOME", True), ("$HOME/a b", True), ("${HOME}/a b", True),
+    ("$HOME/$(echo INJECTED >&2)", False), ("$HOME;echo INJECTED", False), (None, True),
 ])
 def test_working_dir_cannot_run_a_command(monkeypatch, tmp_path, folder, arrives):
     from utils.tools import tool_executor as mod
@@ -373,7 +379,7 @@ def test_working_dir_cannot_run_a_command(monkeypatch, tmp_path, folder, arrives
     script = stream.call_args.kwargs["command"][-1].replace("/home/appuser", str(tmp_path))
     (tmp_path / "a b").mkdir()
     ran = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                         env={**os.environ, "HOME": str(tmp_path)})
+                         env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
     assert "INJECTED" not in ran.stdout
     assert not ran.stderr.startswith("INJECTED\n")
     assert (ran.returncode == 0) is arrives
@@ -392,8 +398,21 @@ def test_the_jump_rewrite_keeps_remote_text_remote(command, tmp_path):
     # A stand-in for ssh that runs its ProxyCommand as the real one does.
     script = ('ssh() { for a in "$@"; do case "$a" in ProxyCommand=*) sh -c "ssh() { :; }; ${a#ProxyCommand=}";; '
               'esac; done; }; ' + rewritten)
-    subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    _run(script)
     assert not marker.exists(), rewritten
+
+
+@pytest.mark.parametrize("typed", [
+    '-i "$HOME/.ssh/key"', '-i"$HOME/.ssh/key"', '-i $HOME/.ssh/key', '-i "$HOME/my keys/key"', "-i '/h/my keys/key'",
+])
+def test_the_jump_host_gets_the_same_key_as_the_target(typed):
+    from tests.security.test_terminal_exec_tool import _transform_ssh_jump_to_proxy
+    rewritten = _transform_ssh_jump_to_proxy(f"ssh {typed} -J u@b u@t uptime")
+    script = ('HOME=/h; ssh() { echo "target:$2"; for a in "$@"; do case "$a" in ProxyCommand=*) '
+              'sh -c "ssh() { echo \\"jump:\\$2\\"; }; ${a#ProxyCommand=}";; esac; done; }; ' + rewritten)
+    target, jump = _run(script).stdout.split("\n")[:2]
+    assert target.removeprefix("target:") == jump.removeprefix("jump:")
+    assert target.startswith("target:/h/")
 
 
 def test_the_jump_rewrite_keeps_what_follows_as_typed():
@@ -441,3 +460,29 @@ def test_azure_discovery_stops_without_a_full_login(monkeypatch):
     assert ran == []
     assert result["errors"]
     assert result["nodes"] == []
+
+
+# --- Failed sign-ins and slow input -----------------------------------------
+
+def test_an_older_release_never_reads_an_encrypted_entry(monkeypatch):
+    from utils.secrets import secret_cache as cache
+    data = {"secret:ref": "old plain text"}
+    redis = SimpleNamespace(get=data.get, setex=lambda k, _ttl, v: data.update({k: v}),
+                            delete=lambda *keys: sum(data.pop(k, None) is not None for k in keys))
+    monkeypatch.setattr(cache, "get_redis_client", lambda: redis)
+    monkeypatch.setenv("FLASK_SECRET_KEY", "k")
+    cache.update_secret_cache("ref", "new")
+    assert "secret:ref" not in data  # where an older release looks
+    assert cache.get_cached_secret("ref") == "new"
+    data["secret:ref"] = "written by an older release"
+    cache.clear_secret_cache("ref")
+    assert data == {}
+
+
+def test_a_repeated_token_prefix_is_not_read_again_from_every_start():
+    import time
+    from utils.security.output_redaction import redact
+    text = "aurora_mcp_" * 40_000
+    started = time.perf_counter()
+    assert redact(text)[0] == text
+    assert time.perf_counter() - started < 5  # minutes when each prefix reads the rest

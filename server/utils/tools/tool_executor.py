@@ -20,11 +20,11 @@ logger = logging.getLogger(__name__)
 
 
 def _cd_target(path: str) -> str:
-    """*path* as one shell word. A leading ~ is left for the shell to expand."""
-    if path in ("~", "~/"):
-        return path
-    if path.startswith("~/"):
-        return "~/" + shlex.quote(path[2:])
+    """*path* as one shell word. A leading ~ or $HOME is left for the shell to expand."""
+    home, slash, rest = path.partition("/")
+    if home in ("~", "$HOME", "${HOME}"):
+        prefix = "~" if home == "~" else '"$HOME"'
+        return prefix + slash + (shlex.quote(rest) if rest else "")
     return shlex.quote(path)
 
 

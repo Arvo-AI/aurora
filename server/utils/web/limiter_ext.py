@@ -155,7 +155,9 @@ def is_rate_limit_exempt() -> bool:
     if request.endpoint == "auth.login" or request.path.rstrip("/") == "/api/auth/login":
         return False
     # Who is connected, not who a forwarded header says: anyone can send one.
-    if _peer() in {"127.0.0.1", "::1"}:
+    # A proxy on this host also connects from here, but it names the caller it forwards.
+    forwarded = request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP")
+    if _peer() in {"127.0.0.1", "::1"} and not forwarded:
         return True
 
     # Exempt Kubernetes health probe endpoints regardless of blueprint/function naming
