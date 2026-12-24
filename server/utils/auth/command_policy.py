@@ -350,9 +350,25 @@ def _split_compound_command(compound: str) -> List[str]:
         return [compound]
 
     commands: List[str] = []
+    _scan_commands(compound, 0, False, commands)
+    if "$(" in compound and re.search(r"\bcase\b", compound):
+        # The `)` of a case pattern looks like the end of a $(...), after which
+        # a quoted remainder would pass for text. Read it unquoted as well,
+        # with each `)` ending a command.
+        _scan_commands(re.sub(r"[\"']", "", compound).replace(")", ";"), 0, False, commands)
+    return commands
+
+
+def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -> int:
+    """Append the commands of *text* from *i* on, and return where the scan ended.
+
+    Inside a substitution that is just past the `)` that closes it. The body is
+    read by this same scan, so a quoted, escaped or nested `)` does not end it.
+    """
     buf: List[str] = []
-    sq = dq = False
-    i, n = 0, len(compound)
+    dq = False
+    depth = braces = 0
+    n = len(text)
 
     def _flush() -> None:
         s = "".join(buf).strip()
@@ -361,38 +377,55 @@ def _split_compound_command(compound: str) -> List[str]:
         buf.clear()
 
     while i < n:
-        c = compound[i]
+        c = text[i]
+        two = text[i : i + 2]
 
-        # Backslash escape (not inside single quotes)
-        if c == "\\" and not sq and i + 1 < n:
+        # Backslash escape
+        if c == "\\" and i + 1 < n:
             # The shell removes a backslash-newline, joining the two lines.
-            if compound[i + 1] != "\n":
-                buf.append(compound[i : i + 2])
+            if text[i + 1] != "\n":
+                buf.append(two)
             i += 2
             continue
 
-        # Quote toggling
-        if c == "'" and not dq:
-            sq = not sq
-            buf.append(c)
-            i += 1
-            continue
-        if c == '"' and not sq:
+        if c == '"':
             dq = not dq
             buf.append(c)
             i += 1
             continue
 
-        # Everything inside quotes is literal, except that the shell still runs
-        # $(...) and backticks inside double quotes.
-        if sq or (dq and c != "`" and compound[i : i + 2] != "$("):
+        # '...' is literal to the next quote. In $'...' a backslash escapes it.
+        if not dq and (c == "'" or two == "$'"):
+            j = i + len(c if c == "'" else two)
+            while j < n and text[j] != "'":
+                j += 2 if c == "$" and text[j] == "\\" else 1
+            buf.append(text[i : j + 1])
+            i = j + 1
+            continue
+
+        # $(...) and backticks run inside double quotes too. Their commands are
+        # listed for separate evaluation.
+        if two == "$(":
+            j = _scan_commands(text, i + 2, True, commands)
+            buf.append(text[i:j])
+            i = j
+            continue
+        if c == "`":
+            # The first unescaped backtick closes it, whatever the quotes.
+            body = re.compile(r"(?:[^`\\]|\\.)*", re.DOTALL).match(text, i + 1)
+            inner = re.sub(r"\\([`$\\])", r"\1", body.group())
+            _scan_commands(inner, 0, False, commands)
+            buf.append(text[i : body.end() + 1])
+            i = body.end() + 1
+            continue
+
+        # Everything else inside double quotes is literal.
+        if dq:
             buf.append(c)
             i += 1
             continue
 
         # -- Outside quotes: detect operators and subshells --
-        two = compound[i : i + 2]
-
         if two in ("&&", "||"):
             _flush()
             i += 2
@@ -400,47 +433,35 @@ def _split_compound_command(compound: str) -> List[str]:
 
         # A lone & also ends a command, unless it is part of a redirect
         # (2>&1, <&3, &>file).
-        lone_amp = c == "&" and compound[i + 1 : i + 2] != ">" and compound[i - 1 : i] not in (">", "<")
+        lone_amp = c == "&" and text[i + 1 : i + 2] != ">" and text[i - 1 : i] not in (">", "<")
         if c in ";|\n" or lone_amp:
             _flush()
             i += 1
             continue
 
         # A comment runs to the end of its line. Its quotes are not quotes, so
-        # reading them as such would hide the lines below it.
-        if c == "#" and (not buf or buf[-1].isspace()):
-            end = compound.find("\n", i)
+        # reading them as such would hide the lines below it. Inside ${...} a #
+        # is text.
+        if two == "${":
+            braces += 1
+        elif c == "}" and braces:
+            braces -= 1
+        if c == "#" and not braces and (not buf or buf[-1].isspace()):
+            end = text.find("\n", i)
             i = n if end == -1 else end
             continue
 
-        # $(...) subshell - extract inner commands for separate evaluation
-        if c == "$" and i + 1 < n and compound[i + 1] == "(":
-            j, depth = i + 2, 1
-            while j < n and depth:
-                if compound[j] == "(":
-                    depth += 1
-                elif compound[j] == ")":
-                    depth -= 1
-                j += 1
-            commands.extend(_split_compound_command(compound[i + 2 : j - 1]))
-            buf.append(compound[i:j])
-            i = j
-            continue
-
-        # Backtick subshell
-        if c == "`":
-            j = compound.find("`", i + 1)
-            if j != -1:
-                commands.extend(_split_compound_command(compound[i + 1 : j]))
-                buf.append(compound[i : j + 1])
-                i = j + 1
-                continue
+        if substitution and c in "()":
+            if c == ")" and not depth:
+                _flush()
+                return i + 1
+            depth += 1 if c == "(" else -1
 
         buf.append(c)
         i += 1
 
     _flush()
-    return commands
+    return n
 
 
 def evaluate_compound_command(

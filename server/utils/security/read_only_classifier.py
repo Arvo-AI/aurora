@@ -170,11 +170,6 @@ READ_OPERATIONS = (
     ('gcloud', 'storage', 'cat'), ('gcloud', 'storage', 'du'),
 )
 
-# Options that take exactly one value and may stand between a CLI and a listed
-# read. `gsutil -i <service account>` is what cloud_exec itself inserts for an
-# impersonated connection, so refusing it would refuse every storage read there.
-VALUE_OPTIONS_BEFORE_OPERATION = {'gsutil': frozenset({'-i'})}
-
 # A CLI's global options that take exactly one value. Ahead of a command
 # group the scan has to know what an option does with the next word, and these
 # are the ones it does.
@@ -626,24 +621,12 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
     )
 
 
-def _only_known_value_options(between: list[str], executable: str) -> bool:
-    """Whether the tokens are nothing but options known to take one value each."""
-    known = VALUE_OPTIONS_BEFORE_OPERATION.get(executable, frozenset())
-    if len(between) % 2:
-        return False
-    return all(option in known and not value.startswith('-')
-               for option, value in zip(between[::2], between[1::2]))
-
-
 def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple[bool, str]:
     """Whether the command is one of READ_OPERATIONS, and why not when it only looks like one.
 
     The words must be next to each other in the command as typed. With an
     option among them, the option may have taken the real operation as its
     value: `gsutil -m rm cat` runs `rm`, and only `gsutil cat` is left to judge.
-    An option known to take a value is the exception (`gsutil -i <account> cat`,
-    which is what an impersonated connection runs): its value cannot be the
-    operation.
     """
     operation = [token for _, token in positionals]
     start = _program_index(operation)
@@ -654,8 +637,7 @@ def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple
         if anchored[:len(read)] != read:
             continue
         indexes = [index for index, _ in positionals[start:start + len(read)]]
-        between = [token for a, b in zip(indexes, indexes[1:]) for token in tokens[a + 1:b]]
-        if _only_known_value_options(between, read[0]):
+        if all(b == a + 1 for a, b in zip(indexes, indexes[1:])):
             return True, ''
         return False, ("it puts an option ahead of '%s', where the option can hide the "
                        "operation; put options last" % read[-1])
@@ -1294,8 +1276,8 @@ def _redirects(word: str, cli: Optional[str]) -> bool:
         return '--' + flag.lstrip('-') in target_flags.BQ_FLAGS and flag.startswith('-')
     if cli == 'helm':
         return flag.startswith(target_flags.HELM_PREFIX)
-    # `-i` is what cloud_exec itself inserts for an impersonated connection.
-    return cli == 'gsutil' and bool(target_flags.refused_shorthand(word, 'Dmqvi', 'o'))
+    # cloud_exec adds its own `-i` after this check, so one seen here is the caller's.
+    return cli == 'gsutil' and bool(target_flags.refused_shorthand(word, *target_flags.SHORTHANDS['gsutil']))
 
 
 def _redirect_rejection(tokens: list[str], facts) -> str:

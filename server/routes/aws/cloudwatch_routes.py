@@ -406,7 +406,7 @@ def disconnect(user_id):
 
 
 @cloudwatch_bp.route("/aws/cloudwatch/webhook-url", methods=["GET"])
-@require_permission("connectors", "read")
+@require_permission("connectors", "write")  # the URL carries the setup code
 def get_webhook_url(user_id):
     """Return the SNS subscription URL the user should configure in AWS."""
     from utils.secrets.secret_ref_utils import get_token_owner_id

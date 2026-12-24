@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import sys
+import types
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -162,6 +163,19 @@ def test_an_approved_topic_keeps_using_the_old_address(cloudwatch):
     assert cloudwatch.post(cloudwatch.issued, "arn:attacker") == 403
 
 
+def test_only_someone_who_manages_connectors_gets_the_setup_code(monkeypatch, cloudwatch):
+    from routes.aws import cloudwatch_routes as mod
+    from utils.auth import rbac_decorators as rbac
+    asked = []
+    monkeypatch.setattr(rbac, "get_user_id_from_request", lambda *a, **k: VICTIM)
+    monkeypatch.setattr(rbac, "get_org_id_from_request", lambda *a, **k: "org")
+    monkeypatch.setattr(rbac, "enforce_with_reload", lambda u, o, r, action: asked.append(action) or action == "read")
+    app = Flask(__name__)
+    app.register_blueprint(mod.cloudwatch_bp)
+    assert app.test_client().get("/aws/cloudwatch/webhook-url").status_code == 403
+    assert asked == ["write"]
+
+
 # --- Secret cache -----------------------------------------------------------
 
 def test_cached_secrets_are_not_readable_in_redis(monkeypatch):
@@ -210,12 +224,41 @@ def test_ordinary_text_is_not_masked(text):
     assert redact(text)[0] == text
 
 
+@pytest.mark.parametrize("command, ran", [
+    ("gsutil ls gs://b", [["gsutil", "-i", "reader@p", "ls", "gs://b"]]),
+    ("gsutil -i owner@p ls gs://b", []),
+])
+def test_ask_mode_storage_reads_act_as_the_connections_own_account(monkeypatch, command, ran):
+    from chat.backend.agent.tools import cloud_exec_tool as tool
+    from utils.auth import command_gate
+    calls = []
+    registry = types.ModuleType("chat.backend.agent.tools.cloud_tools")
+    registry.get_tool_capture = lambda: None
+    registry.get_current_tool_call_id = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    monkeypatch.setattr(command_gate, "gate_command", lambda **k: SimpleNamespace(allowed=True))
+    monkeypatch.setattr(tool, "connector_call_denied", lambda *a: None)
+    monkeypatch.setattr(tool, "check_cli_availability", lambda cli: True)
+    monkeypatch.setattr(tool, "get_mode_from_context", lambda: "ask")
+    monkeypatch.setattr(tool, "setup_gcp_environment_isolated", lambda *a, **k: (
+        True, "p", "impersonated", {"CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": "reader@p"}))
+    monkeypatch.setattr(tool, "terminal_run", lambda argv, **k: calls.append(argv) or SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    tool.cloud_exec("gcp", command, user_id="u", session_id="s", provider_preference="gcp")
+    assert calls == ran
+
+
 # --- Command policy splitting -----------------------------------------------
 
 @pytest.mark.parametrize("command", [
     "kubectl get pods\nrm x", "kubectl get pods & rm x", 'kubectl get pods "$(rm x)"',
     'kubectl get pods "`rm x`"', "kubectl get pods # it's\nrm x", "kubectl get pods \\\n# it's\nrm x",
     "kubectl get a\\ #b; rm x", "kubectl get pods 2>&1 & rm x",
+    # A `)` or backtick that is quoted, escaped or nested does not end the substitution.
+    'echo $(echo ")"; rm x)', "echo $(echo ')'; rm x)", 'echo "$(echo ")"; rm x)"', "echo $(echo \\); rm x)",
+    'echo "$(echo $(echo ")"); rm x)"', "echo $(echo hi # )\nrm x)", 'echo "`echo \\`echo a\\`; rm x`"',
+    'echo "$(case a in a) rm x;; esac)"', "echo $'\\''; rm x; echo '",
+    "echo ${v:- # $(rm x)}",
 ])
 def test_a_second_command_is_judged_on_its_own(command):
     from utils.auth.command_policy import _split_compound_command
@@ -283,7 +326,7 @@ def test_ask_mode_refuses_reads_that_send_credentials_elsewhere(command):
     "kubectl get --raw /readyz", "kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes",
     "aws cloudwatch get-metric-statistics --end-time 2026-01-01 --namespace AWS/EC2",
     "az sql db list --server db1 -g rg", "CLOUDSDK_CORE_PROJECT=p gcloud compute instances list",
-    "gsutil -i sa@p ls gs://b", "aws ec2 describe-instances --next-token abc", "gcloud compute instances list --project p",
+    "gsutil ls gs://b", "aws ec2 describe-instances --next-token abc", "gcloud compute instances list --project p",
 ])
 def test_ask_mode_still_runs_ordinary_reads(command):
     from utils.security.read_only_classifier import describe_rejection

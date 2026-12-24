@@ -143,10 +143,10 @@ are consulted last, after the credential, write, pipeline and redirect checks,
 so `gsutil cat gs://b/x | bash` is still refused. The words must be typed next
 to each other: with an option among them (`gsutil -m rm cat`) the option may
 have taken the real operation as its value, so the command is refused and told
-to put options last. The one exception is `gsutil -i <account>`, which
-`cloud_exec` inserts itself for an impersonated connection and which is known to
-take a value (`VALUE_OPTIONS_BEFORE_OPERATION`). `cat` returns whatever the
-object holds; the org policy templates already allowed `gsutil cat`.
+to put options last. `gsutil -i <account>` is refused in Ask mode: it chooses
+who the command acts as. For an impersonated connection `cloud_exec` adds its
+own `-i` after the command has been judged. `cat` returns whatever the object
+holds; the org policy templates already allowed `gsutil cat`.
 
 `describe_rejection()` returns why a command was refused, and
 `ensure_cloud_command_allowed()` puts it in the error the agent sees — naming the
