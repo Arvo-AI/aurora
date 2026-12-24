@@ -350,12 +350,24 @@ def _split_compound_command(compound: str) -> List[str]:
         return [compound]
 
     commands: List[str] = []
-    _scan_commands(compound, 0, False, commands)
+    unsure: List[str] = []
+    _scan_commands(compound, 0, False, commands, unsure)
+    if unsure:
+        # Quotes may not mean here what the scan took them for, so what they
+        # seem to hide counts as well. This can only refuse more.
+        joined = compound.replace("\\\n", "")
+        commands += [p for p in map(str.strip, re.split(r"[;&|\n()`]", joined)) if re.search(r"\w", p)]
     return commands
 
 
+# The shell ends a word at these, and starts a comment only after one of them.
+_BLANKS = " \t\n"
+_WORD_ENDS = _BLANKS + ";&|()<>"
+
 # What may stand ahead of `case` when it opens a case statement.
-_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|!|\{)\s+|\(\s*)*")
+_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|!|\{)[ \t\n]+|\([ \t\n]*)*")
+_ESAC_RE = re.compile(r"esac(?![^ \t\n;&|()<>])")
+_LATE_ESAC_RE = re.compile(r"[ \t\n;&|()<>]esac(?![^ \t\n;&|()<>])")
 
 
 def _last_words(buf: List[str]) -> Tuple[str, str]:
@@ -363,18 +375,23 @@ def _last_words(buf: List[str]) -> Tuple[str, str]:
     words = []
     end = len(buf)
     for _ in range(2):
-        while end and buf[end - 1].isspace():
+        while end and buf[end - 1] in _BLANKS:
             end -= 1
         start = end
-        while start and end - start < 5 and not buf[start - 1].isspace():
+        while start and end - start < 5 and buf[start - 1] not in _BLANKS:
             start -= 1
         words.append("".join(buf[start:end]))
         end = start
     return words[0], words[1]
 
 
-def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -> int:
+def _scan_commands(
+    text: str, i: int, substitution: bool, commands: List[str], unsure: List[str]
+) -> int:
     """Append the commands of *text* from *i* on, and return where the scan ended.
+
+    *unsure* gets a note when the text uses quotes, or `case`, where the shell's
+    reading of them depends on more than this scan follows.
 
     Inside a substitution that is just past the `)` that closes it. The body is
     read by this same scan, so a quoted, escaped or nested `)` does not end it.
@@ -382,7 +399,8 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
     buf: List[str] = []
     own: List[int] = []  # where this level's commands are, not the nested ones
     dq = False
-    braces = 0
+    braces = 0  # open ${
+    brackets = 0  # open $[ or name[, which hold arithmetic
     # How many case statements are open, for each open parenthesis.
     cases = [0]
     opens_case: Optional[bool] = None  # whether this segment does; None until known
@@ -400,8 +418,10 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
             commands.append(s)
             if opens_case and _last_words(buf) != ("esac", "in"):
                 cases[-1] += 1
-            elif cases[-1] and re.match(r"esac\b", s):
+            elif cases[-1] and _ESAC_RE.match(s):
                 cases[-1] -= 1
+            elif cases[-1] and _LATE_ESAC_RE.search(s):
+                unsure.append("esac")  # `(ls) esac` ends the case too
         buf.clear()
         opens_case = None
 
@@ -409,11 +429,23 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
         c = text[i]
         two = text[i : i + 2]
 
+        # In arithmetic and in ${...}, quotes and # have rules of their own.
+        if (maybe_arithmetic or braces or brackets) and (
+            c in "'\"" or c == "#" and (not buf or buf[-1] in _WORD_ENDS)
+        ):
+            unsure.append(c)
+
         # Backslash escape
         if c == "\\" and i + 1 < n:
             # The shell removes a backslash-newline, joining the two lines.
             if text[i + 1] != "\n":
                 buf.append(two)
+            i += 2
+            continue
+
+        # $$ is the process ID, whatever comes after it.
+        if two == "$$":
+            buf.append(two)
             i += 2
             continue
 
@@ -435,7 +467,7 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
         # $(...) and backticks run inside double quotes too. Their commands are
         # listed for separate evaluation.
         if two == "$(":
-            j = _scan_commands(text, i + 2, True, commands)
+            j = _scan_commands(text, i + 2, True, commands, unsure)
             buf.append(text[i:j])
             i = j
             continue
@@ -443,10 +475,23 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
             # The first unescaped backtick closes it, whatever the quotes.
             body = re.compile(r"(?:[^`\\]|\\.)*", re.DOTALL).match(text, i + 1)
             inner = re.sub(r"\\([`$\\])", r"\1", body.group())
-            _scan_commands(inner, 0, False, commands)
+            _scan_commands(inner, 0, False, commands, unsure)
+            if dq and '\\"' in inner:
+                unsure.append('"')
             buf.append(text[i : body.end() + 1])
             i = body.end() + 1
             continue
+
+        if two == "${":
+            braces += 1
+        elif c == "}" and braces:
+            braces -= 1
+        elif two == "$[" or c == "[" and not dq and (
+            brackets or buf and (buf[-1].isalnum() or buf[-1] == "_")
+        ):
+            brackets += 1
+        elif c == "]" and brackets:
+            brackets -= 1
 
         # Everything else inside double quotes is literal.
         if dq:
@@ -471,23 +516,23 @@ def _scan_commands(text: str, i: int, substitution: bool, commands: List[str]) -
         # A comment runs to the end of its line. Its quotes are not quotes, so
         # reading them as such would hide the lines below it. Inside ${...} a #
         # is text.
-        if two == "${":
-            braces += 1
-        elif c == "}" and braces:
-            braces -= 1
-        if c == "#" and not braces and (not buf or buf[-1].isspace()):
+        if c == "#" and not braces and (not buf or buf[-1] in _WORD_ENDS):
             end = text.find("\n", i)
-            end = n if end == -1 else end
-            if maybe_arithmetic:
-                # There a # is text, and a substitution after it runs.
-                _scan_commands(text[i + 1 : end], 0, False, commands)
-            i = end
+            i = n if end == -1 else end
             continue
 
-        if c.isspace() and opens_case is None and buf[-4:] == ["c", "a", "s", "e"]:
-            opens_case = bool(_BEFORE_CASE_RE.fullmatch("".join(buf[:-4]).lstrip()))
+        if c in _BLANKS and not opens_case and buf[-4:] == ["c", "a", "s", "e"] and (
+            len(buf) == 4 or buf[-5] in _WORD_ENDS
+        ):
+            # Judged once a segment, so a long one is not read again and again.
+            if opens_case is None:
+                opens_case = bool(_BEFORE_CASE_RE.fullmatch("".join(buf[:-4]).lstrip(_BLANKS)))
+            if not opens_case:
+                unsure.append("case")  # `time case a in` opens one too
 
         if c == "(":
+            if two == "((":
+                maybe_arithmetic = True
             last = _last_words(buf)
             # `(a)` in a case is a pattern, not a subshell.
             if not (opens_case and last[0] == "in") and not (cases[-1] and not last[0]):

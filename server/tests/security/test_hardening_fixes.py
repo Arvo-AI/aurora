@@ -118,7 +118,12 @@ def test_oauth_callback_only_accepts_a_state_aurora_issued_once(aws_sdk, oauth_s
 
 def test_oauth_state_is_tied_to_its_provider(oauth_store):
     from utils.auth import oauth2_state_cache as cache
-    assert cache.redeem_oauth_state(cache.issue_oauth_state("u", "slack"), "gcp") is None
+    state = cache.issue_oauth_state("u", "slack")
+    assert cache.redeem_oauth_state(state, "gcp") is None
+    # Callbacks that read the shared store do not find it, however it is spelled.
+    for guess in (state, f"slack:{state}", f"sign-in:slack:{state}"):
+        assert cache.retrieve_oauth2_state(guess) is None
+    assert cache.redeem_oauth_state(state, "slack") == "u", "the wrong callback used it up"
 
 
 # --- CloudWatch topic approval ----------------------------------------------
@@ -205,13 +210,14 @@ _RANDOM = "q83Xa2nLv9P4f7Jv6TmRzW8b1K2cDhG5sY0iR3dA9kLp"
 
 @pytest.mark.parametrize("text", [
     f"aurora_mcp_{_RANDOM}", f"aurora_cli_{_RANDOM}", f"aurora_kubectl_{_RANDOM}",
+    f"prefixaurora_mcp_{_RANDOM}", f"[REDACTED:jwt] Bearer {_RANDOM[:10]}~{_RANDOM[10:20]}~{_RANDOM[20:32]}",
     f"Authorization: Bearer {_RANDOM}", f'{{"authorization": "bearer {_RANDOM}"}}',
 ])
 def test_aurora_and_bearer_tokens_are_masked(text):
     from utils.security.output_redaction import redact
     masked, findings = redact(text)
     assert findings
-    assert _RANDOM not in masked
+    assert _RANDOM not in masked and _RANDOM[20:32] not in masked
     assert redact(masked)[0] == masked
 
 
@@ -261,6 +267,11 @@ def test_ask_mode_storage_reads_act_as_the_connections_own_account(monkeypatch, 
     "echo ${v:- # $(rm x)}",
     "case a in a) rm x;; esac", "echo $(case a in b) ;; (a) rm x;; esac)", 'echo "$( (case a in a) ls;; esac); rm x )"',
     'echo "$(case a in esac)"; rm x', 'echo "$(case a in a) ls;; esac)"; rm x',
+    'echo "$(case a in b) esac=1;; a) rm x;; esac)"', "case a in b) (ls) esac; rm x",
+    'echo "$(time case a in a) rm x;; esac)"', "echo $$'\\'; rm x; echo 'tail'", 'echo "$$("; rm x; echo ")"',
+    "echo a\u00a0# ; rm x", "echo a\x0b#; rm x", "(#it's\nrm x\n)",
+    """echo "$(( '$(rm x)' ))\"""", "(( '$(rm x)' ))", "echo $[ '$(rm x)' ]", "a['$(rm x)']=1",
+    'echo "${v:-" #"}"; rm x', """echo "${v:-"'$(rm x)'"}\"""",
     'echo "$((1 + $(rm x)))"', 'echo "$(( 1 # $(rm x)\n))"', "echo $((echo a); rm x)", 'echo "$((1+2))"; rm x',
 ])
 def test_a_second_command_is_judged_on_its_own(command):
@@ -417,6 +428,14 @@ def test_the_jump_host_gets_the_same_key_as_the_target(typed, home):
     target, jump = _run(script).stdout.split("\n")[:2]
     assert target.removeprefix("target:") == jump.removeprefix("jump:")
     assert target.startswith("target:/h/")
+
+
+@pytest.mark.parametrize("typed, port", [('-p"${PORT:-2222}"', "2222"), ("-p2222", "2222"), ('"-p2222"', "2222")])
+def test_a_glued_port_is_expanded_by_the_shell(typed, port):
+    from tests.security.test_terminal_exec_tool import _transform_ssh_jump_to_proxy
+    rewritten = _transform_ssh_jump_to_proxy(f"ssh {typed} -J u@b u@t uptime")
+    out = _run('ssh() { while [ "$1" != -p ]; do shift; done; echo "$2"; }; ' + rewritten).stdout
+    assert out.strip() == port
 
 
 def test_a_long_variable_name_in_a_key_path_is_read_quickly():

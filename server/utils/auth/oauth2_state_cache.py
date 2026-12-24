@@ -67,12 +67,17 @@ except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError) as e:
     ) from e
 
 
+_STATE_PREFIX = "oauth2:state:"
+_SIGN_IN_PREFIX = "oauth2:sign-in:"
+
+
 def store_oauth2_state(
     state: str,
     user_id: str,
     endpoint: str,
     project_id: Optional[str] = None,
-    code_verifier: Optional[str] = None
+    code_verifier: Optional[str] = None,
+    prefix: str = _STATE_PREFIX,
 ) -> None:
     """
     Store OAuth2 state for authorization flow in Redis.
@@ -112,7 +117,7 @@ def store_oauth2_state(
     if project_id:
         data['project_id'] = project_id
 
-    key = f"oauth2:state:{state}"
+    key = f"{prefix}{state}"
     
     try:
         redis_client.setex(
@@ -126,7 +131,7 @@ def store_oauth2_state(
         raise
 
 
-def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
+def retrieve_oauth2_state(state: str, prefix: str = _STATE_PREFIX) -> Optional[Dict[str, Any]]:
     """
     Retrieve and delete OAuth2 state (atomic single-use).
 
@@ -147,7 +152,7 @@ def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
             user_id = state_data['user_id']
             endpoint = state_data['endpoint']
     """
-    key = f"oauth2:state:{state}"
+    key = f"{prefix}{state}"
 
     try:
         # Try GETDEL (Redis 6.2+) - atomic get-and-delete
@@ -175,16 +180,20 @@ def retrieve_oauth2_state(state: str) -> Optional[Dict[str, Any]]:
 
 
 def issue_oauth_state(user_id: str, provider: str) -> str:
-    """Start a sign-in at *provider*: a random one-time state that stands for *user_id*."""
+    """Start a sign-in at *provider*: a random one-time state that stands for *user_id*.
+
+    It is stored under the provider's own prefix, so another provider's callback
+    neither accepts it nor uses it up.
+    """
     state = secrets.token_urlsafe(32)
-    store_oauth2_state(state=state, user_id=user_id, endpoint=provider)
+    store_oauth2_state(state=state, user_id=user_id, endpoint=provider, prefix=f"{_SIGN_IN_PREFIX}{provider}:")
     return state
 
 
 def redeem_oauth_state(state: str, provider: str) -> Optional[str]:
     """The user who started this sign-in, or None. A state works once, for the provider it was issued for."""
-    data = retrieve_oauth2_state(state)
-    if not data or data.get("endpoint") != provider:
+    data = retrieve_oauth2_state(state, prefix=f"{_SIGN_IN_PREFIX}{provider}:")
+    if not data:
         logger.warning("Refused an OAuth callback for %s: unknown, expired or reused state", provider)
         return None
     return data.get("user_id")
@@ -203,7 +212,7 @@ def clear_oauth2_states() -> None:
         clear_oauth2_states()
     """
     try:
-        keys = redis_client.keys("oauth2:state:*")
+        keys = redis_client.keys(f"{_STATE_PREFIX}*") + redis_client.keys(f"{_SIGN_IN_PREFIX}*")
         if keys:
             redis_client.delete(*keys)
             logger.info(f"Cleared {len(keys)} OAuth2 states from Redis")

@@ -106,7 +106,7 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
             i += 2
             continue
         if tok.startswith('-p') and len(tok) > 2:
-            target_port = shlex.quote(tok[2:])
+            target_port = raw[i][2:] if raw[i].startswith('-p') else shlex.quote(tok[2:])
             i += 1
             continue
 

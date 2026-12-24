@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 _AURORA_RULES = (
     Rule(
         id="aurora-token",
-        regex=re.compile(r"(?<![A-Za-z0-9])(aurora_(?:mcp|cli|kubectl)_(?=[a-z_-]{0,64}[A-Z0-9])[A-Za-z0-9_-]{20,})"),
+        regex=re.compile(r"(aurora_(?:mcp|cli|kubectl)_(?=[a-z_-]{0,64}[A-Z0-9])[A-Za-z0-9_-]{20,})"),
         keywords=("aurora_mcp_", "aurora_cli_", "aurora_kubectl_"),
         entropy_min=3.0,
         allowlist=(),
@@ -285,4 +285,4 @@ def _is_fully_redacted(text: str) -> bool:
     if not _REDACTION_SCAN.search(text):
         return False
     stripped = _REDACTION_SCAN.sub("", text)
-    return not re.search(r"[A-Za-z0-9_.\-+/=]{14,}", stripped)
+    return not re.search(r"[A-Za-z0-9_.~\-+/=]{14,}", stripped)

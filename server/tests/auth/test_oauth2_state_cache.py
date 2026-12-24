@@ -301,12 +301,12 @@ class TestClearOauth2States:
     """``clear`` must touch only OAuth2 keys and tolerate empty state."""
 
     def test_clear_only_targets_oauth_namespace(self, fake_redis):
-        """Pattern MUST be scoped: ``oauth2:state:*``, not ``*``."""
-        fake_redis.keys.return_value = ["oauth2:state:abc", "oauth2:state:def"]
+        """Patterns MUST be scoped to the OAuth prefixes, not ``*``."""
+        fake_redis.keys.side_effect = [["oauth2:state:abc", "oauth2:state:def"], []]
 
         clear_oauth2_states()
 
-        fake_redis.keys.assert_called_once_with("oauth2:state:*")
+        assert [c.args for c in fake_redis.keys.call_args_list] == [("oauth2:state:*",), ("oauth2:sign-in:*",)]
         fake_redis.delete.assert_called_once_with(
             "oauth2:state:abc", "oauth2:state:def",
         )
