@@ -187,8 +187,7 @@ def _az_env(config_dir):
     env["AZURE_CONFIG_DIR"] = config_dir
     # The resource-graph extension is baked into the default folder, which the
     # private one replaces.
-    env.setdefault("AZURE_EXTENSION_DIR", os.path.join(
-        os.environ.get("AZURE_CONFIG_DIR") or os.path.expanduser("~/.azure"), "cliextensions"))
+    env.setdefault("AZURE_EXTENSION_DIR", os.path.expanduser("~/.azure/cliextensions"))
     return env
 
 
