@@ -880,6 +880,17 @@ def generate_incident_summary(
         }
 
 
+def _check_recurrence(incident_id: str, user_id: str, session_id: str, access_as: Optional[str]):
+    """The recurrence check, with the connector limit of the run it follows."""
+    from services.correlation.recurrence_agent import run_recurrence_check
+    from utils.auth.connector_access import pin_sender_access
+
+    with pin_sender_access(user_id, access_as):
+        return run_recurrence_check(
+            incident_id=incident_id, user_id=user_id, session_id=session_id, decision_point="after",
+        )
+
+
 @celery_app.task(
     bind=True,
     name="chat.background.generate_incident_summary_from_chat",
@@ -1150,15 +1161,7 @@ def generate_incident_summary_from_chat(
                 "citations_count": len(used_citations),
             }
         try:
-            from services.correlation.recurrence_agent import run_recurrence_check
-            from utils.auth.connector_access import pin_sender_access
-            with pin_sender_access(user_id, access_as):
-                recurrence_outcome = run_recurrence_check(
-                    incident_id=incident_id,
-                    user_id=user_id,
-                    session_id=session_id,
-                    decision_point="after",
-                )
+            recurrence_outcome = _check_recurrence(incident_id, user_id, session_id, access_as)
         except Exception:
             logger.exception(
                 f"{_LOG_PREFIX} Recurrence check failed for {incident_id}; proceeding to notify"
