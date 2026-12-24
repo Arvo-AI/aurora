@@ -15,7 +15,7 @@ from chat.backend.agent.utils.tool_call_history import (
     history_from_step_rows,
 )
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.stateless_auth import set_rls_context
+from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.auth.viewer_run import may_read_incident_run
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import hash_for_log, sanitize
@@ -38,7 +38,7 @@ def list_findings(user_id, incident_id: str):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
                 if not may_read_incident_run(cursor, user_id, org_id, incident_id):
                     return jsonify({"error": "Incident not found"}), 404
                 cursor.execute(
@@ -99,7 +99,7 @@ def get_finding_body(user_id, incident_id: str, agent_id: str):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+                org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
                 if not may_read_incident_run(cursor, user_id, org_id, incident_id):
                     return jsonify({"error": "Finding not found"}), 404
                 cursor.execute(

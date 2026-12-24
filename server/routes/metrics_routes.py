@@ -4,7 +4,7 @@ import logging
 from flask import Blueprint, jsonify, request
 from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.stateless_auth import set_rls_context
+from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
 from utils.auth.viewer_run import may_read_incident_run
 from utils.metrics_periods import period_to_interval as _get_period_interval
 
@@ -491,7 +491,7 @@ def get_agent_execution(user_id):
     try:
         with db_pool.get_user_connection() as conn:
             cursor = conn.cursor()
-            org_id = set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX)
+            org_id = set_rls_context(cursor, conn, user_id, org_id=get_org_id_from_request(), log_prefix=_LOG_PREFIX)
 
             if incident_id:
                 if not may_read_incident_run(cursor, user_id, org_id, incident_id):

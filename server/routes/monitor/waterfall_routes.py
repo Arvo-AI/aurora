@@ -87,7 +87,7 @@ def incident_timeline(user_id, incident_id):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
-                set_rls_context(cur, conn, user_id, log_prefix="[TIMELINE]")
+                set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[TIMELINE]")
 
                 if not may_read_incident_run(cur, user_id, org_id, incident_id):
                     return jsonify({"error": "Incident not found"}), 404
