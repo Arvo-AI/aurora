@@ -136,7 +136,7 @@ def cloudwatch(monkeypatch, aws_sdk):
     monkeypatch.setattr(mod, "validate_user_exists", lambda u: True)
     monkeypatch.setattr(mod, "_verify_sns_signature", lambda m: True)
     monkeypatch.setattr(mod, "_cloudwatch_setup_lock", lambda u: nullcontext())
-    monkeypatch.setattr(mod, "_read_cloudwatch_binding", lambda u: (bool(row), dict(row)))
+    monkeypatch.setattr(mod, "_read_cloudwatch_binding", lambda u, **k: (bool(row), dict(row)))
     monkeypatch.setattr(mod, "store_tokens_in_db", lambda u, data, p: row.update(data))
     monkeypatch.setattr(mod, "get_token_data", lambda *a, **k: dict(row))
     monkeypatch.setattr(mod, "process_cloudwatch_alarm", MagicMock())
@@ -518,3 +518,135 @@ def test_a_repeated_token_prefix_is_not_read_again_from_every_start():
     started = time.perf_counter()
     assert redact(text)[0] == text
     assert time.perf_counter() - started < 5  # minutes when each prefix reads the rest
+
+
+# --- A # is a comment to a shell and an argument to everything else ----------
+
+@pytest.fixture
+def org_rules(monkeypatch):
+    import re
+    from utils.auth import command_policy as policy
+
+    def rule(pattern, scope="agent"):
+        return SimpleNamespace(id=1, pattern=pattern, description=pattern, scope=scope, compiled=re.compile(pattern))
+
+    def use(allow=(), deny=()):
+        states = SimpleNamespace(allowlist_enabled=bool(allow), denylist_enabled=bool(deny))
+        monkeypatch.setattr(policy, "_get_cached", lambda org: (
+            [rule(p) for p in allow], [rule(p) for p in deny], states))
+        return lambda command, shell: policy.evaluate_compound_command("org", command, shell=shell).allowed
+    return use
+
+
+def test_a_deny_rule_sees_arguments_after_a_hash(org_rules):
+    allowed = org_rules(deny=[r"--bucket\s+restricted-bucket\b"])
+    command = "aws s3api list-objects-v2 --prefix # --bucket restricted-bucket"
+    assert not allowed(command, shell=False)
+    assert allowed(command, shell=True), "a shell never passes the comment on"
+    assert not allowed("aws s3api list-objects-v2 --bucket\nrestricted-bucket", shell=False)
+
+
+def test_text_in_quotes_is_not_judged_as_a_command_when_no_shell_runs_it(org_rules):
+    allowed = org_rules(allow=[r"^bq query\b", r"^kubectl get\b"])
+    command = 'bq query "SELECT * FROM `p.d.t` -- $(x)"'
+    assert allowed(command, shell=False)
+    assert not allowed(command, shell=True)
+    assert not allowed("kubectl get pods && kubectl delete pod x", shell=False)
+    assert not allowed("kubectl get pods; kubectl delete pod x", shell=False)
+
+
+@pytest.mark.parametrize("module, tool", [
+    ("cloud_exec_tool", "cloud_exec"), ("laptop_tool", "laptop_exec"), ("kubectl_onprem_tool", "kubectl_onprem"),
+    ("detection_check_tool", '"save_detection_check"'), ("monitor_checks_tool", "monitor_checks.SAVE_TOOL"),
+    ("terminal_exec_tool", None), ("tailscale_ssh_tool", None),
+])
+def test_only_tools_without_a_shell_say_so(module, tool):
+    import ast
+    import pathlib
+    path = pathlib.Path(__file__).parents[2] / "chat/backend/agent/tools" / f"{module}.py"
+    calls = [node for node in ast.walk(ast.parse(path.read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "gate_command"]
+    assert calls
+    for call in calls:
+        shell = {k.arg: k.value for k in call.keywords}.get("shell")
+        assert (shell is not None and shell.value is False) == (tool is not None)
+
+
+@pytest.mark.parametrize("command", [
+    "kubectl get pods # --server=https://evil.test",
+    "aws ec2 describe-instances # --endpoint-url https://evil.test",
+    "ssh u@h uptime # x\nssh u@h reboot",
+    "ssh u@h uptime # '\nssh u@h reboot\n#'",
+])
+def test_ask_mode_reads_what_follows_a_hash(command):
+    from utils.security.read_only_classifier import is_read_only_command
+    assert not is_read_only_command(command)
+
+
+@pytest.mark.parametrize("command, runs", [
+    ("ssh u@h 'echo \"$((1+2))\"'", False), ("ssh u@h 'echo $(( n * 2 ))'", False),
+    ("ssh u@h 'echo $(($(reboot)+1))'", True), ("ssh u@h 'echo $((`reboot`))'", True),
+    ("ssh u@h 'echo $((reboot) )'", True), ("ssh u@h 'echo $((a);(reboot))'", True),
+    ("ssh u@h 'echo $((1)) $(reboot)'", True), ("ssh u@h 'echo $((a[$(reboot)]))'", True),
+])
+def test_arithmetic_is_not_a_command_substitution(command, runs):
+    from utils.security.read_only_classifier import has_substitution
+    assert has_substitution(command) is runs
+
+
+# --- Masking: neighbours must not uncover a token ----------------------------
+
+_BODY = "Zk3vQ9xT7mLp2RwY8sHd4NcB6gJf1KtV5aXe0UoiMqWr"
+
+
+@pytest.mark.parametrize("token", [f"aurora_mcp_{_BODY}", f"Bearer {_BODY}", f"Bearer {'a' * 300}{_BODY}"])
+def test_plain_text_stuck_to_a_token_does_not_uncover_it(token):
+    from utils.security.output_redaction import redact
+    assert _BODY not in redact(token + "a" * 500)[0]
+
+
+def test_a_short_match_does_not_uncover_the_rest_of_a_longer_one():
+    from utils.security.output_redaction import redact
+    text = f'curl -H "Authorization: Bearer aurora_mcp_{_BODY}@remaining-Secret9Part" https://x.test'
+    masked, findings = redact(text)
+    assert "remaining" not in masked and _BODY not in masked
+    assert masked.endswith("https://x.test") and len(findings) == 1
+
+
+def test_ordinary_text_is_still_not_a_token():
+    from utils.security.output_redaction import redact
+    for text in ("aurora_mcp_" + "X" * 40, "bearer authentication-configuration-reference", "Bearer " + "0" * 60):
+        assert redact(text) == (text, [])
+
+
+# --- A topic approved by another server is not overwritten -------------------
+
+def test_the_first_topic_is_saved_only_after_a_read_past_the_cache(monkeypatch, aws_sdk):
+    from routes.aws import cloudwatch_routes as mod
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test-key")
+    monkeypatch.setattr(mod, "_cloudwatch_setup_lock", lambda u: nullcontext())
+    monkeypatch.setattr(mod, "_has_cloudwatch_row", lambda *a, **k: (True, True))
+    monkeypatch.setattr(mod, "get_token_data", lambda *a, fresh=False, **k: (
+        {"approved_topic_arn": "arn:real"} if fresh else {}))
+    save = MagicMock()
+    monkeypatch.setattr(mod, "store_tokens_in_db", save)
+    binding = mod._bind_delivery(VICTIM, "arn:other", "m", mod._setup_code(VICTIM))
+    assert binding["approved_topic_arn"] == "arn:real"
+    save.assert_not_called()
+
+
+def test_a_fresh_read_drops_the_cached_secret_first(monkeypatch):
+    from utils.secrets import secret_ref_utils as refs
+    cache = {"ref": "{}"}
+    db = MagicMock()
+    db.cursor.return_value.fetchone.return_value = ("ref", None, None)
+    monkeypatch.setattr(refs, "connect_to_db_as_admin", lambda: db)
+    monkeypatch.setattr(refs, "resolve_org", lambda u: VICTIM)
+    monkeypatch.setattr(refs, "set_rls_context", lambda *a, **k: "org")
+    monkeypatch.setattr(refs, "clear_secret_cache", lambda ref: cache.pop(ref, None))
+    monkeypatch.setattr(refs, "get_cached_secret", cache.get)
+    monkeypatch.setattr(refs, "update_secret_cache", cache.__setitem__)
+    manager = refs.SecretRefManager()
+    manager._backend = SimpleNamespace(get_secret=lambda ref: '{"approved_topic_arn": "arn:real"}')
+    assert manager.get_user_token_data(VICTIM, "cloudwatch") == {}
+    assert manager.get_user_token_data(VICTIM, "cloudwatch", fresh=True) == {"approved_topic_arn": "arn:real"}

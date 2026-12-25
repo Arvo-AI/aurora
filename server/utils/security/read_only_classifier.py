@@ -264,13 +264,18 @@ class SegmentFacts(NamedTuple):
     listed_read: bool = False  # one of READ_OPERATIONS, typed with no option inside it
 
 
+# `$((1+2))` calculates and runs nothing. With a `$`, a backtick, a bracket or a
+# parenthesis inside, it could, so only this plain form counts.
+_ARITHMETIC_RE = re.compile(r'\$\(\([\w\s+*/%<>=!&|^~?:,.-]*\)\)')
+
+
 def has_substitution(command: str) -> bool:
     """Whether a shell could run a command inside *command*: `$(...)` or backticks.
 
     The segments below keep a quoted `"$(...)"` as plain text, which is right for
     a tool that runs an argument list. A tool that runs a shell has to ask this too.
     """
-    joined = command.replace('\\\n', '')
+    joined = _ARITHMETIC_RE.sub('0', command.replace('\\\n', ''))
     return '$(' in joined or '`' in joined
 
 
@@ -291,7 +296,8 @@ def _split_segments_or_reason(
     """`split_segments`, plus why it refused, for the Ask-mode error message."""
     # Newlines separate commands but shlex treats them as plain whitespace, so
     # they are turned into an explicit separator first.
-    normalized = command.replace('\r', '\n').replace('\n', ' ; ')
+    normalized_lines = command.replace('\r', '\n')
+    normalized = normalized_lines.replace('\n', ' ; ')
 
     try:
         # punctuation_chars keeps `&&`, `||`, `|`, `;`, `(` and backticks as their
@@ -299,9 +305,16 @@ def _split_segments_or_reason(
         # the string they belong to.
         lexer = shlex.shlex(normalized, posix=True, punctuation_chars=_CONTROL_CHARS)
         lexer.whitespace_split = True
+        # A tool that runs an argument list passes on what follows a #.
+        lexer.commenters = ''
         raw_tokens = list(lexer)
     except ValueError:
         return None, 'it could not be parsed (check for an unbalanced quote)'
+
+    # To a shell, a quote in a comment is not a quote. Read as one, it would hide
+    # the lines below it.
+    if '\n' in normalized_lines and any(token.startswith('#') for token in raw_tokens):
+        return None, 'it has a comment in a command of several lines; leave the comment out'
 
     segments: list[list[str]] = [[]]
     for token in raw_tokens:

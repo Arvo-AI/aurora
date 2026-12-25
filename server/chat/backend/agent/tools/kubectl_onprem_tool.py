@@ -66,7 +66,7 @@ def on_prem_kubectl(
     # It judges the whole pipeline, the way it was asked for.
     full_command = f"kubectl {command}"
     from utils.auth.command_gate import gate_command
-    gate = gate_command(user_id=user_id, tool_name="kubectl_onprem", command=full_command)
+    gate = gate_command(user_id=user_id, tool_name="kubectl_onprem", command=full_command, shell=False)
     if not gate.allowed:
         logger.warning("kubectl_onprem blocked for user %s (%s): %s",
                        user_id, gate.code, gate.block_reason[:200])

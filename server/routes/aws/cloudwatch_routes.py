@@ -268,14 +268,14 @@ def _cloudwatch_setup_lock(user_id: str):
         yield
 
 
-def _read_cloudwatch_binding(user_id: str) -> tuple[bool, dict | None]:
+def _read_cloudwatch_binding(user_id: str, *, fresh: bool = False) -> tuple[bool, dict | None]:
     """Return whether the row exists and its binding. None means explicitly disabled."""
     exists, active = _has_cloudwatch_row(user_id, raise_on_error=True)
     if not exists:
         return False, {}
     if not active:
         return True, None
-    return True, get_token_data(user_id, "cloudwatch", raise_on_error=True) or {}
+    return True, get_token_data(user_id, "cloudwatch", raise_on_error=True, fresh=fresh) or {}
 
 
 def _setup_code(owner_id: str) -> str:
@@ -299,8 +299,9 @@ def _bind_delivery(user_id: str, topic_arn: str, notification_id: str | None, se
 
     # A different notification, subscription confirmation or manual connect may
     # have finished setup since the first read. Only the creator marks its ID.
+    # The cached copy may predate that, so it is not used here.
     with _cloudwatch_setup_lock(user_id):
-        exists, binding = _read_cloudwatch_binding(user_id)
+        exists, binding = _read_cloudwatch_binding(user_id, fresh=True)
         if binding is None or binding.get("approved_topic_arn"):
             return binding
         binding["approved_topic_arn"] = topic_arn

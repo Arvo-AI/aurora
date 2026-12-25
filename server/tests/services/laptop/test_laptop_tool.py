@@ -21,7 +21,7 @@ def wired(monkeypatch):
 
     calls = {"gate": [], "dispatch": []}
 
-    def gate(*, user_id, tool_name, command):
+    def gate(*, user_id, tool_name, command, shell=True):
         calls["gate"].append((tool_name, command))
         return SimpleNamespace(allowed=True, code="", block_reason="")
 

@@ -221,9 +221,9 @@ class SecretRefManager:
                 conn.close()
 
     def get_user_token_data(
-        self, user_id: str, provider: str, *, raise_on_error: bool = False
+        self, user_id: str, provider: str, *, raise_on_error: bool = False, fresh: bool = False
     ) -> Optional[Dict[str, Any]]:
-        """Get user token data from Vault."""
+        """Get user token data from Vault. *fresh* drops the cached copy first."""
         provider_base = provider.lower().split('_')[0]
         if provider_base not in SUPPORTED_SECRET_PROVIDERS:
             return None
@@ -254,6 +254,8 @@ class SecretRefManager:
                 return None
 
             secret_ref, role_arn, external_id_secret_ref = result
+            if fresh:
+                clear_secret_cache(secret_ref)
             secret_value = self.get_secret(secret_ref)
 
             try:
@@ -449,10 +451,10 @@ def has_user_credentials(user_id: str, provider: str) -> bool:
 
 
 def get_user_token_data(
-    user_id: str, provider: str, *, raise_on_error: bool = False
+    user_id: str, provider: str, *, raise_on_error: bool = False, fresh: bool = False
 ) -> Optional[Dict[str, Any]]:
     """Get user token data, automatically handling secret references."""
-    return secret_manager.get_user_token_data(user_id, provider, raise_on_error=raise_on_error)
+    return secret_manager.get_user_token_data(user_id, provider, raise_on_error=raise_on_error, fresh=fresh)
 
 
 def get_token_owner_id(user_id: str, provider: str, *, org_id: Optional[str] = None) -> str:

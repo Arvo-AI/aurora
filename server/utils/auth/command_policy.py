@@ -360,6 +360,33 @@ def _split_compound_command(compound: str) -> List[str]:
     return commands
 
 
+# One piece of a command that no shell reads: quoted text, an operator, or a character.
+_ARGUMENT_RE = re.compile(
+    r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<operator>&&|[;|])|.""", re.DOTALL
+)
+
+
+def _split_arguments(command: str) -> List[str]:
+    """Split a command that runs as a list of arguments, with no shell.
+
+    There a # starts no comment, a newline is a space, and `$(...)` or a
+    backtick is text. So nothing is dropped, and nothing is pulled out of quotes.
+    """
+    parts: List[List[str]] = [[]]
+    for match in _ARGUMENT_RE.finditer(command.replace("\\\n", "")):
+        if match["operator"]:
+            parts.append([])
+        else:
+            parts[-1].append(" " if match.group() == "\n" else match.group())
+    return [part for part in ("".join(p).strip() for p in parts) if part]
+
+
+def _policy_parts(command: str, shell: bool) -> List[str]:
+    """The commands the org's rules judge, each on its own."""
+    split = _split_compound_command if shell else _split_arguments
+    return split(command) or [command]
+
+
 # The shell ends a word at these, and starts a comment only after one of them.
 _BLANKS = " \t\n"
 _WORD_ENDS = _BLANKS + ";&|()<>"
@@ -563,9 +590,11 @@ def _scan_commands(
 
 
 def evaluate_compound_command(
-    org_id: Optional[str], command: str
+    org_id: Optional[str], command: str, *, shell: bool = True
 ) -> CommandVerdict:
     """Evaluate a potentially compound shell command.
+
+    *shell* is False for a tool that runs the command as a list of arguments.
 
     Decomposes the expression into atomic commands and evaluates each one
     independently.  ALL sub-commands must pass policy; the first denial is
@@ -582,12 +611,8 @@ def evaluate_compound_command(
         logger.info("policy_check_skipped reason=no_org_context func=evaluate_compound_command")
         return CommandVerdict(allowed=True)
 
-    parts = _split_compound_command(command)
-    if not parts:
-        return evaluate_command(org_id, command)
-
     last_verdict = CommandVerdict(allowed=True)
-    for part in parts:
+    for part in _policy_parts(command, shell):
         verdict = evaluate_command(org_id, part)
         if not verdict.allowed:
             return verdict
@@ -692,7 +717,7 @@ def _platform_block_reason(command: str) -> Optional[str]:
     return None
 
 
-def read_only_allow_covers(org_id: str, command: str) -> bool:
+def read_only_allow_covers(org_id: str, command: str, *, shell: bool = True) -> bool:
     """A read-only allow rule names this command, and the floor does not."""
     allow_rules, deny_rules, states = _get_cached(org_id)
     read_rules = [rule for rule in allow_rules if rule.scope == "read_only" and rule.compiled]
@@ -702,9 +727,8 @@ def read_only_allow_covers(org_id: str, command: str) -> bool:
     # original command. A quoted `| bash` is still a pipe into a shell.
     if _platform_block_reason(command):
         return False
-    parts = _split_compound_command(command) or [command]
     from utils.security.read_only_classifier import is_read_only_command
-    for part in parts:
+    for part in _policy_parts(command, shell):
         # An org deny still wins over a customer allow.
         if states.denylist_enabled and any(rule.compiled.search(part) for rule in deny_rules):
             return False
@@ -735,7 +759,7 @@ def ask_mode_permits(user_id: Optional[str], command: str, *, shell: bool = Fals
         return False
     if not org_id:
         return False
-    return read_only_allow_covers(org_id, command)
+    return read_only_allow_covers(org_id, command, shell=shell)
 
 
 def ask_mode_overlap_note(user_id: Optional[str], command: str) -> str:

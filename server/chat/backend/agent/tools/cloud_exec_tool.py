@@ -2132,7 +2132,7 @@ Security & Compliance
                 return json.dumps({"success": False, "error": str(refused), "code": "READ_ONLY_CONNECTOR",
                                    "final_command": gated_cmd, "provider": "oci"})
         from utils.auth.command_gate import gate_command
-        gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd)
+        gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd, shell=False)
         if not gate.allowed:
             logger.warning("cloud_exec blocked for user %s (%s): %s",
                            user_id, gate.code, gate.block_reason[:200])

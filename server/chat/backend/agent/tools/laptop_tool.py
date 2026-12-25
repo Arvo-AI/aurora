@@ -265,7 +265,7 @@ def laptop_exec(
 
     # Unified gate: signature + org policy + LLM judge + HITL (foreground).
     from utils.auth.command_gate import gate_command
-    gate = gate_command(user_id=user_id, tool_name="laptop_exec", command=command)
+    gate = gate_command(user_id=user_id, tool_name="laptop_exec", command=command, shell=False)
     if not gate.allowed:
         logger.warning("laptop_exec blocked for user %s (%s): %s",
                        user_id, gate.code, gate.block_reason[:200])

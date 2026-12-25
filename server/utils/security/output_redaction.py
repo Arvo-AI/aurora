@@ -41,7 +41,7 @@ import logging
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from utils.security._generated_patterns import (
     GLOBAL_ALLOWLIST_REGEXES,
@@ -117,6 +117,18 @@ def _shannon_entropy(s: str) -> float:
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
+def _looks_random(value: str, rule: Rule) -> bool:
+    """Whether *value* is random enough for *rule*.
+
+    Our rules also read it 40 characters at a time, so plain text stuck to a
+    token does not water it down.
+    """
+    pieces = [value]
+    if rule in _AURORA_RULES:
+        pieces += (value[i : i + 40] for i in range(0, len(value), 40))
+    return any(_shannon_entropy(piece) >= rule.entropy_min for piece in pieces)
+
+
 def _capture(match: re.Match[str]) -> tuple[str, int, int]:
     """Return (value, start, end) for the most specific capture.
 
@@ -169,7 +181,7 @@ def _scan_unsafe(text: str) -> list[Finding]:
             span = (start, end)
             if span in seen:
                 continue
-            if rule.entropy_min and _shannon_entropy(value) < rule.entropy_min:
+            if rule.entropy_min and not _looks_random(value, rule):
                 continue
             if _is_allowed(value, _line_for(text, start, end), rule):
                 continue
@@ -208,13 +220,14 @@ def scan(text: str) -> list[Finding]:
 
 
 def _drop_overlaps(findings: list[Finding]) -> list[Finding]:
+    """Join findings that overlap, so a short match never uncovers part of a longer one."""
     result: list[Finding] = []
-    last_end = -1
     for f in findings:
-        if f.start < last_end:
+        if result and f.start < result[-1].end:
+            if f.end > result[-1].end:
+                result[-1] = replace(f, start=result[-1].start)
             continue
         result.append(f)
-        last_end = f.end
     return result
 
 
