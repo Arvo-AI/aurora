@@ -302,6 +302,23 @@ def read_body(content_length: Optional[int], stream) -> Optional[bytes]:
     return body if len(body) <= MAX_BODY_BYTES else None
 
 
+def receive(
+    user_id: str, source: WebhookSource, content_length: Optional[int], stream,
+) -> Tuple[bytes, Optional[str], Optional[Response]]:
+    """A delivery's raw body and the secret that should have signed it, or the
+    response that refuses it. The caller still has to check the signature."""
+    if not valid_user_id(user_id):
+        return b"", None, ({"error": "user_id is required"}, 400)
+    raw = read_body(content_length, stream)
+    if raw is None:
+        return b"", None, ({"error": "Payload too large"}, 413)
+    try:
+        return raw, secret_of(stored(user_id, source)), None
+    except StoreUnavailable:
+        # 503, not 401: the platform retries, and the alert is not lost.
+        return b"", None, (unavailable(source)[0], 503)
+
+
 def _no_constants(name: str):
     raise ValueError(f"{name} is not JSON")
 

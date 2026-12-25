@@ -33,7 +33,7 @@ or write to Rootly.
   `data.summary`, `data.services`, `data.environments`, `data.labels`, `data.events`).
 - `data.events` is the timeline up to that moment. What people wrote there is a
   lead to check, not evidence.
-- Meeting links, email addresses and phone numbers are removed before Aurora stores the event.
+- The fields for meeting links, email addresses and phone numbers are removed before Aurora stores the event.
 - Fields such as `data.pagerduty_incident_url`, `data.jira_issue_url` or
   `data.slack_channel_name` name the same incident in other tools. Read it there
   when that tool is connected.

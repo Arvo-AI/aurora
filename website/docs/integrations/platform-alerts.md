@@ -122,17 +122,17 @@ An alarm names its metric namespace, its query, the values that broke the rule a
 1. In Aurora, open **Connectors > Rootly** and copy the endpoint URL.
 2. In Rootly, open **Settings > Webhooks** and choose **New Webhook**. Enter a name and paste the endpoint URL.
 3. Select `incident.created`, `incident.resolved`, `incident.cancelled` and `incident.deleted`, and `incident.closed` if it is listed. With no event selected, Rootly sends all of them; Aurora ignores the ones it does not use.
-4. Save the webhook. Rootly shows its signing secret once. Paste it into Aurora and choose **Save signing secret**. The page changes to **Connected** when the first event arrives; create or update an incident in Rootly to send one.
+4. Save the webhook. Rootly shows its signing secret once. Paste it into Aurora and choose **Save signing secret**. The page changes to **Connected** when the first event arrives; create an incident in Rootly to send one.
 
 **Mitigated is not resolved.** `incident.mitigated` leaves the incident open in Aurora, because the cause may still be there.
 
 **Reopening does not carry over.** Rootly sends no event of its own when an incident is reopened, so its incident in Aurora stays resolved.
 
-**Private incidents never open in Aurora.** Everyone in your Aurora organization can read its incidents, and a private Rootly incident is limited to the people it names. If an incident is made private after it opened in Aurora, what Aurora already has stays, and nothing new from Rootly is kept.
+**Private incidents never open in Aurora.** Everyone in your Aurora organization can read its incidents, and a private Rootly incident is limited to the people it names. If an incident is made private after it opened in Aurora, what Aurora already has stays. When it ends, Aurora takes only its ID and times, to resolve it.
 
-**What is left out.** Meeting links, email addresses and phone numbers are removed before Aurora stores an event.
+**What is left out.** The fields that hold meeting links, email addresses and phone numbers are removed before Aurora stores an event. Text that people wrote, such as a title or a summary, is kept as written.
 
-**Not live, not investigated.** Test, example, backfilled and scheduled (maintenance) incidents open nothing, and neither does an incident that is already over when it is created.
+**Not live, not investigated.** Test, example, backfilled and scheduled (maintenance) incidents open nothing. If an incident becomes one of these after it opened in Aurora, it still resolves when it ends. An incident that is already over when it is created opens nothing either.
 
 Aurora takes the incident as it was when it was created. Severity, services or a summary added in Rootly later do not reach Aurora. Rootly alerts (`alert.created`) open nothing: connect the tool that raises them.
 

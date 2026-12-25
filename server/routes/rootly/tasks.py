@@ -36,8 +36,10 @@ _LIVE_KINDS = {"normal", "normal_sub"}
 _OVER = {"resolved", "closed", "cancelled"}
 _SEVERITIES = {"low", "medium", "high", "critical"}
 _MAX_NAMES = 20
-# Never kept: links that let their holder into (or host) the incident's call,
-# and people's contact details. An investigation has no use for them.
+# Fields never kept: links that let their holder into (or host) the incident's
+# call, and people's contact details. An investigation has no use for them.
+# What people wrote is kept as written: an address in a title or a summary can
+# be the service account that is failing.
 _DROPPED_KEYS = ("meeting", "email", "phone")
 
 
@@ -97,6 +99,15 @@ def _ended_at(event_type: str, incident: Dict[str, Any], issued_at: Optional[dat
     return ended if ended and all(moment <= ended for moment in began) else issued_at
 
 
+def _never_opens(incident: Dict[str, Any]) -> bool:
+    """Whether the incident is one Aurora does not take: private, or not live.
+
+    Everyone in the organization can read an incident in Aurora, and a private
+    one in Rootly is limited to the people it names.
+    """
+    return bool(incident.get("private")) or (_text(incident.get("kind"), 50) or "normal") not in _LIVE_KINDS
+
+
 def _without_dropped_keys(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _without_dropped_keys(item) for key, item in value.items()
@@ -106,46 +117,35 @@ def _without_dropped_keys(value: Any) -> Any:
 
 def to_keep(payload: Any) -> Optional[Dict[str, Any]]:
     """What the webhook passes on of a delivery: None when nothing will come of
-    it, and for a private incident only what it takes to close it."""
+    it, and for an incident Aurora does not take only what it takes to close it."""
     if parse_event(payload) is None:
         return None
     incident = payload["data"]
-    if incident.get("private"):
-        kept = ("id", "private", "started_at", "created_at", *_CLOSING_EVENTS.values())
+    if _never_opens(incident):
+        kept = ("id", "private", "kind", "started_at", "created_at", *_CLOSING_EVENTS.values())
         payload = {"event": payload["event"], "data": {key: incident[key] for key in kept if key in incident}}
     return _without_dropped_keys(payload)
 
 
-def parse_event(payload: Any) -> Optional[AlertEvent]:
-    """The delivery as an AlertEvent, or None when it neither opens nor ends an incident."""
-    event = payload.get("event") if isinstance(payload, dict) else None
-    incident = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(event, dict) or not isinstance(incident, dict):
-        return None
-    event_type, incident_id = _text(event.get("type"), 100), _text(incident.get("id"), 255)
-    if not incident_id or (event_type != OPENING_EVENT and event_type not in _CLOSING_EVENTS):
-        return None
-    # A retry carries the same event id.
-    dedupe_key = _text(event.get("id"), 255) or f"{incident_id}:{event_type}"
-    private = bool(incident.get("private"))
-    issued_at = _moment(event.get("issued_at"))
+def _closing(event_type: str, incident_id: str, dedupe_key: str, issued_at: Optional[datetime],
+             payload: Dict[str, Any]) -> AlertEvent:
+    """An incident can be made private, or a test, after it opened here. It
+    still has to close, and nothing it says now is kept."""
+    incident = payload["data"]
+    withheld = _never_opens(incident)
+    return AlertEvent(
+        source=PROVIDER, external_id=incident_id, dedupe_key=dedupe_key, state=STATE_CLOSED,
+        title=(not withheld and _text(incident.get("title"))) or "Rootly incident",
+        closed_at=_ended_at(event_type, incident, issued_at),
+        payload={} if withheld else payload,
+    )
 
-    if event_type in _CLOSING_EVENTS:
-        # An incident can be made private after it opened here. It still has to
-        # close, and nothing it says now is kept.
-        return AlertEvent(
-            source=PROVIDER, external_id=incident_id, dedupe_key=dedupe_key, state=STATE_CLOSED,
-            title="Private Rootly incident" if private else _text(incident.get("title")) or "Rootly incident",
-            closed_at=_ended_at(event_type, incident, issued_at),
-            payload={} if private else payload,
-        )
 
-    # Everyone in the organization can read an incident in Aurora, and a private
-    # one in Rootly is limited to the people it names.
-    if private or (_text(incident.get("kind"), 50) or "normal") not in _LIVE_KINDS:
-        return None
-    # Recorded after the fact: there is nothing left to investigate live.
-    if _text(incident.get("status"), 50) in _OVER:
+def _opening(incident_id: str, dedupe_key: str, issued_at: Optional[datetime],
+             payload: Dict[str, Any]) -> Optional[AlertEvent]:
+    incident = payload["data"]
+    # One already over was recorded after the fact: there is nothing left to investigate live.
+    if _never_opens(incident) or _text(incident.get("status"), 50) in _OVER:
         return None
     metadata = _metadata(incident)
     affected = metadata.get("services") or metadata.get("functionalities") or ["unknown"]
@@ -156,6 +156,25 @@ def parse_event(payload: Any) -> Optional[AlertEvent]:
         fired_at=_moment(incident.get("started_at")) or _moment(incident.get("created_at")) or issued_at,
         metadata=metadata, payload=payload,
     )
+
+
+def parse_event(payload: Any) -> Optional[AlertEvent]:
+    """The delivery as an AlertEvent, or None when it neither opens nor ends an incident."""
+    event = payload.get("event") if isinstance(payload, dict) else None
+    incident = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(event, dict) or not isinstance(incident, dict):
+        return None
+    event_type, incident_id = _text(event.get("type"), 100), _text(incident.get("id"), 255)
+    if not incident_id:
+        return None
+    # A retry carries the same event id.
+    dedupe_key = _text(event.get("id"), 255) or f"{incident_id}:{event_type}"
+    issued_at = _moment(event.get("issued_at"))
+    if event_type in _CLOSING_EVENTS:
+        return _closing(event_type, incident_id, dedupe_key, issued_at, payload)
+    if event_type == OPENING_EVENT:
+        return _opening(incident_id, dedupe_key, issued_at, payload)
+    return None
 
 
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=30, name="rootly.process_event")

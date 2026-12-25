@@ -322,8 +322,18 @@ def test_rootly_private_incident_passes_on_only_what_closes_it():
     assert rootly.to_keep(_rootly(private=True)) is None
     kept = rootly.to_keep(_rootly("incident.resolved", private=True, resolved_at="2026-12-01T20:10:00.000-08:00"))
 
-    assert set(kept["data"]) == {"id", "private", "started_at", "created_at", "resolved_at", "cancelled_at"}
+    assert set(kept["data"]) == {"id", "private", "kind", "started_at", "created_at", "resolved_at", "cancelled_at"}
     assert rootly.parse_event(kept).closed_at == datetime(2026, 12, 2, 4, 10, tzinfo=timezone.utc)
+
+
+def test_rootly_incident_made_a_test_after_it_opened_closes_with_nothing_else_passed_on():
+    """Rootly lets an incident's kind be edited; ignoring its end would leave it open here."""
+    kept = rootly.to_keep(_rootly("incident.resolved", kind="test", resolved_at="2026-12-01T20:10:00.000-08:00"))
+    event = rootly.parse_event(kept)
+
+    assert set(kept["data"]) <= {"id", "private", "kind", "started_at", "created_at",
+                                 "resolved_at", "closed_at", "cancelled_at", "deleted_at"}
+    assert (event.state, event.title, event.payload) == (STATE_CLOSED, "Rootly incident", {})
 
 
 def test_rootly_retry_is_the_same_delivery():
@@ -361,7 +371,7 @@ def test_rootly_incident_made_private_later_still_closes_and_says_nothing():
     closed = rootly.parse_event(_rootly("incident.resolved", private=True))
 
     assert (closed.state, closed.external_id) == (STATE_CLOSED, "b7eed587-50e6-44fe-b010-7a2bb05d737a")
-    assert (closed.title, closed.payload, closed.metadata) == ("Private Rootly incident", {}, {})
+    assert (closed.title, closed.payload, closed.metadata) == ("Rootly incident", {}, {})
     assert closed.service == "unknown"
 
 

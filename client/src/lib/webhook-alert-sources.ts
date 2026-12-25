@@ -189,7 +189,7 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
     ],
     waitingTitle: 'Waiting for the first event',
     firstRequest:
-      'Aurora connects when the first event from Rootly arrives. To check it now, create or update an incident in Rootly. You can also leave this page: Aurora keeps listening.',
+      'Aurora connects when the first event from Rootly arrives. To check it now, create an incident in Rootly. You can also leave this page: Aurora keeps listening.',
     afterNewSecret: 'Aurora connects again when the next event arrives.',
     rejected:
       'its signature did not match the signing secret saved here, so if it was a new incident, it was not opened in Aurora. Choose Replace signing secret and paste the webhook’s secret. If you no longer have it, regenerate it on the webhook’s edit form in Rootly.',
