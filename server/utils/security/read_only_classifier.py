@@ -279,6 +279,29 @@ def has_substitution(command: str) -> bool:
     return '$(' in joined or '`' in joined
 
 
+# Quoted text, an escaped character, or a single one, as a shell reads them.
+# A quote that is never closed runs to the end.
+_SHELL_PIECE_RE = re.compile(r"""\\.|\$'|'[^']*'?|"(?:\\.|[^"\\])*"?|.""", re.DOTALL)
+
+
+def _misread_quoting(command: str) -> str:
+    """Why shlex would read the quotes of *command* unlike a shell, or ''.
+
+    Where the two differ, a command can hide in what looks like quoted text.
+    """
+    command = command.replace('\\\n', '')
+    previous = ' '
+    for match in _SHELL_PIECE_RE.finditer(command):
+        piece = match.group()
+        if piece == "$'" and '\\' in command[match.end():].partition("'")[0]:
+            return "it has a backslash inside $'...'; use plain quotes"
+        # To a shell, a quote in a comment is not a quote.
+        if piece == '#' and (previous.isspace() or previous in _CONTROL_CHARS) and '\n' in command:
+            return 'it has a comment in a command of several lines; leave the comment out'
+        previous = piece
+    return ''
+
+
 def split_segments(command: str) -> Optional[list[list[str]]]:
     """Tokenize *command* and split it into shell segments.
 
@@ -296,8 +319,11 @@ def _split_segments_or_reason(
     """`split_segments`, plus why it refused, for the Ask-mode error message."""
     # Newlines separate commands but shlex treats them as plain whitespace, so
     # they are turned into an explicit separator first.
-    normalized_lines = command.replace('\r', '\n')
-    normalized = normalized_lines.replace('\n', ' ; ')
+    lines = command.replace('\r', '\n')
+    normalized = lines.replace('\n', ' ; ')
+    misread = _misread_quoting(lines)
+    if misread:
+        return None, misread
 
     try:
         # punctuation_chars keeps `&&`, `||`, `|`, `;`, `(` and backticks as their
@@ -310,11 +336,6 @@ def _split_segments_or_reason(
         raw_tokens = list(lexer)
     except ValueError:
         return None, 'it could not be parsed (check for an unbalanced quote)'
-
-    # To a shell, a quote in a comment is not a quote. Read as one, it would hide
-    # the lines below it.
-    if '\n' in normalized_lines and any(token.startswith('#') for token in raw_tokens):
-        return None, 'it has a comment in a command of several lines; leave the comment out'
 
     segments: list[list[str]] = [[]]
     for token in raw_tokens:

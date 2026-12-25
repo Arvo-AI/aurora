@@ -291,6 +291,10 @@ def _bind_delivery(user_id: str, topic_arn: str, notification_id: str | None, se
     if binding is None or binding.get("approved_topic_arn"):
         return binding
     if not hmac.compare_digest(_setup_code(user_id).encode(), setup_code.encode()):
+        # The cached copy may predate an approval, and an approved topic needs no code.
+        _, binding = _read_cloudwatch_binding(user_id, fresh=True)
+        if binding is None or binding.get("approved_topic_arn"):
+            return binding
         logger.warning(
             "[CLOUDWATCH] Refused a new SNS topic for user %s: the webhook URL has no valid setup code. "
             "Subscribe the topic again with the URL shown in Aurora.", sanitize(user_id),
@@ -415,7 +419,13 @@ def get_webhook_url(user_id):
 
     base_url = external_backend_url()
 
-    webhook_url = f"{base_url}/aws/cloudwatch/webhook/{webhook_owner_id}?code={_setup_code(webhook_owner_id)}"
+    try:
+        setup_code = _setup_code(webhook_owner_id)
+    except RuntimeError as exc:
+        logger.error("[CLOUDWATCH] %s", exc)
+        return jsonify({"error": str(exc)}), 503
+
+    webhook_url = f"{base_url}/aws/cloudwatch/webhook/{webhook_owner_id}?code={setup_code}"
 
     return jsonify({
         "webhookUrl": webhook_url,

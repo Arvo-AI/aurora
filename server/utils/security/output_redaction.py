@@ -183,7 +183,9 @@ def _scan_unsafe(text: str) -> list[Finding]:
                 continue
             if rule.entropy_min and not _looks_random(value, rule):
                 continue
-            if _is_allowed(value, _line_for(text, start, end), rule):
+            # The exemptions look anywhere in the value, so text stuck to one of
+            # our tokens could claim one. Those rules carry their own limits.
+            if rule not in _AURORA_RULES and _is_allowed(value, _line_for(text, start, end), rule):
                 continue
             seen.add(span)
             findings.append(Finding(

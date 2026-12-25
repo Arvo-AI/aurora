@@ -637,7 +637,7 @@ def test_the_first_topic_is_saved_only_after_a_read_past_the_cache(monkeypatch, 
     save.assert_not_called()
 
 
-def test_a_fresh_read_drops_the_cached_secret_first(monkeypatch):
+def test_a_fresh_read_skips_the_cache_even_when_it_cannot_be_cleared(monkeypatch):
     from utils.secrets import secret_ref_utils as refs
     cache = {"ref": "{}"}
     db = MagicMock()
@@ -645,10 +645,57 @@ def test_a_fresh_read_drops_the_cached_secret_first(monkeypatch):
     monkeypatch.setattr(refs, "connect_to_db_as_admin", lambda: db)
     monkeypatch.setattr(refs, "resolve_org", lambda u: VICTIM)
     monkeypatch.setattr(refs, "set_rls_context", lambda *a, **k: "org")
-    monkeypatch.setattr(refs, "clear_secret_cache", lambda ref: cache.pop(ref, None))
+    monkeypatch.setattr(refs, "clear_secret_cache", lambda ref: None)
     monkeypatch.setattr(refs, "get_cached_secret", cache.get)
     monkeypatch.setattr(refs, "update_secret_cache", cache.__setitem__)
     manager = refs.SecretRefManager()
     manager._backend = SimpleNamespace(get_secret=lambda ref: '{"approved_topic_arn": "arn:real"}')
     assert manager.get_user_token_data(VICTIM, "cloudwatch") == {}
     assert manager.get_user_token_data(VICTIM, "cloudwatch", fresh=True) == {"approved_topic_arn": "arn:real"}
+
+
+def test_an_approved_topic_is_not_refused_because_of_an_old_cached_copy(monkeypatch, aws_sdk):
+    from routes.aws import cloudwatch_routes as mod
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test-key")
+    monkeypatch.setattr(mod, "_has_cloudwatch_row", lambda *a, **k: (True, True))
+    monkeypatch.setattr(mod, "get_token_data", lambda *a, fresh=False, **k: (
+        {"approved_topic_arn": "arn:real"} if fresh else {}))
+    assert mod._bind_delivery(VICTIM, "arn:real", "m", "")["approved_topic_arn"] == "arn:real"
+
+
+def test_a_missing_server_key_is_reported_when_the_url_is_asked_for(monkeypatch, cloudwatch):
+    from routes.aws import cloudwatch_routes as mod
+    monkeypatch.delenv("FLASK_SECRET_KEY")
+    with Flask(__name__).test_request_context("/"):
+        body, status = mod.get_webhook_url.__wrapped__(VICTIM)
+    assert status == 503
+    assert "FLASK_SECRET_KEY" in body.get_json()["error"]
+
+
+# --- Quotes and arithmetic must not hide a command ---------------------------
+
+@pytest.mark.parametrize("command", [
+    "echo $(printf MARKER; ((1)))", "echo $(printf MARKER && ((1)))", "echo $(printf MARKER\n((1)))",
+])
+def test_a_later_double_parenthesis_does_not_drop_the_commands_before_it(command):
+    from utils.auth.command_policy import _split_compound_command
+    assert "printf MARKER" in _split_compound_command(command)
+    assert _split_compound_command("echo $((1+2))") == ["echo $((1+2))"]
+
+
+@pytest.mark.parametrize("command, reads", [
+    ("bq query '#standardSQL\nSELECT 1'", True), ('bq query "#standardSQL\nSELECT 1"', True),
+    ("kubectl get pods -l $'a=b'", True), ("ssh u@h \"grep 'err$' /var/log/x\"", True),
+    ("kubectl get pods\n# '\nkubectl delete pod x\n#'", False), ("kubectl get pods;# '\nreboot\n#'", False),
+    ("ssh u@h \"uptime $'\\\\'' ; reboot #'\"", False), ("ssh u@h \"uptime $'\\'' ; reboot #'\"", False),
+    ("kubectl get pods $'\\'' ; kubectl delete pod x #'", False),
+])
+def test_ask_mode_reads_quotes_the_way_a_shell_does(command, reads):
+    from utils.security.read_only_classifier import is_read_only_command
+    assert is_read_only_command(command) is reads
+
+
+def test_a_known_example_string_stuck_to_a_token_does_not_uncover_it():
+    from utils.security.output_redaction import redact
+    for token in (f"aurora_mcp_{_BODY}", f"Bearer {_BODY}"):
+        assert _BODY not in redact(token + "abcdefghijklmnopqrstuvwxyz")[0]

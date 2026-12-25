@@ -137,7 +137,7 @@ function CloudWatchAlertToggle() {
 
   const enabled = statusData?.connected ?? false;
 
-  const { data: webhookData, isLoading: webhookLoading } = useQuery<{ webhookUrl?: string }>(
+  const { data: webhookData, error: webhookError, isLoading: webhookLoading } = useQuery<{ webhookUrl?: string }>(
     enabled ? '/api/proxy/aws/cloudwatch/webhook-url' : null,
     jsonFetcher,
     {
@@ -147,6 +147,9 @@ function CloudWatchAlertToggle() {
   );
 
   const webhookUrl = webhookData?.webhookUrl ?? null;
+  // jsonFetcher puts the status in the message: "<url> 403 Forbidden".
+  const webhookForbidden = !!webhookError && / 403( |$)/.test(webhookError.message);
+  const webhookNoKey = !!webhookError && / 503( |$)/.test(webhookError.message);
 
   const handleToggle = async (checked: boolean) => {
     setToggling(true);
@@ -258,15 +261,26 @@ function CloudWatchAlertToggle() {
                 </p>
               </div>
             </>
+          ) : webhookForbidden ? (
+            <p className="text-xs text-white/50">Only editors and admins can see the webhook URL.</p>
           ) : (
-            <button
-              onClick={() => queryClient.invalidate('/api/proxy/aws/cloudwatch/webhook-url', jsonFetcher)}
-              disabled={webhookLoading}
-              className="flex items-center gap-1.5 text-xs text-white/50 hover:text-white disabled:opacity-50"
-            >
-              {webhookLoading && <Loader2 className="w-3 h-3 animate-spin" />}
-              {webhookLoading ? 'Loading…' : 'Show webhook URL'}
-            </button>
+            <>
+              {webhookError && (
+                <p className="text-xs text-red-400">
+                  {webhookNoKey
+                    ? 'No webhook URL: FLASK_SECRET_KEY may not be set on the Aurora server. Alerts cannot be connected until it is.'
+                    : 'Could not load the webhook URL.'}
+                </p>
+              )}
+              <button
+                onClick={() => queryClient.invalidate('/api/proxy/aws/cloudwatch/webhook-url', jsonFetcher)}
+                disabled={webhookLoading}
+                className="flex items-center gap-1.5 text-xs text-white/50 hover:text-white disabled:opacity-50"
+              >
+                {webhookLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                {webhookLoading ? 'Loading…' : 'Show webhook URL'}
+              </button>
+            </>
           )}
         </div>
       )}

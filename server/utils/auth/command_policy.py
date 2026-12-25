@@ -434,7 +434,8 @@ def _scan_commands(
     opens_case: Optional[bool] = None  # whether this segment does; None until known
     # `$((...))` calculates and runs nothing itself: its first parenthesis
     # closes right before the last. *inner_end* is where that one closed.
-    maybe_arithmetic = substitution and text[i : i + 1] == "("
+    # A `((` further on is a command among others, and only its quotes matter.
+    starts_as_arithmetic = maybe_arithmetic = substitution and text[i : i + 1] == "("
     inner_end = -1
     n = len(text)
 
@@ -578,7 +579,7 @@ def _scan_commands(
                     inner_end = i
             elif substitution:
                 _flush()
-                if maybe_arithmetic and inner_end == i - 1:
+                if starts_as_arithmetic and inner_end == i - 1:
                     for index in reversed(own):
                         del commands[index]
                 return i + 1

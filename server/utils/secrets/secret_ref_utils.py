@@ -223,7 +223,7 @@ class SecretRefManager:
     def get_user_token_data(
         self, user_id: str, provider: str, *, raise_on_error: bool = False, fresh: bool = False
     ) -> Optional[Dict[str, Any]]:
-        """Get user token data from Vault. *fresh* drops the cached copy first."""
+        """Get user token data from Vault. *fresh* skips the cached copy."""
         provider_base = provider.lower().split('_')[0]
         if provider_base not in SUPPORTED_SECRET_PROVIDERS:
             return None
@@ -254,9 +254,7 @@ class SecretRefManager:
                 return None
 
             secret_ref, role_arn, external_id_secret_ref = result
-            if fresh:
-                clear_secret_cache(secret_ref)
-            secret_value = self.get_secret(secret_ref)
+            secret_value = (self.backend if fresh else self).get_secret(secret_ref)
 
             try:
                 token_data = json.loads(secret_value)
