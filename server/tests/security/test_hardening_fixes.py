@@ -607,10 +607,12 @@ def test_plain_text_stuck_to_a_token_does_not_uncover_it(token):
 
 def test_a_short_match_does_not_uncover_the_rest_of_a_longer_one():
     from utils.security.output_redaction import redact
-    text = f'curl -H "Authorization: Bearer aurora_mcp_{_BODY}@remaining-Secret9Part" https://x.test'
+    text = f'curl -H "Authorization: Bearer aurora_mcp_{_BODY}@remaining-Secret9Part" -o out.json'
     masked, findings = redact(text)
-    assert "remaining" not in masked and _BODY not in masked
-    assert masked.endswith("https://x.test") and len(findings) == 1
+    assert "remaining" not in masked
+    assert _BODY not in masked
+    assert masked.endswith('" -o out.json')
+    assert len(findings) == 1
 
 
 def test_ordinary_text_is_still_not_a_token():

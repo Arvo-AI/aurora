@@ -361,8 +361,9 @@ def _split_compound_command(compound: str) -> List[str]:
 
 
 # One piece of a command that no shell reads: quoted text, an operator, or a character.
+# A quote that is never closed runs to the end, so there is nothing to retry.
 _ARGUMENT_RE = re.compile(
-    r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<operator>&&|[;|])|.""", re.DOTALL
+    r"""\\.|'[^']*'?|"(?:\\.|[^"\\])*"?|(?P<operator>&&|[;|])|.""", re.DOTALL
 )
 
 
