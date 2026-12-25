@@ -32,6 +32,7 @@ _SOURCE_TABLE_MAP = {
     "gcpmonitoring": "webhook_alert_events",
     "ocimonitoring": "webhook_alert_events",
     "vercel": "webhook_alert_events",
+    "rootly": "webhook_alert_events",
     "jenkins": "jenkins_deployment_events",
     "cloudbees": "jenkins_deployment_events",
     "spinnaker": "spinnaker_deployment_events",

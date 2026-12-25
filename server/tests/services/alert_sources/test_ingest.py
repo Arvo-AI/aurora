@@ -467,6 +467,44 @@ def test_pg_an_incident_stays_open_while_an_alert_folded_into_it_is(pg):
     assert _close(pg, second) == [incident_id]
 
 
+def _rootly(event_type, **incident):
+    from routes.rootly.tasks import parse_event
+
+    return parse_event({
+        "event": {"id": event_type, "type": event_type, "issued_at": "2026-12-15T12:00:00.000+01:00"},
+        "data": {"id": "inc-1", "title": "Checkout down", "kind": "normal",
+                 "started_at": "2026-12-15T11:00:00.000+01:00", **incident},
+    })
+
+
+def _apply(cursor, event):
+    return pipeline._apply(cursor, USER, ORG, event, {**event.metadata, "externalId": event.external_id}, T0)
+
+
+@pytest.mark.parametrize("resolved_at, recorded", [
+    ("2026-12-15T11:42:00.000+01:00", datetime(2026, 12, 15, 10, 42)),
+    # Edited to before the start: resolved all the same, at the time of the event.
+    ("2026-12-15T09:00:00.000+01:00", datetime(2026, 12, 15, 11, 0)),
+])
+def test_pg_a_rootly_incident_opens_once_and_resolves(pg, monkeypatch, resolved_at, recorded):
+    monkeypatch.setattr(pipeline, "_correlated", lambda *args: False)
+    outcome, (incident_id,) = _apply(pg, _rootly("incident.created"))
+    assert outcome == pipeline.OPENED
+    assert _apply(pg, _rootly("incident.created"))[0] == pipeline.DUPLICATE
+
+    assert _apply(pg, _rootly("incident.resolved", resolved_at=resolved_at)) == (pipeline.RESOLVED, [incident_id])
+    assert _incident(pg, incident_id) == ("resolved", recorded)
+    # Rootly closes an incident after it is resolved: nothing is left to do.
+    assert _apply(pg, _rootly("incident.closed")) == (pipeline.NOTHING_TO_RESOLVE, [])
+
+
+def test_pg_a_rootly_incident_whose_end_arrives_first_does_not_open(pg, monkeypatch):
+    monkeypatch.setattr(pipeline, "_correlated", lambda *args: False)
+    _apply(pg, _rootly("incident.cancelled"))
+
+    assert _apply(pg, _rootly("incident.created")) == (pipeline.ALREADY_CLOSED, [])
+
+
 def test_pg_hostile_text_is_stored(pg):
     event = _event(title="a\x00b", payload={"k\x00": "v\ud800", "n": float("nan")})
     cleaned = pipeline.replace(event, title=pipeline.storable(event.title), payload=pipeline.storable(event.payload))

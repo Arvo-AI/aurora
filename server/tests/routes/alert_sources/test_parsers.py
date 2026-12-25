@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from routes.gcpmonitoring import tasks as gcp
+from routes.rootly import tasks as rootly
 from routes.vercel import tasks as vercel
 from services.alert_sources.ingest import STATE_CLOSED, STATE_INFO, STATE_OPEN
 
@@ -207,6 +208,180 @@ def test_vercel_malformed_alert_list_does_not_raise():
 
 
 # ---------------------------------------------------------------------------
+# Rootly
+# ---------------------------------------------------------------------------
+
+def _rootly(event_type="incident.created", event_id="9839c4ca", **incident):
+    data = {
+        "id": "b7eed587-50e6-44fe-b010-7a2bb05d737a",
+        "sequential_id": 19,
+        "title": "Checkout returns 503",
+        "kind": "normal",
+        "private": False,
+        "summary": "Payments fail for all regions",
+        "status": "started",
+        "url": "https://rootly.com/account/incidents/19-checkout-returns-503",
+        "started_at": "2026-12-01T19:36:00.000-08:00",
+        "resolved_at": None,
+        "cancelled_at": None,
+        "created_at": "2026-12-01T19:36:49.779-08:00",
+        "severity": {"id": "s1", "name": "SEV1", "severity": "critical"},
+        "environments": [{"id": "e1", "name": "Production"}],
+        "services": [{"id": "sv1", "name": "checkout"}, {"id": "sv2", "name": "payments"}],
+        "functionalities": [],
+        "groups": [{"id": "g1", "name": "Payments team"}],
+    }
+    data.update(incident)
+    return {"event": {"id": event_id, "type": event_type, "issued_at": "2026-12-01T21:00:00.000-08:00"}, "data": data}
+
+
+def test_rootly_created_incident_opens():
+    event = rootly.parse_event(_rootly())
+
+    assert (event.source, event.state, event.external_id) == (
+        "rootly", STATE_OPEN, "b7eed587-50e6-44fe-b010-7a2bb05d737a")
+    assert (event.title, event.service, event.severity) == ("Checkout returns 503", "checkout", "critical")
+    assert event.fired_at == datetime(2026, 12, 2, 3, 36, tzinfo=timezone.utc)
+    assert event.closed_at is None
+    assert event.metadata["incidentUrl"].endswith("/19-checkout-returns-503")
+    assert event.metadata["services"] == ["checkout", "payments"]
+    assert event.metadata["severityName"] == "SEV1"
+    assert "functionalities" not in event.metadata
+
+
+def test_rootly_incident_with_nothing_filled_in_yet():
+    """As in the sample Rootly documents, and with no start time either."""
+    event = rootly.parse_event(_rootly(severity=None, services=[], environments=[], groups=[], summary=None,
+                                       started_at=None))
+
+    assert (event.service, event.severity) == ("unknown", "unknown")
+    assert event.fired_at == datetime(2026, 12, 2, 3, 36, 49, 779000, tzinfo=timezone.utc)
+
+
+def test_rootly_functionality_names_the_problem_when_no_service_does():
+    assert rootly.parse_event(_rootly(services=[], functionalities=[{"name": "Login"}])).service == "Login"
+
+
+@pytest.mark.parametrize("event_type, field", [
+    ("incident.resolved", "resolved_at"), ("incident.cancelled", "cancelled_at"),
+])
+def test_rootly_end_of_an_incident_closes_it_at_the_time_rootly_gives(event_type, field):
+    opened = rootly.parse_event(_rootly())
+    closed = rootly.parse_event(_rootly(event_type, "another-event", **{field: "2026-12-01T20:10:00.000-08:00"}))
+
+    assert closed.state == STATE_CLOSED
+    assert closed.external_id == opened.external_id
+    assert closed.dedupe_key != opened.dedupe_key
+    assert closed.closed_at == datetime(2026, 12, 2, 4, 10, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("event_type", ["incident.resolved", "incident.closed", "incident.cancelled", "incident.deleted"])
+def test_rootly_close_without_a_time_of_its_own_uses_the_time_of_the_event(event_type):
+    closed = rootly.parse_event(_rootly(event_type))
+
+    assert closed.state == STATE_CLOSED
+    assert closed.closed_at == datetime(2026, 12, 2, 5, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("times", [
+    {"resolved_at": "2026-12-01T19:00:00.000-08:00"},
+    # Both moved back after the incident opened here with its first start time.
+    {"started_at": "2026-12-01T08:00:00.000-08:00", "resolved_at": "2026-12-01T09:00:00.000-08:00"},
+])
+def test_rootly_end_moved_to_before_the_incident_began_uses_the_time_of_the_event(times):
+    """The pipeline would not resolve an incident that began after its closing event."""
+    closed = rootly.parse_event(_rootly("incident.resolved", **times))
+
+    assert closed.closed_at == datetime(2026, 12, 2, 5, 0, tzinfo=timezone.utc)
+
+
+def test_rootly_reads_objects_nested_as_the_api_nests_them():
+    def nested(**attributes):
+        return {"id": "x", "type": "things", "attributes": attributes}
+
+    event = rootly.parse_event(_rootly(severity={"data": nested(name="SEV2", severity="high")},
+                                       services=[nested(name="checkout"), {"data": nested(name="payments")}]))
+
+    assert (event.severity, event.metadata["severityName"]) == ("high", "SEV2")
+    assert event.metadata["services"] == ["checkout", "payments"]
+
+
+def test_rootly_meeting_links_and_contact_details_are_not_passed_on():
+    kept = rootly.to_keep(_rootly(
+        zoom_meeting_start_url="https://zoom.example/host", google_meeting_url="https://meet.example/x",
+        slack_channel_name="inc-19", started_by={"name": "Jo", "email": "jo@example.test"},
+        roles=[{"user": {"full_name": "Jo", "phone_number": "555"}}],
+    ))
+
+    assert not any(word in str(kept) for word in ("zoom", "meet.example", "jo@example.test", "555"))
+    assert (kept["data"]["slack_channel_name"], kept["data"]["started_by"]) == ("inc-19", {"name": "Jo"})
+    assert rootly.parse_event(kept).title == "Checkout returns 503"
+
+
+def test_rootly_private_incident_passes_on_only_what_closes_it():
+    assert rootly.to_keep(_rootly(private=True)) is None
+    kept = rootly.to_keep(_rootly("incident.resolved", private=True, resolved_at="2026-12-01T20:10:00.000-08:00"))
+
+    assert set(kept["data"]) == {"id", "private", "started_at", "created_at", "resolved_at", "cancelled_at"}
+    assert rootly.parse_event(kept).closed_at == datetime(2026, 12, 2, 4, 10, tzinfo=timezone.utc)
+
+
+def test_rootly_retry_is_the_same_delivery():
+    assert rootly.parse_event(_rootly()).dedupe_key == rootly.parse_event(_rootly()).dedupe_key == "9839c4ca"
+
+
+@pytest.mark.parametrize("event_type", [
+    "incident.mitigated", "incident.updated", "incident.in_triage", "incident.scheduled.created",
+    "incident_event.created", "alert.created", "audit_log.created", "",
+])
+def test_rootly_other_events_change_nothing(event_type):
+    assert rootly.parse_event(_rootly(event_type)) is None
+
+
+@pytest.mark.parametrize("kind", ["test", "test_sub", "example", "example_sub", "backfilled", "scheduled", "scheduled_sub"])
+def test_rootly_incident_that_is_not_live_opens_nothing(kind):
+    assert rootly.parse_event(_rootly(kind=kind)) is None
+
+
+@pytest.mark.parametrize("kind", ["normal", "normal_sub", None])
+def test_rootly_live_incident_opens(kind):
+    assert rootly.parse_event(_rootly(kind=kind)).state == STATE_OPEN
+
+
+@pytest.mark.parametrize("status", ["resolved", "closed", "cancelled"])
+def test_rootly_incident_created_already_over_opens_nothing(status):
+    assert rootly.parse_event(_rootly(status=status)) is None
+
+
+def test_rootly_private_incident_never_opens():
+    assert rootly.parse_event(_rootly(private=True)) is None
+
+
+def test_rootly_incident_made_private_later_still_closes_and_says_nothing():
+    closed = rootly.parse_event(_rootly("incident.resolved", private=True))
+
+    assert (closed.state, closed.external_id) == (STATE_CLOSED, "b7eed587-50e6-44fe-b010-7a2bb05d737a")
+    assert (closed.title, closed.payload, closed.metadata) == ("Private Rootly incident", {}, {})
+    assert closed.service == "unknown"
+
+
+@pytest.mark.parametrize("payload", [
+    None, [], {}, {"event": "x", "data": {}}, {"event": {"type": "incident.created"}},
+    {"event": {"type": "incident.created"}, "data": {"title": "no id"}},
+])
+def test_rootly_ignores_what_is_not_an_incident_event(payload):
+    assert rootly.parse_event(payload) is None
+
+
+def test_rootly_fields_of_the_wrong_type_do_not_raise():
+    event = rootly.parse_event(_rootly(severity="SEV1", services="checkout", environments=[None, "x", {"name": None}],
+                                       started_at=12345, created_at="yesterday", title=None, summary={"a": 1}))
+
+    assert (event.title, event.service, event.severity) == ("Rootly incident", "unknown", "unknown")
+    assert event.fired_at == datetime(2026, 12, 2, 5, 0, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
 # What a sender controls
 # ---------------------------------------------------------------------------
 
@@ -217,6 +392,13 @@ def test_gcp_resource_labels_are_bounded():
     kept = event.metadata["resourceLabels"]
     assert len(kept) == 20
     assert all(len(value) == 255 for value in kept.values())
+
+
+def test_rootly_names_are_bounded():
+    event = rootly.parse_event(_rootly(services=[{"name": "s" * 5000}] * 500))
+
+    assert len(event.metadata["services"]) == 20
+    assert all(len(name) == 255 for name in event.metadata["services"])
 
 
 def test_vercel_metrics_are_bounded_and_listed_once():

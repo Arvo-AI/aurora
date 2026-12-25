@@ -169,6 +169,7 @@ celery_app.conf.update(
         'routes.gcpmonitoring.tasks',
         'routes.ocimonitoring.tasks',
         'routes.vercel.tasks',
+        'routes.rootly.tasks',
         'routes.slack.slack_onboarding',
         'utils.terminal.terminal_pod_cleanup',
         'utils.secrets.pending_deletions',
