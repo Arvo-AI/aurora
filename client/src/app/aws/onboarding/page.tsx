@@ -201,7 +201,10 @@ function CloudWatchAlertToggle() {
           <div className="rounded-lg bg-card text-card-foreground">
             <AlertThreadReplyToggle source="cloudwatch" />
           </div>
-          {webhookUrl ? (
+          {webhookForbidden && (
+            <p className="text-xs text-white/50">Only editors and admins can see the webhook URL.</p>
+          )}
+          {webhookUrl && (
             <>
               <p className="text-xs text-white/50">SNS subscription endpoint</p>
               <div className="flex gap-2 items-center">
@@ -261,9 +264,8 @@ function CloudWatchAlertToggle() {
                 </p>
               </div>
             </>
-          ) : webhookForbidden ? (
-            <p className="text-xs text-white/50">Only editors and admins can see the webhook URL.</p>
-          ) : (
+          )}
+          {!webhookUrl && !webhookForbidden && (
             <>
               {webhookError && (
                 <p className="text-xs text-red-400">

@@ -421,9 +421,9 @@ def get_webhook_url(user_id):
 
     try:
         setup_code = _setup_code(webhook_owner_id)
-    except RuntimeError as exc:
-        logger.error("[CLOUDWATCH] %s", exc)
-        return jsonify({"error": str(exc)}), 503
+    except RuntimeError:
+        logger.exception("[CLOUDWATCH] Could not issue a webhook URL")
+        return jsonify({"error": "FLASK_SECRET_KEY is not set on the Aurora server"}), 503
 
     webhook_url = f"{base_url}/aws/cloudwatch/webhook/{webhook_owner_id}?code={setup_code}"
 
