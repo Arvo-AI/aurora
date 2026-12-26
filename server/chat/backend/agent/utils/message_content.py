@@ -75,3 +75,26 @@ def extract_text_from_content(content: Any, include_thinking: bool = False) -> s
         if text:
             parts.append(str(text))
     return "".join(parts)
+
+
+def without_signed_thinking(content: Any) -> Any:
+    """Return *content* without Claude's signed thinking blocks.
+
+    Each one is signed for the exact system prompt, tools and earlier messages it was
+    written after. A continued chat changes those, and the API then refuses the whole
+    request ("The block is bound to a different conversation"). It accepts a history
+    with none of them. Unsigned thinking and everything else is kept.
+    """
+    if not isinstance(content, list):
+        return content
+    return [block for block in content if not _is_signed_thinking(block)]
+
+
+def _is_signed_thinking(block: Any) -> bool:
+    if not isinstance(block, dict):
+        return False
+    kind = block.get("type")
+    if kind == "reasoning_content":  # Bedrock Converse
+        inner = block.get("reasoning_content")
+        return isinstance(inner, dict) and bool(inner.get("signature") or inner.get("redacted_content"))
+    return kind == "redacted_thinking" or (kind == "thinking" and bool(block.get("signature")))

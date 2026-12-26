@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from chat.backend.agent.utils.message_content import extract_text_from_content
+from chat.backend.agent.utils.message_content import extract_text_from_content, without_signed_thinking
 
 _FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "gemini_thinking_responses.json"
 
@@ -70,3 +70,23 @@ def test_blocks_without_text_are_ignored():
 
 def test_non_string_non_list_content_is_stringified():
     assert extract_text_from_content(123) == "123"
+
+
+@pytest.mark.parametrize("signed", [
+    {"type": "thinking", "thinking": "", "signature": "abc"},
+    {"type": "redacted_thinking", "data": "abc"},
+    {"type": "reasoning_content", "reasoning_content": {"text": "hm", "signature": "abc"}},
+    {"type": "reasoning_content", "reasoning_content": {"redacted_content": "abc"}},
+])
+def test_signed_thinking_is_dropped_from_a_continued_chat(signed):
+    text = {"type": "text", "text": "Looking at the disk."}
+    call = {"type": "tool_use", "id": "toolu_1", "name": "cloud_exec", "input": {}}
+    assert without_signed_thinking([signed, text, call]) == [text, call]
+    assert without_signed_thinking([signed]) == []
+
+
+@pytest.mark.parametrize("content", [
+    "plain text", None, ["a", {"type": "thinking", "thinking": "a Gemini thought"}],
+])
+def test_other_content_is_kept(content):
+    assert without_signed_thinking(content) == content
