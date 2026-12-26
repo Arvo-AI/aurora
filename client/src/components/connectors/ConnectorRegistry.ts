@@ -123,6 +123,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "rootly",
+      name: "Rootly",
+      description: "Receive Rootly incidents by signed webhook. Aurora investigates each one and resolves it when it is resolved in Rootly.",
+      iconPath: "/rootly.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Incident Management",
+      path: "/rootly/auth",
+      storageKey: "isRootlyConnected",
+    });
+
+    this.register({
       id: "coroot",
       name: "Coroot",
       description: "Connect Coroot for full-stack observability: metrics, logs, traces, incidents, service maps, and profiling.",

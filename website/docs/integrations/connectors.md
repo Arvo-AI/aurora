@@ -1411,6 +1411,14 @@ See the [platform alerts guide](./platform-alerts.md) for setup on each platform
 
 ---
 
+### Rootly
+
+Incidents from Rootly, by webhook, checked by Rootly's request signature. Aurora opens and investigates an incident for each one created in Rootly, and resolves it when it is resolved, closed, cancelled or deleted there. Private incidents never open in Aurora.
+
+See the [platform alerts guide](./platform-alerts.md#rootly) for setup.
+
+---
+
 ### Datadog
 
 API Key + Application Key authentication.

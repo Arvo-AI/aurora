@@ -82,6 +82,11 @@ _WEBHOOK_SOURCE_DETAILS = {
         ("Project", "projectSlug"), ("Team", "teamSlug"), ("Metrics", "metrics"),
         ("Alert types", "alertTypes"), ("Observability URL", "incidentUrl"),
     ),
+    "rootly": (
+        ("Incident number", "incidentNumber"), ("Summary", "summary"), ("Severity", "severityName"),
+        ("Services", "services"), ("Functionalities", "functionalities"), ("Environments", "environments"),
+        ("Incident types", "incidentTypes"), ("Teams", "teams"), ("Incident URL", "incidentUrl"),
+    ),
 }
 
 

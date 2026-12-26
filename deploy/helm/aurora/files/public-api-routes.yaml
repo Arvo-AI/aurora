@@ -55,3 +55,4 @@ callbackPrefix:
   - /gcpmonitoring/webhook
   - /ocimonitoring/webhook
   - /vercel/webhook
+  - /rootly/webhook

@@ -80,16 +80,9 @@ def get_webhook_url(user_id):
 @vercel_bp.route("/webhook/<user_id>", methods=["POST"])
 def webhook(user_id: str):
     """Receive a delivery. No session: the signature is the credential."""
-    if not connection.valid_user_id(user_id):
-        return jsonify({"error": "user_id is required"}), 400
-    raw = connection.read_body(request.content_length, request.stream)
-    if raw is None:
-        return jsonify({"error": "Payload too large"}), 413
-    try:
-        secret = connection.secret_of(connection.stored(user_id, SOURCE))
-    except connection.StoreUnavailable:
-        # 503, not 401: Vercel retries, and the alert is not lost.
-        return jsonify(connection.unavailable(SOURCE)[0]), 503
+    raw, secret, refusal = connection.receive(user_id, SOURCE, request.content_length, request.stream)
+    if refusal:
+        return jsonify(refusal[0]), refusal[1]
     if not secret or not verify_webhook_signature(
         raw, request.headers.get(SIGNATURE_HEADER, ""), secret, digest="sha1",
     ):

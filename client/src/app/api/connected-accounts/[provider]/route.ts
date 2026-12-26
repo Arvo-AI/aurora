@@ -21,6 +21,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'ocimonitoring',
   'opsgenie',
   'rabbitmq',
+  'rootly',
   'sentry',
   'servicenow',
   'sharepoint',

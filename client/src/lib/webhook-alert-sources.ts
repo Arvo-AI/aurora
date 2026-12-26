@@ -3,7 +3,7 @@
 // has passed that check; with a secret and no delivery yet it is "waiting".
 // One setup page serves all of them; what differs is in this table.
 
-export type WebhookAlertSourceId = 'gcpmonitoring' | 'ocimonitoring' | 'vercel';
+export type WebhookAlertSourceId = 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'rootly';
 
 export interface WebhookAlertSource {
   id: WebhookAlertSourceId;
@@ -34,13 +34,13 @@ export interface WebhookAlertSource {
   // For a platform that does not deliver to a "webhook" with a secret the user
   // updates in place: how it delivers, what the create button makes, and what
   // to do on the platform after a rotate or a disconnect.
-  wording?: {
+  wording?: Partial<{
     delivers: string;
     create: string;
     intro: string;
     afterRotate: string;
     onDisconnect: string;
-  };
+  }>;
   // What an investigation reads from beyond the alert itself, and how it gets
   // access. 'token': an optional access token saved on this page. 'connector':
   // another connector, connected on the Connectors page.
@@ -170,6 +170,35 @@ export const WEBHOOK_ALERT_SOURCES: Record<WebhookAlertSourceId, WebhookAlertSou
       without:
         'Without a token, alerts still open incidents: Aurora investigates with the alert and your other connected tools, and the report says that Vercel itself was not checked.',
     },
+  },
+  rootly: {
+    id: 'rootly',
+    name: 'Rootly',
+    iconPath: '/rootly.svg',
+    tagline: 'Investigate Rootly incidents as they are created',
+    storageKey: 'isRootlyConnected',
+    stateEvent: 'rootlyStateChanged',
+    secret: 'pasted',
+    secretLabel: 'Signing secret',
+    steps: [
+      'In Rootly, open Settings, then Webhooks, and choose New Webhook.',
+      'Enter a name, and paste in the endpoint URL shown below.',
+      'Select the events incident.created, incident.resolved, incident.cancelled and incident.deleted, and incident.closed if it is listed. With none selected, Rootly sends every event; Aurora ignores the others.',
+      'Save the webhook. Rootly shows its signing secret once: copy it.',
+      'Paste it below as the signing secret and save it.',
+    ],
+    waitingTitle: 'Waiting for the first event',
+    firstRequest:
+      'Aurora connects when the first event from Rootly arrives. To check it now, create an incident in Rootly. You can also leave this page: Aurora keeps listening.',
+    afterNewSecret: 'Aurora connects again when the next event arrives.',
+    rejected:
+      'its signature did not match the signing secret saved here, so if it was a new incident, it was not opened in Aurora. Choose Replace signing secret and paste the webhook’s secret. If you no longer have it, regenerate it on the webhook’s edit form in Rootly.',
+    connectedNote:
+      'Private incidents never open in Aurora, because everyone in your organization can read incidents here.',
+    resolves:
+      'Aurora resolves the incident when it is resolved, closed, cancelled or deleted in Rootly. A mitigated incident stays open. Private, test, example, backfilled and scheduled incidents are ignored.',
+    docsUrl: 'https://docs.rootly.com/configuration/webhooks',
+    wording: { delivers: 'Rootly sends its incidents to a webhook.' },
   },
 };
 
