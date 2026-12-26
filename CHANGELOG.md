@@ -7,7 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.41] - 2026-12-26
+
+### Added
+- SQL Server connector. Add databases by host, port, database and login; the
+  connection is checked before it is saved and the password is kept in the
+  secrets backend. Each database has a timeout and a row limit. Aurora runs
+  only queries an admin has approved, by name, with parameter values bound
+  through `sp_executesql`: no tool takes SQL text, and a query must compile
+  before it is saved. Every run is written to the audit log (who, SQL,
+  parameters, database, outcome, duration, rows) and admins see it in a
+  query log on the page. Each database is its own access scope and can be
+  granted to a team. The server image now includes Microsoft's ODBC Driver 18.
+- Monitor checks (`MONITORING_VERSION=actions`). After a monitor has studied
+  what it watches, its run saves up to 25 checks: read-only commands and read
+  tool calls, each with the answer it gives while healthy. Aurora runs them
+  every 15 minutes with no model, and a check that gives a wrong answer
+  starts the monitor's run early. While the monitor has an incident open, a
+  check that reads healthy again starts one more run, so its OK can close the
+  incident. A monitor that runs every 15 minutes or more often gets no
+  checks. A monitor's row lists its checks and says why its latest run
+  started early. On by default: `MONITOR_CHECKS_ENABLED=false` turns it off,
+  and monitors then run on their schedule only. `MONITOR_CHECKS_MAX` (25,
+  from 1 to 50) is the most checks one monitor may have, and
+  `MONITOR_CHECKS_MAX_PER_ORG` (1000) the most across an organization's
+  monitors.
+- incident.io: Aurora can read what responders said on an incident's calls.
+  A new read-only tool reads the transcripts incident.io's Scribe captured,
+  oldest call first, and reads a long call in parts. The API key needs the
+  permission to view call sessions and their transcripts, listed as optional
+  on the connect page; without it Aurora says which permission to add.
+
 ### Changed
+- MCP tokens: only admins create them (before, editors could too). An admin
+  makes a token for themselves or for a member who is not an admin, and a
+  token made for a member acts as that member. A new token needs a note
+  saying what it is for and a lifetime: 30 days, 90 days (the default), a
+  year, or no expiry. Tokens can be rotated, and admins can change a token's
+  expiry. Members still see, rotate and revoke the tokens they hold, and
+  existing tokens keep working. Admins see every tool call and resource read
+  a token makes under Activity → MCP Tokens: what ran, the outcome and how
+  long it took, never arguments or results. Each token can make up to 120
+  calls a minute and 5,000 a day. A revoked or rotated secret is refused from
+  the next call; before, it could take up to 60 seconds.
 - Activity → History, the audit log and the agent's audit tools name Aurora,
   not a person, for runs nobody asked for: alert investigations, scheduled
   and incident-triggered actions, pull request risk reviews. The account
@@ -37,6 +79,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped, or when a model has to be asked in words to call a tool. A related
   alert also stays in view for the rest of the investigation. Before, the model
   was shown it once.
+
+### Security
+- An incident's run data (the agent's steps and tool output, the timeline and
+  the RCA findings) is read only from the incident's own organization.
+  Before, on an install with more than one organization, a signed-in user
+  who knew another organization's incident id could read it. Metrics queries
+  are scoped to the caller's organization.
+- Sign-in callbacks for Google Cloud, Slack and PagerDuty use a random
+  one-time state, kept per provider.
+- Approving a CloudWatch SNS topic needs the webhook URL Aurora issued. A
+  topic approved earlier keeps delivering to its older address.
+- Secrets cached in Redis are encrypted.
+- Azure discovery logs in to a folder of its own, and the login secret is no
+  longer on the command line.
+- Aurora's own tokens and bearer tokens are masked in command output.
+- Command rules and Ask mode are stricter about what one command may
+  contain, and Ask mode refuses options that change a command's endpoint or
+  identity.
+- The local exemption from rate limiting looks at the connection, not at a
+  header.
+- Directory, file and ssh arguments are quoted in shell commands.
+- Bump `semver` to 7.8.6 and 6.3.2, and `parse5` to 8.1.1.
 
 ## [1.5.40] - 2026-12-21
 
