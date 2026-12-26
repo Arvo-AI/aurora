@@ -195,6 +195,7 @@ def test_a_refused_pipeline_never_reaches_kubectl(monkeypatch):
     ("delete pod web", False), ("rollout restart deploy/web", False), ("exec web -- ls", False),
     ("get pods --server=https://elsewhere.example", False), ("logs web -fs https://elsewhere.example", False),
     ("get pods -l 'x --token=abc y' | wc -l", False), ("get secret db -o yaml", False), ("cluster-info dump", False),
+    ("cluster-info --warnings-as-errors dump --output-directory=/tmp/x", False), ("cluster-info -A 'dump'", False),
 ])
 def test_ask_mode_only_reads_a_cluster(monkeypatch, command, reads):
     import utils.auth.command_policy as policy

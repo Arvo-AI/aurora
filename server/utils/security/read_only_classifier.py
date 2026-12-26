@@ -647,7 +647,7 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
                            "command runs; put options last" % hidden)
     else:
         group_rejection = ''
-    listed_read, listed_rejection = _listed_read(positionals)
+    listed_read, listed_rejection = _listed_read(tokens, positionals)
     if group_index is not None and (executable, operation[group_index]) in GROUP_READ_ACTIONS:
         # The word after the group is the whole operation: it is a read when
         # it is one of the group's read actions (`history` is no read verb),
@@ -666,7 +666,7 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
     )
 
 
-def _listed_read(positionals: list[tuple[int, str]]) -> tuple[bool, str]:
+def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple[bool, str]:
     """Whether the command is one of READ_OPERATIONS, and why not when it only looks like one.
 
     The words must be next to each other in the command as typed. With an
@@ -681,8 +681,10 @@ def _listed_read(positionals: list[tuple[int, str]]) -> tuple[bool, str]:
     for read in READ_OPERATIONS:
         if anchored[:len(read)] != read:
             continue
-        if read[-1] == 'cluster-info' and len(anchored) > len(read):
-            return False, ''  # `cluster-info dump` copies every pod's logs, to files if asked
+        # `cluster-info dump` copies every pod's logs, to files if asked. After a
+        # switch, `dump` looks like the switch's value, so every token counts.
+        if read[-1] == 'cluster-info' and (len(anchored) > len(read) or 'dump' in tokens):
+            return False, ''
         indexes = [index for index, _ in positionals[start:start + len(read)]]
         if all(b == a + 1 for a, b in zip(indexes, indexes[1:])):
             return True, ''
