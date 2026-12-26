@@ -355,7 +355,7 @@ def _split_compound_command(compound: str) -> List[str]:
     if unsure:
         # Quotes may not mean here what the scan took them for, so what they
         # seem to hide counts as well. This can only refuse more.
-        joined = compound.replace("\\\n", "")
+        joined = "".join(piece for piece in re.findall(r"\\.|.", compound, re.DOTALL) if piece != "\\\n")
         commands += [p for p in map(str.strip, re.split(r"[;&|\n()`]", joined)) if re.search(r"\w", p)]
     return commands
 
@@ -373,8 +373,12 @@ def _split_arguments(command: str) -> List[str]:
     There a # starts no comment, a newline is a space, and `$(...)` or a
     backtick is text. So nothing is dropped, and nothing is pulled out of quotes.
     """
+    # A backslash-newline joins two lines, but in quotes the tool receives it as
+    # typed. There the newline can end an SQL comment, so it has to stay.
+    pieces = (match.group() for match in _ARGUMENT_RE.finditer(command))
+    joined = "".join(piece for piece in pieces if piece != "\\\n")
     parts: List[List[str]] = [[]]
-    for match in _ARGUMENT_RE.finditer(command.replace("\\\n", "")):
+    for match in _ARGUMENT_RE.finditer(joined):
         if match["operator"]:
             parts.append([])
         else:
@@ -429,6 +433,7 @@ def _scan_commands(
     dq = False
     braces = 0  # open ${
     brackets = 0  # open $[ or name[, which hold arithmetic
+    has_pattern = False  # whether a `[[` or `@(` came by, where a # can be plain text
     # How many case statements are open, for each open parenthesis.
     cases = [0]
     opens_case: Optional[bool] = None  # whether this segment does; None until known
@@ -488,7 +493,12 @@ def _scan_commands(
         if not dq and (c == "'" or two == "$'"):
             j = i + len(c if c == "'" else two)
             while j < n and text[j] != "'":
-                j += 2 if c == "$" and text[j] == "\\" else 1
+                if c == "$" and text[j] == "\\":
+                    if text[j + 1 : j + 2] == "'":
+                        unsure.append("$'")  # sh may be dash, where this quote closes it
+                    j += 2
+                else:
+                    j += 1
             buf.append(text[i : j + 1])
             i = j + 1
             continue
@@ -546,6 +556,8 @@ def _scan_commands(
         # reading them as such would hide the lines below it. Inside ${...} a #
         # is text.
         if c == "#" and not braces and (not buf or buf[-1] in _WORD_ENDS):
+            if has_pattern:
+                unsure.append("#")
             end = text.find("\n", i)
             i = n if end == -1 else end
             continue
@@ -558,6 +570,9 @@ def _scan_commands(
                 opens_case = bool(_BEFORE_CASE_RE.fullmatch("".join(buf[:-4]).lstrip(_BLANKS)))
             if not opens_case:
                 unsure.append("case")  # `time case a in` opens one too
+
+        if c == "[" and buf[-1:] == ["["] or c == "(" and buf and buf[-1] in "?*+@!":
+            has_pattern = True
 
         if c == "(":
             if two == "((":

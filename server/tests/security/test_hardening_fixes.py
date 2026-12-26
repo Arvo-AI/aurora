@@ -274,6 +274,13 @@ def test_ask_mode_storage_reads_act_as_the_connections_own_account(monkeypatch, 
     """echo "$(( '$(rm x)' ))\"""", "(( '$(rm x)' ))", "echo $[ '$(rm x)' ]", "a['$(rm x)']=1",
     'echo "${v:-" #"}"; rm x', """echo "${v:-"'$(rm x)'"}\"""",
     'echo "$((1 + $(rm x)))"', 'echo "$(( 1 # $(rm x)\n))"', "echo $((echo a); rm x)", 'echo "$((1+2))"; rm x',
+    # dash reads $'...' as a $ and a plain '...', so the escaped quote closes it.
+    "echo $'\\'; rm x; echo ''", "echo $'a\\' && rm x; echo ''",
+    # In a [[ ]] pattern a # is text.
+    "[[ a =~ ( #) ]]; rm x", "[[ a =~ b| #c ]]; rm x", "[\\\n[ a =~ ( #) ]]; rm x", "[[ a && b =~ ( #) ]]; rm x",
+    "[[ a =~ (b|( #)) ]]; rm x", "shopt -s extglob\necho @( #); rm x",
+    # An escaped backslash does not join two lines.
+    "echo $'a\\' $'\\\\'\\\\\nrm x",
 ])
 def test_a_second_command_is_judged_on_its_own(command):
     from utils.auth.command_policy import _split_compound_command
@@ -283,6 +290,7 @@ def test_a_second_command_is_judged_on_its_own(command):
 @pytest.mark.parametrize("command", [
     "kubectl get pods 2>&1", "kubectl get pods &> out", "kubectl get pods >& out",
     "echo 'a\nb'", "echo 'case $(literal)'", 'echo "$((1+2))"', "echo $(( (1+2) * 3 ))", "curl 'http://h/?a=1&b=2'", "echo a#b",
+    "echo $'a\\tb'", "[[ a =~ b#c ]]",
 ])
 def test_one_command_stays_one(command):
     from utils.auth.command_policy import _split_compound_command
@@ -494,6 +502,55 @@ def test_azure_discovery_stops_without_a_full_login(monkeypatch):
     assert result["nodes"] == []
 
 
+def _azure_node(azure_type, name):
+    return {"name": name, "metadata": {"azure_type": azure_type, "resource_group": "rg"}}
+
+
+def test_azure_enrichment_logs_in_for_itself(monkeypatch):
+    from services.discovery.enrichment import azure_enrichment
+    from services.discovery.providers import azure_asset_discovery as mod
+    monkeypatch.setenv("POSTGRES_PASSWORD", "server-secret")
+    calls, logged_in = [], set()
+
+    def run(cmd, env=None, input=None, **_kwargs):
+        folder = env["AZURE_CONFIG_DIR"]
+        calls.append((cmd, env))
+        if cmd[:2] == ["az", "login"]:
+            assert input == "s3cret"
+            logged_in.add(folder)
+        elif folder not in logged_in or not os.path.exists(folder):
+            return SimpleNamespace(stdout="", stderr="Please run 'az login'", returncode=1)
+        return SimpleNamespace(stdout=json.dumps([{"name": "one"}]), stderr="", returncode=0)
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    mod._query_resource_graph(_AZURE, ["sub"])
+    first = calls[0][1]["AZURE_CONFIG_DIR"]
+    calls.clear()
+    result = azure_enrichment.enrich("u", [
+        _azure_node("Microsoft.Network/networkSecurityGroups", "nsg1"),
+        _azure_node("Microsoft.Web/sites", "app1"), _azure_node("Microsoft.Network/dnsZones", "zone1"),
+    ], _AZURE)
+    assert result["errors"] == []
+    assert result["enrichment_data"]["nsg_rules"] == {"nsg1": [{"name": "one"}]}
+    assert result["enrichment_data"]["app_settings"] == {"app1": [{"name": "one"}]}
+    assert [r["_zone_name"] for r in result["enrichment_data"]["dns_records"]] == ["zone1"]
+    assert sum(cmd[:2] == ["az", "login"] for cmd, _ in calls) == 1
+    folders = {env["AZURE_CONFIG_DIR"] for _, env in calls}
+    assert len(folders) == 1 and first not in folders
+    assert not any(os.path.exists(folder) for folder in folders)
+    assert all("s3cret" not in shlex.join(cmd) and "s3cret" not in env.values()
+               and "POSTGRES_PASSWORD" not in env for cmd, env in calls)
+
+
+def test_azure_enrichment_does_not_log_in_when_there_is_nothing_to_fetch(monkeypatch):
+    from services.discovery.enrichment import azure_enrichment
+    from services.discovery.providers import azure_asset_discovery as mod
+    ran = []
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **_k: ran.append(cmd))
+    result = azure_enrichment.enrich("u", [_azure_node("Microsoft.Storage/storageAccounts", "s")], _AZURE)
+    assert ran == [] and result["errors"] == []
+
+
 # --- Failed sign-ins and slow input -----------------------------------------
 
 def test_an_older_release_never_reads_an_encrypted_entry(monkeypatch):
@@ -538,6 +595,10 @@ def org_rules(monkeypatch):
     return use
 
 
+def test_an_escaped_quote_alone_is_not_refused(org_rules):
+    assert org_rules(allow=[r"^echo\b"])("echo $'it\\'s'", shell=True)
+
+
 def test_a_deny_rule_sees_arguments_after_a_hash(org_rules):
     allowed = org_rules(deny=[r"--bucket\s+restricted-bucket\b"])
     command = "aws s3api list-objects-v2 --prefix # --bucket restricted-bucket"
@@ -553,6 +614,18 @@ def test_text_in_quotes_is_not_judged_as_a_command_when_no_shell_runs_it(org_rul
     assert not allowed(command, shell=True)
     assert not allowed("kubectl get pods && kubectl delete pod x", shell=False)
     assert not allowed("kubectl get pods; kubectl delete pod x", shell=False)
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("write", ["DROP TABLE d.t", "DELETE FROM d.t WHERE true"])
+def test_a_line_break_in_a_quoted_query_ends_its_comment(org_rules, quote, write):
+    allowed = org_rules(allow=[r"^bq query\b"])
+    query = f"SELECT 1 -- \\\n; {write}"
+    command = f"bq query {quote}{query}{quote}"
+    assert shlex.split(command)[2] == query, "what cloud_exec passes to bq"
+    assert not allowed(command, shell=False)
+    assert allowed(f"bq query {quote}SELECT 1 \\\n-- note{quote}", shell=False)
+    assert allowed("bq query \\\n  --nouse_legacy_sql 'SELECT 1'", shell=False)
 
 
 @pytest.mark.parametrize("module, tool", [

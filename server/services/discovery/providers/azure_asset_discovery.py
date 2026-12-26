@@ -11,6 +11,7 @@ import logging
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 
 from services.discovery.resource_mapper import map_azure_resource
 from utils.db.connection_utils import get_all_user_connections
@@ -169,16 +170,25 @@ def _query_resource_graph(credentials, subscription_ids=None):
     batches = [subs[i:i + _SUBSCRIPTION_BATCH_SIZE]
                for i in range(0, len(subs), _SUBSCRIPTION_BATCH_SIZE)] or [[]]
 
-    # The login lives in a folder of its own, so two discoveries running at once
-    # cannot read each other's tenant, and it is gone when this one ends.
-    with tempfile.TemporaryDirectory(prefix="aurora-az-discovery-") as config_dir:
-        env = _az_env(config_dir)
-        # Azure CLI requires an explicit login — env vars alone are not enough.
-        _az_login(credentials, env)
+    with private_login(credentials) as env:
         resources = []
         for batch in batches:
             resources.extend(_query_batch(batch, env))
     return resources
+
+
+@contextmanager
+def private_login(credentials):
+    """Log in to Azure in a folder of its own, and yield the environment for `az`.
+
+    Two discoveries running at once cannot read each other's tenant, and the
+    login is gone at the end. So each step that calls `az` needs one.
+    """
+    with tempfile.TemporaryDirectory(prefix="aurora-az-discovery-") as config_dir:
+        env = _az_env(config_dir)
+        # Azure CLI requires an explicit login — env vars alone are not enough.
+        _az_login(credentials, env)
+        yield env
 
 
 def _az_env(config_dir):
