@@ -5,6 +5,8 @@ run covers every connected platform, and the platform registries stay in step.""
 from dataclasses import replace
 from unittest.mock import patch
 
+import pytest
+
 from services.channels import registry as channel_registry
 from services.memory import PLATFORM_MEMORY_IDENTITIES, PlatformMemoryIdentity
 from services.memory.platform_memory import PLATFORM_MEMORY_SPECS
@@ -26,13 +28,13 @@ OTHER = tr.PlatformRoutingSpec(
 OTHER_IDENTITY = PlatformMemoryIdentity("other", "context", "Other", frozenset({"other"}))
 
 
-def _dispatch(fn, *, slack_connected=True, source_type="datadog"):
+def _dispatch(fn, *, slack_connected=True, source_type="datadog", **incident):
     with patch("chat.backend.agent.tools.slack_tool.is_slack_connected", return_value=slack_connected), \
          patch("services.memory.incident_index.read_index", return_value=""), \
          patch("chat.background.task.create_background_chat_session", return_value="sess-1") as sess, \
          patch("chat.background.task.is_background_chat_allowed", return_value=True), \
          patch("chat.background.task.run_background_chat") as run_mock:
-        result = fn("u1", standalone_incident(source_type=source_type))
+        result = fn("u1", standalone_incident(source_type=source_type, **incident))
     return result, run_mock, sess
 
 
@@ -126,6 +128,23 @@ def test_provider_thread_sources_can_still_route_to_slack_and_teams():
             assert "original provider alert thread separately in every Slack channel" in kwargs["initial_message"]
             assert "post_teams_message" in kwargs["initial_message"]
             assert "post_slack_message" in kwargs["initial_message"]
+
+
+@pytest.mark.parametrize("alert_metadata, may_use_aws", [
+    ({"access_as": "general_viewer"}, False), ({}, True), (None, True)])
+def test_the_routing_run_keeps_the_limit_of_the_investigation(monkeypatch, alert_metadata, may_use_aws):
+    """It posts about an investigation limited to what any viewer may use, so it is limited too."""
+    from utils.auth import connector_access as ca
+
+    monkeypatch.setattr(ca, "load_grants", lambda _uid: [ca.Grant("aws", "", "", "admin")])
+    monkeypatch.setattr(ca, "load_team_grants", lambda _uid, _team: [])
+    _, run_mock, sess = _dispatch(tr.trigger_team_routing_agent, alert_metadata=alert_metadata)
+
+    meta = run_mock.delay.call_args.kwargs["trigger_metadata"]
+    assert sess.call_args.kwargs["trigger_metadata"] == meta
+    with ca.pin_run_access("u1", meta):
+        assert ca.may_use("u1", "aws") is may_use_aws
+        assert ca.may_use("u1", "slack") is True  # it can still post
 
 
 def test_the_text_section_is_added_only_when_the_text_is_held():

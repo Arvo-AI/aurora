@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from uuid import UUID
 
 from celery_config import celery_app
@@ -566,6 +566,7 @@ def _fetch_incident_basics(incident_id: str, user_id: str) -> Optional[Dict[str,
                     "triggered_at": triggered_at,
                     "correlated_alert_count": correlated_alert_count or 0,
                     "source_observations": _source_observations(source_type, metadata or {}),
+                    "access_as": (metadata or {}).get("access_as"),
                     "resolved": incident_status == "resolved",
                     "resolved_at": iso_utc(resolved_at) if incident_status == "resolved" else None,
                     # The report describes the incident as it was now. A resolve
@@ -880,6 +881,19 @@ def generate_incident_summary(
         }
 
 
+def _connector_limit(sent: Optional[str], saved: Optional[str], is_rca: bool) -> Optional[str]:
+    """The limit saved on the incident is the RCA's. A follow-up has its own, or none."""
+    return sent or (saved if is_rca else None)
+
+
+def _limited(owner_id: str, access_as: Optional[str], work: Callable, /, **arguments):
+    """Do work that can use connectors, with the connector limit of the run it follows."""
+    from utils.auth.connector_access import pin_sender_access
+
+    with pin_sender_access(owner_id, access_as):
+        return work(**arguments)
+
+
 @celery_app.task(
     bind=True,
     name="chat.background.generate_incident_summary_from_chat",
@@ -902,6 +916,7 @@ def generate_incident_summary_from_chat(
     unfinished_reason: Optional[str] = None,
     include_recorded_steps: bool = False,
     finishes_rca: bool = False,
+    access_as: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Regenerate incident summary after RCA using the RCA chat transcript with citations.
 
@@ -913,6 +928,11 @@ def generate_incident_summary_from_chat(
     include_recorded_steps: also cite every tool call recorded for the
     incident, not only those in this session's context. Set for a continuation,
     whose context holds only its own run.
+
+    access_as: the run's own limit on connectors. What uses connectors here,
+    the recommendations and the recurrence check, keeps it. Without one, the
+    limit saved on the incident counts for the RCA itself (a stopped one does
+    not send it), not for a follow-up, which has the access of who asked.
 
     unfinished_reason: set when the RCA was stopped before it finished
     (a key of UNFINISHED_REASONS). The summary then covers the partial evidence
@@ -958,6 +978,7 @@ def generate_incident_summary_from_chat(
                 f"{_LOG_PREFIX} Incident {incident_id} not found; skipping chat-based summary"
             )
             return {"incident_id": incident_id, "status": "not_found"}
+        access_as = _connector_limit(access_as, basics["access_as"], finishes_rca or stopped_early)
 
         prior_reason, continuations = _read_unfinished_state(incident_id, user_id)
         plan = _plan_summary(unfinished_reason, finishes_rca, prior_reason, continuations)
@@ -1083,7 +1104,8 @@ def generate_incident_summary_from_chat(
         try:
             trace_citations = used_citations if used_citations else all_citations
             if trace_citations:
-                suggestions = generate_recommendations(
+                suggestions = _limited(
+                    user_id, access_as, generate_recommendations,
                     incident_id=incident_id,
                     citations=trace_citations,
                     agent_reasoning=agent_reasoning or "",
@@ -1147,7 +1169,8 @@ def generate_incident_summary_from_chat(
             }
         try:
             from services.correlation.recurrence_agent import run_recurrence_check
-            recurrence_outcome = run_recurrence_check(
+            recurrence_outcome = _limited(
+                user_id, access_as, run_recurrence_check,
                 incident_id=incident_id,
                 user_id=user_id,
                 session_id=session_id,

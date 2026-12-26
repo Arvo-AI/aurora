@@ -465,3 +465,48 @@ def test_an_unreadable_unfinished_state_raises_so_the_summary_retries(monkeypatc
     monkeypatch.setattr(summarization, "db_pool", pool)
     with pytest.raises(RuntimeError):
         summarization._read_unfinished_state(INCIDENT, USER)
+
+
+@pytest.mark.parametrize("access_as, roles", [("general_viewer", ["viewer"]), (None, None)])
+def test_work_after_a_run_keeps_the_runs_connector_limit(monkeypatch, access_as, roles):
+    """The recommendations and the recurrence check run in a task that did not inherit it."""
+    from utils.auth import connector_access
+
+    monkeypatch.setattr(connector_access, "load_grants", lambda _u: [])
+    assert summarization._limited(USER, access_as, lambda user_id: (user_id, connector_access.pinned_roles()),
+                                  user_id=USER) == (USER, roles)
+    assert connector_access.pinned_roles() is None
+
+
+@pytest.mark.parametrize("sent, is_rca, limit", [
+    (None, True, "general_viewer"),  # the RCA, finished or stopped early
+    (None, False, None),  # a follow-up by someone with their own access
+    ("general_viewer", False, "general_viewer"),  # a follow-up by a Slack guest
+])
+def test_only_the_rca_takes_the_limit_saved_on_the_incident(sent, is_rca, limit):
+    assert summarization._connector_limit(sent, "general_viewer", is_rca) == limit
+
+
+@pytest.mark.parametrize("metadata, sent", [
+    ({"access_as": "general_viewer"}, {"access_as": "general_viewer"}),
+    ({"access_as": "aurora"}, {}),
+    ({"source": "chat"}, {}),
+    (None, {}),
+])
+def test_only_a_limited_run_sends_its_limit_to_the_summary(metadata, sent):
+    """A worker still on the previous version does not know the argument."""
+    from chat.background import task
+
+    assert task._connector_limit(metadata) == sent
+
+
+@pytest.mark.parametrize("metadata, access_as", [({"access_as": "general_viewer"}, "general_viewer"), (None, None)])
+def test_the_summary_reads_the_limit_saved_on_the_incident(monkeypatch, metadata, access_as):
+    """A run that was stopped early does not send its limit along."""
+    pool = MagicMock()
+    cursor = pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("chat", "t", "high", "api", None, 0, metadata, "analyzed", None, None)
+    monkeypatch.setattr(summarization, "db_pool", pool)
+    monkeypatch.setattr(summarization, "set_rls_context", lambda *_a, **_k: "org")
+
+    assert summarization._fetch_incident_basics(INCIDENT, USER)["access_as"] == access_as

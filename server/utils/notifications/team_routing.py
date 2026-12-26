@@ -419,7 +419,8 @@ def _monitor_rail(monitor: Optional[Dict[str, Any]]) -> List[Any]:
     return [monitor.get("name"), monitor.get("instructions"), monitor.get("maker_name")]
 
 
-def _routing_trigger_metadata(incident_id: Any, monitor: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _routing_trigger_metadata(incident_id: Any, monitor: Optional[Dict[str, Any]],
+                              access_as: Optional[str] = None) -> Dict[str, Any]:
     trigger_metadata = {
         # NOT a platform's own source (e.g. "slack") — that would make
         # run_background_chat post the agent's final reply back to a source
@@ -431,6 +432,9 @@ def _routing_trigger_metadata(incident_id: Any, monitor: Optional[Dict[str, Any]
     if monitor:
         # post_slack_message refuses broadcast mentions (<!channel>, <!here>) in this run.
         trigger_metadata["monitor"] = True
+    if access_as == "general_viewer":
+        # The investigation was limited to what any viewer may use, and this run posts about it.
+        trigger_metadata["access_as"] = access_as
     return trigger_metadata
 
 
@@ -530,7 +534,8 @@ def trigger_team_routing_agent(user_id: str, incident_data: Dict[str, Any], text
                                + (["Text"] if text_people else [])
                                + (["Laptop"] if laptop_people else []))
         title = f"{platforms} routing: {(incident_data.get('alert_title') or 'incident')[:60]}"
-        trigger_metadata = _routing_trigger_metadata(incident_id, monitor)
+        trigger_metadata = _routing_trigger_metadata(
+            incident_id, monitor, (incident_data.get("alert_metadata") or {}).get("access_as"))
         session_id = create_background_chat_session(
             user_id=user_id,
             title=title,

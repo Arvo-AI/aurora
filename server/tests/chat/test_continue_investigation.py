@@ -88,9 +88,9 @@ def db(monkeypatch):
     return state
 
 
-def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION):
+def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION, access_as=None):
     return (OWNER, session, aurora_status, status, reason, used, "Root cause not determined. Not Checked: db.",
-            "High 5xx rate on checkout")
+            "High 5xx rate on checkout", access_as)
 
 
 def _sql(state):
@@ -126,6 +126,24 @@ def test_an_unfinished_rca_is_continued_in_its_own_session(db):
     # The stopped run's session is reopened, so the heartbeat keeps the continuation alive.
     assert any("UPDATE chat_sessions" in s and "status = 'in_progress'" in s and "heartbeat_at = NULL" in s
                for s in sql)
+
+
+@pytest.mark.parametrize("access_as, may_use_aws", [("general_viewer", False), (None, True)])
+def test_an_rca_limited_to_a_general_viewer_stays_limited_when_continued(db, monkeypatch, access_as, may_use_aws):
+    from utils.auth import connector_access as ca
+
+    monkeypatch.setattr(ca, "load_grants", lambda _uid: [ca.Grant("aws", "", "", "admin")])
+    monkeypatch.setattr(ca, "load_team_rules", lambda _uid: (set(), []))
+    monkeypatch.setattr(ca, "_roles_for", lambda _uid: ["admin"])
+    db.pool(_row(access_as=access_as))
+    continue_investigation(INCIDENT, CLICKER, "org-1")
+
+    job = db.enqueued[0]
+    assert job["trigger_metadata"].get("access_as") == access_as
+    # The owner is an admin; the continued run gets an admin-only connector only if the RCA had it.
+    with ca.pin_run_access(job["user_id"], job["trigger_metadata"]):
+        assert ca.may_use(OWNER, "aws") is may_use_aws
+        assert ca.may_use(OWNER, "github") is True
 
 
 @pytest.mark.parametrize("row, words, status", [

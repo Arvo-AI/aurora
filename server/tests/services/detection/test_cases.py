@@ -107,11 +107,17 @@ def test_a_case_opened_on_a_later_try_still_says_who_ran_the_check(monkeypatch, 
 def test_an_incident_confirmed_from_a_chat_report_is_auroras(monkeypatch):
     from chat.backend.agent.tools import trigger_rca_tool
     from services.detection import chat_intake
+    from utils.auth import connector_access
 
-    rca = MagicMock(return_value='{"incident_id": "i1"}')
+    seen = []
+    rca = MagicMock(side_effect=lambda **_k: seen.append(connector_access.pinned_roles()) or '{"incident_id": "i1"}')
     monkeypatch.setattr(trigger_rca_tool, "trigger_rca", rca)
+    monkeypatch.setattr(connector_access, "load_grants", lambda _uid: [])
     assert chat_intake.open_incident({"id": "r1", "claim": "checkout is slow"}, "u1", "o1", "", "", "", "") == "i1"
     assert rca.call_args.kwargs["by_aurora"] is True
+    # A retry opens it outside the look, where nothing else limits it.
+    assert seen == [["viewer"]]
+    assert connector_access.pinned_roles() is None
 
 
 @pytest.mark.parametrize("run, internal, by_aurora", [
@@ -138,3 +144,16 @@ def test_an_incident_the_agent_opens_belongs_to_who_started_its_run(monkeypatch,
 
     trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
     assert json.loads(cur.execute.call_args.args[1][-1])["by_aurora"] is by_aurora
+    assert "access_as" not in _incident_metadata(cur)
+
+    # A guest's limit is kept on the incident, where a continuation reads it.
+    from utils.auth import connector_access
+    monkeypatch.setattr(connector_access, "load_grants", lambda _uid: [])
+    with connector_access.pin_sender_access("u1", "general_viewer"):
+        trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
+    assert _incident_metadata(cur)["access_as"] == "general_viewer"
+
+
+def _incident_metadata(cur):
+    insert = [c.args[1] for c in cur.execute.call_args_list if "INSERT INTO incidents" in c.args[0]][-1]
+    return json.loads(insert[-1])

@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Organization → Access, under "Aurora". Runs a person asks for still use that
   person's access. Actions, monitors and monitor questions keep the access of
   the account they run on, since a person writes what they do.
+- When Aurora looks into something said in a Slack channel without being
+  mentioned, it uses only the connectors any viewer in the organization can
+  use, since its answer can be read by everyone in the channel. An incident
+  it opens from there is investigated with the same access, also when someone
+  continues that investigation, and so is the run that tells the right team.
 
 ### Fixed
 - A new monitor gets its checks again on Claude models that refuse a changed
