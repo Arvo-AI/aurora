@@ -63,10 +63,11 @@ _AURORA_RULES = (
         allowlist=(),
         stopwords=(),
     ),
-    # A digit (above, or a capital) is required so prose ("bearer authentication-configuration") stays.
+    # A digit, or a capital right after a small letter, is required so prose
+    # ("bearer authentication-configuration") stays.
     Rule(
         id="bearer-token",
-        regex=re.compile(r"(?i)\bbearer[ \t]+(?=[a-z._~+/=-]*[0-9])([a-z0-9._~+/=-]{20,})"),
+        regex=re.compile(r"\b(?i:bearer)[ \t]+(?=[A-Za-z._~+/=-]*(?:[0-9]|[a-z][A-Z]))([A-Za-z0-9._~+/=-]{20,})"),
         keywords=("bearer",),
         entropy_min=3.0,
         allowlist=(),
@@ -120,12 +121,13 @@ def _shannon_entropy(s: str) -> float:
 def _looks_random(value: str, rule: Rule) -> bool:
     """Whether *value* is random enough for *rule*.
 
-    Our rules also read it 40 characters at a time, so plain text stuck to a
-    token does not water it down.
+    Our rules also read it 20 characters at a time, the shortest token they
+    know, so plain text stuck to a token does not water it down. The pieces
+    overlap, so a token lies mostly inside one of them wherever it starts.
     """
     pieces = [value]
     if rule in _AURORA_RULES:
-        pieces += (value[i : i + 40] for i in range(0, len(value), 40))
+        pieces += (value[i : i + 20] for i in range(0, len(value), 10))
     return any(_shannon_entropy(piece) >= rule.entropy_min for piece in pieces)
 
 

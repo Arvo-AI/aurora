@@ -264,7 +264,7 @@ class SecretRefManager:
                         token_data["role_arn"] = role_arn
                     if external_id_secret_ref:
                         try:
-                            external_id = self.get_secret(external_id_secret_ref)
+                            external_id = (self.backend if fresh else self).get_secret(external_id_secret_ref)
                             if external_id:
                                 token_data["external_id"] = external_id
                         except Exception as e:

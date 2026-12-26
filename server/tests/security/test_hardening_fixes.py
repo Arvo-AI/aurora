@@ -778,3 +778,33 @@ def test_a_known_example_string_stuck_to_a_token_does_not_uncover_it():
     from utils.security.output_redaction import redact
     for token in (f"aurora_mcp_{_BODY}", f"Bearer {_BODY}"):
         assert _BODY not in redact(token + "abcdefghijklmnopqrstuvwxyz")[0]
+
+
+@pytest.mark.parametrize("before", range(0, 45, 3))
+@pytest.mark.parametrize("token", ["ABCDEFGH1JKLMNOPQRST", "x7Qm2ZxQ9mTz4KqW7bTq"])
+def test_a_short_token_is_masked_wherever_plain_text_puts_it(before, token):
+    from utils.security.output_redaction import redact
+    assert token not in redact("Bearer " + "a" * before + token + "a" * 500)[0]
+
+
+def test_a_bearer_token_without_a_digit_is_masked():
+    from utils.security.output_redaction import redact
+    for scheme in ("Bearer", "bearer", "BEARER"):
+        assert redact(f"{scheme} AbCdEfGhIjKlMnOpQrStUvWx")[0] == f"{scheme} [REDACTED:bearer-token]"
+    for prose in ("Bearer Authentication-Configuration", "bearer authentication-configuration-reference",
+                  "BEARER AUTHENTICATION-CONFIGURATION"):
+        assert redact(prose) == (prose, [])
+
+
+def test_a_fresh_aws_read_skips_the_cache_for_the_external_id_too(monkeypatch):
+    from utils.secrets import secret_ref_utils as refs
+    db = MagicMock()
+    db.cursor.return_value.fetchone.return_value = ("ref", "arn:role", "ext-ref")
+    monkeypatch.setattr(refs, "connect_to_db_as_admin", lambda: db)
+    monkeypatch.setattr(refs, "resolve_org", lambda u: VICTIM)
+    monkeypatch.setattr(refs, "set_rls_context", lambda *a, **k: "org")
+    monkeypatch.setattr(refs, "get_cached_secret", {"ref": "{}", "ext-ref": "old"}.get)
+    manager = refs.SecretRefManager()
+    manager._backend = SimpleNamespace(get_secret={"ref": "{}", "ext-ref": "new"}.get)
+    assert manager.get_user_token_data(VICTIM, "aws")["external_id"] == "old"
+    assert manager.get_user_token_data(VICTIM, "aws", fresh=True)["external_id"] == "new"
