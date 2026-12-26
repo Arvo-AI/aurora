@@ -6,6 +6,7 @@ Pulls from three data sources:
   - incident_thoughts: agent reasoning steps
   - llm_usage_tracking: LLM calls with token counts, costs, response times
 """
+from utils.auth.viewer_run import may_read_incident_run
 import json
 import logging
 import time
@@ -86,7 +87,10 @@ def incident_timeline(user_id, incident_id):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cur:
-                set_rls_context(cur, conn, user_id, log_prefix="[TIMELINE]")
+                set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix="[TIMELINE]")
+
+                if not may_read_incident_run(cur, user_id, org_id, incident_id):
+                    return jsonify({"error": "Incident not found"}), 404
 
                 cur.execute(steps_query, (incident_id,))
                 steps = [dict(zip([d[0] for d in cur.description], row)) for row in cur.fetchall()]

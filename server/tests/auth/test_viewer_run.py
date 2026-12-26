@@ -1,3 +1,5 @@
+import pytest
+
 from utils.auth.connector_access import Access, pin_sender_access
 from utils.auth.viewer_run import (
     flag_enabled,
@@ -286,3 +288,100 @@ def test_only_a_real_refusal_is_coded_as_denied(monkeypatch):
     assert memory_edit_refusal("uid", "")[0] == MEMORY_ORG_UNKNOWN
     monkeypatch.setattr("utils.auth.enforcer.get_user_roles_in_org", lambda _uid, _org: [])
     assert memory_edit_refusal("uid", "org")[0] == MEMORY_EDIT_DENIED
+
+
+
+# ---------------------------------------------------------------------------
+# may_read_incident_run — the cross-org gate for incident run data.
+# incident_thoughts / incident_citations have no row-level security, so an
+# endpoint that selects them by incident_id alone leaks them across orgs. The
+# gate resolves the incident in the caller's own org first, then applies
+# History's rule (may_read_chat) for the incident-linked run.
+# ---------------------------------------------------------------------------
+
+class _IncidentsTable:
+    """A one-row ``incidents`` table for the gate's lookup. The row exists in
+    ``INCIDENT_ORG`` only. A query that filters on org_id returns it only when
+    the bound org matches; a query that dropped the org predicate returns it for
+    any caller — which must make the cross-org test fail, so the test genuinely
+    depends on the tenant boundary rather than on a fixture hard-wired to None.
+    """
+
+    INCIDENT_ID = "inc-1"
+    INCIDENT_ORG = "org-v"
+
+    def __init__(self, *, raises=False):
+        self._raises = raises
+        self._result = None
+        self.executed = []
+
+    def execute(self, sql, params=None):
+        if self._raises:
+            raise RuntimeError("db down")
+        self.executed.append((sql, params))
+        params = tuple(params or ())
+        incident_id = params[0] if len(params) >= 1 else None
+        match = incident_id == self.INCIDENT_ID
+        if "org_id" in sql:  # the gate's predicate is present
+            org_id = params[1] if len(params) >= 2 else None
+            match = match and org_id == self.INCIDENT_ORG
+        self._result = (1,) if match else None
+
+    def fetchone(self):
+        return self._result
+
+
+def test_incident_run_gate_blocks_a_caller_from_another_org(monkeypatch):
+    from utils.auth import viewer_run
+
+    called = []
+    monkeypatch.setattr(viewer_run, "may_read_chat",
+                        lambda *a, **k: called.append(a) or True)
+    cur = _IncidentsTable()  # the incident lives in "org-v"
+    assert viewer_run.may_read_incident_run(cur, "uid", "other-org", "inc-1") is False
+    # The gate must have scoped the lookup to the caller's org, by both the
+    # predicate and the bound parameters — not matched on incident_id alone.
+    sql, params = cur.executed[-1]
+    assert "org_id = %s" in sql
+    assert params == ("inc-1", "other-org")
+    # History is never consulted once the org check fails.
+    assert called == []
+
+
+def test_incident_run_gate_defers_to_history_for_a_same_org_caller(monkeypatch):
+    from utils.auth import viewer_run
+
+    seen = {}
+
+    def _spy(user_id, org_id, owner_id, incident_linked, action_run):
+        seen.update(dict(user_id=user_id, org_id=org_id, owner_id=owner_id,
+                         incident_linked=incident_linked, action_run=action_run))
+        return True
+
+    monkeypatch.setattr(viewer_run, "may_read_chat", _spy)
+    cur = _IncidentsTable()
+    assert viewer_run.may_read_incident_run(cur, "uid", "org-v", "inc-1") is True
+    # Treated as an incident-linked run, exactly as History treats one.
+    assert seen == dict(user_id="uid", org_id="org-v", owner_id=None,
+                        incident_linked=True, action_run=False)
+
+
+def test_incident_run_gate_honours_a_history_denial(monkeypatch):
+    from utils.auth import viewer_run
+    monkeypatch.setattr(viewer_run, "may_read_chat", lambda *a, **k: False)
+    cur = _IncidentsTable()  # same-org incident resolves, but History says no
+    assert viewer_run.may_read_incident_run(cur, "uid", "org-v", "inc-1") is False
+
+
+def test_incident_run_gate_fails_closed_on_missing_args(monkeypatch):
+    from utils.auth import viewer_run
+    monkeypatch.setattr(viewer_run, "may_read_chat", lambda *a, **k: True)
+    assert viewer_run.may_read_incident_run(_IncidentsTable(), "", "org-v", "inc-1") is False
+    assert viewer_run.may_read_incident_run(_IncidentsTable(), "uid", "", "inc-1") is False
+    assert viewer_run.may_read_incident_run(_IncidentsTable(), "uid", "org-v", "") is False
+
+
+def test_incident_run_gate_does_not_report_a_failed_lookup_as_missing():
+    from utils.auth import viewer_run
+    with pytest.raises(RuntimeError):
+        viewer_run.may_read_incident_run(_IncidentsTable(raises=True), "uid", "org-v", "inc-1")

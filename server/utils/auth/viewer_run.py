@@ -208,6 +208,33 @@ def may_read_chat(user_id: str, org_id: str, owner_id, incident_linked: bool, ac
     return may_audit_chats(user_id, org_id)
 
 
+def may_read_incident_run(cursor, user_id: str, org_id: str, incident_id: str) -> bool:
+    """Whether this person may read one incident's run data: the agent's
+    reasoning, tool output and execution steps.
+
+    ``incident_thoughts`` and ``incident_citations`` carry no row-level security,
+    so an endpoint that selects them by ``incident_id`` alone hands them to any
+    signed-in user who knows the id, across orgs. This gate mirrors History
+    (``may_read_chat``): the run follows its incident, which the incident page
+    already shows to ``incidents:read`` members of the incident's own org. A
+    caller in another org never resolves the incident, so this returns False and
+    the route answers 404. A failed lookup raises, so the route answers 500 rather
+    than "not found". Expects the caller's RLS context to be set on ``cursor``.
+    """
+    if not user_id or not org_id or not incident_id:
+        return False
+    cursor.execute(
+        "SELECT 1 FROM incidents WHERE id = %s AND org_id = %s",
+        (incident_id, org_id),
+    )
+    if cursor.fetchone() is None:
+        return False
+    # The run is an incident-linked chat; apply History's rule for one. There is
+    # no single owner for a run, and incident_linked=True makes may_read_chat
+    # decide on incidents:read, which this route's decorator already requires.
+    return may_read_chat(user_id, org_id, None, True, False)
+
+
 def _viewer_allowed(user_id: str, org_id: str, org_flag) -> bool:
     if not user_id or not org_id:
         return _DEFAULT
