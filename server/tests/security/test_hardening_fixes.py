@@ -279,6 +279,8 @@ def test_ask_mode_storage_reads_act_as_the_connections_own_account(monkeypatch, 
     # In a [[ ]] pattern a # is text.
     "[[ a =~ ( #) ]]; rm x", "[[ a =~ b| #c ]]; rm x", "[\\\n[ a =~ ( #) ]]; rm x", "[[ a && b =~ ( #) ]]; rm x",
     "[[ a =~ (b|( #)) ]]; rm x", "shopt -s extglob\necho @( #); rm x",
+    # After an array it is still part of the word.
+    "a=(x)#; rm x", "a+=(x)#; rm x", "declare a=(x)#; rm x", "a=(x\n)#y; rm x",
     # An escaped backslash does not join two lines.
     "echo $'a\\' $'\\\\'\\\\\nrm x",
 ])

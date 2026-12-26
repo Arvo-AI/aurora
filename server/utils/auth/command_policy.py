@@ -433,7 +433,7 @@ def _scan_commands(
     dq = False
     braces = 0  # open ${
     brackets = 0  # open $[ or name[, which hold arithmetic
-    has_pattern = False  # whether a `[[` or `@(` came by, where a # can be plain text
+    has_pattern = False  # whether a `[[`, `@(` or `a=(` came by, where a # can be plain text
     # How many case statements are open, for each open parenthesis.
     cases = [0]
     opens_case: Optional[bool] = None  # whether this segment does; None until known
@@ -571,7 +571,7 @@ def _scan_commands(
             if not opens_case:
                 unsure.append("case")  # `time case a in` opens one too
 
-        if c == "[" and buf[-1:] == ["["] or c == "(" and buf and buf[-1] in "?*+@!":
+        if c == "[" and buf[-1:] == ["["] or c == "(" and buf and buf[-1] in "?*+@!=":
             has_pattern = True
 
         if c == "(":
