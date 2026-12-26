@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mentioned, it uses only the connectors any viewer in the organization can
   use, since its answer can be read by everyone in the channel. An incident
   it opens from there is investigated with the same access, also when someone
-  continues that investigation.
+  continues that investigation, and so is the run that tells the right team.
 
 ## [1.5.40] - 2026-12-21
 
