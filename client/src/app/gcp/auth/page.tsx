@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,6 +15,19 @@ export default function GcpAuthPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [oauthLoading, setOauthLoading] = useState(false);
+
+  // The OAuth callback sends a failed or expired sign-in back here.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("login") !== "failed") return;
+    toast({
+      title: "Google Cloud was not connected",
+      description: "The sign-in failed or expired. Please connect again.",
+      variant: "destructive",
+    });
+    url.searchParams.delete("login");
+    window.history.replaceState(null, "", url);
+  }, [toast]);
 
   const handleOAuthConnect = async () => {
     setOauthLoading(true);

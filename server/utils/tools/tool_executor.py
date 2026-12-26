@@ -7,6 +7,7 @@ instead of running commands directly in the orchestrator or chatbot conversation
 import json
 import logging
 import os
+import shlex
 import time
 from typing import Optional, Tuple, Dict
 from kubernetes import client, config
@@ -16,6 +17,15 @@ from utils.terminal.stdin_env import stdin_payload, wrapped_argv
 from utils.terminal.terminal_pod_manager import TerminalPodManager
 
 logger = logging.getLogger(__name__)
+
+
+def _cd_target(path: str) -> str:
+    """*path* as one shell word. A leading ~ or $HOME is left for the shell to expand."""
+    home, slash, rest = path.partition("/")
+    if home in ("~", "$HOME", "${HOME}"):
+        prefix = "~" if home == "~" else '"$HOME"'
+        return prefix + slash + (shlex.quote(rest) if rest else "")
+    return shlex.quote(path)
 
 
 class ToolExecutor:
@@ -100,7 +110,7 @@ class ToolExecutor:
         
         # Prepare command with working directory
         work_dir = working_dir or "/home/appuser"
-        full_command = f"cd {work_dir} && {command}"
+        full_command = f"cd {_cd_target(work_dir)} && {command}"
         
         # Execute via kubectl exec
         try:

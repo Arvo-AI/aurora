@@ -736,13 +736,13 @@ def test_storage_read_whose_group_an_option_took_is_blocked():
 
 
 @pytest.mark.parametrize("command", [
-    # What cloud_exec runs for an impersonated connection: it inserts the account.
+    # The account decides who the read acts as. cloud_exec adds its own after this check.
     "gsutil -i reader@shop-prod.iam.gserviceaccount.com cat gs://bucket/app.log",
     "gsutil -i reader@shop-prod.iam.gserviceaccount.com du -sh gs://bucket",
     "gsutil -i reader@shop-prod.iam.gserviceaccount.com stat gs://bucket/app.log",
 ])
-def test_storage_read_as_an_impersonated_account_is_allowed(command):
-    assert is_read_only_command(command), describe_rejection(command)
+def test_storage_read_as_an_account_the_caller_names_is_blocked(command):
+    assert not is_read_only_command(command), command
 
 
 @pytest.mark.parametrize("command", [

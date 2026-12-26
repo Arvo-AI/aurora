@@ -157,10 +157,11 @@ def test_policy_engine_allows_an_oci_read_and_denies_a_write_with_the_template()
     assert write.allowlist_exhausted is True
 
 
-def test_policy_engine_allows_a_read_written_over_several_lines_only_once_it_is_joined():
-    # Why cloud_exec joins the lines before the guardrail: the rule is matched against one line.
+def test_policy_engine_reads_a_continued_line_as_one_command():
+    # A rule is matched against one line, so the engine joins them as the shell does.
     continued = f"oci compute instance list \\\n  {C} \\\n  --query 'data[].id'"
-    assert _verdict(continued).allowed is False
+    assert _verdict(continued).allowed is True
+    assert _verdict(f"oci compute instance list {C}\noci compute instance terminate").allowed is False
     assert _verdict(join_continued_lines(continued)).allowed is True
 
 

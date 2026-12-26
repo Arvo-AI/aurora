@@ -30,7 +30,7 @@ import re
 import shlex
 from typing import NamedTuple, Optional
 
-from utils.security import vercel_cli_grammar
+from utils.security import target_flags, vercel_cli_grammar
 
 # Verbs that read. A hyphenated operation matches on its leading word, so
 # `describe-health-check` -> 'describe'.
@@ -168,12 +168,8 @@ RELEASE_TRACKS = frozenset({'alpha', 'beta'})
 READ_OPERATIONS = (
     ('gsutil', 'cat'), ('gsutil', 'du'), ('gsutil', 'stat'),
     ('gcloud', 'storage', 'cat'), ('gcloud', 'storage', 'du'),
+    ('kubectl', 'api-resources'), ('kubectl', 'api-versions'), ('kubectl', 'cluster-info'),
 )
-
-# Options that take exactly one value and may stand between a CLI and a listed
-# read. `gsutil -i <service account>` is what cloud_exec itself inserts for an
-# impersonated connection, so refusing it would refuse every storage read there.
-VALUE_OPTIONS_BEFORE_OPERATION = {'gsutil': frozenset({'-i'})}
 
 # A CLI's global options that take exactly one value. Ahead of a command
 # group the scan has to know what an option does with the next word, and these
@@ -269,6 +265,44 @@ class SegmentFacts(NamedTuple):
     listed_read: bool = False  # one of READ_OPERATIONS, typed with no option inside it
 
 
+# `$((1+2))` calculates and runs nothing. With a `$`, a backtick, a bracket or a
+# parenthesis inside, it could, so only this plain form counts.
+_ARITHMETIC_RE = re.compile(r'\$\(\([\w\s+*/%<>=!&|^~?:,.-]*\)\)')
+
+
+def has_substitution(command: str) -> bool:
+    """Whether a shell could run a command inside *command*: `$(...)` or backticks.
+
+    The segments below keep a quoted `"$(...)"` as plain text, which is right for
+    a tool that runs an argument list. A tool that runs a shell has to ask this too.
+    """
+    joined = _ARITHMETIC_RE.sub('0', command.replace('\\\n', ''))
+    return '$(' in joined or '`' in joined
+
+
+# Quoted text, an escaped character, or a single one, as a shell reads them.
+# A quote that is never closed runs to the end.
+_SHELL_PIECE_RE = re.compile(r"""\\.|\$'|'[^']*'?|"(?:\\.|[^"\\])*"?|.""", re.DOTALL)
+
+
+def _misread_quoting(command: str) -> str:
+    """Why shlex would read the quotes of *command* unlike a shell, or ''.
+
+    Where the two differ, a command can hide in what looks like quoted text.
+    """
+    command = command.replace('\\\n', '')
+    previous = ' '
+    for match in _SHELL_PIECE_RE.finditer(command):
+        piece = match.group()
+        if piece == "$'" and '\\' in command[match.end():].partition("'")[0]:
+            return "it has a backslash inside $'...'; use plain quotes"
+        # To a shell, a quote in a comment is not a quote.
+        if piece == '#' and (previous.isspace() or previous in _CONTROL_CHARS) and '\n' in command:
+            return 'it has a comment in a command of several lines; leave the comment out'
+        previous = piece
+    return ''
+
+
 def split_segments(command: str) -> Optional[list[list[str]]]:
     """Tokenize *command* and split it into shell segments.
 
@@ -286,7 +320,11 @@ def _split_segments_or_reason(
     """`split_segments`, plus why it refused, for the Ask-mode error message."""
     # Newlines separate commands but shlex treats them as plain whitespace, so
     # they are turned into an explicit separator first.
-    normalized = command.replace('\r', '\n').replace('\n', ' ; ')
+    lines = command.replace('\r', '\n')
+    normalized = lines.replace('\n', ' ; ')
+    misread = _misread_quoting(lines)
+    if misread:
+        return None, misread
 
     try:
         # punctuation_chars keeps `&&`, `||`, `|`, `;`, `(` and backticks as their
@@ -294,6 +332,8 @@ def _split_segments_or_reason(
         # the string they belong to.
         lexer = shlex.shlex(normalized, posix=True, punctuation_chars=_CONTROL_CHARS)
         lexer.whitespace_split = True
+        # A tool that runs an argument list passes on what follows a #.
+        lexer.commenters = ''
         raw_tokens = list(lexer)
     except ValueError:
         return None, 'it could not be parsed (check for an unbalanced quote)'
@@ -626,24 +666,12 @@ def analyze_segment(tokens: list[str]) -> SegmentFacts:
     )
 
 
-def _only_known_value_options(between: list[str], executable: str) -> bool:
-    """Whether the tokens are nothing but options known to take one value each."""
-    known = VALUE_OPTIONS_BEFORE_OPERATION.get(executable, frozenset())
-    if len(between) % 2:
-        return False
-    return all(option in known and not value.startswith('-')
-               for option, value in zip(between[::2], between[1::2]))
-
-
 def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple[bool, str]:
     """Whether the command is one of READ_OPERATIONS, and why not when it only looks like one.
 
     The words must be next to each other in the command as typed. With an
     option among them, the option may have taken the real operation as its
     value: `gsutil -m rm cat` runs `rm`, and only `gsutil cat` is left to judge.
-    An option known to take a value is the exception (`gsutil -i <account> cat`,
-    which is what an impersonated connection runs): its value cannot be the
-    operation.
     """
     operation = [token for _, token in positionals]
     start = _program_index(operation)
@@ -653,9 +681,12 @@ def _listed_read(tokens: list[str], positionals: list[tuple[int, str]]) -> tuple
     for read in READ_OPERATIONS:
         if anchored[:len(read)] != read:
             continue
+        # `cluster-info dump` copies every pod's logs, to files if asked. After a
+        # switch, `dump` looks like the switch's value, so every token counts.
+        if read[-1] == 'cluster-info' and (len(anchored) > len(read) or 'dump' in tokens):
+            return False, ''
         indexes = [index for index, _ in positionals[start:start + len(read)]]
-        between = [token for a, b in zip(indexes, indexes[1:]) for token in tokens[a + 1:b]]
-        if _only_known_value_options(between, read[0]):
+        if all(b == a + 1 for a, b in zip(indexes, indexes[1:])):
             return True, ''
         return False, ("it puts an option ahead of '%s', where the option can hide the "
                        "operation; put options last" % read[-1])
@@ -1264,6 +1295,56 @@ def _ssh_segments_rejection(segments: list[list[str]], facts: list, _ssh_depth: 
     return _ssh_remote_rejection(segments[0], _ssh_depth)
 
 
+# `--kubeconfig` is how the OVH skill names its cluster. Skipping the TLS check
+# leaves the address as it was.
+_ASK_KUBECTL_FLAGS = target_flags.KUBECTL_FLAGS - {'--kubeconfig', '--insecure-skip-tls-verify'}
+
+# Variables a read may set for itself. Others can move the endpoint, the proxy,
+# the identity or the program (AWS_ENDPOINT_URL, HTTPS_PROXY, CLOUDSDK_API_ENDPOINT_OVERRIDES_*, PATH).
+_READ_VARIABLES = frozenset({
+    'LANG', 'LC_ALL', 'TZ', 'NO_COLOR', 'KUBECONFIG',
+    'AWS_PAGER', 'AWS_PROFILE', 'AWS_REGION', 'AWS_DEFAULT_REGION',
+    'CLOUDSDK_CORE_PROJECT', 'CLOUDSDK_COMPUTE_REGION', 'CLOUDSDK_COMPUTE_ZONE',
+})
+
+
+def _redirects(word: str, cli: Optional[str], words: list[str]) -> bool:
+    """Whether *word*, one of *words*, is an option of *cli* that moves its endpoint or identity."""
+    flag = word.partition('=')[0]
+    if flag in target_flags.CLOUD_FLAGS or target_flags.shortened_target_flag(flag, cli or ''):
+        return True
+    if cli in target_flags.KUBECTL_CLIS and flag.replace('_', '-') in _ASK_KUBECTL_FLAGS:
+        return True  # kubectl reads `_` in an option's name as `-`
+    if cli == 'bq':
+        # bq reads -api as --api.
+        return '--' + flag.lstrip('-') in target_flags.BQ_FLAGS and flag.startswith('-')
+    if cli == 'helm':
+        # --kube-context picks a cluster by name, as kubectl's --context does.
+        return flag.startswith(target_flags.HELM_PREFIX) and flag != '--kube-context'
+    # cloud_exec adds gsutil's `-i` after this check, so one seen here is the caller's.
+    return bool(target_flags.refused_shorthand(word, *target_flags.shorthands(cli or '', words)))
+
+
+def _redirect_rejection(tokens: list[str], facts) -> str:
+    """Why this read could send Aurora's credentials elsewhere, or ''."""
+    for token in tokens:
+        if not _is_assignment(token):
+            break
+        if token.split('=', 1)[0] not in _READ_VARIABLES:
+            return 'it sets a variable that can change where the command connects or who it acts as'
+    # The cluster agent splits on whitespace and ignores quotes, so an option
+    # inside a quoted word is an option to it.
+    words = tokens + [part.strip('"\'') for token in tokens if len(token.split()) > 1 for part in token.split()]
+    if any(_redirects(word, facts.executable, words) for word in words):
+        return ('it passes an option that changes where the command connects or who it acts '
+                'as (such as --server, --as or --endpoint-url)')
+    if facts.executable in target_flags.KUBECTL_CLIS:
+        # `get --raw` can read any API path, Secrets included.
+        from services.laptop.readonly import _kubectl_raw_rejection
+        return _kubectl_raw_rejection(words, facts.verb) or ''
+    return ''
+
+
 def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     """`describe_rejection` for a command already split into its segments."""
     facts = [analyze_segment(seg) for seg in segments]
@@ -1289,6 +1370,7 @@ def _segments_rejection(segments: list[list[str]], _ssh_depth: int) -> str:
     }
 
     for reason in (_credential_rejection(facts, flag_names),
+                   next(filter(None, map(_redirect_rejection, segments, facts)), ''),
                    _write_rejection(facts),
                    next((f.group_rejection for f in facts if f.group_rejection), ''),
                    _pipeline_rejection(facts)):

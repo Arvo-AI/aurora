@@ -187,6 +187,43 @@ def test_a_refused_pipeline_never_reaches_kubectl(monkeypatch):
     assert "sent" not in seen and "gated" not in seen
 
 
+@pytest.mark.parametrize("command, reads", [
+    ("get pods -n p", True), ("kubectl logs -n p -l app=w --tail=-1 | grep -c 'a|b'", True),
+    ("describe pod web | sort | uniq -c | head -5", True), ("top nodes", True), ("cluster-info", True),
+    ("get pods -l 'app in (a, b)' -o jsonpath='{range .items[*]}{.metadata.name}{end}'", True),
+    ("--cache-dir '/tmp delete pod web x' get pods", False),
+    ("delete pod web", False), ("rollout restart deploy/web", False), ("exec web -- ls", False),
+    ("get pods --server=https://elsewhere.example", False), ("logs web -fs https://elsewhere.example", False),
+    ("get pods -l 'x --token=abc y' | wc -l", False), ("get secret db -o yaml", False), ("cluster-info dump", False),
+    ("cluster-info --warnings-as-errors dump --output-directory=/tmp/x", False), ("cluster-info -A 'dump'", False),
+])
+def test_ask_mode_only_reads_a_cluster(monkeypatch, command, reads):
+    import utils.auth.command_policy as policy
+    import utils.cloud.cloud_utils as cloud_utils
+    monkeypatch.setattr(policy, "read_only_allow_covers", lambda *_a, **_k: False)
+    tool, seen = _tool(monkeypatch)
+    monkeypatch.setattr(cloud_utils, "get_mode_from_context", lambda: "ask")
+    answer = json.loads(tool.on_prem_kubectl(command, "c1", user_id="u1"))
+    assert answer["success"] is reads and ("sent" in seen) is reads
+    if not reads:
+        assert answer["code"] == "READ_ONLY_MODE" and "Ask mode" in answer["error"]
+        assert "gated" not in seen, "nobody is asked to approve a command that will not run"
+    monkeypatch.setattr(cloud_utils, "get_mode_from_context", lambda: "agent")
+    assert json.loads(tool.on_prem_kubectl(command, "c1", user_id="u1"))["success"], "Agent mode is left to the gate"
+
+
+def test_ask_mode_runs_what_the_organization_marked_read_only_on_a_cluster(monkeypatch):
+    import utils.auth.command_policy as policy
+    import utils.auth.stateless_auth as auth
+    import utils.cloud.cloud_utils as cloud_utils
+    monkeypatch.setattr(auth, "get_org_id_for_user", lambda _user: "org")
+    monkeypatch.setattr(policy, "read_only_allow_covers", lambda _org, command, **_k: command == "kubectl exec web -- date")
+    monkeypatch.setattr(cloud_utils, "get_mode_from_context", lambda: "ask")
+    tool, seen = _tool(monkeypatch)
+    assert json.loads(tool.on_prem_kubectl("exec web -- date", "c1", user_id="u1"))["success"]
+    assert seen["sent"] == "exec web -- date"
+
+
 def test_a_failed_kubectl_is_reported_as_it_was_not_filtered(monkeypatch):
     tool, _seen = _tool(monkeypatch, success=False)
     answer = json.loads(tool.on_prem_kubectl("logs x | grep -c y", "c1", user_id="u1"))

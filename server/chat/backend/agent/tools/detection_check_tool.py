@@ -440,7 +440,7 @@ def save_detection_check(user_id: str | None = None, **fields) -> str:
     # conversation exists to judge the command against. Scheduled runs then skip
     # only the judge, and only for this exact command.
     gate = gate_command(
-        user_id=user_id, tool_name="save_detection_check",
+        user_id=user_id, tool_name="save_detection_check", shell=False,
         command=gated_form(
             definition["provider"],
             window.render(definition["command"], definition["window_seconds"]),

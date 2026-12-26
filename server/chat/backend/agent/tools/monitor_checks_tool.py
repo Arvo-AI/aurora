@@ -124,7 +124,7 @@ def _gate_refusal(user_id: str, check: Dict[str, Any]) -> str:
     from utils.auth.command_gate import gate_command
 
     gate = gate_command(
-        user_id=user_id, tool_name=monitor_checks.SAVE_TOOL,
+        user_id=user_id, tool_name=monitor_checks.SAVE_TOOL, shell=False,
         command=gated_form(check["provider"], window.render(check["command"], check["window_seconds"])),
     )
     return "" if gate.allowed else (gate.block_reason or "refused by the command policy")

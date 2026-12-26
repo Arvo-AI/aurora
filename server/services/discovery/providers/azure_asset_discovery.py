@@ -8,7 +8,10 @@ to a normalized graph node using the resource_mapper.
 
 import json
 import logging
+import os
 import subprocess
+import tempfile
+from contextlib import contextmanager
 
 from services.discovery.resource_mapper import map_azure_resource
 from utils.db.connection_utils import get_all_user_connections
@@ -33,6 +36,12 @@ _PAGE_SIZE = 1000
 # 200 pages x 1000 records is far above any real tenant, so hitting this means the
 # service is repeating tokens rather than that a tenant is genuinely that large.
 _MAX_PAGES = 200
+
+_AZ_ENV_KEYS = (
+    "PATH", "HOME", "LANG", "LC_ALL", "AZURE_EXTENSION_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE",
+)
 
 
 def discover(user_id, credentials, env=None):
@@ -154,9 +163,6 @@ def _query_resource_graph(credentials, subscription_ids=None):
         ResourceGraphExtensionError: If the resource-graph extension is missing.
         subprocess.CalledProcessError: If the az command fails.
     """
-    # Azure CLI requires an explicit login — env vars alone are not enough.
-    _az_login(credentials)
-
     subs = list(subscription_ids or [])
     if not subs and credentials.get("subscription_id"):
         subs = [credentials["subscription_id"]]
@@ -164,13 +170,38 @@ def _query_resource_graph(credentials, subscription_ids=None):
     batches = [subs[i:i + _SUBSCRIPTION_BATCH_SIZE]
                for i in range(0, len(subs), _SUBSCRIPTION_BATCH_SIZE)] or [[]]
 
-    resources = []
-    for batch in batches:
-        resources.extend(_query_batch(batch))
+    with private_login(credentials) as env:
+        resources = []
+        for batch in batches:
+            resources.extend(_query_batch(batch, env))
     return resources
 
 
-def _query_batch(batch):
+@contextmanager
+def private_login(credentials):
+    """Log in to Azure in a folder of its own, and yield the environment for `az`.
+
+    Two discoveries running at once cannot read each other's tenant, and the
+    login is gone at the end. So each step that calls `az` needs one.
+    """
+    with tempfile.TemporaryDirectory(prefix="aurora-az-discovery-") as config_dir:
+        env = _az_env(config_dir)
+        # Azure CLI requires an explicit login — env vars alone are not enough.
+        _az_login(credentials, env)
+        yield env
+
+
+def _az_env(config_dir):
+    """Environment for one discovery's `az` calls: its own login folder, no server secrets."""
+    env = {key: os.environ[key] for key in _AZ_ENV_KEYS if key in os.environ}
+    env["AZURE_CONFIG_DIR"] = config_dir
+    # The resource-graph extension is baked into the default folder, which the
+    # private one replaces.
+    env.setdefault("AZURE_EXTENSION_DIR", os.path.expanduser("~/.azure/cliextensions"))
+    return env
+
+
+def _query_batch(batch, env):
     """Page through one subscription batch and return its resources."""
     collected = []
     skip_token = None
@@ -189,7 +220,7 @@ def _query_batch(batch):
         if skip_token:
             cmd.extend(["--skip-token", skip_token])
 
-        output = _run_graph_query(cmd)
+        output = _run_graph_query(cmd, env)
         next_token = None
         if isinstance(output, dict):
             collected.extend(output.get("data", output.get("Data", [])) or [])
@@ -220,7 +251,7 @@ def _query_batch(batch):
     )
 
 
-def _run_graph_query(cmd):
+def _run_graph_query(cmd, env):
     """Run one `az graph query` invocation and return the parsed JSON."""
     try:
         result = subprocess.run(
@@ -229,6 +260,7 @@ def _run_graph_query(cmd):
             text=True,
             timeout=120,
             check=True,
+            env=env,
         )
     except FileNotFoundError:
         raise ResourceGraphExtensionError(
@@ -250,31 +282,32 @@ def _run_graph_query(cmd):
         raise ValueError(f"Failed to parse Azure CLI JSON output: {exc}")
 
 
-def _az_login(credentials):
+def _az_login(credentials, env):
     """Log in to Azure CLI using service principal credentials.
 
     Required before running az graph query since env vars alone
-    are not sufficient for Azure CLI authentication.
+    are not sufficient for Azure CLI authentication. The secret goes in over stdin
+    (`@-`), because a process's arguments are visible to every other one.
     """
     tenant_id = credentials.get("tenant_id")
     client_id = credentials.get("client_id")
     client_secret = credentials.get("client_secret")
 
     if not (tenant_id and client_id and client_secret):
-        logger.warning("Azure credentials incomplete, skipping az login")
-        return
+        # Without a login of its own the query must not run at all.
+        raise ValueError("Azure credentials are incomplete; reconnect Azure")
 
     cmd = [
         "az", "login",
         "--service-principal",
         "--username", client_id,
-        "--password", client_secret,
+        "--password", "@-",
         "--tenant", tenant_id,
         "--output", "none",
     ]
 
     try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=True)
+        subprocess.run(cmd, input=client_secret, capture_output=True, text=True, timeout=30, check=True, env=env)
         logger.info("Azure CLI login successful for tenant %s", tenant_id)
     except subprocess.CalledProcessError as exc:
         logger.error("Azure CLI login failed: %s", exc.stderr)

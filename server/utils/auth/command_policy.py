@@ -338,8 +338,8 @@ _UNSPLITTABLE_SHELL_RE = re.compile(r"<<-?\s*\w+|<\(|>\(")
 def _split_compound_command(compound: str) -> List[str]:
     """Quote-aware split of a shell expression into atomic commands.
 
-    Splits on ; && || | while respecting single/double quotes and backslash
-    escapes.  Recursively extracts commands from $(...) and backtick subshells
+    Splits on ; & && || | and newlines while respecting single/double quotes and
+    backslash escapes.  Recursively extracts commands from $(...) and backtick subshells
     so they are evaluated independently.
 
     Falls back to evaluating the full string when heredocs or process
@@ -350,90 +350,268 @@ def _split_compound_command(compound: str) -> List[str]:
         return [compound]
 
     commands: List[str] = []
+    unsure: List[str] = []
+    _scan_commands(compound, 0, False, commands, unsure)
+    if unsure:
+        # Quotes may not mean here what the scan took them for, so what they
+        # seem to hide counts as well. This can only refuse more.
+        joined = "".join(piece for piece in re.findall(r"\\.|.", compound, re.DOTALL) if piece != "\\\n")
+        commands += [p for p in map(str.strip, re.split(r"[;&|\n()`]", joined)) if re.search(r"\w", p)]
+    return commands
+
+
+# One piece of a command that no shell reads: quoted text, an operator, or a character.
+# A quote that is never closed runs to the end, so there is nothing to retry.
+_ARGUMENT_RE = re.compile(
+    r"""\\.|'[^']*'?|"(?:\\.|[^"\\])*"?|(?P<operator>&&|[;|])|.""", re.DOTALL
+)
+
+
+def _split_arguments(command: str) -> List[str]:
+    """Split a command that runs as a list of arguments, with no shell.
+
+    There a # starts no comment, a newline is a space, and `$(...)` or a
+    backtick is text. So nothing is dropped, and nothing is pulled out of quotes.
+    """
+    # A backslash-newline joins two lines, but in quotes the tool receives it as
+    # typed. There the newline can end an SQL comment, so it has to stay.
+    pieces = (match.group() for match in _ARGUMENT_RE.finditer(command))
+    joined = "".join(piece for piece in pieces if piece != "\\\n")
+    parts: List[List[str]] = [[]]
+    for match in _ARGUMENT_RE.finditer(joined):
+        if match["operator"]:
+            parts.append([])
+        else:
+            parts[-1].append(" " if match.group() == "\n" else match.group())
+    return [part for part in ("".join(p).strip() for p in parts) if part]
+
+
+def _policy_parts(command: str, shell: bool) -> List[str]:
+    """The commands the org's rules judge, each on its own."""
+    split = _split_compound_command if shell else _split_arguments
+    return split(command) or [command]
+
+
+# The shell ends a word at these, and starts a comment only after one of them.
+_BLANKS = " \t\n"
+_WORD_ENDS = _BLANKS + ";&|()<>"
+
+# What may stand ahead of `case` when it opens a case statement.
+_BEFORE_CASE_RE = re.compile(r"(?:(?:do|then|else|elif|if|while|until|[!{])[ \t\n]+|\([ \t\n]*)*")
+_ESAC_RE = re.compile(r"esac(?![^ \t\n;&|()<>])")
+_LATE_ESAC_RE = re.compile(r"[ \t\n;&|()<>]esac(?![^ \t\n;&|()<>])")
+
+
+def _last_words(buf: List[str]) -> Tuple[str, str]:
+    """The last word of a segment and the one before it. A long word is cut short."""
+    words = []
+    end = len(buf)
+    for _ in range(2):
+        while end and buf[end - 1] in _BLANKS:
+            end -= 1
+        start = end
+        while start and end - start < 5 and buf[start - 1] not in _BLANKS:
+            start -= 1
+        words.append("".join(buf[start:end]))
+        end = start
+    return words[0], words[1]
+
+
+def _scan_commands(
+    text: str, i: int, substitution: bool, commands: List[str], unsure: List[str]
+) -> int:
+    """Append the commands of *text* from *i* on, and return where the scan ended.
+
+    *unsure* gets a note when the text uses quotes, or `case`, where the shell's
+    reading of them depends on more than this scan follows.
+
+    Inside a substitution that is just past the `)` that closes it. The body is
+    read by this same scan, so a quoted, escaped or nested `)` does not end it.
+    """
     buf: List[str] = []
-    sq = dq = False
-    i, n = 0, len(compound)
+    own: List[int] = []  # where this level's commands are, not the nested ones
+    dq = False
+    braces = 0  # open ${
+    brackets = 0  # open $[ or name[, which hold arithmetic
+    has_pattern = False  # whether a `[[`, `@(` or `a=(` came by, where a # can be plain text
+    # How many case statements are open, for each open parenthesis.
+    cases = [0]
+    opens_case: Optional[bool] = None  # whether this segment does; None until known
+    # `$((...))` calculates and runs nothing itself: its first parenthesis
+    # closes right before the last. *inner_end* is where that one closed.
+    # A `((` further on is a command among others, and only its quotes matter.
+    starts_as_arithmetic = maybe_arithmetic = substitution and text[i : i + 1] == "("
+    inner_end = -1
+    n = len(text)
 
     def _flush() -> None:
+        nonlocal opens_case
         s = "".join(buf).strip()
         if s:
+            own.append(len(commands))
             commands.append(s)
+            if opens_case and _last_words(buf) != ("esac", "in"):
+                cases[-1] += 1
+            elif cases[-1] and _ESAC_RE.match(s):
+                cases[-1] -= 1
+            elif cases[-1] and _LATE_ESAC_RE.search(s):
+                unsure.append("esac")  # `(ls) esac` ends the case too
         buf.clear()
+        opens_case = None
 
     while i < n:
-        c = compound[i]
+        c = text[i]
+        two = text[i : i + 2]
 
-        # Backslash escape (not inside single quotes)
-        if c == "\\" and not sq and i + 1 < n:
-            buf += [c, compound[i + 1]]
+        # In arithmetic and in ${...}, quotes and # have rules of their own.
+        if (maybe_arithmetic or braces or brackets) and (
+            c in "'\"" or c == "#" and (not buf or buf[-1] in _WORD_ENDS)
+        ):
+            unsure.append(c)
+
+        # Backslash escape
+        if c == "\\" and i + 1 < n:
+            # The shell removes a backslash-newline, joining the two lines.
+            if text[i + 1] != "\n":
+                buf.append(two)
             i += 2
             continue
 
-        # Quote toggling
-        if c == "'" and not dq:
-            sq = not sq
-            buf.append(c)
-            i += 1
+        # $$ is the process ID, whatever comes after it.
+        if two == "$$":
+            buf.append(two)
+            i += 2
             continue
-        if c == '"' and not sq:
+
+        if c == '"':
             dq = not dq
             buf.append(c)
             i += 1
             continue
 
-        # Everything inside quotes is literal
-        if sq or dq:
+        # '...' is literal to the next quote. In $'...' a backslash escapes it.
+        if not dq and (c == "'" or two == "$'"):
+            j = i + len(c if c == "'" else two)
+            while j < n and text[j] != "'":
+                if c == "$" and text[j] == "\\":
+                    if text[j + 1 : j + 2] == "'":
+                        unsure.append("$'")  # sh may be dash, where this quote closes it
+                    j += 2
+                else:
+                    j += 1
+            buf.append(text[i : j + 1])
+            i = j + 1
+            continue
+
+        # $(...) and backticks run inside double quotes too. Their commands are
+        # listed for separate evaluation.
+        if two == "$(":
+            j = _scan_commands(text, i + 2, True, commands, unsure)
+            buf.append(text[i:j])
+            i = j
+            continue
+        if c == "`":
+            # The first unescaped backtick closes it, whatever the quotes.
+            body = re.compile(r"(?:[^`\\]|\\.)*", re.DOTALL).match(text, i + 1)
+            inner = re.sub(r"\\([`$\\])", r"\1", body.group())
+            _scan_commands(inner, 0, False, commands, unsure)
+            if dq and '\\"' in inner:
+                unsure.append('"')
+            buf.append(text[i : body.end() + 1])
+            i = body.end() + 1
+            continue
+
+        if two == "${":
+            braces += 1
+        elif c == "}" and braces:
+            braces -= 1
+        elif two == "$[" or c == "[" and not dq and (
+            brackets or buf and (buf[-1].isalnum() or buf[-1] == "_")
+        ):
+            brackets += 1
+        elif c == "]" and brackets:
+            brackets -= 1
+
+        # Everything else inside double quotes is literal.
+        if dq:
             buf.append(c)
             i += 1
             continue
 
         # -- Outside quotes: detect operators and subshells --
-        two = compound[i : i + 2]
-
         if two in ("&&", "||"):
             _flush()
             i += 2
             continue
 
-        if c in (";", "|"):
+        # A lone & also ends a command, unless it is part of a redirect
+        # (2>&1, <&3, &>file).
+        lone_amp = c == "&" and text[i + 1 : i + 2] != ">" and text[i - 1 : i] not in (">", "<")
+        if c in ";|\n" or lone_amp:
             _flush()
             i += 1
             continue
 
-        # $(...) subshell - extract inner commands for separate evaluation
-        if c == "$" and i + 1 < n and compound[i + 1] == "(":
-            j, depth = i + 2, 1
-            while j < n and depth:
-                if compound[j] == "(":
-                    depth += 1
-                elif compound[j] == ")":
-                    depth -= 1
-                j += 1
-            commands.extend(_split_compound_command(compound[i + 2 : j - 1]))
-            buf.append(compound[i:j])
-            i = j
+        # A comment runs to the end of its line. Its quotes are not quotes, so
+        # reading them as such would hide the lines below it. Inside ${...} a #
+        # is text.
+        if c == "#" and not braces and (not buf or buf[-1] in _WORD_ENDS):
+            if has_pattern:
+                unsure.append("#")
+            end = text.find("\n", i)
+            i = n if end == -1 else end
             continue
 
-        # Backtick subshell
-        if c == "`":
-            j = compound.find("`", i + 1)
-            if j != -1:
-                commands.extend(_split_compound_command(compound[i + 1 : j]))
-                buf.append(compound[i : j + 1])
-                i = j + 1
+        if c in _BLANKS and not opens_case and buf[-4:] == ["c", "a", "s", "e"] and (
+            len(buf) == 4 or buf[-5] in _WORD_ENDS
+        ):
+            # Judged once a segment, so a long one is not read again and again.
+            if opens_case is None:
+                opens_case = bool(_BEFORE_CASE_RE.fullmatch("".join(buf[:-4]).lstrip(_BLANKS)))
+            if not opens_case:
+                unsure.append("case")  # `time case a in` opens one too
+
+        if c == "[" and buf[-1:] == ["["] or c == "(" and buf and buf[-1] in "?*+@!=":
+            has_pattern = True
+
+        if c == "(":
+            if two == "((":
+                maybe_arithmetic = True
+            last = _last_words(buf)
+            # `(a)` in a case is a pattern, not a subshell.
+            if not (opens_case and last[0] == "in") and not (cases[-1] and not last[0]):
+                cases.append(0)
+        elif c == ")":
+            last = _last_words(buf)
+            if last != ("esac", "") and (cases[-1] or opens_case and last != ("esac", "in")):
+                # The end of a case pattern: a command follows.
+                _flush()
+                i += 1
                 continue
+            if len(cases) > 1:
+                cases.pop()
+                if len(cases) == 1 and inner_end < 0:
+                    inner_end = i
+            elif substitution:
+                _flush()
+                if starts_as_arithmetic and inner_end == i - 1:
+                    for index in reversed(own):
+                        del commands[index]
+                return i + 1
 
         buf.append(c)
         i += 1
 
     _flush()
-    return commands
+    return n
 
 
 def evaluate_compound_command(
-    org_id: Optional[str], command: str
+    org_id: Optional[str], command: str, *, shell: bool = True
 ) -> CommandVerdict:
     """Evaluate a potentially compound shell command.
+
+    *shell* is False for a tool that runs the command as a list of arguments.
 
     Decomposes the expression into atomic commands and evaluates each one
     independently.  ALL sub-commands must pass policy; the first denial is
@@ -450,12 +628,8 @@ def evaluate_compound_command(
         logger.info("policy_check_skipped reason=no_org_context func=evaluate_compound_command")
         return CommandVerdict(allowed=True)
 
-    parts = _split_compound_command(command)
-    if not parts:
-        return evaluate_command(org_id, command)
-
     last_verdict = CommandVerdict(allowed=True)
-    for part in parts:
+    for part in _policy_parts(command, shell):
         verdict = evaluate_command(org_id, part)
         if not verdict.allowed:
             return verdict
@@ -560,7 +734,7 @@ def _platform_block_reason(command: str) -> Optional[str]:
     return None
 
 
-def read_only_allow_covers(org_id: str, command: str) -> bool:
+def read_only_allow_covers(org_id: str, command: str, *, shell: bool = True) -> bool:
     """A read-only allow rule names this command, and the floor does not."""
     allow_rules, deny_rules, states = _get_cached(org_id)
     read_rules = [rule for rule in allow_rules if rule.scope == "read_only" and rule.compiled]
@@ -570,9 +744,8 @@ def read_only_allow_covers(org_id: str, command: str) -> bool:
     # original command. A quoted `| bash` is still a pipe into a shell.
     if _platform_block_reason(command):
         return False
-    parts = _split_compound_command(command) or [command]
     from utils.security.read_only_classifier import is_read_only_command
-    for part in parts:
+    for part in _policy_parts(command, shell):
         # An org deny still wins over a customer allow.
         if states.denylist_enabled and any(rule.compiled.search(part) for rule in deny_rules):
             return False
@@ -584,10 +757,14 @@ def read_only_allow_covers(org_id: str, command: str) -> bool:
     return True
 
 
-def ask_mode_permits(user_id: Optional[str], command: str) -> bool:
-    """Ask mode runs a recognised read, or a command the org marked read-only."""
-    from utils.security.read_only_classifier import is_read_only_command
-    if is_read_only_command(command):
+def ask_mode_permits(user_id: Optional[str], command: str, *, shell: bool = False) -> bool:
+    """Ask mode runs a recognised read, or a command the org marked read-only.
+
+    *shell* says a shell runs the command, so a `$(...)` in it runs as well. Only
+    the org's rules, which judge each command inside it, can allow one.
+    """
+    from utils.security.read_only_classifier import has_substitution, is_read_only_command
+    if is_read_only_command(command) and not (shell and has_substitution(command)):
         return True
     if not user_id:
         return False
@@ -599,7 +776,7 @@ def ask_mode_permits(user_id: Optional[str], command: str) -> bool:
         return False
     if not org_id:
         return False
-    return read_only_allow_covers(org_id, command)
+    return read_only_allow_covers(org_id, command, shell=shell)
 
 
 def ask_mode_overlap_note(user_id: Optional[str], command: str) -> str:

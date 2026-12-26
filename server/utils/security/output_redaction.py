@@ -41,7 +41,7 @@ import logging
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from utils.security._generated_patterns import (
     GLOBAL_ALLOWLIST_REGEXES,
@@ -51,6 +51,29 @@ from utils.security._generated_patterns import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Rules of our own. ``_generated_patterns`` is a frozen upstream snapshot.
+# The first lookahead is bounded: a prefix can repeat, and each one would read the rest.
+_AURORA_RULES = (
+    Rule(
+        id="aurora-token",
+        regex=re.compile(r"(aurora_(?:mcp|cli|kubectl)_(?=[a-z_-]{0,64}[A-Z0-9])[A-Za-z0-9_-]{20,})"),
+        keywords=("aurora_mcp_", "aurora_cli_", "aurora_kubectl_"),
+        entropy_min=3.0,
+        allowlist=(),
+        stopwords=(),
+    ),
+    # A digit, or a capital right after a small letter, is required so prose
+    # ("bearer authentication-configuration") stays.
+    Rule(
+        id="bearer-token",
+        regex=re.compile(r"\b(?i:bearer)[ \t]+(?=[A-Za-z._~+/=-]*(?:[0-9]|[a-z][A-Z]))([A-Za-z0-9._~+/=-]{20,})"),
+        keywords=("bearer",),
+        entropy_min=3.0,
+        allowlist=(),
+        stopwords=(),
+    ),
+)
 
 _REDACTION_FMT = "[REDACTED:{rule_id}]"
 _REDACTION_SCAN = re.compile(r"\[REDACTED:[a-z0-9][a-z0-9-]{0,64}\]")
@@ -93,6 +116,19 @@ def _shannon_entropy(s: str) -> float:
     counts = Counter(s)
     n = len(s)
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
+
+
+def _looks_random(value: str, rule: Rule) -> bool:
+    """Whether *value* is random enough for *rule*.
+
+    Our rules also read it 20 characters at a time, the shortest token they
+    know, so plain text stuck to a token does not water it down. The pieces
+    overlap, so a token lies mostly inside one of them wherever it starts.
+    """
+    pieces = [value]
+    if rule in _AURORA_RULES:
+        pieces += (value[i : i + 20] for i in range(0, len(value), 10))
+    return any(_shannon_entropy(piece) >= rule.entropy_min for piece in pieces)
 
 
 def _capture(match: re.Match[str]) -> tuple[str, int, int]:
@@ -139,7 +175,7 @@ def _scan_unsafe(text: str) -> list[Finding]:
     lowered = text.lower()
     seen: set[tuple[int, int]] = set()
     findings: list[Finding] = []
-    for rule in RULES:
+    for rule in (*RULES, *_AURORA_RULES):
         if rule.keywords and not any(k in lowered for k in rule.keywords):
             continue
         for match in rule.regex.finditer(text):
@@ -147,9 +183,11 @@ def _scan_unsafe(text: str) -> list[Finding]:
             span = (start, end)
             if span in seen:
                 continue
-            if rule.entropy_min and _shannon_entropy(value) < rule.entropy_min:
+            if rule.entropy_min and not _looks_random(value, rule):
                 continue
-            if _is_allowed(value, _line_for(text, start, end), rule):
+            # The exemptions look anywhere in the value, so text stuck to one of
+            # our tokens could claim one. Those rules carry their own limits.
+            if rule not in _AURORA_RULES and _is_allowed(value, _line_for(text, start, end), rule):
                 continue
             seen.add(span)
             findings.append(Finding(
@@ -186,13 +224,14 @@ def scan(text: str) -> list[Finding]:
 
 
 def _drop_overlaps(findings: list[Finding]) -> list[Finding]:
+    """Join findings that overlap, so a short match never uncovers part of a longer one."""
     result: list[Finding] = []
-    last_end = -1
     for f in findings:
-        if f.start < last_end:
+        if result and f.start < result[-1].end:
+            if f.end > result[-1].end:
+                result[-1] = replace(f, start=result[-1].start)
             continue
         result.append(f)
-        last_end = f.end
     return result
 
 
@@ -263,4 +302,4 @@ def _is_fully_redacted(text: str) -> bool:
     if not _REDACTION_SCAN.search(text):
         return False
     stripped = _REDACTION_SCAN.sub("", text)
-    return not re.search(r"[A-Za-z0-9_.\-+/=]{14,}", stripped)
+    return not re.search(r"[A-Za-z0-9_.~\-+/=]{14,}", stripped)

@@ -51,7 +51,10 @@ def _load_function(name: str, extra_globals: dict | None = None):
 _has_shell_metacharacters = _load_function("_has_shell_metacharacters")
 _transform_ssh_jump_to_proxy = _load_function(
     "_transform_ssh_jump_to_proxy",
-    extra_globals={"re": re, "shlex": shlex},
+    extra_globals={
+        "re": re, "shlex": shlex,
+        "_glued_value": _load_function("_glued_value", extra_globals={"shlex": shlex}),
+    },
 )
 
 
@@ -311,6 +314,7 @@ def _load_terminal_exec_with_spies(transform_spy, metachar_spy):
         "terminal_exec",
         extra_globals={
             "json": json,
+            "re": re,
             "logger": logging.getLogger("test_terminal_exec"),
             "_transform_ssh_jump_to_proxy": transform_spy,
             "_has_shell_metacharacters": metachar_spy,
@@ -392,6 +396,28 @@ class TestTerminalExecInvokesHelpers:
 
         metachar_spy.assert_called()
         assert "ls -la" in metachar_spy.call_args.args
+
+    @pytest.mark.parametrize("command, runs", [
+        ('ssh -p "$(ssh u@h reboot)" u@t uptime', False),
+        ('ssh -p "$(ssh u@h reboot)" -J u@b u@t uptime', False),
+        ('ssh -i "`ssh u@h reboot`" u@t uptime', False),
+        ('ssh -l "$\\\n(ssh u@h reboot)" u@t uptime', False),
+        ('echo "$(ssh u@h reboot)"', False),
+        ('echo "`/usr/bin/ssh u@h reboot`"', False),
+        ('ssh -p "$PORT" -J u@b u@t uptime', True),
+        ("ssh -i ~/.ssh/key u@t 'df -h | grep sda'", True),
+        ('echo "$(date)"', True),
+        ('echo "$(cat ~/.ssh/config)"', True),
+    ])
+    def test_ask_mode_sees_an_ssh_client_inside_double_quotes(self, cleanup_lazy_module_stubs, command, runs):
+        terminal_exec, stubs = _load_terminal_exec_with_spies(
+            _transform_ssh_jump_to_proxy, _has_shell_metacharacters)
+        sys.modules["utils.cloud.cloud_utils"].get_mode_from_context.return_value = "ask"
+        result = json.loads(terminal_exec(command=command, user_id="u-1", session_id="s-1"))
+        assert stubs.terminal_run.called is runs
+        if not runs:
+            assert result["code"] == "READ_ONLY_MODE"
+            assert "because" in result["error"]
 
     def test_ask_mode_runs_a_read_only_ssh_and_blocks_a_write(self, cleanup_lazy_module_stubs):
         transform_spy = MagicMock(side_effect=_transform_ssh_jump_to_proxy)

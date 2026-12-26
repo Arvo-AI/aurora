@@ -518,7 +518,8 @@ def store_tokens_in_db(user_id: str, token_data: Dict, provider: str,
 
 
 def get_token_data(
-    user_id: str, provider: str, org_id: str | None = None, *, raise_on_error: bool = False
+    user_id: str, provider: str, org_id: str | None = None, *, raise_on_error: bool = False,
+    fresh: bool = False,
 ) -> Optional[Dict]:
     """
     Retrieve token data from Vault only.
@@ -530,6 +531,8 @@ def get_token_data(
         user_id: User identifier
         provider: Provider name (gcp, aws, azure) or list of providers
         org_id: Organization ID for multi-tenant lookup (optional)
+        fresh: Read past the shared cache (single provider only), for a caller
+            about to write back what it read
 
     Returns:
         Token data dictionary or empty dict if not found
@@ -571,7 +574,7 @@ def get_token_data(
             # Use Vault for single providers
             logger.debug(f"[GET-TOKENS] Single provider credential lookup")
             from utils.secrets.secret_ref_utils import get_user_token_data
-            token_data = get_user_token_data(user_id, provider, raise_on_error=raise_on_error)
+            token_data = get_user_token_data(user_id, provider, raise_on_error=raise_on_error, fresh=fresh)
 
             elapsed_time = (time.perf_counter() - start_time) * 1000
             if token_data:

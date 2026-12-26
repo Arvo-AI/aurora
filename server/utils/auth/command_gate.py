@@ -219,8 +219,12 @@ def gate_command(
     user_id: Optional[str],
     tool_name: str,
     command: str,
+    shell: bool = True,
 ) -> GateDecision:
     """Run the full pre-execution gauntlet for *command*.
+
+    *shell* is False for a tool that runs *command* as a list of arguments. The
+    org's rules then read it that way, where a # is an argument and not a comment.
 
     Returns a :class:`GateDecision`. The caller is responsible for converting a
     blocked decision into the tool's error response (``{"success": False,
@@ -241,7 +245,7 @@ def gate_command(
     approved_token = _guardrails_approved_command.set(None)
     try:
         decision = _gate_impl(user_id=user_id, tool_name=tool_name, command=command,
-                              cmd_hash=cmd_hash)
+                              cmd_hash=cmd_hash, shell=shell)
     finally:
         _gate_inflight_command.reset(token)
         _guardrails_approved_command.reset(approved_token)
@@ -414,7 +418,7 @@ def mark_session_tainted(session_id: Optional[str], user_id: Optional[str]) -> N
         logger.warning(f"[CommandGate] failed to mark session {session_id} tainted: {e}")
 
 
-def _gate_impl(*, user_id: str, tool_name: str, command: str, cmd_hash: str) -> GateDecision:
+def _gate_impl(*, user_id: str, tool_name: str, command: str, cmd_hash: str, shell: bool) -> GateDecision:
     from utils.auth.command_policy import (
         evaluate_compound_command, CommandVerdict, plan_yes_always,
         read_only_allow_covers as _read_only_allow_covers,
@@ -432,7 +436,7 @@ def _gate_impl(*, user_id: str, tool_name: str, command: str, cmd_hash: str) -> 
     safety_decision = safety_evaluate(
         command, tool=tool_name, user_id=user_id, session_id=session_id,
         skip_judge=(
-            bool(org_id and _read_only_allow_covers(org_id, command))
+            bool(org_id and _read_only_allow_covers(org_id, command, shell=shell))
             or _saved_check_command.get() == cmd_hash
         ),
     )
@@ -445,7 +449,7 @@ def _gate_impl(*, user_id: str, tool_name: str, command: str, cmd_hash: str) -> 
                 normalized, tool=tool_name, user_id=user_id, session_id=session_id,
                 skip_judge=True,
             )
-    policy_verdict: CommandVerdict = evaluate_compound_command(org_id, command)
+    policy_verdict: CommandVerdict = evaluate_compound_command(org_id, command, shell=shell)
     # A Yes click must not run a command that compromises the Aurora host.
     if policy_verdict.platform_blocked:
         return _block(

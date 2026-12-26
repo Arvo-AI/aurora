@@ -295,7 +295,7 @@ _KUBECTL_READS = {
 # kubeconfig stores for each login, which can include a token or client secret.
 _KUBECTL_CONFIG_READS = {"get-contexts", "current-context", "get-clusters", "get-users"}
 _KUBECTL_RAW_PREFIXES = (
-    "/healthz", "/readyz", "/livez", "/version", "/apis/metrics.k8s.io",
+    "/healthz", "/readyz", "/livez", "/version", "/metrics", "/apis/metrics.k8s.io",
     "/apis/custom.metrics.k8s.io", "/apis/external.metrics.k8s.io",
 )
 # What -o may name. Every form that reads its template from a file prints that

@@ -217,6 +217,7 @@ def test_gcp_run_read_is_accepted_for_a_check():
     ("onprem_kubectl", "get pods -shttps://elsewhere.example"),
     ("onprem_kubectl", "get pods -As https://elsewhere.example"),
     ("onprem_kubectl", "get pods -Ashttps://elsewhere.example"),
+    ("onprem_kubectl", "logs web -ps https://elsewhere.example"),
     ("onprem_kubectl", "get pods --token abc"),
     ("aws", "'kubectl' get pods -s https://elsewhere.example"),
     # The cluster agent splits on whitespace and keeps quotes: one word to a shell, three to it.

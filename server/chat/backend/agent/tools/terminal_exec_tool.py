@@ -29,6 +29,15 @@ def _has_shell_metacharacters(command: str) -> bool:
     return any(pat in command for pat in patterns) or command.lstrip().startswith((">", "2>", ">>", "<"))
 
 
+def _glued_value(raw: str, token: str) -> str:
+    """The value of `-p22` or `"-p$PORT"` as typed, so the shell still expands it."""
+    if raw.startswith(token[:2]):
+        return raw[2:]
+    if raw.startswith('"' + token[:2]):
+        return '"' + raw[3:]
+    return shlex.quote(token[2:])
+
+
 def _transform_ssh_jump_to_proxy(command: str) -> str:
     """
     Transform SSH -J commands to ProxyCommand for proper key propagation.
@@ -53,9 +62,17 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
             return command
 
     try:
-        tokens = shlex.split(command)
+        shlex.split(command)
     except ValueError:
         return command  # Can't parse, return as-is
+
+    # Words as the caller typed them, quotes included. The result is run by a
+    # shell again, so a word rebuilt without its quotes could end the ssh
+    # command and start another one (`ssh -J b t "uptime; id"`).
+    words = list(re.finditer(
+        r"""(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+""", command, re.DOTALL))
+    raw = [word.group() for word in words]
+    tokens = [shlex.split(word)[0] for word in raw]
 
     if not tokens or tokens[0] != 'ssh':
         return command
@@ -66,7 +83,7 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     target_port = None
     other_options = []
     target = None
-    remote_command = []
+    rest = ""
 
     i = 1
     while i < len(tokens):
@@ -74,11 +91,11 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
 
         # -i <keyfile>
         if tok == '-i' and i + 1 < len(tokens):
-            identity_file = tokens[i + 1]
+            identity_file = raw[i + 1]
             i += 2
             continue
         if tok.startswith('-i') and len(tok) > 2:
-            identity_file = tok[2:]
+            identity_file = _glued_value(raw[i], tok)
             i += 1
             continue
 
@@ -94,36 +111,35 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
 
         # -p <port>
         if tok == '-p' and i + 1 < len(tokens):
-            target_port = tokens[i + 1]
+            target_port = raw[i + 1]
             i += 2
             continue
         if tok.startswith('-p') and len(tok) > 2:
-            target_port = tok[2:]
+            target_port = _glued_value(raw[i], tok)
             i += 1
             continue
 
         # Other -o options (preserve them)
         if tok == '-o' and i + 1 < len(tokens):
-            other_options.extend(['-o', tokens[i + 1]])
+            other_options.extend(['-o', raw[i + 1]])
             i += 2
             continue
         if tok.startswith('-o'):
-            other_options.append(tok)
+            other_options.append(raw[i])
             i += 1
             continue
 
         # Skip other flags (single letter options)
         if tok.startswith('-') and len(tok) == 2:
-            other_options.append(tok)
+            other_options.append(raw[i])
             i += 1
             continue
 
         # First non-option is target
         if target is None:
-            target = tok
-            i += 1
-            # Everything after target is remote command
-            remote_command = tokens[i:]
+            target = raw[i]
+            # Everything after target is the remote command, exactly as typed.
+            rest = command[words[i].end():]
             break
 
         i += 1
@@ -148,10 +164,24 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     if not jump_target_is_host(jump_spec) or not jump_port.isdigit():
         return command
 
+    # The key's path also goes inside the double-quoted ProxyCommand, which a
+    # second shell reads, so a path that is not plain is quoted for both.
+    # A variable is left for that second shell to expand, inside double quotes, so
+    # it reads the value once and as text. ssh passes its environment on.
+    proxy_identity = identity_file
+    unquoted = (identity_file or "").replace('"', "")
+    without_variables = re.sub(r"\$(?:\w+|\{\w+\})", "", unquoted)
+    if re.fullmatch(r"[A-Za-z0-9_./~@%+:,=-]+", unquoted):
+        proxy_identity = unquoted
+    elif identity_file and re.fullmatch(r"[A-Za-z0-9_./~@%+:,= -]*", without_variables):
+        proxy_identity = '\\"' + unquoted.replace("$", "\\$") + '\\"'
+    elif identity_file:
+        proxy_identity = re.sub(r'([\\"$`])', r'\\\1', shlex.quote(shlex.split(identity_file)[0]))
+
     # Build ProxyCommand
     proxy_parts = ["ssh"]
     if identity_file:
-        proxy_parts.extend(["-i", identity_file])
+        proxy_parts.extend(["-i", proxy_identity])
     proxy_parts.extend(["-o", "StrictHostKeyChecking=no"])
     proxy_parts.extend(["-o", "UserKnownHostsFile=/dev/null"])
     proxy_parts.append("-W %h:%p")
@@ -170,10 +200,8 @@ def _transform_ssh_jump_to_proxy(command: str) -> str:
     if target_port:
         final_parts.extend(["-p", target_port])
     final_parts.append(target)
-    if remote_command:
-        final_parts.extend(remote_command)
 
-    return " ".join(final_parts)
+    return " ".join(final_parts) + rest
 
 
 def terminal_exec(
@@ -242,6 +270,7 @@ def terminal_exec(
         COMMAND_WRAPPERS,
         analyze_segment,
         describe_rejection,
+        has_substitution,
         is_read_only_command,
         split_segments,
     )
@@ -321,13 +350,18 @@ def terminal_exec(
         has_ssh_client = program in ssh_clients or any(
             _segment_runs_ssh(segment) for segment in segments
         )
+    # `echo "$(ssh host reboot)"` runs a client the segments show as quoted text.
+    if not has_ssh_client and has_substitution(command):
+        has_ssh_client = bool(re.search(r"(?<![\w.-])(?:ssh|scp|sftp)(?![\w.-])", command))
     if has_ssh_client:
         from utils.cloud.cloud_utils import get_mode_from_context
         mode = get_mode_from_context()
         if (mode or "").strip().lower() == "ask":
             from chat.backend.agent.access.mode_access_controller import ModeAccessController
             allowed, message = ModeAccessController.ensure_cloud_command_allowed(
-                mode, ask_mode_permits(user_id, command), command, describe_rejection(command),
+                mode, ask_mode_permits(user_id, command, shell=True), command,
+                describe_rejection(command)
+                or "it runs another command inside $(...) or backticks; run that one first and use its result",
             )
             if not allowed:
                 # The classifier only says there is no read verb. Name the deny rule that beat an allow.

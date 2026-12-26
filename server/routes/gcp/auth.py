@@ -1,5 +1,5 @@
 from flask import Blueprint, redirect, request, jsonify
-import urllib.parse, logging, json
+import logging, json
 from connectors.gcp_connector.auth.oauth import (
     get_auth_url,
     exchange_code_for_token,
@@ -7,7 +7,7 @@ from connectors.gcp_connector.auth.oauth import (
 from utils.auth.token_management import store_tokens_in_db
 from connectors.gcp_connector.gcp_post_auth_tasks import gcp_post_auth_setup_task
 from utils.auth.rbac_decorators import require_permission
-from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
+from utils.auth.stateless_auth import get_org_id_for_user, get_org_id_from_request, set_rls_context
 from utils.db.db_utils import connect_to_db_as_admin
 from utils.secrets.secret_cache import clear_secret_cache
 from time import time
@@ -20,6 +20,8 @@ import os
 gcp_auth_bp = Blueprint("gcp_auth_bp", __name__)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL") + "/chat"
+# Says what happened and offers to connect again.
+FAILED_URL = os.getenv("FRONTEND_URL") + "/gcp/auth?login=failed"
 
 @gcp_auth_bp.route("/", methods=["GET"])
 def home():
@@ -30,13 +32,12 @@ def home():
 @gcp_auth_bp.route("/login", methods=["POST"])
 @require_permission("connectors", "write")
 def login(user_id):
-    """Send Google OAuth login URL with user_id and org_id encoded in state parameter."""
+    """Send Google OAuth login URL with a one-time state that stands for this user."""
     logging.info("Logging user in.")
 
-    org_id = get_org_id_from_request()
-    state_data = f"{user_id}|{org_id or ''}"
-    state = urllib.parse.quote(state_data)
-    login_url = get_auth_url(state=state)
+    from utils.auth.oauth2_state_cache import issue_oauth_state
+
+    login_url = get_auth_url(state=issue_oauth_state(user_id, "gcp"))
     return jsonify({"login_url": login_url})
 
 
@@ -54,19 +55,18 @@ def callback():
         return jsonify({"error": "Missing state parameter"}), 400
 
     try:
-        state_data = urllib.parse.unquote(state)
-        if '|' in state_data:
-            user_id, org_id = state_data.split('|', 1)
-            org_id = org_id or None
-        else:
-            user_id = state_data
-            org_id = None
+        from utils.auth.oauth2_state_cache import redeem_oauth_state
+
+        user_id = redeem_oauth_state(state, "gcp")
+        if not user_id:
+            return redirect(FAILED_URL)
+        org_id = get_org_id_for_user(user_id)
         from time import time  # local import to avoid global dependency loop
 
         token_data = exchange_code_for_token(code)
         if not token_data:
             logging.error("Failed to exchange OAuth code for tokens")
-            return redirect(f"{FRONTEND_URL}?login=failed")
+            return redirect(FAILED_URL)
 
         token_data["expires_at"] = int(time()) + token_data.get("expires_in", 3600)
 
@@ -90,19 +90,19 @@ def callback():
             
             if result and result[0]:
                 clear_secret_cache(result[0])
-                logging.info(f"Cleared Redis cache after OAuth reconnect for user {user_id}")
+                logging.info("Cleared Redis cache after GCP OAuth reconnect")
         except Exception as e:
             logging.warning(f"Failed to clear Redis cache: {e}")
 
         # Kick off async setup tasks
         task = gcp_post_auth_setup_task.delay(user_id)
-        logging.info(f"GCP auth callback completed, dispatched async setup task {task.id} for user {user_id}")
+        logging.info(f"GCP auth callback completed, dispatched async setup task {task.id}")
 
         redirect_url = f"{FRONTEND_URL}?login=gcp_setup_pending&task_id={task.id}"
         return redirect(redirect_url)
     except Exception as e:
         logging.error(f"Error during OAuth callback: {e}", exc_info=True)
-        return redirect(f"{FRONTEND_URL}?login=gcp_failed")
+        return redirect(FAILED_URL)
 
 
 @gcp_auth_bp.route("/gcp/setup/status/<task_id>", methods=["GET"])

@@ -11,33 +11,17 @@ edges between discovered nodes.
 """
 
 import logging
-import os
 
 from services.discovery.enrichment.cli_utils import run_cli_json_command
-from utils.security.subprocess_env import strip_github_app_secrets
+from services.discovery.providers.azure_asset_discovery import private_login
 
 logger = logging.getLogger(__name__)
 
-
-def _build_env(credentials):
-    """Build environment variables for Azure CLI service principal auth.
-
-    If tenant_id, client_id, and client_secret are all present, sets the
-    corresponding AZURE_* environment variables. Otherwise returns a copy
-    of the current environment (assumes ``az login`` was already done).
-    """
-    env = strip_github_app_secrets(os.environ.copy())
-
-    tenant_id = credentials.get("tenant_id")
-    client_id = credentials.get("client_id")
-    client_secret = credentials.get("client_secret")
-
-    if tenant_id and client_id and client_secret:
-        env["AZURE_TENANT_ID"] = tenant_id
-        env["AZURE_CLIENT_ID"] = client_id
-        env["AZURE_CLIENT_SECRET"] = client_secret
-
-    return env
+_ENRICHED_TYPES = (
+    "microsoft.network/networksecuritygroups",
+    "microsoft.web/sites",
+    "microsoft.network/dnszones",
+)
 
 
 def _extract_resource_group(node):
@@ -210,7 +194,7 @@ def enrich(user_id, azure_nodes, credentials):
     Args:
         user_id: The Aurora user ID performing the enrichment.
         azure_nodes: List of Azure node dicts from Phase 1 discovery.
-        credentials: Dict with optional keys:
+        credentials: Dict with keys:
             - tenant_id: Azure AD tenant ID
             - client_id: Service principal client ID
             - client_secret: Service principal client secret
@@ -219,9 +203,12 @@ def enrich(user_id, azure_nodes, credentials):
         Dict with keys:
             - enrichment_data: Dict of enrichment categories.
             - errors: List of error message strings.
+
+    Raises:
+        ValueError: If the credentials are incomplete.
+        subprocess.CalledProcessError: If the Azure login fails.
     """
     errors = []
-    env = _build_env(credentials)
 
     logger.info("Starting Azure enrichment for user %s (%d nodes)", user_id, len(azure_nodes))
 
@@ -233,20 +220,25 @@ def enrich(user_id, azure_nodes, credentials):
         "dns_records": [],
     }
 
-    # Fetch NSG rules
-    nsg_rules, nsg_errors = _fetch_nsg_rules(nodes_by_type, env)
-    enrichment_data["nsg_rules"] = nsg_rules
-    errors.extend(nsg_errors)
+    if not any(nodes_by_type.get(azure_type) for azure_type in _ENRICHED_TYPES):
+        return {"enrichment_data": enrichment_data, "errors": errors}
 
-    # Fetch app settings for web apps and function apps
-    app_settings, app_errors = _fetch_app_settings(nodes_by_type, env)
-    enrichment_data["app_settings"] = app_settings
-    errors.extend(app_errors)
+    # Phase 1's login is already gone, so this step has its own.
+    with private_login(credentials) as env:
+        # Fetch NSG rules
+        nsg_rules, nsg_errors = _fetch_nsg_rules(nodes_by_type, env)
+        enrichment_data["nsg_rules"] = nsg_rules
+        errors.extend(nsg_errors)
 
-    # Fetch DNS records
-    dns_records, dns_errors = _fetch_dns_records(nodes_by_type, env)
-    enrichment_data["dns_records"] = dns_records
-    errors.extend(dns_errors)
+        # Fetch app settings for web apps and function apps
+        app_settings, app_errors = _fetch_app_settings(nodes_by_type, env)
+        enrichment_data["app_settings"] = app_settings
+        errors.extend(app_errors)
+
+        # Fetch DNS records
+        dns_records, dns_errors = _fetch_dns_records(nodes_by_type, env)
+        enrichment_data["dns_records"] = dns_records
+        errors.extend(dns_errors)
 
     logger.info(
         "Azure enrichment complete for user %s: %d NSGs, %d apps, %d DNS records, %d errors",

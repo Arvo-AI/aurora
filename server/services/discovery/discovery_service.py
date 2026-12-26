@@ -138,8 +138,8 @@ def _setup_provider_env(provider_name, user_id, credentials):
                     "subscription_id": resolved_sub or subscription_id,
                 }
                 # The isolated AZURE_CONFIG_DIR is a per-call mkdtemp, but discovery
-                # never uses it: _az_login runs without env=, so it authenticates into
-                # the worker's default ~/.azure. Drop it here or it leaks once per run.
+                # never uses it: each step logs in to a folder of its own (private_login).
+                # Drop it here or it leaks once per run.
                 if env.get("AZURE_CONFIG_DIR"):
                     shutil.rmtree(env["AZURE_CONFIG_DIR"], ignore_errors=True)
                 return None, creds  # Azure provider builds its own env from credentials

@@ -264,7 +264,7 @@ def _real_gate_with_a_permissive_judge(monkeypatch):
     monkeypatch.setattr(stateless_auth, "get_org_id_for_user", lambda _user_id: None)
     monkeypatch.setattr(
         command_policy, "evaluate_compound_command",
-        lambda _org_id, _command: command_policy.CommandVerdict(allowed=True),
+        lambda _org_id, _command, **_kw: command_policy.CommandVerdict(allowed=True),
     )
     monkeypatch.setattr(command_gate, "_get_context", lambda: (False, None))
     return judge
@@ -341,10 +341,10 @@ def _first_judge_decision(monkeypatch, command):
 
     monkeypatch.setattr("utils.security.command_safety.evaluate_command", _safety)
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid: "org-1")
-    monkeypatch.setattr("utils.auth.command_policy.read_only_allow_covers", lambda _org, _cmd: False)
+    monkeypatch.setattr("utils.auth.command_policy.read_only_allow_covers", lambda _org, _cmd, **_kw: False)
     monkeypatch.setattr(
         "utils.auth.command_policy.evaluate_compound_command",
-        lambda _org, _cmd: CommandVerdict(allowed=True),
+        lambda _org, _cmd, **_kw: CommandVerdict(allowed=True),
     )
     try:
         decision = command_gate.gate_command(
@@ -383,10 +383,10 @@ def test_an_org_deny_rule_still_blocks_a_saved_check(monkeypatch):
         lambda _command, **_kwargs: SimpleNamespace(blocked=False),
     )
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid: "org-1")
-    monkeypatch.setattr("utils.auth.command_policy.read_only_allow_covers", lambda _org, _cmd: False)
+    monkeypatch.setattr("utils.auth.command_policy.read_only_allow_covers", lambda _org, _cmd, **_kw: False)
     monkeypatch.setattr(
         "utils.auth.command_policy.evaluate_compound_command",
-        lambda _org, _cmd: CommandVerdict(
+        lambda _org, _cmd, **_kw: CommandVerdict(
             allowed=False, deny_rule_id=1, rule_description="no kubectl in prod",
         ),
     )

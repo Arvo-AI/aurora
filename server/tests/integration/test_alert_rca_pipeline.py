@@ -64,7 +64,7 @@ class AlertPipeline(unittest.TestCase):
         topic = "arn:aws:sns:us-west-2:111111111111:alerts"
 
         def post(user, message_id, kind="Notification", topic_arn=topic):
-            return app.test_client().post(f"/aws/cloudwatch/webhook/{user}", json={
+            return app.test_client().post(f"/aws/cloudwatch/webhook/{user}?code={aws._setup_code(user)}", json={
                 "Message": "alarm", "MessageId": message_id, "Type": kind, "TopicArn": topic_arn,
             }).status_code
 
@@ -171,7 +171,7 @@ class AlertPipeline(unittest.TestCase):
             envelope["Signature"] = base64.b64encode(key.sign(
                 aws._build_sns_string_to_sign(envelope).encode(), padding.PKCS1v15(), hashes.SHA256()
             )).decode()
-            response = http.post(f"/aws/cloudwatch/webhook/{user}", json=envelope)
+            response = http.post(f"/aws/cloudwatch/webhook/{user}?code={aws._setup_code(user)}", json=envelope)
             self.assertEqual(response.status_code, expected_status)
             return response.json
 

@@ -2132,7 +2132,7 @@ Security & Compliance
                 return json.dumps({"success": False, "error": str(refused), "code": "READ_ONLY_CONNECTOR",
                                    "final_command": gated_cmd, "provider": "oci"})
         from utils.auth.command_gate import gate_command
-        gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd)
+        gate = gate_command(user_id=user_id, tool_name="cloud_exec", command=gated_cmd, shell=False)
         if not gate.allowed:
             logger.warning("cloud_exec blocked for user %s (%s): %s",
                            user_id, gate.code, gate.block_reason[:200])
@@ -2595,6 +2595,10 @@ Security & Compliance
             # a team answers for nothing else.
             command += f" --scope {shlex.quote(resource_id)}"
 
+        # Ask mode judges the command before Aurora adds the connection's own
+        # account below: an account the caller names is refused there.
+        requested_command = command
+
         # --- Auto-inject impersonation flag for gsutil ---------------------------------
         if provider.lower() in ['gcp', 'gcloud'] and cli_tool == 'gsutil' and auth_method == 'impersonated':
             # Read the impersonation email from the per-subprocess isolated_env
@@ -2632,9 +2636,9 @@ Security & Compliance
         current_mode = get_mode_from_context()
         allowed, read_only_message = ModeAccessController.ensure_cloud_command_allowed(
             current_mode,
-            ask_mode_permits(user_id, command),
-            command,
-            describe_rejection(command),
+            ask_mode_permits(user_id, requested_command),
+            requested_command,
+            describe_rejection(requested_command),
         )
         if not allowed:
             logger.warning(read_only_message)

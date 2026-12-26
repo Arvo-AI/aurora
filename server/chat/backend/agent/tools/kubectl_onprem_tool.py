@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shlex
 import requests
 from typing import Optional, Dict, Any
 
@@ -62,11 +63,37 @@ def on_prem_kubectl(
             'provider': 'onprem_kubectl',
         })
 
+    full_command = f"kubectl {command}"
+
+    # Ask mode only reads, as in cloud_exec. Before the gate, so nobody is asked to
+    # approve what will not run. The filters are Aurora's own, so kubectl's part decides.
+    from chat.backend.agent.access.mode_access_controller import ModeAccessController
+    from utils.cloud.cloud_utils import get_mode_from_context
+    mode = get_mode_from_context()
+    if ModeAccessController.is_read_only_mode(mode):
+        from utils.auth.command_policy import ask_mode_permits
+        from utils.security.read_only_classifier import describe_rejection
+        runs = f"kubectl {kubectl_part}"
+        # The cluster agent splits on spaces and ignores quotes, so both readings count.
+        refused = next((c for c in (runs, shlex.join(runs.split())) if not ask_mode_permits(user_id, c)), "")
+        allowed, refusal = ModeAccessController.ensure_cloud_command_allowed(
+            mode, not refused, runs, describe_rejection(refused))
+        if not allowed:
+            logger.info("kubectl_onprem refused in Ask mode because it is not a read")
+            return json.dumps({
+                'success': False,
+                'error': refusal,
+                'code': 'READ_ONLY_MODE',
+                'chat_output': f"$ {full_command}\n{refusal}",
+                'command': full_command,
+                'return_code': 1,
+                'provider': 'onprem_kubectl',
+            })
+
     # Unified gate: signature + org policy + LLM judge + HITL (foreground).
     # It judges the whole pipeline, the way it was asked for.
-    full_command = f"kubectl {command}"
     from utils.auth.command_gate import gate_command
-    gate = gate_command(user_id=user_id, tool_name="kubectl_onprem", command=full_command)
+    gate = gate_command(user_id=user_id, tool_name="kubectl_onprem", command=full_command, shell=False)
     if not gate.allowed:
         logger.warning("kubectl_onprem blocked for user %s (%s): %s",
                        user_id, gate.code, gate.block_reason[:200])
