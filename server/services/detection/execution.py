@@ -21,7 +21,7 @@ from services.detection.assertion import Verdict, evaluate
 from utils.log_sanitizer import sanitize
 from utils.security.read_only_classifier import describe_rejection
 from utils.security.target_flags import (
-    HELM_PREFIX, SHORTHANDS, TARGET_FLAGS, aws_target_flag, refused_shorthand,
+    HELM_PREFIX, TARGET_FLAGS, refused_shorthand, shortened_target_flag, shorthands,
 )
 
 logger = logging.getLogger(__name__)
@@ -184,16 +184,17 @@ def _target_flag(command: str) -> str:
     shell_words = _shell_words(command)
     agent_words = [w.strip("\"'") for w in command.split()]
     clis = set(shell_words[:1] + agent_words[:1])
-    valueless, refused = next((SHORTHANDS[cli] for cli in SHORTHANDS if cli in clis), ("", ""))
-    for word in shell_words + agent_words:
+    words = shell_words + agent_words
+    for word in words:
         flag = word.partition("=")[0]
         if "bq" in clis and re.match(r"-\w\w", flag):
             flag = "-" + flag  # bq reads -api as --api
         if flag in TARGET_FLAGS or flag.startswith(HELM_PREFIX):
             return flag
-        found = ("aws" in clis and aws_target_flag(flag)) or refused_shorthand(word, valueless, refused)
-        if found:
-            return found
+        for cli in clis:
+            found = shortened_target_flag(flag, cli) or refused_shorthand(word, *shorthands(cli, words))
+            if found:
+                return found
     return ""
 
 

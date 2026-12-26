@@ -29,23 +29,37 @@ BQ_FLAGS = frozenset({
 TARGET_FLAGS = KUBECTL_FLAGS | CLOUD_FLAGS | BQ_FLAGS | {"--endpoint"}  # oci
 # helm names its own after kubectl's: --kube-apiserver, --kube-token, --kube-as-user, ...
 HELM_PREFIX = "--kube-"
-# The aws CLI takes any unambiguous start of an option's name: `--e https://elsewhere`.
-_AWS_TARGET_FLAGS = ("--endpoint-url", "--no-verify-ssl", "--ca-bundle")
+# OpenShift's CLI is kubectl with commands added.
+KUBECTL_CLIS = frozenset({"kubectl", "oc"})
+# These CLIs take any unambiguous start of an option's name: `--e https://elsewhere`.
+_SHORTENED_FLAGS = {
+    "aws": ("--endpoint-url", "--no-verify-ssl", "--ca-bundle"),
+    "gsutil": ("--impersonate-service-account", "--option"),
+}
 # Per CLI: the one-letter options that take no value, and the ones that are
 # refused. In a cluster (`-As x`) the letter after a valueless one is another
 # option; any other letter takes the rest of the word as its value.
 SHORTHANDS = {
     "kubectl": ("AwRitqh", "s"),  # --server; to az, -s is --subscription
     # -i acts as another service account; -o overrides a boto setting (host, proxy)
-    "gsutil": ("Dmqv", "io"),
+    "gsutil": ("dD?mqv", "io"),
 }
 
 
-def aws_target_flag(flag: str) -> str:
-    """The aws option *flag* is the start of, when it is a refused one, or ''."""
+def shortened_target_flag(flag: str, cli: str) -> str:
+    """The refused option of *cli* that *flag* is the start of, or ''."""
     if len(flag) < 3 or not flag.startswith("--"):
         return ""
-    return next((name for name in _AWS_TARGET_FLAGS if name.startswith(flag)), "")
+    return next((name for name in _SHORTENED_FLAGS.get(cli, ()) if name.startswith(flag)), "")
+
+
+def shorthands(cli: str, words) -> tuple:
+    """SHORTHANDS for the command *words* of *cli*."""
+    if cli not in KUBECTL_CLIS:
+        return SHORTHANDS.get(cli, ("", ""))
+    valueless, refused = SHORTHANDS["kubectl"]
+    # In `logs`, -f and -p take no value (--follow, --previous). Elsewhere they do.
+    return (valueless + "fp" if "logs" in words else valueless), refused
 
 
 def refused_shorthand(word: str, valueless: str, refused: str) -> str:

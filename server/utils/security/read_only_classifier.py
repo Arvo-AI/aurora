@@ -168,6 +168,7 @@ RELEASE_TRACKS = frozenset({'alpha', 'beta'})
 READ_OPERATIONS = (
     ('gsutil', 'cat'), ('gsutil', 'du'), ('gsutil', 'stat'),
     ('gcloud', 'storage', 'cat'), ('gcloud', 'storage', 'du'),
+    ('kubectl', 'api-resources'), ('kubectl', 'api-versions'), ('kubectl', 'cluster-info'),
 )
 
 # A CLI's global options that take exactly one value. Ahead of a command
@@ -680,6 +681,8 @@ def _listed_read(positionals: list[tuple[int, str]]) -> tuple[bool, str]:
     for read in READ_OPERATIONS:
         if anchored[:len(read)] != read:
             continue
+        if read[-1] == 'cluster-info' and len(anchored) > len(read):
+            return False, ''  # `cluster-info dump` copies every pod's logs, to files if asked
         indexes = [index for index, _ in positionals[start:start + len(read)]]
         if all(b == a + 1 for a, b in zip(indexes, indexes[1:])):
             return True, ''
@@ -1303,26 +1306,21 @@ _READ_VARIABLES = frozenset({
 })
 
 
-def _redirects(word: str, cli: Optional[str]) -> bool:
-    """Whether *word* is an option of *cli* that moves its endpoint or identity."""
+def _redirects(word: str, cli: Optional[str], words: list[str]) -> bool:
+    """Whether *word*, one of *words*, is an option of *cli* that moves its endpoint or identity."""
     flag = word.partition('=')[0]
-    if flag in target_flags.CLOUD_FLAGS:
+    if flag in target_flags.CLOUD_FLAGS or target_flags.shortened_target_flag(flag, cli or ''):
         return True
-    if cli == 'kubectl':
-        valueless, refused = target_flags.SHORTHANDS['kubectl']
-        # kubectl reads `_` in an option's name as `-`.
-        return flag.replace('_', '-') in _ASK_KUBECTL_FLAGS or bool(
-            target_flags.refused_shorthand(word, valueless, refused))
-    if cli == 'aws':
-        return bool(target_flags.aws_target_flag(flag))
+    if cli in target_flags.KUBECTL_CLIS and flag.replace('_', '-') in _ASK_KUBECTL_FLAGS:
+        return True  # kubectl reads `_` in an option's name as `-`
     if cli == 'bq':
         # bq reads -api as --api.
         return '--' + flag.lstrip('-') in target_flags.BQ_FLAGS and flag.startswith('-')
     if cli == 'helm':
         # --kube-context picks a cluster by name, as kubectl's --context does.
         return flag.startswith(target_flags.HELM_PREFIX) and flag != '--kube-context'
-    # cloud_exec adds its own `-i` after this check, so one seen here is the caller's.
-    return cli == 'gsutil' and bool(target_flags.refused_shorthand(word, *target_flags.SHORTHANDS['gsutil']))
+    # cloud_exec adds gsutil's `-i` after this check, so one seen here is the caller's.
+    return bool(target_flags.refused_shorthand(word, *target_flags.shorthands(cli or '', words)))
 
 
 def _redirect_rejection(tokens: list[str], facts) -> str:
@@ -1335,10 +1333,10 @@ def _redirect_rejection(tokens: list[str], facts) -> str:
     # The cluster agent splits on whitespace and ignores quotes, so an option
     # inside a quoted word is an option to it.
     words = tokens + [part.strip('"\'') for token in tokens if len(token.split()) > 1 for part in token.split()]
-    if any(_redirects(word, facts.executable) for word in words):
+    if any(_redirects(word, facts.executable, words) for word in words):
         return ('it passes an option that changes where the command connects or who it acts '
                 'as (such as --server, --as or --endpoint-url)')
-    if facts.executable == 'kubectl':
+    if facts.executable in target_flags.KUBECTL_CLIS:
         # `get --raw` can read any API path, Secrets included.
         from services.laptop.readonly import _kubectl_raw_rejection
         return _kubectl_raw_rejection(words, facts.verb) or ''
