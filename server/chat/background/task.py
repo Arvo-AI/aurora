@@ -350,6 +350,16 @@ def _monitor_model_for_run() -> str:
     )
 
 
+def _connector_limit(trigger_metadata: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The run's connector limit, as arguments for its summary task.
+
+    Empty for a run without one: a worker still on the previous version while
+    an upgrade rolls out does not know the argument, and would drop the report.
+    """
+    access_as = (trigger_metadata or {}).get("access_as")
+    return {"access_as": access_as} if access_as == "general_viewer" else {}
+
+
 def _loggable_trigger(trigger_metadata: Optional[Dict[str, Any]]) -> Any:
     """trigger_metadata as it may appear in a log line: a texter's phone number is masked."""
     from utils.notifications.text_service import loggable_trigger
@@ -920,7 +930,7 @@ def run_background_chat(
                         announce_completion=owns_rca,
                         include_recorded_steps=is_continued,
                         finishes_rca=owns_rca,
-                        access_as=(trigger_metadata or {}).get("access_as"),
+                        **_connector_limit(trigger_metadata),
                     )
                 except Exception:
                     logger.exception("[BackgroundChat] Failed to enqueue post-RCA summarization for incident %s", incident_id)
@@ -1999,7 +2009,7 @@ async def _execute_background_chat(
                     announce_completion=owns_rca,
                     include_recorded_steps=is_continuation(trigger_metadata),
                     finishes_rca=owns_rca,
-                    access_as=(trigger_metadata or {}).get("access_as"),
+                    **_connector_limit(trigger_metadata),
                 )
             except Exception as e:
                 logger.exception("[BackgroundChat] Failed to enqueue post-RCA summarization")

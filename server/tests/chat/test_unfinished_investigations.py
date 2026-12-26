@@ -478,6 +478,19 @@ def test_work_after_a_run_keeps_the_runs_connector_limit(monkeypatch, access_as,
     assert connector_access.pinned_roles() is None
 
 
+@pytest.mark.parametrize("metadata, sent", [
+    ({"access_as": "general_viewer"}, {"access_as": "general_viewer"}),
+    ({"access_as": "aurora"}, {}),
+    ({"source": "chat"}, {}),
+    (None, {}),
+])
+def test_only_a_limited_run_sends_its_limit_to_the_summary(metadata, sent):
+    """A worker still on the previous version does not know the argument."""
+    from chat.background import task
+
+    assert task._connector_limit(metadata) == sent
+
+
 @pytest.mark.parametrize("metadata, access_as", [({"access_as": "general_viewer"}, "general_viewer"), (None, None)])
 def test_the_summary_reads_the_limit_saved_on_the_incident(monkeypatch, metadata, access_as):
     """A run that was stopped early does not send its limit along."""
