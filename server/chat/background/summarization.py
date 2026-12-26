@@ -881,6 +881,11 @@ def generate_incident_summary(
         }
 
 
+def _connector_limit(sent: Optional[str], saved: Optional[str], is_rca: bool) -> Optional[str]:
+    """The limit saved on the incident is the RCA's. A follow-up has its own, or none."""
+    return sent or (saved if is_rca else None)
+
+
 def _limited(owner_id: str, access_as: Optional[str], work: Callable, /, **arguments):
     """Do work that can use connectors, with the connector limit of the run it follows."""
     from utils.auth.connector_access import pin_sender_access
@@ -926,7 +931,8 @@ def generate_incident_summary_from_chat(
 
     access_as: the run's own limit on connectors. What uses connectors here,
     the recommendations and the recurrence check, keeps it. Without one, the
-    limit saved on the incident counts: a run that was stopped does not send it.
+    limit saved on the incident counts for the RCA itself (a stopped one does
+    not send it), not for a follow-up, which has the access of who asked.
 
     unfinished_reason: set when the RCA was stopped before it finished
     (a key of UNFINISHED_REASONS). The summary then covers the partial evidence
@@ -972,7 +978,7 @@ def generate_incident_summary_from_chat(
                 f"{_LOG_PREFIX} Incident {incident_id} not found; skipping chat-based summary"
             )
             return {"incident_id": incident_id, "status": "not_found"}
-        access_as = access_as or basics.get("access_as")
+        access_as = _connector_limit(access_as, basics["access_as"], finishes_rca or stopped_early)
 
         prior_reason, continuations = _read_unfinished_state(incident_id, user_id)
         plan = _plan_summary(unfinished_reason, finishes_rca, prior_reason, continuations)

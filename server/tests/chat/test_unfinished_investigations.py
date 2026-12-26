@@ -478,6 +478,15 @@ def test_work_after_a_run_keeps_the_runs_connector_limit(monkeypatch, access_as,
     assert connector_access.pinned_roles() is None
 
 
+@pytest.mark.parametrize("sent, is_rca, limit", [
+    (None, True, "general_viewer"),  # the RCA, finished or stopped early
+    (None, False, None),  # a follow-up by someone with their own access
+    ("general_viewer", False, "general_viewer"),  # a follow-up by a Slack guest
+])
+def test_only_the_rca_takes_the_limit_saved_on_the_incident(sent, is_rca, limit):
+    assert summarization._connector_limit(sent, "general_viewer", is_rca) == limit
+
+
 @pytest.mark.parametrize("metadata, sent", [
     ({"access_as": "general_viewer"}, {"access_as": "general_viewer"}),
     ({"access_as": "aurora"}, {}),
