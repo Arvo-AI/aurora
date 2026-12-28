@@ -25,7 +25,7 @@ function alwaysFullAccess(instance: RedisInstance): boolean {
 
 function LoginBadge({ instance }: Readonly<{ instance: RedisInstance }>) {
   if (instance.loginAccess === "read_only") {
-    return <Badge tone="green" title="Redis refuses a write from this login.">Read-only login</Badge>;
+    return <Badge tone="green" title="Redis refused every kind of write Aurora offered from this login (keys, streams, scripts). Nothing was written. Commands it did not offer, such as FLUSHALL, are not covered.">Read-only login</Badge>;
   }
   if (instance.loginAccess === "can_write") {
     return alwaysFullAccess(instance)
@@ -93,22 +93,25 @@ function InstanceRow({
             {!instance.tls && <span className="text-amber-700 dark:text-amber-400"> · no TLS</span>}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+        <div className="flex items-center gap-2 flex-wrap sm:justify-end">
           {instance.valid === false && <Badge tone="red">Not answering</Badge>}
+          {instance.valid === null && <Badge tone="muted">Not checked yet</Badge>}
           <LoginBadge instance={instance} />
-          {instance.valid === false && <Button variant="outline" size="sm" onClick={onCheck} disabled={busy}>Check again</Button>}
+          {instance.valid !== true && instance.valid !== undefined && (
+            <Button variant="outline" size="sm" onClick={onCheck} disabled={busy}>Check again</Button>
+          )}
           <Button variant="outline" size="sm" onClick={onEdit} disabled={busy}>Change login</Button>
           <Button variant="outline" size="sm" onClick={onRemove} disabled={busy}>Remove</Button>
         </div>
       </div>
       <LoginNote instance={instance} />
       {problem && (
-        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300">
+        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300 [overflow-wrap:anywhere]">
           {problem}
         </p>
       )}
       {instance.valid === false && instance.error && (
-        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300">
+        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300 [overflow-wrap:anywhere]">
           {instance.error}
         </p>
       )}

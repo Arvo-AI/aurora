@@ -44,9 +44,10 @@ The cloud sees the resource; these tools see what Redis itself reports. Use both
 ## When Redis is slow, full or refusing connections
 
 1. `redis_overview(instance=...)` first. Read:
-   - `memory.used_percent_of_maxmemory` and `memory.maxmemory_policy`. Near 100% with `noeviction`: writes fail with OOM errors. Near 100% with an eviction policy: `stats.evicted_keys` rises and cache misses follow.
+   - Everything under `stats` is a total since the server started (`uptime_in_seconds` ago), so a number above 0 may be weeks old. `stats_increase` is how much each total grew during the one second this read waited: that is what is happening now. Call a total a current problem only when its increase is above 0, or when a cloud metric shows it rising during the incident. An increase of 0 with a large total means it happened earlier: say so.
+   - `memory.used_percent_of_maxmemory` and `memory.maxmemory_policy`. Near 100% with `noeviction`: writes fail with OOM errors. Near 100% with an eviction policy: `stats_increase.evicted_keys` is above 0 and cache misses follow.
    - `memory.mem_fragmentation_ratio` far above 1.5: memory is held but not used by data. Below 1: the instance is swapping.
-   - `clients.connected_clients` against `clients.maxclients`, and `stats.rejected_connections` above 0: the connection limit was hit.
+   - `clients.connected_clients` against `clients.maxclients`. `stats_increase.rejected_connections` above 0: the connection limit is being hit now. `stats.rejected_connections` above 0 alone: it was hit at some time since the server started.
    - `clients.blocked_clients`: clients waiting on a blocking command.
    - `stats.hit_rate_percent`: a drop means keys are expiring or being evicted before they are read.
    - `replication.master_link_status` other than `up`, or a replica with a large `lag`: replication is broken or behind.
@@ -54,7 +55,7 @@ The cloud sees the resource; these tools see what Redis itself reports. Use both
    - `latency_spikes`: events Redis recorded itself, in milliseconds. Empty unless latency monitoring is on.
 2. `redis_slowlog(instance=...)` when commands are slow. Redis runs one command at a time, so one slow command delays every client. Look for `KEYS`, a large `LRANGE`, `SMEMBERS`, `HGETALL`, `SORT`, `DEL` of a big key, or a script. `client` and `client_name` say who sent it. `at` is a Unix time: compare it with the incident's start.
 3. `redis_clients(instance=...)` when connections are the question: which source address or client name holds most of them, which have a large output buffer (a slow consumer or a subscriber that does not read), and which have been idle longest (a connection leak).
-4. `redis_scan_keys(instance=..., pattern='prefix:*')` when memory is the question: a sample of keys with type, time to live, bytes and length. A key with `expires_in_seconds: null` never expires. It is a sample, sorted by size within the sample, so narrow the pattern to the prefix you suspect.
+4. `redis_scan_keys(instance=..., pattern='prefix:*')` when memory is the question: the largest keys among those one call looks at, with type, time to live, bytes and length. A key with `expires_in_seconds: null` never expires. One call looks at about 50,000 keys, whatever the pattern, weighs each and shows the largest. Compare that with `keys_in_database`: when the result has `next_cursor`, the rest has not been looked at, so keep calling with `cursor=<next_cursor>` (same instance, node, db and pattern) until there is none before naming the largest key, or saying a key or prefix does not exist. To find what fills the memory, use pattern `*`.
 
 ## Clusters
 

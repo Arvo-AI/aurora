@@ -31,6 +31,17 @@ function announce(connected: boolean) {
   window.dispatchEvent(new Event("redisStateChanged"));
 }
 
+/** A save or a removal answers from what is stored, which does not say who is answering:
+ *  the other instances keep what the last check found. */
+function afterChange(prev: RedisStatus, result: RedisStatus & { accountId?: string }): RedisStatus {
+  const before = new Map(prev.instances.map((instance) => [instance.accountId, instance]));
+  const instances = (result.instances ?? []).map((instance) => {
+    const last = before.get(instance.accountId);
+    return instance.accountId === result.accountId || !last ? instance : { ...instance, valid: last.valid, error: last.error };
+  });
+  return { connected: result.connected, instances, aclRules: prev.aclRules };
+}
+
 export default function RedisAuthPage() {
   const { toast } = useToast();
   // The last result shown, so a new one replaces it instead of stacking on it.
@@ -71,8 +82,7 @@ export default function RedisAuthPage() {
     setBusy(true);
     try {
       const result = await redisService.connect(payload);
-      // A save answers from what is stored; keep the permissions text the status call returned.
-      setStatus((prev) => ({ connected: result.connected, instances: result.instances ?? [], aclRules: prev.aclRules }));
+      setStatus((prev) => afterChange(prev, result));
       announce(true);
       setAdding(false);
       setEditing(null);
@@ -100,8 +110,10 @@ export default function RedisAuthPage() {
     setProblems({});
     try {
       const result = await redisService.remove(instance.accountId);
-      setStatus((prev) => ({ connected: result.connected, instances: result.instances ?? [], aclRules: prev.aclRules }));
+      setStatus((prev) => afterChange(prev, result));
       announce(result.connected);
+      // The form may be open on the instance that is now gone.
+      setEditing((open) => (open?.accountId === instance.accountId ? null : open));
       notice.current?.dismiss();
       notice.current = toast({ title: "Instance removed", description: instance.displayName });
     } catch (error) {
@@ -175,7 +187,8 @@ export default function RedisAuthPage() {
                   <Link href="/settings?tab=organization" className="text-blue-600 hover:underline">
                     Settings, Organization, Access
                   </Link>
-                  . Each instance can be limited separately.
+                  . Each instance can be limited separately. A role or team that has Redis limits does not get an
+                  instance you add later until you grant it there.
                 </>
               ) : (
                 "You see the instances your team can use. An admin decides which teams can use each one."

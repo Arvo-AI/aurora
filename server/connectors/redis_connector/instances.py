@@ -100,7 +100,10 @@ def list_instances(user_id: str, *, raise_on_error: bool = False) -> List[Dict[s
     from utils.auth.token_management import get_token_data
 
     try:
-        creds = get_token_data(user_id, PROVIDER, raise_on_error=raise_on_error)
+        # Always from Vault, past the shared cache: a read that began before a save or a removal
+        # can fill the cache with the older list afterwards, and a removed instance or a
+        # replaced login would then stay in use until the entry expired.
+        creds = get_token_data(user_id, PROVIDER, raise_on_error=raise_on_error, fresh=True)
     except Exception:
         # A caller about to write the list back must not take a Vault error for "none".
         if raise_on_error:
@@ -115,17 +118,28 @@ def list_instances(user_id: str, *, raise_on_error: bool = False) -> List[Dict[s
 
 def store_instances(user_id: str, records: List[Dict[str, Any]]) -> None:
     from utils.auth.token_management import store_tokens_in_db
+    from utils.db.org_scope import resolve_org
 
     clean = [r for r in (_normalize(item) for item in records) if r]
     if not clean:
         raise ValueError("no Redis instances")
+    org_id = resolve_org(user_id)
+    if not org_id:
+        raise RuntimeError("Redis instances belong to an organization")
+    # The list is the org's: one secret named after the org, whoever saves it, so
+    # a save by another admin replaces it instead of leaving a copy behind.
+    safe_org = "".join(c for c in org_id if c.isalnum() or c in "-_")
     # Nothing to discover: an instance is only read when a tool is called.
-    store_tokens_in_db(user_id, {"instances": clean}, PROVIDER, schedule_prediscovery=False)
+    store_tokens_in_db(
+        user_id, {"instances": clean}, PROVIDER, org_id=org_id, schedule_prediscovery=False,
+        secret_name=f"aurora-dev-org-{safe_org}-{PROVIDER}-token",
+    )
     sync_connections(user_id, clean)
 
 
 def sync_connections(user_id: str, records: List[Dict[str, Any]]) -> None:
-    """One active connection row per stored instance, so the Access tab lists each one."""
+    """One active connection row per stored instance, so the Access tab lists each one.
+    With no instance left, every row is retired."""
     from utils.db.connection_utils import (
         delete_connection_secret,
         get_all_user_connections,
@@ -134,8 +148,7 @@ def sync_connections(user_id: str, records: List[Dict[str, Any]]) -> None:
 
     wanted = [r["account_id"] for r in records]
     existing = get_all_user_connections(user_id, PROVIDER, raise_on_error=True)
-    if {row.get("account_id") for row in existing} == set(wanted):
-        return
+    # Saved again for an instance that was already there: its sign-in method may have changed.
     for record in records:
         if not save_connection_metadata(
             user_id, PROVIDER, record["account_id"], connection_method=record["auth"], status="active",
@@ -146,16 +159,6 @@ def sync_connections(user_id: str, records: List[Dict[str, Any]]) -> None:
         if account_id and account_id not in wanted:
             if not delete_connection_secret(user_id, PROVIDER, account_id):
                 raise RuntimeError("failed to retire Redis connection")
-
-
-def retire_connections(user_id: str) -> None:
-    """Mark every Redis connection row inactive. Used when the last instance is removed."""
-    from utils.db.connection_utils import delete_connection_secret, get_all_user_connections
-
-    for row in get_all_user_connections(user_id, PROVIDER, raise_on_error=True):
-        account_id = row.get("account_id")
-        if account_id and not delete_connection_secret(user_id, PROVIDER, account_id):
-            raise RuntimeError("failed to retire Redis connection")
 
 
 def allowed(user_id: str, account_id: str) -> bool:
@@ -194,9 +197,14 @@ def find(records: List[Dict[str, Any]], selector: str) -> Optional[Dict[str, Any
 
 
 def name_taken(records: List[Dict[str, Any]], name: Optional[str], account_id: str) -> bool:
+    """Whether saving ``account_id`` under ``name`` would leave two instances answering to one
+    word. An instance is picked by its name or by its id (host:port), so neither may be
+    another's name or id."""
     wanted = (name or "").lower()
-    return bool(wanted) and any(
-        (r.get("name") or "").lower() == wanted and r["account_id"] != account_id for r in records
+    return any(
+        (bool(wanted) and wanted in ((r.get("name") or "").lower(), r["account_id"]))
+        or account_id == (r.get("name") or "").lower()
+        for r in records if r["account_id"] != account_id
     )
 
 
@@ -221,7 +229,9 @@ def resolve(user_id: str, records: List[Dict[str, Any]], selector: Optional[str]
     return permitted[0]
 
 
-_LOCK_TTL_SECONDS = 30
+# Longer than the work it covers can take: a read and a write to Vault, each of which may
+# wait 30 seconds, and the connection rows. A lease that ran out would let a second change in.
+_LOCK_TTL_SECONDS = 120
 _LOCK_WAIT_SECONDS = 10
 
 

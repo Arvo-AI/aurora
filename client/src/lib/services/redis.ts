@@ -22,7 +22,8 @@ export interface RedisInstance {
   loginAccess?: RedisLoginAccess | null;
   validatedAt?: string | null;
   /** Whether it answered when the page loaded. Missing right after a save. */
-  valid?: boolean;
+  /** null: the status check ran out of time before this instance answered. */
+  valid?: boolean | null;
   error?: string;
 }
 

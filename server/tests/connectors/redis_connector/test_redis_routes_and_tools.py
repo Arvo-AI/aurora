@@ -41,6 +41,13 @@ def routes(monkeypatch):
         def commit(self):
             module.access["committed"] = True
 
+        def execute(self, sql, params=()):
+            # The only statement the route runs itself: every Redis rule of the organization goes.
+            assert sql.startswith("DELETE FROM org_connector_access")
+            assert params == ("org-1", "redis")
+            self.rowcount = len(module.access["rules"])
+            module.access["forgotten"] += sorted(module.access["rules"])
+
     def forget(cur, org_id, connector, scope_ids, user_id):
         hit = module.access["rules"] & set(scope_ids)
         module.access["forgotten"] += sorted(hit)
@@ -63,7 +70,7 @@ def stored(monkeypatch):
 
     monkeypatch.setattr(instances, "list_instances", lambda user_id, raise_on_error=False: list(state["records"]))
     monkeypatch.setattr(instances, "store_instances", store)
-    monkeypatch.setattr(instances, "retire_connections", lambda user_id: None)
+    monkeypatch.setattr(instances, "sync_connections", lambda user_id, records: None)
     return state
 
 
@@ -156,6 +163,37 @@ def test_connecting_the_same_endpoint_again_replaces_its_login_and_keeps_its_nam
     assert status == 200
     assert body["replaced"] is True
     assert [(r["name"], r["password"]) for r in stored["records"]] == [("prod", "new-pw"), ("staging", "s3cret-pw")]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("password", "pw\r\nflush_all"), ("password", "pw\nx"), ("username", "a\nb"), ("clientSecret", "s\r\nx"),
+])
+def test_a_login_with_a_line_break_is_refused_by_the_form(routes, stored, monkeypatch, field, value):
+    monkeypatch.setattr(client, "probe", lambda target: pytest.fail("nothing may be sent"))
+    form = {"host": "h.example.com", "port": 6379, "username": "aurora", "password": "pw"}
+    if field == "clientSecret":
+        form = {"host": "h.example.com", "auth": "entra", "tenantId": "t.example.com", "clientId": "c"}
+    body, status = _call(routes.connect, "/redis/connect", "POST", json={**form, field: value})
+    assert status == 400
+    assert "line break" in body["error"]
+
+
+@pytest.mark.parametrize("port", [0, "0", 70000, "abc", -1])
+def test_a_port_out_of_range_is_refused_not_replaced(routes, stored, port):
+    body, status = _call(routes.connect, "/redis/connect", "POST", json={"host": "h.example.com", "port": port})
+    assert status == 400
+    assert "Port must be between 1 and 65535" in body["error"]
+
+
+def test_an_emptied_name_removes_the_name(monkeypatch, routes, stored):
+    stored["records"] = [_record()]
+    monkeypatch.setattr(client, "probe", _probe())
+    body, status = _call(routes.connect, "/redis/connect", "POST", json={
+        "host": "prod.cache.example.com", "port": 6379, "name": "", "username": "aurora", "password": "new-pw",
+    })
+    assert status == 200
+    assert body["replaced"] is True
+    assert stored["records"][0]["name"] is None
 
 
 def test_a_login_redis_refuses_is_not_stored_and_the_reason_is_shown(monkeypatch, routes, stored):
@@ -322,7 +360,7 @@ def test_the_tools_say_which_instance_a_result_came_from(monkeypatch, tool, stor
     assert body["instance"] == "prod"
     assert asked == [("prod.cache.example.com", "s3cret-pw", "slowlog", None, {"count": 7})]
     tool.redis_scan_keys(instance="prod", node="n:1", pattern="a*", limit="x", db=-4, user_id=USER)
-    assert asked[1][2:] == ("scan_keys", "n:1", {"pattern": "a*", "limit": 20, "db": 0})
+    assert asked[1][2:] == ("scan_keys", "n:1", {"pattern": "a*", "limit": 20, "db": 0, "cursor": "0"})
 
 
 def test_with_several_instances_the_tool_asks_which_one_and_contacts_none(monkeypatch, tool, stored):
@@ -359,16 +397,38 @@ def test_listing_instances_shows_no_login_and_only_what_the_user_may_read(monkey
     assert tool.is_redis_connected(USER) is True
 
 
-def test_an_oversized_result_is_cut_and_still_names_its_instance(tool):
-    out = tool._dump({"instance": "prod", "id": "h:1", "keys": ["k" * 100] * 2000})
+@pytest.mark.parametrize("name", ["k" * 100, '"' * 200, "é" * 200], ids=["plain", "quotes", "accents"])
+def test_an_oversized_result_is_cut_and_still_names_its_instance(tool, name):
+    # Quotes and non-ASCII letters grow when the preview is escaped a second time.
+    out = tool._dump({"instance": "prod", "id": "h:1", "keys": [name] * 2000})
     body = json.loads(out)
     assert len(out) <= tool.MAX_OUTPUT_CHARS
     assert body["truncated"] is True
     assert body["instance"] == "prod"
 
 
+def test_a_cut_scan_result_still_says_where_to_go_on(tool):
+    out = tool._dump({"instance": "prod", "id": "h:1", "keys": ["é" * 200] * 2000, "complete": False, "next_cursor": "4200"})
+    body = json.loads(out)
+    assert body["truncated"] is True
+    assert body["next_cursor"] == "4200"
+    assert body["complete"] is False
+
+
+def test_a_cut_result_keeps_its_note_its_counts_and_the_node_it_came_from(tool):
+    scan = {
+        "instance": "prod", "id": "h:1", "keys": [{"key": "é" * 200}] * 100, "keys_not_shown": 130,
+        "note": "A sample, not every matching key.", "not_available": {"MEMORY USAGE": "This login is not allowed"},
+        "cluster_node": {"address": "10.0.0.7:6379", "role": "replica"},
+    }
+    body = json.loads(tool._dump(scan))
+    assert body["truncated"] is True
+    assert {key: body[key] for key in scan if key != "keys"} == {key: scan[key] for key in scan if key != "keys"}
+    assert "keys" not in body
+
+
 def test_every_tool_is_registered_as_read_only_and_named_in_the_skill():
-    import pathlib
+    from pathlib import Path
 
     from chat.backend.agent.orchestrator.select_skills import _TOOL_METADATA as TOOL_METADATA
 
@@ -376,5 +436,172 @@ def test_every_tool_is_registered_as_read_only_and_named_in_the_skill():
     for name in names:
         assert TOOL_METADATA[name]["mutates"] is False
         assert TOOL_METADATA[name]["read_only"] is True
-    skill = (pathlib.Path(__file__).parents[3] / "chat/backend/agent/skills/integrations/redis/SKILL.md").read_text()
+    skill = (Path(__file__).parents[3] / "chat/backend/agent/skills/integrations/redis/SKILL.md").read_text()
     assert all(f"  - {name}\n" in skill for name in names)
+
+
+# --- the list belongs to the org ---------------------------------------------------------------
+
+
+def test_the_only_instance_is_still_its_own_scope_and_shows_its_name(monkeypatch):
+    # An empty scope would match every instance, including one added later.
+    from routes import connector_access
+
+    record = {"account_id": "orders.internal:6379", "name": "orders"}
+    monkeypatch.setattr(instances, "list_instances", lambda user_id: [record])
+    scopes = connector_access._redis_scopes("u1")
+    assert [(s["id"], s["label"]) for s in scopes] == [("orders.internal:6379", "orders")]
+
+
+def test_the_list_is_stored_under_the_org_whoever_saves_it(monkeypatch):
+    from utils.auth import token_management
+    from utils.db import org_scope
+
+    saved = []
+    record = {"host": "orders.internal", "port": 6379, "password": "p"}
+    monkeypatch.setattr(org_scope, "resolve_org", lambda user_id: "org-1")
+    monkeypatch.setattr(token_management, "store_tokens_in_db", lambda *a, **k: saved.append(k))
+    monkeypatch.setattr(instances, "sync_connections", lambda *a: None)
+    instances.store_instances("admin-a", [record])
+    instances.store_instances("admin-b", [record])
+    assert {k["secret_name"] for k in saved} == {"aurora-dev-org-org-1-redis-token"}
+    assert {k["org_id"] for k in saved} == {"org-1"}
+    monkeypatch.setattr(org_scope, "resolve_org", lambda user_id: None)
+    with pytest.raises(RuntimeError):
+        instances.store_instances("u1", [record])
+
+
+def test_a_leaver_hands_the_instances_to_a_member_who_stays():
+    from routes import org_routes
+
+    assert "redis" in org_routes._ORG_OWNED_PROVIDERS
+
+
+def test_a_pull_request_review_gets_no_redis_tools():
+    # Read as text: importing the module needs every provider's SDK.
+    from pathlib import Path
+
+    source = (Path(__file__).parents[3] / "chat/backend/agent/tools/cloud_tools.py").read_text()
+    assert 'redis_connected and _open("redis") and not is_pr_review' in source
+
+
+def test_a_name_cannot_be_the_id_of_another_instance():
+    records = [instances._normalize({"host": "b.internal", "port": 6379, "name": "b"})]
+    assert instances.name_taken(records, "B.internal:6379", "a.internal:6379") is True
+    assert instances.name_taken(records, "b.internal:6379", "b.internal:6379") is False
+    assert instances.name_taken(records, "orders", "a.internal:6379") is False
+    # Nor may a new instance's id be the name another already has.
+    named_like_an_id = [instances._normalize({"host": "a.internal", "port": 6379, "name": "c.internal:6379"})]
+    assert instances.name_taken(named_like_an_id, None, "c.internal:6379") is True
+    assert instances.name_taken(named_like_an_id, None, "d.internal:6379") is False
+
+
+def test_the_list_is_always_read_from_vault_and_never_from_the_cache(monkeypatch):
+    from utils.auth import token_management
+
+    asked = []
+    monkeypatch.setattr(token_management, "get_token_data", lambda *a, **k: asked.append(k) or {"instances": []})
+    instances.list_instances("u1")
+    instances.list_instances("u1", raise_on_error=True)
+    assert [k["fresh"] for k in asked] == [True, True]
+    assert [k["raise_on_error"] for k in asked] == [False, True]
+
+
+def test_a_removal_that_stopped_half_way_is_finished_by_asking_again(routes, stored):
+    # The list was saved without the instance; its Access rules were not removed.
+    stored["records"] = [_record()]
+    routes.access["rules"] = {"staging.cache.example.com:6379"}
+    body, status = _call(routes.disconnect, "/redis/disconnect?account=Staging.cache.example.com:6379", "DELETE")
+    assert status == 200
+    assert routes.access["forgotten"] == ["staging.cache.example.com:6379"]
+    assert [i["name"] for i in body["instances"]] == ["prod"]
+    # A name that is not in the list names no rules: refused, not answered as done.
+    body, status = _call(routes.disconnect, "/redis/disconnect?account=staging", "DELETE")
+    assert status == 404
+    assert routes.access["forgotten"] == ["staging.cache.example.com:6379"]
+
+
+def test_removing_the_last_instance_removes_every_rule_and_leaves_no_marker(monkeypatch, routes, stored):
+    # forget_scopes would leave a "limited" marker, which closes the next instance added to everyone.
+    monkeypatch.setattr(routes, "delete_user_secret", lambda user_id, provider: (True, 1))
+    monkeypatch.setattr(routes, "forget_scopes", lambda *a, **k: pytest.fail("leaves a marker behind"))
+    stored["records"] = [_record()]
+    routes.access["rules"] = {"", "prod.cache.example.com:6379"}
+    _body, status = _call(routes.disconnect, "/redis/disconnect?account=prod", "DELETE")
+    assert status == 200
+    assert routes.access["forgotten"] == ["", "prod.cache.example.com:6379"]
+    assert routes.access["committed"] is True
+
+
+def test_the_connections_list_leaves_out_instances_the_caller_was_not_granted(monkeypatch):
+    pytest.importorskip("flask")
+    from connectors.sqlserver_connector import databases
+    from routes import user_connections
+
+    rows = [
+        {"provider": "redis", "account_id": "orders.internal:6379"},
+        {"provider": "redis", "account_id": "open.internal:6379"},
+        {"provider": "aws", "account_id": "123"},
+    ]
+    monkeypatch.setattr(user_connections, "list_active_connections", lambda user_id: rows)
+    monkeypatch.setattr(databases, "allowed", lambda user_id, account_id: False)
+    monkeypatch.setattr(instances, "allowed", lambda user_id, account_id: account_id.startswith("open"))
+    assert [c["account_id"] for c in user_connections.get_user_connections_from_db("u1")] == ["open.internal:6379", "123"]
+
+
+def test_the_generic_disconnect_route_does_not_remove_redis():
+    pytest.importorskip("flask")
+    from routes.account_management import OWN_DISCONNECT_ONLY
+
+    assert "redis" in OWN_DISCONNECT_ONLY
+
+
+def test_status_answers_in_time_when_instances_do_not(monkeypatch, routes, stored):
+    import threading
+
+    release = threading.Event()
+    stored["records"] = [_record(), _record("staging.cache.example.com", "staging")]
+
+    def ping(target, timeout):
+        if target.host.startswith("staging"):
+            release.wait(5)
+
+    monkeypatch.setattr(client, "ping", ping)
+    monkeypatch.setattr(routes, "_STATUS_BUDGET_SECONDS", 0.3)
+    body, status = _call(routes.status, "/redis/status")
+    release.set()
+    assert status == 200
+    assert {i["name"]: i["valid"] for i in body["instances"]} == {"prod": True, "staging": None}
+
+
+
+def test_a_list_that_cannot_be_loaded_is_not_reported_as_nothing_connected(monkeypatch, routes, tool):
+    def sealed(user_id, raise_on_error=False):
+        if raise_on_error:
+            raise RuntimeError("Vault is sealed")
+        return []
+
+    monkeypatch.setattr(instances, "list_instances", sealed)
+    _body, status = _call(routes.status, "/redis/status")
+    assert status == 500
+    for answer in (tool.redis_overview(user_id=USER), tool.redis_list_instances(user_id=USER)):
+        assert json.loads(answer)["code"] == "ERROR"
+        assert "still connected" in json.loads(answer)["error"]
+
+
+def test_a_very_long_list_of_instances_is_cut_and_says_so(monkeypatch, tool, stored):
+    stored["records"] = [instances._normalize({"host": f"h{n}.internal", "port": 6379}) for n in range(60)]
+    monkeypatch.setattr(instances, "allowed", lambda user_id, account_id: True)
+    body = json.loads(tool.redis_list_instances(user_id=USER))
+    assert (len(body["instances"]), body["count"]) == (tool.MAX_LISTED_INSTANCES, 60)
+    assert "first 50" in body["note"]
+
+
+def test_a_changed_sign_in_method_reaches_the_connection_row(monkeypatch):
+    from utils.db import connection_utils
+
+    saved = []
+    monkeypatch.setattr(connection_utils, "get_all_user_connections", lambda *a, **k: [{"account_id": "h:6379"}])
+    monkeypatch.setattr(connection_utils, "save_connection_metadata", lambda *a, **k: saved.append(k) or True)
+    instances.sync_connections("u1", [instances._normalize({"host": "h", "port": 6379, "auth": "entra"})])
+    assert [k["connection_method"] for k in saved] == ["entra"]

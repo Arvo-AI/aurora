@@ -50,7 +50,7 @@ def test_a_leaver_hands_the_list_to_a_member_who_stays():
     org_routes._hand_over_org_owned(cursor, "admin-a", "org-1")
     updates = [(sql, params) for sql, params in cursor.executed if sql.startswith("UPDATE")]
     assert [sql.split('"')[1] for sql, _ in updates] == ["user_tokens", "user_connections"]
-    assert all(params == ("admin-b", "admin-a", "org-1", ["sqlserver"]) for _, params in updates)
+    assert all(params == ("admin-b", "admin-a", "org-1", ["sqlserver", "redis"]) for _, params in updates)
 
 
 def test_with_nobody_left_the_list_goes_with_the_org():

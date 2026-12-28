@@ -131,9 +131,8 @@ from .redis_tool import (
     redis_scan_keys,
     is_redis_connected,
     RedisListInstancesArgs,
-    RedisOverviewArgs,
+    RedisInstanceArgs,
     RedisSlowlogArgs,
-    RedisClientsArgs,
     RedisScanKeysArgs,
 )
 from .rabbitmq_tool import (
@@ -3514,24 +3513,26 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
 
     # Redis: named reads only. No tool takes a Redis command, and none returns a value.
     try:
-        if redis_connected and _open("redis"):
+        # Not in a pull request review: its summary is posted where the PR's author reads it.
+        if redis_connected and _open("redis") and not is_pr_review:
             _redis_tools = [
                 (redis_list_instances, "redis_list_instances", RedisListInstancesArgs,
                  ("List the Redis instances (AWS ElastiCache or MemoryDB, Azure Cache for Redis or Azure Managed Redis, "
                   "or any other) this user may read, with each name and id. Makes no call to Redis.")),
-                (redis_overview, "redis_overview", RedisOverviewArgs,
+                (redis_overview, "redis_overview", RedisInstanceArgs,
                  ("Read one Redis instance's health from inside: memory used against maxmemory and the eviction policy, "
                   "evictions, connected and rejected clients, commands per second, cache hit rate, persistence and "
                   "replication state, number of keys, recent latency spikes, and the nodes of a cluster. Start here.")),
                 (redis_slowlog, "redis_slowlog", RedisSlowlogArgs,
                  ("Read the Redis slow log: the latest commands that ran longer than the server's threshold, slowest "
                   "first, with duration, time and the client that sent each. Use it to find the command behind latency.")),
-                (redis_clients, "redis_clients", RedisClientsArgs,
+                (redis_clients, "redis_clients", RedisInstanceArgs,
                  ("Summarize who is connected to a Redis instance: connections by source address, client name and user, "
                   "blocked clients, the largest output buffers and the longest idle connections.")),
                 (redis_scan_keys, "redis_scan_keys", RedisScanKeysArgs,
-                 ("Describe a bounded sample of Redis keys matching a pattern: each key's name, type, time to live, "
-                  "size in bytes and length. Never returns a value. Use it to find large keys or keys with no expiry.")),
+                 ("Find the largest Redis keys matching a pattern: one call weighs about 50,000 keys and describes the "
+                  "largest by name, type, time to live, size in bytes and length. Never returns a value. Follow "
+                  "next_cursor to cover the rest of a larger instance. Use it to find large keys or keys with no expiry.")),
             ]
             for _func, _name, _schema, _desc in _redis_tools:
                 _ctx = with_forced_context(_func)

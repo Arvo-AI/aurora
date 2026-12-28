@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 # Under cap_tool_output's pass-through limit, with room for its wrapping: anything
 # above that limit reaches the agent as an LLM summary, not as the numbers.
 MAX_OUTPUT_CHARS = PASS_THROUGH_CHARS - 2_000
+_KEPT_FIELD_CHARS = 1_500
+# An entry is at most about 500 characters, so this many stay under MAX_OUTPUT_CHARS.
+MAX_LISTED_INSTANCES = 50
+# A stored list that cannot be read is not "nothing connected".
+_LOAD_FAILED = json.dumps({
+    "error": "Aurora could not load its saved Redis instances (its secret store did not answer). They are still "
+             "connected: try again shortly.",
+    "code": "ERROR",
+})
 
 _LOGIN_NOTES = {
     client.LOGIN_READ_ONLY: "read-only login",
@@ -40,6 +49,7 @@ def _listed(record: Dict[str, Any]) -> Dict[str, Any]:
         "engine": record.get("engine"),
         "version": record.get("version"),
         "mode": record.get("mode"),
+        "login": _LOGIN_NOTES.get(record.get("login_access")),
     }
     return {key: value for key, value in entry.items() if value}
 
@@ -49,13 +59,21 @@ def _dump(body: Dict[str, Any]) -> str:
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
     # Every operation bounds what it returns, so this is a backstop, not the usual path.
-    kept = {key: body[key] for key in ("instance", "id", "node") if key in body}
-    return json.dumps({
-        **kept,
-        "truncated": True,
-        "note": "The result was too large to show whole. Ask for fewer entries or a narrower pattern.",
-        "preview": text[: MAX_OUTPUT_CHARS - 1_000],
-    }, default=str)
+    # Only what is long (a list of keys or entries) is cut. Every short field is kept whole:
+    # where the result came from, where a scan goes on, its note and what it could not read.
+    kept = {key: value for key, value in body.items() if len(json.dumps(value, default=str)) <= _KEPT_FIELD_CHARS}
+    size = MAX_OUTPUT_CHARS - 1_000
+    while True:
+        cut = json.dumps({
+            **kept,
+            "truncated": True,
+            "truncation_note": "The result was too large to show whole. Ask for fewer entries or a narrower pattern.",
+            "preview": text[:size],
+        }, default=str)
+        # The preview is escaped a second time here, which can double it: shorten until it fits.
+        if len(cut) <= MAX_OUTPUT_CHARS or size <= 0:
+            return cut
+        size = max(0, size - max(1_000, len(cut) - MAX_OUTPUT_CHARS))
 
 
 def _read(user_id: Optional[str], operation: str, instance: Optional[str], node: Optional[str], **arguments: Any) -> str:
@@ -63,9 +81,11 @@ def _read(user_id: Optional[str], operation: str, instance: Optional[str], node:
     if not user_id:
         return json.dumps({"error": "User context not available"})
     try:
-        record = instances.resolve(user_id, instances.list_instances(user_id), instance)
+        record = instances.resolve(user_id, instances.list_instances(user_id, raise_on_error=True), instance)
     except instances.InstanceAccessError as exc:
         return json.dumps({"error": exc.message, "code": exc.code})
+    except Exception:
+        return _LOAD_FAILED
     # First, so that a result cut short still says where it came from.
     body: Dict[str, Any] = {"instance": instances.display_name(record), "id": record["account_id"]}
     if node:
@@ -94,27 +114,24 @@ class RedisListInstancesArgs(BaseModel):
     pass
 
 
-class _InstanceArgs(BaseModel):
+class RedisInstanceArgs(BaseModel):
     instance: Optional[str] = Field(default=None, description=_INSTANCE_HELP)
     node: Optional[str] = Field(default=None, description=_NODE_HELP)
 
 
-class RedisOverviewArgs(_InstanceArgs):
-    pass
-
-
-class RedisSlowlogArgs(_InstanceArgs):
+class RedisSlowlogArgs(RedisInstanceArgs):
     count: int = Field(default=20, description=f"How many of the latest slow commands to read (1-{client.MAX_SLOWLOG_ENTRIES}).")
 
 
-class RedisClientsArgs(_InstanceArgs):
-    pass
-
-
-class RedisScanKeysArgs(_InstanceArgs):
+class RedisScanKeysArgs(RedisInstanceArgs):
     pattern: str = Field(
         default="*",
-        description="Glob pattern for key names, for example session:* or cache:user:*. Narrow it whenever a prefix is known.",
+        description="Glob pattern for key names, for example session:* or cache:user:*.",
+    )
+    cursor: str = Field(
+        default="0",
+        description="Where to go on: the next_cursor of an earlier result for the same instance, node, db and pattern. "
+                    "Leave at 0 to start.",
     )
     limit: int = Field(default=20, description=f"How many keys to describe (1-{client.MAX_KEYS}).")
     db: int = Field(default=0, description="Database number. Leave at 0 unless redis_overview lists keys in another.")
@@ -124,17 +141,17 @@ def redis_list_instances(*, user_id: Optional[str] = None, **kwargs: Any) -> str
     """The Redis instances this user may read. Makes no call to Redis."""
     if not user_id:
         return json.dumps({"error": "User context not available"})
-    records = [r for r in instances.list_instances(user_id) if instances.allowed(user_id, r["account_id"])]
+    try:
+        stored = instances.list_instances(user_id, raise_on_error=True)
+    except Exception:
+        return _LOAD_FAILED
+    records = [r for r in stored if instances.allowed(user_id, r["account_id"])]
     if not records:
         return json.dumps({"error": "No Redis instance is connected that you may use", "code": "NOT_CONNECTED"})
-    listed = []
-    for record in records:
-        entry = _listed(record)
-        note = _LOGIN_NOTES.get(record.get("login_access"))
-        if note:
-            entry["login"] = note
-        listed.append(entry)
-    return json.dumps({"instances": listed, "count": len(listed)})
+    body: Dict[str, Any] = {"instances": [_listed(record) for record in records[:MAX_LISTED_INSTANCES]], "count": len(records)}
+    if len(records) > MAX_LISTED_INSTANCES:
+        body["note"] = f"Only the first {MAX_LISTED_INSTANCES} are listed. Any of the others can still be read by its name or id."
+    return json.dumps(body)
 
 
 def redis_overview(instance: Optional[str] = None, node: Optional[str] = None, *, user_id: Optional[str] = None, **kwargs: Any) -> str:
@@ -157,11 +174,15 @@ def redis_scan_keys(
     pattern: str = "*",
     limit: int = 20,
     db: int = 0,
+    cursor: str = "0",
     *,
     user_id: Optional[str] = None,
     **kwargs: Any,
 ) -> str:
-    return _read(user_id, "scan_keys", instance, node, pattern=pattern, limit=_whole(limit, 20), db=max(_whole(db, 0), 0))
+    return _read(
+        user_id, "scan_keys", instance, node,
+        pattern=pattern, limit=_whole(limit, 20), db=max(_whole(db, 0), 0), cursor=str(cursor),
+    )
 
 
 def _whole(value: Any, default: int) -> int:

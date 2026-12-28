@@ -7,7 +7,7 @@ Prefix: /redis
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -29,6 +29,8 @@ redis_bp = Blueprint("redis_connector", __name__)
 
 # Fail a dead instance fast so it does not hold the page while the others answer.
 _STATUS_TIMEOUT = 4
+# Under the 20 seconds the browser waits for an answer.
+_STATUS_BUDGET_SECONDS = 12
 _BUSY = "Another change to Redis instances is in progress. Try again in a moment."
 _NOT_GRANTED = "Your role or team was not granted this Redis instance. Ask an admin to change it on the Access tab."
 _LOAD_FAILED = "Failed to load Redis instances"
@@ -52,8 +54,10 @@ def _text(payload: Dict[str, Any], key: str, label: str, *, required: bool, limi
         raise _Invalid(f"{label} is invalid")
     if strip:
         value = value.strip()
-        if any(ord(ch) < 32 for ch in value):
-            raise _Invalid(f"{label} is invalid")
+    # A secret too: sent to the address the form names, each line of it would arrive there
+    # as a line of its own.
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise _Invalid(f"{label} cannot contain a line break or a control character")
     if required and not value:
         raise _Invalid(f"{label} is required")
     return value
@@ -65,7 +69,7 @@ def _incoming(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not client.valid_host(host):
         raise _Invalid("Host: a host name or IP address, without a scheme or a port")
     try:
-        port = int(payload.get("port") or instances.DEFAULT_PORT)
+        port = int(instances.DEFAULT_PORT if payload.get("port") in (None, "") else payload["port"])
     except (TypeError, ValueError):
         port = 0
     if not 1 <= port <= 65535:
@@ -137,21 +141,29 @@ def _live(item: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
 @require_permission("connectors", "read")
 def status(user_id):
     """Every connected instance, and whether each answers. One dead instance does not hide the others."""
-    records = instances.list_instances(user_id)
+    records, failure = _load_for_change(user_id)
+    if failure:
+        return failure
     body = _stored_listing(user_id, records)
     # An instance this caller was not granted is never contacted on their behalf.
     pairs = [(item, record) for item, record in zip(body["instances"], records) if item["allowed"]]
     if pairs:
-        with ThreadPoolExecutor(max_workers=min(4, len(pairs))) as pool:
-            checked = list(pool.map(lambda pair: _live(*pair), pairs))
-        by_id = {item["accountId"]: item for item in checked}
+        # The list must come back before the browser gives up, however many instances are down:
+        # one that was not checked in time is shown without an answer, and can be checked again.
+        pool = ThreadPoolExecutor(max_workers=min(8, len(pairs)))
+        checks = [pool.submit(_live, item, record) for item, record in pairs]
+        done, _late = wait(checks, timeout=_STATUS_BUDGET_SECONDS)
+        pool.shutdown(wait=False, cancel_futures=True)
+        by_id = {item["accountId"]: {**item, "valid": None} for item, _record in pairs}
+        by_id.update({check.result()["accountId"]: check.result() for check in done})
         body["instances"] = [by_id.get(item["accountId"], item) for item in body["instances"]]
     body["aclRules"] = client.ACL_RULES
     return jsonify(body)
 
 
 def _load_for_change(user_id: str):
-    """(records, None), or (None, error response) when Vault cannot be read: never taken for 'none yet'."""
+    """(records, None), or (None, error response) when Vault cannot be read: never taken for
+    'none yet', whether the list is about to be changed or only shown."""
     try:
         return instances.list_instances(user_id, raise_on_error=True), None
     except Exception:
@@ -159,14 +171,18 @@ def _load_for_change(user_id: str):
         return None, (jsonify({"error": _LOAD_FAILED}), 500)
 
 
-def _change_problem(user_id: str, existing: List[Dict[str, Any]], incoming: Dict[str, Any], account_id: str):
-    """An error response when this caller may not save this instance as given, or None."""
+def _load_for_save(user_id: str, incoming: Dict[str, Any], account_id: str):
+    """(records, None), or (None, error response) when the list cannot be read or this caller
+    may not save this instance as given."""
+    existing, failure = _load_for_change(user_id)
+    if failure:
+        return None, failure
     # Saving over an instance replaces its login for the whole org: the caller must be granted it.
     if any(r["account_id"] == account_id for r in existing) and not instances.allowed(user_id, account_id):
-        return jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403
+        return None, (jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403)
     if instances.name_taken(existing, incoming["name"], account_id):
-        return jsonify({"error": "Another Redis instance already uses that name"}), 409
-    return None
+        return None, (jsonify({"error": "Another Redis instance already goes by that name, or is named after this host and port"}), 409)
+    return existing, None
 
 
 @redis_bp.route("/connect", methods=["POST"])
@@ -184,10 +200,7 @@ def connect(user_id):
 
     # Checked before the instance is contacted: a caller who may not manage it must not be
     # able to try logins on it. And before the lock: an unreachable host outlasts the lock.
-    existing, failure = _load_for_change(user_id)
-    if failure:
-        return failure
-    failure = _change_problem(user_id, existing, incoming, account_id)
+    _existing, failure = _load_for_save(user_id, incoming, account_id)
     if failure:
         return failure
     try:
@@ -199,14 +212,12 @@ def connect(user_id):
     record = {**incoming, "account_id": account_id, **facts, "validated_at": datetime.now(timezone.utc).isoformat()}
     try:
         with instances.instances_lock(user_id):
-            existing, failure = _load_for_change(user_id)
-            if failure:
-                return failure
-            failure = _change_problem(user_id, existing, incoming, account_id)
+            existing, failure = _load_for_save(user_id, incoming, account_id)
             if failure:
                 return failure
             current = next((r for r in existing if r["account_id"] == account_id), None)
-            if current and not record["name"]:
+            # A request without a name keeps the one it has; an empty name removes it.
+            if current and "name" not in payload:
                 record["name"] = current.get("name")
             records = [record if r["account_id"] == account_id else r for r in existing]
             if current is None:
@@ -254,25 +265,15 @@ def _remove(user_id: str, selector: Optional[str]):
     records, failure = _load_for_change(user_id)
     if failure:
         return failure, []
-    granted = [r for r in records if instances.allowed(user_id, r["account_id"])]
-    if selector:
-        match = instances.find(records, selector)
-        if match is None:
-            return (jsonify({"error": "No connected Redis instance has that id"}), 404), []
-        if match not in granted:
-            return (jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403), []
-        removed = {match["account_id"]}
-    else:
-        # "Disconnect all" removes only what this caller was granted.
-        if records and not granted:
-            return (jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403), []
-        removed = {r["account_id"] for r in granted}
+    failure, removed = _chosen(user_id, records, selector)
+    if failure:
+        return failure, []
     remaining = [r for r in records if r["account_id"] not in removed]
     # The Access rules that name a removed instance go with it, so they do not apply again if
     # the same host and port is added back. They are committed only once the list is saved.
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         org_id = set_rls_context(cur, conn, user_id, log_prefix="[Redis]")
-        rules = forget_scopes(cur, org_id, instances.PROVIDER, removed, user_id)
+        rules = _forget_rules(cur, org_id, removed, bool(remaining), user_id)
         # Access rules are an admin's to change, however they go.
         if rules and not enforce_with_reload(user_id, org_id, "admin", "access"):
             return (jsonify({"error": _ADMIN_REMOVES}), 403), []
@@ -283,11 +284,38 @@ def _remove(user_id: str, selector: Optional[str]):
     return None, remaining
 
 
+def _chosen(user_id: str, records: List[Dict[str, Any]], selector: Optional[str]):
+    """(error response or None, the ids to remove): the one named, or all this caller was granted."""
+    granted = [r for r in records if instances.allowed(user_id, r["account_id"])]
+    denied = (jsonify({"error": _NOT_GRANTED, "code": "CONNECTOR_DENIED"}), 403), set()
+    if not selector:
+        return denied if records and not granted else (None, {r["account_id"] for r in granted})
+    match = instances.find(records, selector)
+    if match is not None:
+        return (None, {match["account_id"]}) if match in granted else denied
+    # An id that is not in the list is one whose removal stopped half-way (the list was
+    # saved, what follows was not): going on finishes it, and changes nothing otherwise.
+    # A name that is not in the list says nothing about which rules to remove.
+    if not selector.rpartition(":")[2].strip().isdigit():
+        return (jsonify({"error": f"No connected Redis instance is called {selector.strip()}"}), 404), set()
+    return None, {selector.strip().lower()}
+
+
+def _forget_rules(cur, org_id: str, removed, any_left: bool, user_id: str) -> int:
+    """Delete the Access rules of removed instances. Returns how many went."""
+    if any_left:
+        return forget_scopes(cur, org_id, instances.PROVIDER, removed, user_id)
+    # With no instance left every rule goes, and no "limited" marker stays behind: either
+    # would close or open the next instance added before anyone had decided about it.
+    cur.execute("DELETE FROM org_connector_access WHERE org_id = %s AND connector = %s", (org_id, instances.PROVIDER))
+    return cur.rowcount
+
+
 def _store_remaining(user_id: str, remaining: List[Dict[str, Any]]):
     if remaining:
         instances.store_instances(user_id, remaining)
         return None
-    instances.retire_connections(user_id)
+    instances.sync_connections(user_id, [])
     vault_ok, rows = delete_user_secret(user_id, instances.PROVIDER)
     # (False, 0): cleanup failed before the row was removed, so the login is still stored.
     if not vault_ok and rows == 0:

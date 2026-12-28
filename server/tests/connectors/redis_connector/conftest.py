@@ -14,6 +14,11 @@ import utils.cache.redis_client as redis_client
 def _no_live_redis(monkeypatch):
     """Keep these tests off Aurora's own Redis: importing the tools builds a client for it."""
     monkeypatch.setattr(redis_client, "get_redis_client", MagicMock)
+    from connectors.redis_connector import client
+
+    monkeypatch.setattr(client, "_own_ids", lambda: {"the-run-id-of-auroras-own-redis"})
+    # redis_overview waits a second to see which totals are rising.
+    monkeypatch.setattr(client, "_SAMPLE_SECONDS", 0)
 
 
 def encode(reply) -> bytes:
@@ -63,7 +68,7 @@ class FakeRedis:
                 args = []
                 for _ in range(int(header[1:])):
                     size = int(reader.readline()[1:])
-                    args.append(reader.read(size + 2)[:-2].decode())
+                    args.append(reader.read(size + 2)[:-2].decode("utf-8", "surrogateescape"))
                 self.commands.append(args)
                 conn.sendall(encode(self.handler(args)))
 

@@ -34,10 +34,12 @@ const EMPTY: FormState = {
   username: "", password: "", tenantId: "", clientId: "", clientSecret: "",
 };
 
-function toPayload(form: FormState): RedisConnectPayload {
+function toPayload(form: FormState, changing: boolean): RedisConnectPayload {
   const port = form.port.trim();
   const base = {
-    name: form.name.trim() || undefined,
+    // Changing a saved instance, an emptied name is sent and removes the name. Adding one, a
+    // blank name is left out, so naming a saved host and port again keeps the name it has.
+    name: form.name.trim() || (changing ? "" : undefined),
     host: form.host.trim(),
     // Text that is not a number goes as typed, so the server refuses it instead of saving a default.
     port: port && Number.isInteger(Number(port)) ? Number(port) : port || undefined,
@@ -49,7 +51,9 @@ function toPayload(form: FormState): RedisConnectPayload {
       tenantId: form.tenantId.trim(), clientId: form.clientId.trim(), clientSecret: form.clientSecret,
     };
   }
-  return { ...base, auth: "password", username: form.username.trim() || undefined, password: form.password || undefined };
+  // An Azure access key has no user name, and the field is not shown: one typed under another cloud is not sent.
+  const username = form.cloud === "azure" ? undefined : form.username.trim() || undefined;
+  return { ...base, auth: "password", username, password: form.password || undefined };
 }
 
 /** The form as it starts when an instance's login is being changed: where it is, but no secret. */
@@ -185,7 +189,7 @@ export function RedisInstanceForm({
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
-    const problem = await onSubmit(toPayload(form));
+    const problem = await onSubmit(toPayload(form, Boolean(instance)));
     if (problem === null) setForm({ ...EMPTY, cloud: form.cloud, port: cloud.port, auth: form.auth });
     else setError(problem);
   };
@@ -313,7 +317,7 @@ export function RedisInstanceForm({
       )}
 
       {error && (
-        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300">
+        <p role="alert" className="text-sm rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/20 p-2 text-red-800 dark:text-red-300 [overflow-wrap:anywhere]">
           {error}
         </p>
       )}
