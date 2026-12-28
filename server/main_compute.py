@@ -234,6 +234,9 @@ _OPEN_PREFIXES = (
     "/api/auth/saml/login/",
     "/api/auth/saml/acs/",
     "/api/auth/saml/metadata/",
+    # SCIM provisioning — called by the IdP with the organization's SCIM
+    # bearer token (routes/scim/scim_routes.py), never by a session.
+    "/scim/v2/",
     "/github/webhook",
     # OAuth callback — registered only when GITHUB_AUTH_MODE allows OAuth, but
     # listed here unconditionally so the gate applies even if OAuth flips on
@@ -373,6 +376,13 @@ limiter.limit("10 per minute;60 per hour", key_func=get_public_auth_rate_limit_k
 app.register_blueprint(saml_bp)
 app.register_blueprint(saml_discover_bp)
 app.register_blueprint(org_sso_bp)
+
+# --- SCIM provisioning ---
+# An IdP's first sync sends a few requests per user from a handful of
+# addresses, which the general per-IP limits would stop part-way.
+from routes.scim.scim_routes import scim_bp
+limiter.limit("600 per minute")(scim_bp)
+app.register_blueprint(scim_bp)
 
 # --- Command Policy Routes ---
 from routes.command_policies import command_policies_bp

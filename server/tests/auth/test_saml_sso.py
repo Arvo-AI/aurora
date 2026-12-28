@@ -20,6 +20,7 @@ class FakeCursor:
         self.domains = domains or []    # dicts: org_id, domain, verified
         self.configs = configs or {}    # org_id -> dict(enabled, require_sso)
         self.race_winner = None
+        self.scim_orgs = set()          # orgs that hold a SCIM token
         self._result = []
 
     def execute(self, sql, params=None):
@@ -52,10 +53,12 @@ class FakeCursor:
             if current != name and (current == "" or name.startswith(current + " ")):
                 user["name"] = name
             self._result = []
+        elif sql.startswith("SELECT 1 FROM org_scim_tokens"):
+            self._result = [(1,)] if params[0] in self.scim_orgs else []
         elif sql.startswith(("SAVEPOINT", "ROLLBACK TO SAVEPOINT")):
             self._result = []
         elif sql.startswith("INSERT INTO users"):
-            email, _pw, name, _role, org_id, subject = params
+            email, _pw, name, _role, org_id, subject, _scim_name, _scim_external = params
             # Simulates a concurrent login committing the same user first.
             if self.race_winner:
                 self.users.append(self.race_winner)
@@ -204,6 +207,31 @@ class TestResolveUser:
         cur = FakeCursor(domains=[ACME_DOMAIN])
         cur.race_winner = {"id": "uid-tab1", "email": "first.last@example.com", "org_id": "org-acme", "sso_subject": "sub-1"}
         assert sso.resolve_user(cur, "org-acme", _identity(), "viewer") == ("uid-tab1", False)
+
+    def test_with_scim_on_a_first_login_does_not_create_an_account(self):
+        # Removed by the IdP over SCIM, but still able to reach the SAML app.
+        cur = FakeCursor(domains=[ACME_DOMAIN])
+        cur.scim_orgs.add("org-acme")
+        identity = _identity()
+        with pytest.raises(sso.SsoError) as refused:
+            sso.resolve_user(cur, "org-acme", identity, "viewer")
+        assert refused.value.code == "not_provisioned"
+        assert cur.users == []
+
+    def test_with_scim_on_a_provisioned_member_is_linked_by_email(self):
+        cur = FakeCursor(
+            domains=[ACME_DOMAIN],
+            users=[{"id": "uid-a", "email": "first.last@example.com", "name": "First Last",
+                    "org_id": "org-acme", "sso_subject": None}],
+        )
+        cur.scim_orgs.add("org-acme")
+        assert sso.resolve_user(cur, "org-acme", _identity(), "viewer") == ("uid-a", False)
+        assert cur.users[0]["sso_subject"] == "sub-1"
+
+    def test_scim_in_another_org_changes_nothing_here(self):
+        cur = FakeCursor(domains=[ACME_DOMAIN])
+        cur.scim_orgs.add("org-other")
+        assert sso.resolve_user(cur, "org-acme", _identity(), "viewer")[1] is True
 
     def test_returning_user_matched_by_subject_not_email(self):
         # The IdP renamed the user's address; the immutable subject still matches.

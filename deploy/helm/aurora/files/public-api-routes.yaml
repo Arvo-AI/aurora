@@ -33,6 +33,7 @@ callbackPrefix:
   - /api/auth/saml/login
   - /api/auth/saml/acs
   - /api/auth/saml/metadata
+  - /scim/v2/Users
   - /bitbucket/webhook
   - /aws/cloudwatch/webhook
   - /datadog/webhook

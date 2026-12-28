@@ -510,6 +510,7 @@ These rules are enforced by automated review (CodeRabbit) and **must** be follow
 
 ### Route & Connector Security
 - Routes must use RBAC decorators (`@require_permission`), never manual auth checks. One exception: `GET /chat_api/shared/<org>/<token>` (a chat shared by link) has no decorator, since a public link has no signed-in user; the 32-byte token is the credential, the internal API secret is still required, and the route itself decides between org members and the org's public-link setting.
+- `/scim/v2/Users` (SCIM provisioning, `routes/scim/scim_routes.py`) has no RBAC decorator either: an IdP calls it with the organization's SCIM bearer token and there is no user. Every handler goes through `@scim_endpoint`, which takes the organization from the token alone. Removal goes through `services/member_removal.remove_org_member`, the same function the members screen uses.
 - Token storage must go through centralized helpers (`store_tokens_in_db` / `get_token_data`), not ad-hoc DB writes.
 - OAuth callbacks must never log full token responses.
 
@@ -537,6 +538,7 @@ These rules are enforced by automated review (CodeRabbit) and **must** be follow
 
 ### Route & Connector Security
 - Routes must use RBAC decorators (`@require_permission`), never manual auth checks. One exception: `GET /chat_api/shared/<org>/<token>` (a chat shared by link) has no decorator, since a public link has no signed-in user; the 32-byte token is the credential, the internal API secret is still required, and the route itself decides between org members and the org's public-link setting.
+- `/scim/v2/Users` (SCIM provisioning, `routes/scim/scim_routes.py`) has no RBAC decorator either: an IdP calls it with the organization's SCIM bearer token and there is no user. Every handler goes through `@scim_endpoint`, which takes the organization from the token alone. Removal goes through `services/member_removal.remove_org_member`, the same function the members screen uses.
 - Token storage must go through centralized helpers (`store_tokens_in_db` / `get_token_data`), not ad-hoc DB writes.
 - OAuth callbacks must never log full token responses.
 

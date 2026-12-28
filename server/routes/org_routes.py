@@ -5,12 +5,10 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
-from services.actions.ownership import reassign_actions_to_admin
-from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
+from services.member_removal import LAST_ADMIN, MemberRemovalRefused, remove_org_member
 from utils.auth.token_management import purge_mcp_user_credentials
 from utils.auth.service_tokens import revoke_member_mcp_tokens
-from utils.secrets.pending_deletions import drain_secret_deletions
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
 from utils.auth import VALID_ROLES, normalize_email
@@ -503,82 +501,18 @@ def remove_member(user_id, target_user_id):
         return jsonify({"error": "Cannot remove yourself"}), 400
 
     try:
-        with db_pool.get_admin_connection() as conn:
-            with conn.cursor() as cursor:
-                # No RLS needed — first query is on users (not RLS-protected); set_rls_context called below
-                cursor.execute(
-                    "SELECT COUNT(*) FROM users WHERE org_id = %s AND role = 'admin' AND id != %s",
-                    (org_id, target_user_id),
-                )
-                remaining_admins = cursor.fetchone()[0]
-                cursor.execute(
-                    "SELECT role FROM users WHERE id = %s AND org_id = %s",
-                    (target_user_id, org_id),
-                )
-                target_row = cursor.fetchone()
-                # Not in this org — don't delete another org's onboarding row
-                if not target_row:
-                    return jsonify({"error": "User not found in this org"}), 404
-                if target_row and target_row[0] == 'admin' and remaining_admins < 1:
-                    return jsonify({"error": "Cannot remove the last admin"}), 400
-
-                # Clear FK references before deleting the user.
-                # No ON DELETE CASCADE, so a leftover onboarding row blocks the delete.
-                cursor.execute(
-                    "DELETE FROM onboarding_selections WHERE user_id = %s AND org_id = %s",
-                    (target_user_id, org_id),
-                )
-                cursor.execute(
-                    "DELETE FROM org_invitations WHERE invited_by = %s", (target_user_id,)
-                )
-                cursor.execute(
-                    "UPDATE organizations SET created_by = NULL WHERE created_by = %s", (target_user_id,)
-                )
-                # Clean up user-scoped data (RLS-protected tables).
-                # Reassign while the user row still exists so RLS can see the org.
-                # Pin the org this request already checked, not a cached users.org_id.
-                rls_org = set_rls_context(
-                    cursor, conn, target_user_id, org_id=org_id, log_prefix="[OrgRemoveMember]"
-                )
-                if rls_org:
-                    reassign_actions_to_admin(cursor, rls_org, target_user_id)
-                    reassign_connectors_to_admin(cursor, rls_org, target_user_id)
-                    # Their laptops are their own logins: they do not pass to an admin.
-                    laptop_store.revoke_user_installs(cursor, rls_org, target_user_id)
-                # A token acts as its owner. Leaving it active would keep the
-                # removed member's access to the org alive from outside.
-                revoke_member_mcp_tokens(cursor, target_user_id, org_id)
-                # Their own Entra links go with them. The secrets are queued in this
-                # transaction and deleted after it commits, or retried later.
-                mcp_links = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)
-                for tbl in (
-                    "user_manual_vms",
-                    "user_preferences", "rca_notification_emails", "rca_notification_phones",
-                ):
-                    cursor.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
-
-                cursor.execute(
-                    "DELETE FROM users WHERE id = %s AND org_id = %s RETURNING id",
-                    (target_user_id, org_id),
-                )
-                row = cursor.fetchone()
-                conn.commit()
-
-                if not row:
-                    return jsonify({"error": "User not found in this org"}), 404
-
-                for r in get_user_roles_in_org(target_user_id, org_id):
-                    remove_role_from_user(target_user_id, r, org_id)
-
-                record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
-                                   {"target_user_id": target_user_id}, request)
-                # Never raises: a secret it cannot delete stays queued for the retry task.
-                drain_secret_deletions([ref for _, _, ref in mcp_links])
-
-                return jsonify({"removed": True})
+        remove_org_member(org_id, target_user_id)
+    except MemberRemovalRefused as refused:
+        if refused.code == LAST_ADMIN:
+            return jsonify({"error": "Cannot remove the last admin"}), 400
+        return jsonify({"error": "User not found in this org"}), 404
     except Exception as e:
         logger.error("Error removing member: %s", e)
         return jsonify({"error": "Failed to remove member"}), 500
+
+    record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
+                       {"target_user_id": target_user_id}, request)
+    return jsonify({"removed": True})
 
 
 @org_bp.route("/my-invitations", methods=["GET"])

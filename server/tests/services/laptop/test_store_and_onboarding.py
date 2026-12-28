@@ -206,7 +206,7 @@ def _body_of(path, function):
 
 
 def test_both_ways_of_removing_a_member_revoke_their_laptops_before_the_user_goes():
-    for path, function in (("routes/org_routes.py", "remove_member"),
+    for path, function in (("services/member_removal.py", "remove_org_member"),
                            ("routes/admin_routes.py", "delete_user")):
         body = _body_of(path, function)
         assert "laptop_store.revoke_user_installs(" in body, "%s:%s" % (path, function)
