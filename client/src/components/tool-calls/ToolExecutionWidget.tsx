@@ -26,6 +26,7 @@ import {
   parseCorootCommand,
   parseRabbitMQCommand,
   parseSQLServerCommand,
+  parseRedisCommand,
   parseNewRelicCommand,
   parseCloudflareCommand,
   parseElasticCommand,
@@ -197,6 +198,9 @@ const ToolExecutionWidget = ({ tool, className, sendMessage, sendRaw, onToolUpda
   }
   else if (tool.tool_name.startsWith("rabbitmq_")) {
     command = parseRabbitMQCommand(tool.tool_name, normalizedInput)
+  }
+  else if (tool.tool_name.startsWith("redis_")) {
+    command = parseRedisCommand(tool.tool_name, normalizedInput)
   }
   else if (tool.tool_name.startsWith("sqlserver_")) {
     command = parseSQLServerCommand(tool.tool_name, normalizedInput)

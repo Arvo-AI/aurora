@@ -9,7 +9,7 @@ By explicitly allowing read operations, we ensure they work in ask mode.
 SUPPORTED SERVICES:
 - EC2, EKS, S3, RDS, Lambda, IAM, CloudFormation
 - CloudWatch & CloudWatch Logs (for viewing logs)
-- ECS, STS, CodeDeploy
+- ECS, STS, CodeDeploy, ElastiCache, MemoryDB
 """
 
 import json
@@ -81,6 +81,13 @@ def get_read_only_session_policy() -> str:
                     # ECS read operations
                     "ecs:Describe*",
                     "ecs:List*",
+
+                    # ElastiCache and MemoryDB read operations (the Redis resource around
+                    # an instance the Redis connector reads from inside)
+                    "elasticache:Describe*",
+                    "elasticache:List*",
+                    "memorydb:Describe*",
+                    "memorydb:List*",
 
                     # CodeDeploy read operations (what was released, and when)
                     "codedeploy:Get*",

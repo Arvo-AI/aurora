@@ -70,6 +70,7 @@ _NAMES = {
     "sharepoint": "SharePoint",
     "cloudwatch": "CloudWatch",
     "sqlserver": "SQL Server",
+    "redis": "Redis",
 }
 
 

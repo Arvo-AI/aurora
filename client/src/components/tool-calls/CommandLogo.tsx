@@ -181,6 +181,14 @@ const logos = {
       onError={(e) => console.error('Failed to load RabbitMQ logo:', e)}
     />
   ),
+  redis: (
+    <img
+      src="/redis.svg"
+      className="w-4 h-4 min-w-4 min-h-4 object-contain"
+      alt="Redis"
+      onError={(e) => console.error('Failed to load Redis logo:', e)}
+    />
+  ),
   sqlserver: (
     <img
       src="/sqlserver.svg"
@@ -504,6 +512,10 @@ const getLogoForCommand = (command: string | any, toolName: string, provider?: s
 
   if (tool.includes('rabbitmq')) {
     return 'rabbitmq'
+  }
+
+  if (tool.startsWith('redis_')) {
+    return 'redis'
   }
 
   if (tool.startsWith('sqlserver_')) {

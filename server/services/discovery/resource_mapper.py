@@ -105,6 +105,7 @@ AZURE_RESOURCE_MAP = {
     "microsoft.dbformysql/flexibleservers": ("database", "azure_mysql"),
     "microsoft.documentdb/databaseaccounts": ("database", "cosmos_db"),
     "microsoft.cache/redis": ("cache", "azure_redis"),
+    "microsoft.cache/redisenterprise": ("cache", "azure_managed_redis"),
     "microsoft.network/loadbalancers": ("load_balancer", "azure_lb"),
     "microsoft.network/applicationgateways": ("load_balancer", "app_gateway"),
     "microsoft.network/frontdoors": ("cdn", "front_door"),

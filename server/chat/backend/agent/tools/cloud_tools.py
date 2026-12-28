@@ -123,6 +123,19 @@ from .sqlserver_tool import (
     SQLServerListQueriesArgs,
     SQLServerRunQueryArgs,
 )
+from .redis_tool import (
+    redis_list_instances,
+    redis_overview,
+    redis_slowlog,
+    redis_clients,
+    redis_scan_keys,
+    is_redis_connected,
+    RedisListInstancesArgs,
+    RedisOverviewArgs,
+    RedisSlowlogArgs,
+    RedisClientsArgs,
+    RedisScanKeysArgs,
+)
 from .rabbitmq_tool import (
     rabbitmq_get_overview,
     rabbitmq_list_nodes,
@@ -1109,6 +1122,7 @@ def get_cloud_tools():
     rabbitmq_connected = is_rabbitmq_connected(user_id)
     # Same reason as RabbitMQ: a database is added in the API process.
     sqlserver_connected = is_sqlserver_connected(user_id)
+    redis_connected = is_redis_connected(user_id)
     # Role grants change which connectors are offered, independent of credentials.
     from utils.auth.connector_access import access_for
     access = access_for(user_id)
@@ -1131,7 +1145,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:sqlserver={int(sqlserver_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}:checks_writer={int(is_checks_writer)}:check_fixer={int(is_check_fixer)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:sqlserver={int(sqlserver_connected)}:redis={int(redis_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}:checks_writer={int(is_checks_writer)}:check_fixer={int(is_check_fixer)}"
     
     current_time = time.time()
     if (
@@ -3497,6 +3511,41 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             logging.debug(f"RabbitMQ tools not added - user {user_id} not connected to RabbitMQ")
     except Exception as e:
         logging.warning(f"Failed to add RabbitMQ tools (treating as not connected): {e}")
+
+    # Redis: named reads only. No tool takes a Redis command, and none returns a value.
+    try:
+        if redis_connected and _open("redis"):
+            _redis_tools = [
+                (redis_list_instances, "redis_list_instances", RedisListInstancesArgs,
+                 ("List the Redis instances (AWS ElastiCache or MemoryDB, Azure Cache for Redis or Azure Managed Redis, "
+                  "or any other) this user may read, with each name and id. Makes no call to Redis.")),
+                (redis_overview, "redis_overview", RedisOverviewArgs,
+                 ("Read one Redis instance's health from inside: memory used against maxmemory and the eviction policy, "
+                  "evictions, connected and rejected clients, commands per second, cache hit rate, persistence and "
+                  "replication state, number of keys, recent latency spikes, and the nodes of a cluster. Start here.")),
+                (redis_slowlog, "redis_slowlog", RedisSlowlogArgs,
+                 ("Read the Redis slow log: the latest commands that ran longer than the server's threshold, slowest "
+                  "first, with duration, time and the client that sent each. Use it to find the command behind latency.")),
+                (redis_clients, "redis_clients", RedisClientsArgs,
+                 ("Summarize who is connected to a Redis instance: connections by source address, client name and user, "
+                  "blocked clients, the largest output buffers and the longest idle connections.")),
+                (redis_scan_keys, "redis_scan_keys", RedisScanKeysArgs,
+                 ("Describe a bounded sample of Redis keys matching a pattern: each key's name, type, time to live, "
+                  "size in bytes and length. Never returns a value. Use it to find large keys or keys with no expiry.")),
+            ]
+            for _func, _name, _schema, _desc in _redis_tools:
+                _ctx = with_forced_context(_func)
+                _notif = with_completion_notification(_ctx)
+                _final = wrap_func_with_capture(_notif, _name) if tool_capture else _notif
+                tools.append(StructuredTool.from_function(
+                    func=_final,
+                    name=_name,
+                    description=_desc,
+                    args_schema=_schema,
+                ))
+            logging.info("Added Redis tools for user %s", user_id)
+    except Exception as e:
+        logging.warning(f"Failed to add Redis tools (treating as not connected): {e}")
 
     # SQL Server: approved queries only. No tool takes SQL text. Not in PR reviews:
     # the pull request's text steers that agent, and its summary is posted back.

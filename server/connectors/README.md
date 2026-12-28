@@ -39,6 +39,12 @@ Backend configuration guides for Aurora connectors.
 |-----------|-----------|-------|
 | **RabbitMQ** | Management API user (`monitoring` tag) | [Setup](./rabbitmq_connector/README.md) |
 
+## Data stores
+
+| Connector | Auth Type | Guide |
+|-----------|-----------|-------|
+| **Redis / Valkey** | Password (optional ACL user) or Microsoft Entra ID | — |
+
 ## CI/CD
 
 | Connector | Auth Type | Guide |

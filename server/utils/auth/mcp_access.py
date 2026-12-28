@@ -34,7 +34,7 @@ _PATH_CONNECTORS = {
     for name in (
         "bitbucket", "cloudbees", "confluence", "coroot", "datadog", "dynatrace",
         "elastic", "github", "gitlab", "grafana", "incidentio", "jenkins", "jira",
-        "netdata", "newrelic", "notion", "opsgenie", "pagerduty", "rabbitmq",
+        "netdata", "newrelic", "notion", "opsgenie", "pagerduty", "rabbitmq", "redis",
         "sentry", "servicenow", "sharepoint", "spinnaker", "splunk", "sqlserver", "thousandeyes",
         "bigpanda", "gcpmonitoring", "ocimonitoring", "vercel",
     )
