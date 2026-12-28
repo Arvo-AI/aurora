@@ -297,6 +297,12 @@ _OPEN_PREFIXES = (
     "/text/inbound",
 )
 
+# An alert webhook's address names the member who connected the tool; once
+# that member is removed it stands for the admin who took the connector over.
+from services.member_handover import webhook_address_follows_owner
+app.url_value_preprocessor(webhook_address_follows_owner)
+
+
 @app.before_request
 def verify_internal_api_secret():
     """Reject requests that don't carry a valid INTERNAL_API_SECRET header.

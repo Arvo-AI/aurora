@@ -60,6 +60,17 @@ def _hide_private_detail(row: dict) -> None:
         row["detail"] = {k: v for k, v in detail.items() if k not in PRIVATE_DETAIL}
 
 
+def _actor(event: dict) -> str:
+    """Who acted, as the Audit tab shows it: a user id, Aurora itself, or the identity provider."""
+    user_id = event.get("user_id") or ""
+    if user_id == "aurora":
+        return "Aurora"
+    detail = event.get("detail")
+    if not user_id and isinstance(detail, dict) and detail.get("via") == "scim":
+        return "SCIM"
+    return user_id
+
+
 def _synthetic_events(cur, org_id, pg_interval):
     """Pull activity from core tables to fill gaps in the audit_log."""
     events = []
@@ -200,6 +211,8 @@ def get_audit_log(user_id):
             _hide_private_detail(row)
 
         all_events = audit_rows + synthetic
+        for event in all_events:
+            event["actor"] = _actor(event)
 
         if action_filter:
             filt = action_filter.lower()

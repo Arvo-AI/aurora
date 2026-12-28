@@ -416,6 +416,11 @@ def new_member_role(cur, org_id: str) -> str:
     return row[0] if row and row[0] in VALID_ROLES else "viewer"
 
 
+def unusable_password() -> str:
+    """A password hash nothing matches."""
+    return bcrypt.hashpw(os.urandom(32), bcrypt.gensalt()).decode("utf-8")
+
+
 def insert_idp_user(
     cur, org_id: str, email: str, name: str | None, role: str, *,
     sso_subject: str | None = None, scim_user_name: str | None = None,
@@ -426,7 +431,7 @@ def insert_idp_user(
     Unusable password: these users never need one, and must_change_password
     would block them on first login. Raises ``UniqueViolation`` on a clash.
     """
-    unusable = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt()).decode("utf-8")
+    unusable = unusable_password()
     cur.execute(
         """INSERT INTO users (email, password_hash, name, role, org_id,
                               email_verified, must_change_password,

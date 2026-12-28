@@ -68,6 +68,8 @@ const SSO_ERRORS: Record<string, string> = {
   sso_missing_subject: "Your identity provider didn't send a user identifier. Contact your administrator.",
   sso_not_provisioned: "Your organization manages Aurora access through its identity provider, and you aren't assigned to Aurora there. If you had access before, it has been removed. Ask your IT administrator to assign you.",
   sso_internal: "Something went wrong during single sign-on. Please try again.",
+  // Not from the SAML callback: the chat sends a person here when their account is removed while it is open.
+  account_removed: "Your account was removed from this organization, so you were signed out. If you didn't expect this, ask an admin of your organization.",
 }
 
 const QUERY_ERRORS: Record<string, string> = {

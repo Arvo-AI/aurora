@@ -11,10 +11,12 @@ removes the account, so every user this module returns is active.
 
 from __future__ import annotations
 
+import json
 import re
 
 from utils.auth import normalize_email
 from utils.auth import saml_sso as sso
+from utils.hooks import get_hook
 
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
@@ -101,7 +103,11 @@ def parse_filter(text: str | None) -> tuple[str, str] | None:
     if not match:
         raise ScimError(400, 'Only userName eq "..." and externalId eq "..." filters are supported',
                         "invalidFilter")
-    value = re.sub(r"\\(.)", r"\1", match.group(2))
+    try:
+        # RFC 7644 3.4.2.2: a filter's string value is written as a JSON string.
+        value = json.loads(f'"{match.group(2)}"')
+    except ValueError:
+        raise ScimError(400, "The filter value is not a valid string", "invalidFilter") from None
     return match.group(1).lower(), value
 
 
@@ -113,7 +119,10 @@ def page_bounds(start_index, count) -> tuple[int, int]:
             return default
 
     # RFC 7644 3.4.2.4: a startIndex below 1 is 1, a negative count is 0.
-    return max(1, _int(start_index, 1)), min(MAX_PAGE, max(0, _int(count, DEFAULT_PAGE)))
+    # Capped: past what an OFFSET can hold the database raises, and the page
+    # that far out is empty anyway.
+    start = min(2**31, max(1, _int(start_index, 1)))
+    return start, min(MAX_PAGE, max(0, _int(count, DEFAULT_PAGE)))
 
 
 def find_users(cur, org_id: str, flt: tuple[str, str] | None, start_index: int, count: int):
@@ -164,16 +173,27 @@ def _bool(value) -> bool:
 
 
 def _work_email(emails) -> str | None:
-    """The work address, else the primary one, else the first."""
+    """The work address, else a primary one of no particular kind (authentik
+    sends its only address as ``type: other, primary: true``). A home address
+    is never the account's: it leaves the email to the userName."""
     if not isinstance(emails, list):
         return None
-    entries = [e for e in emails if isinstance(e, dict) and isinstance(e.get("value"), str) and e["value"].strip()]
-    for wanted in (lambda e: str(e.get("type", "")).lower() == "work", lambda e: e.get("primary") is True,
-                   lambda e: True):
-        for entry in entries:
-            if wanted(entry):
-                return entry["value"].strip()
-    return None
+    primary = None
+    for entry in emails:
+        if not isinstance(entry, dict) or not isinstance(entry.get("value"), str) or not entry["value"].strip():
+            continue
+        kind = str(entry.get("type") or "other").lower()
+        if kind == "work":
+            return entry["value"].strip()
+        if kind == "other" and entry.get("primary") is True and primary is None:
+            primary = entry["value"].strip()
+    return primary
+
+
+def _attribute_key(path: str) -> str:
+    """An attribute path without the core schema prefix an IdP may put on it."""
+    key = path.strip()
+    return key[len(_CORE_PREFIX):] if key.lower().startswith(_CORE_PREFIX) else key
 
 
 def _set_name(changes: dict, parts: dict) -> None:
@@ -195,9 +215,7 @@ _READERS = {
 
 def _set_attribute(changes: dict, path: str, value) -> None:
     """Record one attribute. Attributes Aurora does not keep are ignored."""
-    key = path.strip()
-    if key.lower().startswith(_CORE_PREFIX):
-        key = key[len(_CORE_PREFIX):]
+    key = _attribute_key(path)
     lowered = key.lower()
     if lowered in _READERS:
         kept, read = _READERS[lowered]
@@ -237,7 +255,7 @@ def _apply_operation(changes: dict, operation) -> None:
     path = path.strip() if isinstance(path, str) else ""
     if name == "remove":
         # The only stored attribute that can be absent.
-        if path.lower() == "externalid":
+        if _attribute_key(path).lower() == "externalid":
             changes["external_id"] = None
     elif name not in ("add", "replace"):
         raise ScimError(400, "op must be add, replace or remove", "invalidSyntax")
@@ -264,12 +282,23 @@ def parse_patch(body) -> dict:
     return changes
 
 
-def _name_from(changes: dict) -> str | None:
+def _names_a_person(changes: dict) -> bool:
+    """Whether a patch carries a whole name, not one half of one.
+
+    Aurora keeps a single name, so a patch of the family name alone cannot be
+    merged into it; the IdP's displayName, sent with it, can.
+    """
+    return bool(_display_name(changes) or (changes.get("given") and changes.get("family")))
+
+
+def _display_name(changes: dict) -> str:
     display = changes.get("display") or changes.get("formatted") or ""
     # Some tenants map displayName to the sign-in name; that is not a person's name.
-    if "@" in display:
-        display = ""
-    return sso.person_name(changes.get("given") or "", changes.get("family") or "", display)
+    return "" if "@" in display else display
+
+
+def _name_from(changes: dict) -> str | None:
+    return sso.person_name(changes.get("given") or "", changes.get("family") or "", _display_name(changes))
 
 
 def _is_email(text: str) -> bool:
@@ -294,6 +323,23 @@ def _checked_email(cur, org_id: str, raw: str) -> str:
 # ---------------------------------------------------------------------------
 # Writing
 # ---------------------------------------------------------------------------
+
+def _check_may_add_member(cur, org_id: str, email: str) -> None:
+    """The deployment's say on a new member, as inviting one asks it.
+
+    Their own pending invitation is not a second seat: accepting it would
+    not count it either.
+    """
+    cur.execute(
+        """SELECT (SELECT COUNT(*) FROM users WHERE org_id = %s)
+                + (SELECT COUNT(*) FROM org_invitations
+                    WHERE org_id = %s AND status = 'pending' AND LOWER(email) <> %s)""",
+        (org_id, org_id, email),
+    )
+    allowed, message = get_hook("before_add_member")(org_id, cur.fetchone()[0])
+    if not allowed:
+        raise ScimError(403, message or "This organization cannot add another member")
+
 
 def create_user(cur, org_id: str, attrs: dict):
     """Create the account, or adopt the member who already has this email.
@@ -323,16 +369,123 @@ def create_user(cur, org_id: str, attrs: dict):
                  WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}""",
             (user_name, attrs.get("external_id"), _name_from(attrs), user_id, org_id),
         )
-        return cur.fetchone(), False
+        row = cur.fetchone()
+        if not row:  # left the organization since the read above
+            raise _conflict("This account changed while it was being linked; send the request again")
+        _use_up_invitation(cur, org_id, email)
+        _note_email_sent(cur, org_id, user_id, attrs)
+        return row, False
     # Accounts are never moved between organizations.
     if existing:
         raise _conflict("This email already has an Aurora account outside this organization")
 
+    _check_may_add_member(cur, org_id, email)
     user_id = sso.insert_idp_user(
         cur, org_id, email, _name_from(attrs), sso.new_member_role(cur, org_id),
         scim_user_name=user_name, scim_external_id=attrs.get("external_id"),
     )
+    _expire_invitations_elsewhere(cur, org_id, email)
+    _use_up_invitation(cur, org_id, email)
+    _note_email_sent(cur, org_id, user_id, attrs)
     return get_user(cur, org_id, user_id), True
+
+
+def _use_up_invitation(cur, org_id: str, email: str) -> None:
+    """Provisioned is joined: this organization's invitation is used up, as accepting it would do.
+
+    For a member the IdP adopts as well as for a new account: left waiting,
+    it could be accepted later, with its role, by leaving the organization
+    and coming back.
+    """
+    cur.execute(
+        "UPDATE org_invitations SET status = 'accepted' WHERE org_id = %s AND status = 'pending' AND LOWER(email) = %s",
+        (org_id, email),
+    )
+
+
+def _expire_invitations_elsewhere(cur, org_id: str, email: str) -> None:
+    """Another organization's waiting invitations to an address the IdP now gives an account.
+
+    An invitation is accepted by whoever holds the address it names. Sent
+    before the identity provider said who that is, it was not sent to this
+    account, which could otherwise walk into the organization that sent it.
+    Expired, not refused: refusing would let any organization stop this one
+    provisioning its own people by inviting their addresses.
+    """
+    cur.execute(
+        "UPDATE org_invitations SET status = 'expired' WHERE LOWER(email) = %s AND org_id <> %s AND status = 'pending'",
+        (email, org_id),
+    )
+
+
+def _note_email_sent(cur, org_id: str, user_id: str, attrs: dict) -> None:
+    """Remember that the IdP sends this member's email as its own attribute.
+
+    From then on a renamed userName is only a renamed userName.
+    """
+    if "email" in attrs:
+        cur.execute(
+            "UPDATE users SET scim_email_sent = TRUE WHERE id = %s AND org_id = %s AND scim_email_sent IS NOT TRUE",
+            (user_id, org_id),
+        )
+
+
+def _email_is_user_name(cur, org_id: str, user_id: str, user_name, email: str) -> bool:
+    """Whether the IdP's userName is the only place this member's email comes from."""
+    if (user_name or "").lower() != email.lower():
+        return False
+    cur.execute("SELECT scim_email_sent FROM users WHERE id = %s AND org_id = %s", (user_id, org_id))
+    row = cur.fetchone()
+    return bool(row) and row[0] is not True
+
+
+def _is_admin(cur, org_id: str, user_id: str) -> bool:
+    """Admin by the role column or by the permission store: the two are written
+    one after the other, so either may be the one that is ahead. The row stays
+    locked until the caller commits, so a role change waits for this write."""
+    cur.execute("SELECT role = 'admin' FROM users WHERE id = %s AND org_id = %s FOR UPDATE", (user_id, org_id))
+    row = cur.fetchone()
+    if row and row[0]:
+        return True
+    from utils.auth.enforcer import get_user_roles_in_org
+
+    return "admin" in get_user_roles_in_org(user_id, org_id)
+
+
+def _new_email(cur, org_id: str, row, changes: dict) -> str:
+    """The email a patch leaves the member with.
+
+    An admin's email is where their password reset goes, so whoever holds the
+    SCIM token must not be able to become an admin by moving it: the email
+    stays, and a renamed userName leaves it alone too. A request for that
+    change alone is refused, so the identity provider is told. Sent among
+    other attributes, as a whole user always is, it is left out and the rest
+    applies: refused whole, every later update of that admin would fail.
+    """
+    user_id, email, _, user_name, _, _ = row
+    if "email" in changes:
+        if normalize_email(changes["email"]) == email.lower():
+            # The address they have. Nothing to check: a whole user sent again
+            # must not fail because the domain is no longer a verified one.
+            return email
+        if _is_admin(cur, org_id, user_id):
+            if set(changes) - {"email", "active"}:
+                return email
+            raise ScimError(400, "An admin's email cannot be changed by the identity provider; "
+                                 "change it in Aurora", "mutability")
+        return _checked_email(cur, org_id, changes["email"])
+    renamed = "user_name" in changes and changes["user_name"].lower() != email.lower()
+    if not renamed or not _email_is_user_name(cur, org_id, user_id, user_name, email) \
+            or _is_admin(cur, org_id, user_id):
+        return email
+    # The IdP's userName was the email and it has never sent a separate
+    # address, so a renamed userName is a renamed email. Once it has sent a
+    # work email, that attribute is where the address comes from: the two can
+    # be equal and the sign-in name still change without the mailbox moving.
+    # With no userName stored there is nothing to say the two were the same:
+    # an IdP naming a member for the first time (after SCIM was turned off
+    # and on, say) must not replace their address.
+    return _checked_email(cur, org_id, changes["user_name"])
 
 
 def update_user(cur, org_id: str, row, changes: dict):
@@ -347,14 +500,10 @@ def update_user(cur, org_id: str, row, changes: dict):
         new["scim_user_name"] = changes["user_name"]
     if "external_id" in changes:
         new["scim_external_id"] = changes["external_id"]
-    if "email" in changes:
-        new["email"] = _checked_email(cur, org_id, changes["email"])
-    elif "user_name" in changes and user_name and user_name.lower() == email.lower():
-        # The email was the userName (the IdP sends no separate address), so
-        # a renamed userName is a renamed email.
-        new["email"] = _checked_email(cur, org_id, changes["user_name"])
-    new["name"] = _name_from(changes) or name
+    new["email"] = _new_email(cur, org_id, row, changes)
+    new["name"] = (_name_from(changes) if _names_a_person(changes) else None) or name
 
+    _note_email_sent(cur, org_id, user_id, changes)
     changed = sorted(key for key in new if new[key] != old[key])
     if not changed:
         return row, []
@@ -363,10 +512,42 @@ def update_user(cur, org_id: str, row, changes: dict):
         cur.execute("SELECT 1 FROM users WHERE LOWER(email) = %s AND id <> %s", (new["email"], user_id))
         if cur.fetchone():
             raise _conflict("This email already has an Aurora account")
+    # Only the changed columns: a concurrent patch of another attribute stays.
+    assignments = ", ".join(f"{column} = %s" for column in changed)
     cur.execute(
-        f"""UPDATE users SET email = %s, name = %s, scim_user_name = %s,
-                            scim_external_id = %s, updated_at = NOW()
-             WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}""",
-        (new["email"], new["name"], new["scim_user_name"], new["scim_external_id"], user_id, org_id),
+        f"UPDATE users SET {assignments}, updated_at = NOW() WHERE id = %s AND org_id = %s RETURNING {_COLUMNS}",
+        (*(new[column] for column in changed), user_id, org_id),
     )
-    return cur.fetchone(), changed
+    updated = cur.fetchone()
+    # Only for an account that is still here: one that left since it was read
+    # was not given the address, and nobody's invitation is touched for it.
+    if updated and "email" in changed:
+        # Every waiting invitation to the address, this organization's too. A
+        # new account uses its own one up; here the account is already a
+        # member, and an invitation left waiting could be accepted later, with
+        # its role, by leaving the organization and coming back.
+        cur.execute(
+            "UPDATE org_invitations SET status = 'expired' WHERE LOWER(email) = %s AND status = 'pending'",
+            (new["email"],),
+        )
+        # A SAML sign-in name that was the old address goes with it: kept,
+        # SAML sign-in would refuse the new address as another identity's.
+        # Without one, the next sign-in links the account by its email.
+        cur.execute(
+            "UPDATE users SET sso_subject = NULL WHERE id = %s AND org_id = %s AND LOWER(sso_subject) = %s",
+            (user_id, org_id, email.lower()),
+        )
+        # What signs in by the address belongs to whoever held the old one:
+        # a password (it is reset through the address), a reset code already
+        # sent there, and a Slack sign-in linked by matching it. Kept, each
+        # would still open the account after the address moved on, or moved
+        # back. (An admin's email is never changed here.) What was made while
+        # signed in, a browser session included, is not ended by this.
+        cur.execute(
+            """UPDATE users SET password_hash = %s, password_reset_code = NULL,
+                                password_reset_code_expires_at = NULL,
+                                slack_team_id = NULL, slack_user_id = NULL
+                WHERE id = %s AND org_id = %s""",
+            (sso.unusable_password(), user_id, org_id),
+        )
+    return updated, changed

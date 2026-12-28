@@ -1011,3 +1011,35 @@ class TestPasswordResetAvailableEndpoint:
         body = client.get("/api/auth/password-reset-available").get_json()
         assert set(body) == {"available"}
         assert len(cursor.executed) == before
+
+
+def test_a_code_is_not_stored_for_an_account_that_no_longer_has_the_address(db_session, monkeypatch):
+    """Against Postgres: the account's email changed between the lookup and the store."""
+    from routes import auth_routes
+
+    with db_session.cursor() as cur:
+        cur.execute("""
+            CREATE TEMP TABLE users (
+                id VARCHAR(255) PRIMARY KEY, email VARCHAR(255),
+                password_reset_code VARCHAR(64), password_reset_code_expires_at TIMESTAMP,
+                password_reset_attempts INTEGER, password_reset_attempts_at TIMESTAMP
+            );
+            INSERT INTO users (id, email) VALUES ('u-moved', 'now@example.com'), ('u-same', 'same@example.com');
+        """)
+
+    @contextmanager
+    def _connection():
+        yield db_session
+
+    mail = MagicMock()
+    mail.send_password_reset_email.return_value = True
+    monkeypatch.setattr(auth_routes.db_pool, "get_admin_connection", _connection)
+    monkeypatch.setattr("utils.notifications.email_service.get_email_service", lambda: mail)
+
+    assert auth_routes.send_password_reset_email("u-moved", "before@example.com") is False
+    mail.send_password_reset_email.assert_not_called()
+    assert auth_routes.send_password_reset_email("u-same", "same@example.com") is True
+    mail.send_password_reset_email.assert_called_once()
+    with db_session.cursor() as cur:
+        cur.execute("SELECT id, password_reset_code IS NOT NULL FROM users ORDER BY id")
+        assert cur.fetchall() == [("u-moved", False), ("u-same", True)]

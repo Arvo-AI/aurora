@@ -44,11 +44,14 @@ class Cursor:
     def fetchone(self):
         return (self.member,) if self.member else None
 
+    def fetchall(self):
+        return []
+
 
 def test_a_leaver_hands_the_list_to_a_member_who_stays():
     cursor = Cursor("admin-b")
     org_routes._hand_over_org_owned(cursor, "admin-a", "org-1")
-    updates = [(sql, params) for sql, params in cursor.executed if sql.startswith("UPDATE")]
+    updates = [(sql, params) for sql, params in cursor.executed if sql.startswith('UPDATE "')]
     assert [sql.split('"')[1] for sql, _ in updates] == ["user_tokens", "user_connections"]
     assert all(params == ("admin-b", "admin-a", "org-1", ["sqlserver", "redis"]) for _, params in updates)
 

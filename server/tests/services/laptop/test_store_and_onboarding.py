@@ -206,12 +206,12 @@ def _body_of(path, function):
 
 
 def test_both_ways_of_removing_a_member_revoke_their_laptops_before_the_user_goes():
-    for path, function in (("services/member_removal.py", "remove_org_member"),
-                           ("routes/admin_routes.py", "delete_user")):
-        body = _body_of(path, function)
-        assert "laptop_store.revoke_user_installs(" in body, "%s:%s" % (path, function)
-        # While the user row is still there, in the same transaction.
-        assert body.index("laptop_store.revoke_user_installs(") < body.index("DELETE FROM users"), function
+    body = _body_of("services/member_removal.py", "remove_org_member")
+    assert "laptop_store.revoke_user_installs(" in body
+    # While the user row is still there, in the same transaction.
+    assert body.index("laptop_store.revoke_user_installs(") < body.index("DELETE FROM users")
+    # The admin API's delete is that same removal.
+    assert "remove_org_member(" in _body_of("routes/admin_routes.py", "delete_user")
 
 
 def test_every_way_of_changing_a_role_checks_the_members_laptops_after_the_new_role_is_in_force():

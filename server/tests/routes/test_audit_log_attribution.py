@@ -39,3 +39,14 @@ def test_an_incident_reported_in_chat_is_the_person():
 def test_an_incident_is_whoever_started_the_run_that_opened_it(source):
     assert _event(source)["user_id"] == "aurora"
     assert _event(source, by_person=True)["user_id"] == "u1"
+
+
+@pytest.mark.parametrize("event, actor", [
+    ({"user_id": "u-1", "detail": {}}, "u-1"),
+    ({"user_id": "aurora", "detail": {"account": "ada@example.com"}}, "Aurora"),
+    ({"user_id": "", "detail": {"via": "scim", "email": "ada@example.com"}}, "SCIM"),
+    ({"user_id": "u-1", "detail": {"via": "scim"}}, "u-1"),
+    ({"user_id": None, "detail": None}, ""),
+])
+def test_the_server_names_who_acted(event, actor):
+    assert audit._actor(event) == actor

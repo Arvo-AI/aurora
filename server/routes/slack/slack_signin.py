@@ -218,7 +218,9 @@ def join_workspace_org(identity: dict) -> str | flask.Response | None:
     """
     from routes.slack.slack_events_helpers import get_user_id_from_slack_team, get_workspace_member
     from connectors.slack_connector.client import get_slack_client_for_user
+    from services.member_roles import is_admin
     from utils.auth.saml_sso import org_requires_sso
+    from utils.auth.scim_tokens import scim_enabled
     from utils.auth.stateless_auth import get_org_id_for_user
 
     workspace_user_id = get_user_id_from_slack_team(identity["team_id"])
@@ -241,7 +243,12 @@ def join_workspace_org(identity: dict) -> str | flask.Response | None:
             if org_requires_sso(cur, org_id, identity["email"]):
                 return sign_in_error("slack_sso_required")
             cur.execute(
-                "SELECT id, org_id, role, slack_user_id FROM users WHERE LOWER(email) = %s",
+                # Locked: a role change holds the row until it is committed, so
+                # the role read here is from before it or from after it, and
+                # the link below cannot land on someone promoted in between.
+                # No stronger than that needs: rows that refer to the account
+                # can still be written meanwhile.
+                "SELECT id, org_id, role, slack_user_id FROM users WHERE LOWER(email) = %s FOR NO KEY UPDATE",
                 (identity["email"],),
             )
             existing = cur.fetchone()
@@ -251,7 +258,9 @@ def join_workspace_org(identity: dict) -> str | flask.Response | None:
                     return sign_in_error("account_exists")
                 if linked_slack_user and linked_slack_user != identity["slack_user_id"]:
                     return sign_in_error("slack_identity_mismatch")
-                if role == "admin":
+                # By the role column or the permission store: a promotion writes
+                # the store first.
+                if is_admin(role, user_id, org_id):
                     return sign_in_error("slack_admin_password")
                 cur.execute(
                     """UPDATE users SET slack_team_id = %s, slack_user_id = %s,
@@ -259,6 +268,11 @@ def join_workspace_org(identity: dict) -> str | flask.Response | None:
                         WHERE id = %s""",
                     (identity["team_id"], identity["slack_user_id"], user_id),
                 )
+            elif scim_enabled(cur, org_id):
+                # The identity provider says who has an account. Someone it
+                # removed is still in the Slack workspace, and must not get a
+                # new account by signing in from there.
+                return sign_in_error("slack_not_provisioned")
             else:
                 unusable = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt()).decode("utf-8")
                 cur.execute(

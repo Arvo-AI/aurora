@@ -1689,6 +1689,19 @@ def initialize_tables():
                         last_used_at TIMESTAMP
                     );
                 """,
+                # An alert webhook's address carries the id of whoever set it
+                # up. When that member is removed, this says which admin now
+                # holds what they connected, so the address keeps working.
+                # Read before any org is known, so not RLS-protected.
+                "removed_member_heirs": """
+                    CREATE TABLE IF NOT EXISTS removed_member_heirs (
+                        user_id VARCHAR(255) PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                        heir_user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        removed_at TIMESTAMP DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_removed_member_heirs_heir ON removed_member_heirs(heir_user_id);
+                """,
                 "knowledge_base_memory": """
                     CREATE TABLE IF NOT EXISTS knowledge_base_memory (
                         id SERIAL PRIMARY KEY,
@@ -4370,6 +4383,7 @@ def initialize_tables():
                 cursor.execute("""
                     ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_user_name TEXT;
                     ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_external_id TEXT;
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_email_sent BOOLEAN;
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_org_scim_user_name
                         ON users (org_id, LOWER(scim_user_name)) WHERE scim_user_name IS NOT NULL;
                 """)

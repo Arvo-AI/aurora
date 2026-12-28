@@ -86,6 +86,16 @@ _DROP_CONNS_SQL = f"""
       AND NOT ({_CONN_FREE_SQL})
 """
 
+# A cluster's agent token connects the cluster to the org; it is only recorded
+# under whoever created it. Revoking it with them would disconnect the cluster.
+_REASSIGN_KUBECTL_SQL = f"""
+    UPDATE kubectl_agent_tokens k
+    SET user_id = admin.id
+    FROM ({_ADMIN_SQL}) admin
+    WHERE {_OWNED_SQL.format(a="k")}
+    RETURNING k.id
+"""
+
 _LEFTOVER_SQL = f"""
     SELECT
         (SELECT COUNT(*) FROM user_tokens t
@@ -108,6 +118,12 @@ def _changed(cursor) -> int:
     return cursor.rowcount if cursor.rowcount > 0 else 0
 
 
+def reassign_clusters_to_admin(cursor, org_id: str, departing_user_id: Optional[str] = None) -> int:
+    """Point the org's cluster agent tokens at another admin. Returns how many moved."""
+    cursor.execute(_REASSIGN_KUBECTL_SQL, _admin(org_id, departing_user_id))
+    return len(cursor.fetchall())
+
+
 def reassign_connectors_to_admin(
     cursor, org_id: str, departing_user_id: Optional[str] = None
 ) -> int:
@@ -127,6 +143,7 @@ def reassign_connectors_to_admin(
     moved = len(cursor.fetchall())
     cursor.execute(_REASSIGN_CONNS_SQL, admin)
     moved += len(cursor.fetchall())
+    moved += reassign_clusters_to_admin(cursor, org_id, departing_user_id)
     # The admin already has this account. Drop the departing copy.
     cursor.execute(_DROP_CONNS_SQL, admin)
     dropped = _changed(cursor)

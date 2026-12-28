@@ -70,7 +70,9 @@ type CopyFieldProps = Readonly<{
 function CopyField({ label, value, copyName, selectOnMount }: CopyFieldProps) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  // What was copied, not only that something was: a replaced token is a new value, not yet copied.
+  const [copyResult, setCopyResult] = useState<{ value: string; state: "copied" | "failed" } | null>(null);
+  const copyState = copyResult?.value === value ? copyResult.state : "idle";
 
   useEffect(() => {
     if (!selectOnMount) return;
@@ -82,9 +84,9 @@ function CopyField({ label, value, copyName, selectOnMount }: CopyFieldProps) {
     // No clipboard API on a page served over plain http: say so, don't throw.
     const copied = navigator.clipboard ? navigator.clipboard.writeText(value) : Promise.reject(new Error("no clipboard"));
     copied.then(
-      () => setCopyState("copied"),
+      () => setCopyResult({ value, state: "copied" }),
       () => {
-        setCopyState("failed");
+        setCopyResult({ value, state: "failed" });
         input.current?.focus();
         input.current?.select();
       },
@@ -135,10 +137,12 @@ function Warning({ children }: Readonly<{ children: React.ReactNode }>) {
 }
 
 function scimBadge(scim: ScimStatus) {
-  if (!scim.enabled) return <Badge variant="outline">Off</Badge>;
+  // One line always: on a narrow screen the badge moves below the heading instead of wrapping inside its pill.
+  const oneLine = "whitespace-nowrap";
+  if (!scim.enabled) return <Badge variant="outline" className={oneLine}>Off</Badge>;
   // A token alone provisions nobody: say "On" once the identity provider has called.
-  if (!scim.lastUsedAt) return <Badge variant="outline">Waiting for identity provider</Badge>;
-  return <Badge>On</Badge>;
+  if (!scim.lastUsedAt) return <Badge variant="outline" className={oneLine}>Waiting for identity provider</Badge>;
+  return <Badge className={oneLine}>On</Badge>;
 }
 
 type ScimCardProps = Readonly<{
@@ -194,7 +198,7 @@ function ScimCard({ scim, ssoEnabled, hasVerifiedDomain, onChange }: ScimCardPro
     <Card>
       <CardContent className="pt-6 space-y-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="font-semibold">4. Provision members with SCIM (optional)</h3>
             {scimBadge(scim)}
           </div>
@@ -205,7 +209,7 @@ function ScimCard({ scim, ssoEnabled, hasVerifiedDomain, onChange }: ScimCardPro
             and their role, and the last admin is never removed.
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            While SCIM is on, signing in with SSO no longer creates accounts, so someone who is not assigned cannot
+            While SCIM is on, signing in with SSO or Slack no longer creates accounts, so someone without an account cannot
             sign in. <a href={SCIM_DOCS_URL} target="_blank" rel="noreferrer" className="underline">SCIM setup guide</a>
           </p>
         </div>

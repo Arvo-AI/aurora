@@ -13,7 +13,7 @@ import { useMonitoringVersion } from '@/hooks/useDetectionEnabled';
 import { Tag } from '@/components/ui/tag';
 import MonitorsPage from './actions/monitors-page';
 import { CreateMonitorDialog } from './create-monitor';
-import { NOT_STARTED, QuestionRow, questionHealth } from './question-row';
+import { ASKER_LEFT, NOT_STARTED, QuestionRow, questionHealth } from './question-row';
 import { CheckRow, COL, HEALTH_LABEL, HEALTH_RANK, healthOf, PRIORITY_LABEL, PRIORITY_RANK, type Health, type RunState } from './row';
 import { PRIORITIES, type Check, type ChecksResponse, type MonitorRequest, type Question } from './types';
 
@@ -172,12 +172,17 @@ function LegacyChecksPage() {
   const [askErrors, setAskErrors] = useState<Record<string, string>>({});
   const askable = (q: Question) => q.state !== 'retired' && !q.running;
   const askThese = async (targets: readonly Question[]) => {
-    const wanted = targets.filter(askable);
-    if (!wanted.length) return;
+    const listed = targets.filter(askable);
+    // One whose asker left starts only from its own row, where it has been read.
+    const wanted = listed.filter((q) => !q.asker_left);
+    const said: Record<string, string> = Object.fromEntries(
+      listed.filter((q) => q.asker_left).map((q) => [q.id, ASKER_LEFT]),
+    );
     const tell = (message: string, rows: readonly Question[]) => setAskErrors(
-      Object.fromEntries(rows.map((q) => [q.id, message])),
+      { ...said, ...Object.fromEntries(rows.map((q) => [q.id, message])) },
     );
     tell('', []);
+    if (!wanted.length) return;
     try {
       const res = await fetch('/api/detection/questions/run', {
         method: 'POST',

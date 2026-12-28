@@ -18,6 +18,7 @@ export const SLACK_ERRORS: Record<string, string> = {
   slack_account_exists: "Your Slack email already has an Aurora account. Sign in below and we'll finish adding Aurora to Slack.",
   slack_workspace_not_connected: "Your Slack workspace doesn't use Aurora yet. Add it to Slack to create your team's account.",
   slack_not_member: "Only full members of the workspace can sign in with Slack. Guests and Slack Connect users need an invite.",
+  slack_not_provisioned: "Your organization manages Aurora access through its identity provider, and you aren't assigned to Aurora there. Ask your IT administrator to assign you.",
   slack_sso_required: "Your organization requires single sign-on. Sign in with SSO below.",
   slack_admin_password: "Admins sign in with their password or SSO. Sign in below; Slack works for everyone else on your team.",
   slack_identity_mismatch: "This Aurora account is linked to a different Slack user. Sign in with your password instead.",

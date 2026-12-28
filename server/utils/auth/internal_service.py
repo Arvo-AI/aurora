@@ -55,14 +55,63 @@ def required_account_step(member):
     return None
 
 
-def account_ready(user_id, org_id):
+# The chat's close reason for an account that is gone. The browser signs out
+# on it and does not reconnect; any other refusal it may retry.
+ACCOUNT_REMOVED = "Account removed"
+ACCOUNT_NOT_READY = "Account setup required"
+# The account exists and now belongs elsewhere (it accepted another
+# organization's invitation): the browser's session follows it by itself.
+ORGANIZATION_CHANGED = "Organization changed"
+
+
+def _membership_refusal(member, org_id):
+    if not member:
+        return ACCOUNT_REMOVED
+    return ORGANIZATION_CHANGED if member[0] != org_id else None
+
+
+def account_refusal(user_id, org_id):
+    """Why this account may not use the chat, or None when it may."""
     try:
         member = lookup_user_membership(user_id)
     except Exception:
         # Without an answer the account is not let through: a lookup that fails must not open the gate.
         logger.exception("Unable to check account eligibility")
-        return False
-    return bool(member and member[0] == org_id and not required_account_step(member))
+        return ACCOUNT_NOT_READY
+    refusal = _membership_refusal(member, org_id)
+    if refusal:
+        return refusal
+    return ACCOUNT_NOT_READY if required_account_step(member) else None
+
+
+def account_ready(user_id, org_id):
+    return account_refusal(user_id, org_id) is None
+
+
+async def close_when_removed(websocket, user_id, org_id, interval=30.0, lookup=lookup_user_membership,
+                             on_gone=lambda: None):
+    """End a connection once its user is no longer a member of the organization.
+
+    A connection is checked when it opens and when a message arrives on it, but
+    a run that is already streaming sends without either. Closing the socket is
+    the one place that stops all of it: every later send fails as it does when
+    the browser tab is closed, and the run's results stay in the organization.
+    """
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            member = await asyncio.to_thread(lookup, user_id)
+        except Exception:
+            # No answer is not "removed": a database blip must not end every chat.
+            logger.warning("Unable to recheck a chat connection's membership", exc_info=True)
+            continue
+        refusal = _membership_refusal(member, org_id)
+        if refusal:
+            on_gone()
+            await websocket.close(code=1008, reason=refusal)
+            return
 
 
 # /me refreshes signed browser claims. Each further exception is a step needed

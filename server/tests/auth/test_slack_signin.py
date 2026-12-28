@@ -220,7 +220,7 @@ _IDENTITY = {"slack_user_id": "U2", "team_id": "T1", "team_name": "Acme",
 
 
 @contextmanager
-def _workspace(mod, *, owner="owner-1", member=True, sso=False, db_rows=()):
+def _workspace(mod, *, owner="owner-1", member=True, sso=False, scim=False, db_rows=(), store_roles=()):
     db_pool, cur = _mock_db(db_rows)
     with patch("routes.slack.slack_events_helpers.get_user_id_from_slack_team", return_value=owner), \
          patch("routes.slack.slack_events_helpers.get_workspace_member",
@@ -228,6 +228,8 @@ def _workspace(mod, *, owner="owner-1", member=True, sso=False, db_rows=()):
          patch("connectors.slack_connector.client.get_slack_client_for_user", return_value=MagicMock()), \
          patch("utils.auth.stateless_auth.get_org_id_for_user", return_value="org-1"), \
          patch("utils.auth.saml_sso.org_requires_sso", return_value=sso), \
+         patch("utils.auth.scim_tokens.scim_enabled", return_value=scim), \
+         patch("services.member_roles.get_user_roles_in_org", return_value=list(store_roles)), \
          patch("utils.auth.enforcer.assign_role_to_user", create=True) as assign, \
          patch("routes.audit_routes.record_audit_event", create=True), \
          patch.object(mod, "db_pool", db_pool):
@@ -254,6 +256,21 @@ class TestJoinWorkspaceOrg:
         assert insert.args[1][3:5] == ("viewer", "org-1")
         assert assign.call_args.args == ("user-new", "viewer", "org-1")
 
+    def test_scim_org_creates_no_account(self, signin_app):
+        # Removed by the identity provider, still a member of the Slack workspace.
+        app, mod, _ = signin_app
+        with app.test_request_context(), _workspace(mod, scim=True, db_rows=[None]) as (cur, assign):
+            resp = mod.join_workspace_org(_IDENTITY)
+        assert resp.location.endswith("error=slack_not_provisioned")
+        assert _writes(cur) == []
+        assign.assert_not_called()
+
+    def test_scim_org_still_links_an_existing_member(self, signin_app):
+        app, mod, _ = signin_app
+        existing = ("user-1", "org-1", "viewer", None)
+        with app.test_request_context(), _workspace(mod, scim=True, db_rows=[existing]) as (cur, _):
+            assert mod.join_workspace_org(_IDENTITY) == "user-1"
+
     def test_guest_is_refused_without_writes(self, signin_app):
         app, mod, _ = signin_app
         with app.test_request_context(), _workspace(mod, member=False) as (cur, _):
@@ -274,6 +291,19 @@ class TestJoinWorkspaceOrg:
             resp = mod.join_workspace_org(_IDENTITY)
         assert resp.location.endswith("error=slack_admin_password")
         assert _writes(cur) == []
+
+    def test_a_member_being_promoted_is_not_linked(self, signin_app):
+        # A promotion writes the permission store first and holds the row until
+        # the role column is committed: the link waits for it and reads both.
+        app, mod, _ = signin_app
+        being_promoted = ("user-7", "org-1", "editor", None)
+        with app.test_request_context(), \
+                _workspace(mod, db_rows=[being_promoted], store_roles=["admin"]) as (cur, _):
+            resp = mod.join_workspace_org(_IDENTITY)
+        assert resp.location.endswith("error=slack_admin_password")
+        assert _writes(cur) == []
+        read = next(c.args[0] for c in cur.execute.call_args_list if "FROM users WHERE LOWER(email)" in c.args[0])
+        assert read.rstrip().endswith("FOR NO KEY UPDATE")
 
     def test_existing_member_of_same_org_is_linked(self, signin_app):
         app, mod, _ = signin_app

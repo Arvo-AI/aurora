@@ -30,6 +30,8 @@ RLS_EXCLUSIONS: Set[str] = {
     "org_sso_domains",            # email-domain -> org lookup runs before login
     "saml_requests",              # burned by the ACS callback, which has no session
     "org_scim_tokens",            # token digest -> org lookup: a SCIM request has no session
+    "removed_member_heirs",       # former user id -> admin lookup for an alert webhook,
+                                  # which carries only that id: no org is known yet
     "laptop_claims",              # looked up by claim code (stored hashed) before the
                                   # claimer has any tie to the org it names
     "rca_notification_phones",    # phone -> org lookup for an inbound text runs before any

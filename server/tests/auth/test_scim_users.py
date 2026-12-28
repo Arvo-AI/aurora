@@ -55,6 +55,8 @@ class TestPageBounds:
     def test_out_of_range_values_are_clamped(self):
         assert scim.page_bounds("0", "100000") == (1, scim.MAX_PAGE)
         assert scim.page_bounds("-3", "-1") == (1, 0)
+        # Further out than the database can count: an empty page, not an error.
+        assert scim.page_bounds("99999999999999999999", "1") == (2**31, 1)
 
     def test_not_a_number_falls_back(self):
         assert scim.page_bounds("x", "y") == (1, scim.DEFAULT_PAGE)
@@ -201,3 +203,29 @@ class TestIsEmail:
     ])
     def test_refuses_anything_else(self, text):
         assert not scim._is_email(text)
+
+
+def test_moving_to_another_organization_forgets_the_idps_names():
+    # Kept, a userName set through one organization's token would be found by
+    # the next organization's identity provider and linked to its own person.
+    import re
+    from pathlib import Path
+
+    routes = Path(__file__).resolve().parents[2] / "routes"
+    # Joining an organization (twice in org_routes) and setting up a new one.
+    moves = [move for name in ("org_routes.py", "auth_routes.py")
+             for move in re.findall(r'"UPDATE users SET org_id = %s[^"]*"', (routes / name).read_text())]
+    # The fourth is registration: an account made a moment ago has no such names.
+    assert len(moves) == 4
+    assert [move for move in moves if "{FORGET_NAMES}" not in move] == ['"UPDATE users SET org_id = %s WHERE id = %s"']
+
+
+def test_entries_that_are_not_addresses_are_passed_over():
+    from utils.auth import scim_users
+
+    emails = [None, "ada@example.com", {"type": "work"}, {"type": "work", "value": "  "},
+              {"type": "work", "value": 7}, {"type": "other", "primary": True, "value": "ada@example.com"}]
+    assert scim_users._work_email(emails) == "ada@example.com"
+    assert scim_users._work_email([{"type": "home", "primary": True, "value": "ada@home.example"}]) is None
+    assert scim_users._work_email([{"primary": True, "value": "ada@example.com"}]) == "ada@example.com"
+    assert scim_users._work_email([{"type": "other", "value": "ada@example.com"}]) is None
