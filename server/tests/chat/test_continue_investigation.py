@@ -274,6 +274,14 @@ def test_an_unsummarized_continuation_keeps_the_earlier_report(monkeypatch, is_c
     assert statuses == [expected]
 
 
+def test_a_question_from_slack_is_known_to_the_chat_task_by_its_source():
+    # The task skips the incident's on-incident actions for this source.
+    import chat.background.task as task_mod
+    from routes.slack.slack_events_helpers import _slack_run_metadata
+
+    assert _slack_run_metadata("C1", "1.2")["source"] == task_mod.SLACK_QUESTION_SOURCE
+
+
 @pytest.fixture
 def dead_rca(monkeypatch):
     import chat.background.task as task_mod

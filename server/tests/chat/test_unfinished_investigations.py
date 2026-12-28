@@ -510,3 +510,53 @@ def test_the_summary_reads_the_limit_saved_on_the_incident(monkeypatch, metadata
     monkeypatch.setattr(summarization, "set_rls_context", lambda *_a, **_k: "org")
 
     assert summarization._fetch_incident_basics(INCIDENT, USER)["access_as"] == access_as
+
+
+def test_a_report_is_not_saved_over_one_that_read_the_incident_later(monkeypatch):
+    from datetime import datetime
+
+    cursor = MagicMock()
+    cursor.rowcount = 0
+    cursor.fetchone.return_value = (1,)  # a report read later is already saved
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(summarization, "db_pool", pool)
+    monkeypatch.setattr(summarization, "set_rls_context", lambda *a, **k: "org-1")
+    read_at = datetime(2026, 1, 1, 12, 0)
+
+    assert summarization._update_incident_summary(INCIDENT, "report", user_id=USER, state_read_at=read_at) is False
+    sql, params = cursor.execute.call_args_list[0][0]
+    assert "aurora_summary_at <= %s" in sql
+    assert params[-3:] == (False, read_at, read_at)
+    # The report that finishes an RCA is saved whatever was saved meanwhile.
+    summarization._update_incident_summary(INCIDENT, "report", user_id=USER, state_read_at=read_at,
+                                           clear_unfinished=True)
+    assert cursor.execute.call_args_list[1][0][1][-3] is True
+    # The caller then tells a report that lost to a later one from a write that failed.
+    assert summarization._newer_report_saved(INCIDENT, USER, read_at) is True
+    cursor.fetchone.return_value = None
+    assert summarization._newer_report_saved(INCIDENT, USER, read_at) is False
+    assert summarization._newer_report_saved(INCIDENT, USER, None) is False
+
+
+@pytest.mark.parametrize("status, has_report, expected", [
+    ("complete", False, True),
+    ("summarizing", True, True),   # an earlier question's rewrite is under way
+    ("summarizing", False, False),  # the investigation's first report is still being written
+    ("running", True, False),
+    ("error", True, False),
+    (None, True, False),
+])
+def test_a_question_rewrites_only_the_report_of_a_finished_rca(monkeypatch, status, has_report, expected):
+    import chat.background.task as task_mod
+
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (status,) if status else None
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(task_mod, "db_pool", pool)
+    monkeypatch.setattr(task_mod, "set_rls_context", lambda *a, **k: "org-1")
+    monkeypatch.setattr(summarization, "_has_completed_report", lambda incident_id, user_id: has_report)
+    assert task_mod._rca_is_complete(INCIDENT, USER) is expected

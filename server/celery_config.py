@@ -122,6 +122,7 @@ celery_app.conf.update(
     # Bitbucket Incident Prevention must not sit behind a Save of N metadata jobs.
     task_routes={
         "tasks.slack_source_reply.deliver": {"queue": "detection"},
+        "tasks.slack_source_reply.update": {"queue": "detection"},
         "tasks.slack_source_reply.started": {"queue": "detection"},
         "tasks.slack_source_reply.joined": {"queue": "detection"},
         "bitbucket.enable_change_gating_bulk": {"queue": "high"},

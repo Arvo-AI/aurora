@@ -766,9 +766,12 @@ def extract_summary_section(text: str) -> str:
     return summary
 
 
-def get_incident_by_slack_message(user_id: str, slack_message_ts: str):
+def get_incident_by_slack_message(user_id: str, slack_message_ts: Optional[str],
+                                  channel_id: Optional[str] = None, client=None):
     """
-    Find an incident by its Slack notification message timestamp.
+    Find the incident a Slack message is about: the one whose notification this
+    thread is under (slack_message_ts) or, given channel_id, the one whose own
+    channel this is (the channel incident.io opened for it).
     Returns (incident_id, session_id) or (None, None) if not found.
 
     The lookup is org-wide: the incidents channel is shared by the org and a
@@ -776,56 +779,91 @@ def get_incident_by_slack_message(user_id: str, slack_message_ts: str):
     another member. It is scoped to the caller's org twice — by RLS and by an
     explicit org_id predicate — because a Slack ts is only unique within a
     channel, so two workspaces can hold the same value. The incident's RCA
-    session is only reused for its owner; anyone else gets a fresh session
-    linked to the incident.
+    session is only reused for its owner, and only an owner who may change
+    incidents: a question there has the report written again. Anyone else gets a
+    fresh session linked to the incident.
+
+    People work an incident in its own channel, so what they ask Aurora there is a
+    follow-up on it, in a thread or not. Only once its investigation has ended with
+    a report (complete, or that report being written again for an earlier question):
+    until then a question there is a chat of its own, and must not be taken for part
+    of a run that is still going. Of several such incidents in one channel (alerts
+    that incident.io attached to one incident), the one whose RCA the thread is
+    under. When the thread does not say which (with thread replies on, their RCAs
+    share the thread of incident.io's opening post), none: the question is answered
+    in a chat of its own and no report is rewritten on a guess. And only in a public
+    channel: a linked chat holds the channel's recent messages, and everyone in the
+    org who can open the incident can read it.
     """
     try:
-        with db_pool.get_admin_connection() as conn:
-            with conn.cursor() as cursor:
-                org_id = set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:incident_by_ts]")
-                if not org_id:
-                    return None, None
-                cursor.execute(
-                    """
-                    SELECT id, aurora_chat_session_id, user_id
-                    FROM incidents
-                    WHERE slack_message_ts = %s AND org_id = %s
-                    LIMIT 1
-                    """,
-                    (slack_message_ts, org_id)
-                )
-                result = cursor.fetchone()
-
-                if result:
-                    incident_id = str(result[0])
-                    is_owner = str(result[2]) == str(user_id)
-                    session_id = str(result[1]) if result[1] and is_owner else None
-                    logger.info(f"Found incident {incident_id} (session: {session_id}) from slack_message_ts {slack_message_ts}")
-                    return incident_id, session_id
-                
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            org_id = set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:incident_by_ts]")
+            if not org_id:
                 return None, None
-                
+            cursor.execute(
+                """
+                SELECT id, aurora_chat_session_id, user_id, (slack_message_ts = %(ts)s) IS TRUE,
+                       (%(ts)s IN (slack_source_reply_ts, slack_rca_update->>'ts')) IS TRUE
+                FROM incidents
+                WHERE org_id = %(org)s AND (
+                    slack_message_ts = %(ts)s
+                    OR (slack_incident_channel = %(channel)s AND (
+                        aurora_status = 'complete'
+                        OR (aurora_status = 'summarizing' AND EXISTS (
+                            SELECT 1 FROM incident_lifecycle_events e
+                            WHERE e.incident_id = incidents.id AND e.event_type = 'rca_completed')))))
+                ORDER BY (slack_message_ts = %(ts)s) IS TRUE DESC,
+                         (%(ts)s IN (slack_source_reply_ts, slack_rca_update->>'ts')) IS TRUE DESC,
+                         created_at DESC
+                LIMIT 2
+                """,
+                {"ts": slack_message_ts, "channel": channel_id, "org": org_id},
+            )
+            found = cursor.fetchall()
+        if not found:
+            return None, None
+        incident_id, session_id, owner, by_notification, under_its_rca = found[0]
+        if not by_notification:
+            if len(found) > 1 and not under_its_rca:
+                return None, None
+            # Asked of Slack each time: a channel can be made private at any moment,
+            # and a channel Slack does not vouch for is taken to be private.
+            info = client.get_channel_info(channel_id) if client else None
+            if (info or {}).get("is_private") is not False:
+                return None, None
+        from utils.auth.enforcer import enforce_with_reload
+        resumes = (session_id and str(owner) == str(user_id)
+                   and enforce_with_reload(user_id, org_id, "incidents", "write"))
+        return str(incident_id), str(session_id) if resumes else None
     except Exception as e:
         logger.error(f"Error looking up incident by slack_message_ts: {e}", exc_info=True)
         return None, None
 
 
 def get_session_from_thread(
-    user_id: str, channel_id: str, thread_ts: str, access_as: Optional[str] = None,
+    user_id: str, channel_id: str, thread_ts: str, access_as: Optional[str] = None, client=None,
 ):
     """Session for this Slack thread. A guest never resumes the owner's RCA."""
     # Guest and owner share a user id. The pin is what separates their sessions.
     guest = access_as == "general_viewer"
     try:
-        # First, check if this thread is from an incident notification
-        incident_id, session_id = get_incident_by_slack_message(user_id, thread_ts)
+        # First, check if this thread is from an incident notification, or (never
+        # for a guest) any thread in an incident's own channel.
+        incident_id, session_id = get_incident_by_slack_message(
+            user_id, thread_ts, None if guest else channel_id, client,
+        )
         # The owner's RCA session is not the guest's conversation.
         if guest:
             incident_id, session_id = None, None
         elif session_id:
             return session_id, incident_id
         
-        # Otherwise, look up by thread_ts in chat session metadata
+        # Otherwise, look up by thread_ts in chat session metadata.
+        # In an incident's own channel, a thread that the lookup above did not tie
+        # to an incident (the channel was made private, the investigation runs
+        # again, several incidents share the thread) carries on no chat that is
+        # tied to one, the RCA session included: what is said now would land where
+        # everyone who can open the incident reads it. A new chat starts.
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
                 if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:session_by_thread]"):
@@ -840,10 +878,17 @@ def get_session_from_thread(
                     AND ((ui_state->'triggerMetadata'->>'thread_ts') = %s
                          OR COALESCE(ui_state->'triggerMetadata'->'dm_threads', '[]'::jsonb) ? %s)
                     AND COALESCE(ui_state->'triggerMetadata'->>'access_as', '') = %s
+                    AND (%s
+                         OR NOT EXISTS (SELECT 1 FROM incidents own
+                                        WHERE own.org_id = chat_sessions.org_id AND own.slack_incident_channel = %s)
+                         OR (chat_sessions.incident_id IS NULL
+                             AND NOT EXISTS (SELECT 1 FROM incidents rca
+                                             WHERE rca.aurora_chat_session_id::text = chat_sessions.id)))
                     ORDER BY created_at DESC
                     LIMIT 1
                     """,
-                    (user_id, channel_id, str(thread_ts), str(thread_ts), access_as or "")
+                    (user_id, channel_id, str(thread_ts), str(thread_ts), access_as or "",
+                     incident_id is not None, channel_id)
                 )
                 result = cursor.fetchone()
                 

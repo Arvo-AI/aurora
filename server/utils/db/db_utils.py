@@ -905,6 +905,13 @@ def initialize_tables():
                          ADD COLUMN IF NOT EXISTS slack_started_ts VARCHAR(50);
                      CREATE INDEX IF NOT EXISTS idx_incidents_slack_incident_channel
                          ON incidents(org_id, slack_incident_channel) WHERE slack_incident_channel IS NOT NULL;
+                     -- The RCA posted again when a follow-up changes it: the report Slack has,
+                     -- when the next one is due, and what was posted so far.
+                     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS slack_rca_posted_summary TEXT,
+                         ADD COLUMN IF NOT EXISTS slack_rca_update_due TIMESTAMPTZ,
+                         ADD COLUMN IF NOT EXISTS slack_rca_update JSONB;
+                     CREATE INDEX IF NOT EXISTS idx_incidents_slack_rca_update_due
+                         ON incidents(org_id, slack_rca_update_due) WHERE slack_rca_update_due IS NOT NULL;
                      CREATE INDEX IF NOT EXISTS idx_incidents_user_id ON incidents(user_id, started_at DESC);
                      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                      CREATE INDEX IF NOT EXISTS idx_incidents_source ON incidents(source_type, source_alert_id);

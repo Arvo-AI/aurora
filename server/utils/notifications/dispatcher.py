@@ -619,8 +619,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     """Send notifications for investigation completed event across all enabled channels.
 
     refresh_only: the completion was already announced (a follow-up chat
-    re-summarized the incident): no email, no Slack post; only the Google
-    Chat card, which is edited in place, is refreshed to match the summary.
+    re-summarized the incident): no email and no announcement. The Google Chat
+    card, which is edited in place, is refreshed to match the summary, and the
+    RCA Aurora posted in an incident's own Slack channel is posted again when
+    its root cause or fix changed (tasks.slack_source_reply.queue_rca_update).
     """
     # Whether the text is held for the routing run at the end (see _text_incident),
     # and whether the finding laptops are told about is (see _hold_laptop_finding).
@@ -666,17 +668,20 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
                     logger.exception("[Dispatcher] Could not send the monitor's maker the cause")
 
         # The completed RCA belongs in the original alert thread when one can be matched.
-        if not refresh_only and _has_slack_connected(user_id):
+        # A follow-up's report goes there again when it changed what was posted.
+        if _has_slack_connected(user_id):
             reply_pref = SOURCE_REPLY_PREFERENCES.get(incident_data.get("source_type"))
             if concluded and reply_pref:
                 try:
                     if (get_org_preference(org_id, "slack_investigation_complete_notifications", default=True)
                             and get_org_preference(org_id, reply_pref, default=True)):
-                        from tasks.slack_source_reply import queue_source_reply
-                        queue_source_reply(user_id, incident_id)
+                        from tasks import slack_source_reply
+                        queue = slack_source_reply.queue_rca_update if refresh_only else slack_source_reply.queue_source_reply
+                        queue(user_id, incident_id)
                 except Exception:
                     logger.exception("[Dispatcher] Could not queue the Slack RCA reply")
-            _finish_continue_notice(user_id, incident_data)
+            if not refresh_only:
+                _finish_continue_notice(user_id, incident_data)
 
         # --- Microsoft Teams ---
         teams_card_enabled = bool(get_org_preference(org_id, 'teams_investigation_complete_notifications', default=True))

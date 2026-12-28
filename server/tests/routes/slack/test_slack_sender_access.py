@@ -292,22 +292,128 @@ def test_email_lookup_error_matches_nobody(monkeypatch):
 
 
 def test_guest_does_not_resume_the_owner_rca_session(monkeypatch):
-    _set(monkeypatch, "get_incident_by_slack_message", lambda user_id, thread_ts: ("inc-1", "sess-rca"))
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: ("inc-1", "sess-rca"))
     _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: False)
     _patch_pool(monkeypatch, _Cursor())
     assert get_session_from_thread("uid", "C1", "1.2", access_as="general_viewer") == (None, None)
     assert get_session_from_thread("uid", "C1", "1.2") == ("sess-rca", "inc-1")
 
 
+# --- an incident's own Slack channel: what is asked there is a follow-up on the incident ---
+
+class _Channel:
+    """Slack's word on whether the channel is private."""
+
+    def __init__(self, info):
+        self.info = info
+
+    def get_channel_info(self, channel):
+        return self.info
+
+
+_PUBLIC = _Channel({"is_private": False})
+
+
+def _incident_of(monkeypatch, *rows, thread_ts=None, channel="C0INCIDENT", client=_PUBLIC, may_write=True):
+    """rows: (id, RCA session, owner, found by its notification, the thread is under its RCA)."""
+    get_incident_by_slack_message = find_aurora_user_in_org.__globals__["get_incident_by_slack_message"]
+    _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: "org-1")
+    monkeypatch.setattr("utils.auth.enforcer.enforce_with_reload",
+                        lambda user, org, resource, action: may_write and (resource, action) == ("incidents", "write"))
+    cursor = _Cursor(list(rows))
+    _patch_pool(monkeypatch, cursor)
+    found = get_incident_by_slack_message("uid", thread_ts, channel, client)
+    return found, cursor
+
+
+@pytest.mark.parametrize("row,expected", [
+    pytest.param([("inc-1", "sess-rca", "uid", False, False)], ("inc-1", "sess-rca"), id="owner-carries-on-the-rca"),
+    pytest.param([("inc-1", "sess-rca", "someone-else", False, False)], ("inc-1", None),
+                 id="colleague-asks-beside-it"),
+    pytest.param([("inc-1", None, "uid", False, False)], ("inc-1", None), id="no-rca-session"),
+    pytest.param([], (None, None), id="no-incident-with-a-finished-report-there"),
+    # Several incidents with a finished report share the channel.
+    pytest.param([("inc-1", "sess-1", "uid", False, True), ("inc-2", "sess-2", "uid", False, False)],
+                 ("inc-1", "sess-1"), id="the-thread-is-under-one-incidents-rca"),
+    pytest.param([("inc-2", "sess-2", "uid", False, False), ("inc-1", "sess-1", "uid", False, False)],
+                 (None, None), id="nothing-says-which-of-several-incidents"),
+])
+def test_incident_of_its_own_channel(monkeypatch, row, expected):
+    found, cursor = _incident_of(monkeypatch, *row)
+    assert found == expected
+    # One org's incidents only, and the thread asked in decides between several.
+    assert cursor.params[0] == {"ts": None, "channel": "C0INCIDENT", "org": "org-1"}
+
+
+@pytest.mark.parametrize("client", [
+    pytest.param(_Channel({"is_private": True}), id="private"),
+    pytest.param(_Channel({}), id="slack-does-not-say"),
+    pytest.param(_Channel(None), id="slack-could-not-be-asked"),
+    pytest.param(None, id="no-client"),
+])
+def test_question_in_a_private_incident_channel_is_not_tied_to_the_incident(monkeypatch, client):
+    # The chat would hold the channel's messages where the whole org can read them.
+    found, _ = _incident_of(monkeypatch, ("inc-1", "sess-rca", "uid", False, False), client=client)
+    assert found == (None, None)
+
+
+def test_a_notification_thread_names_its_incident_whatever_the_channel(monkeypatch):
+    found, _ = _incident_of(monkeypatch, ("inc-card", "sess-card", "uid", True, False),
+                            ("inc-2", "sess-2", "uid", False, False), thread_ts="1.2",
+                            client=_Channel({"is_private": True}))
+    assert found == ("inc-card", "sess-card")
+
+
+@pytest.mark.parametrize("by_notification", [True, False])
+def test_owner_who_may_not_change_incidents_does_not_carry_on_the_rca(monkeypatch, by_notification):
+    # Carrying on the RCA session has the report written again.
+    found, _ = _incident_of(monkeypatch, ("inc-1", "sess-rca", "uid", by_notification, False), may_write=False)
+    assert found == ("inc-1", None)
+
+
+def test_thread_in_an_incidents_own_channel_is_a_follow_up_on_it(monkeypatch):
+    asked = []
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: asked.append(args) or ("inc-1", "sess-rca"))
+    assert get_session_from_thread("uid", "C0INCIDENT", "1.2", client=_PUBLIC) == ("sess-rca", "inc-1")
+    assert asked == [("uid", "1.2", "C0INCIDENT", _PUBLIC)]
+
+
+@pytest.mark.parametrize("tied, carries_on_any_chat", [(("inc-1", None), True), ((None, None), False)])
+def test_thread_not_tied_to_an_incident_carries_on_no_chat_that_is(monkeypatch, tied, carries_on_any_chat):
+    # The incident's channel was made private, its investigation runs again, or several
+    # incidents share the thread: the chat of that thread may be one the org can read.
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: tied)
+    _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: True)
+    cursor = _Cursor([None])
+    sql = []
+    execute = cursor.execute
+    cursor.execute = lambda statement, params=None: (sql.append(statement), execute(statement, params))
+    _patch_pool(monkeypatch, cursor)
+    assert get_session_from_thread("uid", "C0INCIDENT", "1.2", client=_PUBLIC) == (None, tied[0])
+    assert cursor.params[0][-2:] == (carries_on_any_chat, "C0INCIDENT")
+    assert "own.slack_incident_channel = %s" in sql[0]
+    assert "chat_sessions.incident_id IS NULL" in sql[0]
+    assert "rca.aurora_chat_session_id::text = chat_sessions.id" in sql[0]
+
+
+def test_guest_in_an_incidents_own_channel_never_resumes_its_rca(monkeypatch):
+    asked = []
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: asked.append(args) or (None, None))
+    _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: False)
+    _patch_pool(monkeypatch, _Cursor())
+    assert get_session_from_thread("uid", "C0INCIDENT", "1.2", access_as="general_viewer") == (None, None)
+    assert asked == [("uid", "1.2", None, None)]  # the channel is not looked up for a guest
+
+
 def test_thread_lookup_keeps_guest_and_owner_sessions_apart(monkeypatch):
-    _set(monkeypatch, "get_incident_by_slack_message", lambda user_id, thread_ts: (None, None))
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (None, None))
     _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: True)
     cursor = _Cursor([("sess-guest", {}), None])
     _patch_pool(monkeypatch, cursor)
     assert get_session_from_thread("uid", "C1", "1.2", access_as="general_viewer") == ("sess-guest", None)
-    assert cursor.params[0][-1] == "general_viewer"
+    assert cursor.params[0][4] == "general_viewer"
 
     owner = _Cursor([("sess-owner", {}), None])
     _patch_pool(monkeypatch, owner)
     assert get_session_from_thread("uid", "C1", "1.2") == ("sess-owner", None)
-    assert owner.params[0][-1] == ""
+    assert owner.params[0][4] == ""

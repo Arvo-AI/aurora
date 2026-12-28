@@ -1,4 +1,6 @@
-"""Deliver the completed RCA beneath its source post, including late posts and retries."""
+"""Deliver the completed RCA beneath its source post, including late posts and retries,
+and post it again in an incident's own channel when a follow-up changed it."""
+import hashlib
 import json
 import logging
 import time
@@ -11,7 +13,7 @@ from connectors.slack_connector.client import SlackAPIError, SlackClient, SlackR
 from utils.auth.stateless_auth import get_credentials_from_db, get_org_preference, set_rls_context
 from utils.cache.redis_client import get_redis_client
 from utils.db.connection_pool import db_pool
-from utils.notifications import incident_channel
+from utils.notifications import incident_channel, rca_change
 from utils.notifications.slack_alert_match import SOURCE_REPLY_PREFERENCES, find_source_thread, source_thread_window_end
 from utils.notifications.slack_threading import placed_thread_ts
 
@@ -85,14 +87,22 @@ def _after_failure(incident_id, error, errors):
 
 def queue_source_reply(user_id, incident_id, again=False):
     """`again`: a delivery that found nowhere to post gets another go, because Aurora
-    has since been invited to the incident's channel."""
+    has since been invited to the incident's channel.
+
+    For an incident that finished with a report. Also while a follow-up has that
+    report written again (the incident is then 'running' or 'summarizing'): the
+    delivery waits for it. Queued only when complete, an invitation that came
+    during a follow-up left the first RCA unposted for good."""
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         org = set_rls_context(cur, conn, user_id)
         if not org:
             return
         cur.execute("""UPDATE incidents SET slack_source_reply_due = NOW()
                        WHERE id=%s AND user_id=%s AND org_id=%s
-                       AND aurora_status='complete' AND rca_unfinished_reason IS NULL
+                       AND rca_unfinished_reason IS NULL AND (aurora_status='complete' OR (
+                           aurora_status IN ('running', 'summarizing') AND EXISTS (
+                               SELECT 1 FROM incident_lifecycle_events e
+                               WHERE e.incident_id=incidents.id AND e.event_type='rca_completed')))
                        AND (slack_source_reply_attempts=0 OR %s)
                        AND slack_source_reply_ts IS NULL AND slack_source_reply_due IS NULL""",
                     (incident_id, user_id, org, again))
@@ -111,6 +121,10 @@ def retry_due_source_replies():
                     (org_id,))
         for owner, incident in cur.fetchall():
             deliver_source_reply.delay(owner, str(incident))
+        cur.execute("SELECT user_id, id FROM incidents WHERE org_id=%s AND slack_rca_update_due <= NOW()",
+                    (org_id,))
+        for owner, incident in cur.fetchall():
+            deliver_rca_update.delay(owner, str(incident))
 
     _for_each_org(collect, "retrying due Slack source replies")
 
@@ -183,11 +197,14 @@ def _remove_unthreaded_message(client, target):
     del target["unthreaded_ts"]
 
 
-def _delivery_id(incident_id):
-    return str(uuid5(UUID(incident_id), "slack-source-reply"))
+def _delivery_id(incident_id, post="slack-source-reply"):
+    """Each update of an incident's RCA is a post of its own, with its own name: with
+    the first post's id, the look for a post that Slack already has would find the
+    first post."""
+    return str(uuid5(UUID(incident_id), post))
 
 
-def _already_posted(client, target, incident_id):
+def _already_posted(client, target, delivery_id):
     """The RCA an earlier attempt left, or None. Slack can accept a post whose response
     never arrives, so an attempt that follows one which reached the post looks first:
     in the target's thread, in the thread of an earlier target in the same channel,
@@ -199,7 +216,6 @@ def _already_posted(client, target, incident_id):
     if "post_attempted_at" not in target:
         return None
     since = target["post_attempted_at"] - _CLOCK_MARGIN
-    delivery_id = _delivery_id(incident_id)
     if target.get("in_channel") or target.get("own") or target.get("channel_attempted"):
         posted = incident_channel.find_posted(client, target["channel"], incident_channel.RCA_EVENT,
                                               delivery_id, since)
@@ -214,30 +230,29 @@ def _already_posted(client, target, incident_id):
     return None
 
 
-def _post_as_message(client, target, data, incident_id, now):
+def _post_as_message(client, target, data, delivery_id, now):
     """The RCA as its own message in the target's channel. Returns its ts."""
-    posted = _already_posted(client, target, incident_id)
+    posted = _already_posted(client, target, delivery_id)
     if posted:
-        logger.info("Slack RCA for %s was already in Slack", incident_id)
+        logger.info("Slack RCA for %s was already in Slack", data["incident_id"])
     else:
         target.setdefault("post_attempted_at", now)
         target["channel_attempted"] = True  # a later attempt in the thread looks here too
-        posted = incident_channel.send_rca(client, target["channel"], data, _delivery_id(incident_id))
+        posted = incident_channel.send_rca(client, target["channel"], data, delivery_id)
     return posted["ts"]
 
 
-def _post_in_thread(client, target, data, incident_id, now):
+def _post_in_thread(client, target, data, delivery_id, now):
     """The RCA as a reply under the target post. Returns its ts, or None when Slack
     placed it outside the thread and it was removed."""
     from utils.notifications.slack_notification_service import send_source_rca_reply
 
-    posted = _already_posted(client, target, incident_id)
+    posted = _already_posted(client, target, delivery_id)
     if posted:
-        logger.info("Slack RCA reply for %s was already in Slack", incident_id)
+        logger.info("Slack RCA reply for %s was already in Slack", data["incident_id"])
         if target.get("own") and posted.get("thread_ts") in (None, posted["ts"]):
             target["in_channel"] = True  # a message: the post it was meant for was gone
         return posted["ts"]
-    delivery_id = _delivery_id(incident_id)
     target.setdefault("post_attempted_at", now)
     result = send_source_rca_reply(client, target["channel"], target["ts"], data, delivery_id)
     if placed_thread_ts(result) == target["ts"]:
@@ -254,11 +269,15 @@ def _post_in_thread(client, target, data, incident_id, now):
     return None
 
 
-def _post_rca(client, org, target, data, incident_id, now):
+def _post_rca(client, org, target, data, delivery_id, now, replaces=None):
     """Place the RCA where the target and the workspace's thread setting say, and pin
     it when the channel is the incident's own and the workspace pins. Returns the
     RCA's ts, or None. Both settings are read before the post, so a failed read
     retries the delivery instead of leaving a posted RCA unpinned.
+
+    `replaces`: the ts of the pinned RCA this one updates. Its pin moves to the new
+    one: taken off only once the new one is pinned, so an RCA stays pinned
+    throughout. target["pinned"] then names the new one.
 
     In a shared channel the thread setting decides on every attempt, also after a
     send in the other mode failed; the incident's own channel is looked up again on
@@ -270,9 +289,11 @@ def _post_rca(client, org, target, data, incident_id, now):
         target.pop("in_channel", None)
     pin = bool(target.get("own")) and get_org_preference(org, incident_channel.PIN, default=True, strict=True)
     post = _post_as_message if target.get("in_channel") else _post_in_thread
-    reply_ts = post(client, target, data, incident_id, now)
-    if reply_ts and pin:
-        incident_channel.pin(client, target["channel"], reply_ts)
+    reply_ts = post(client, target, data, delivery_id, now)
+    if reply_ts and pin and incident_channel.pin(client, target["channel"], reply_ts):
+        target["pinned"] = reply_ts
+        if replaces and replaces != reply_ts:
+            incident_channel.unpin(client, target["channel"], replaces)
     return reply_ts
 
 
@@ -281,9 +302,24 @@ def _post_rca(client, org, target, data, incident_id, now):
 # bot_joined_channel.
 _STARTED_RETRY_DELAYS = (20, 60, 180, 600)
 _LOCK = "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))"
+
+
+def _locked(cur, incident_id):
+    """Take the incident's delivery lock for this transaction: one post at a time, the
+    first RCA or an update of it. False when another worker holds it."""
+    cur.execute(_LOCK, ("source-reply:" + incident_id,))
+    return cur.fetchone()[0]
+
+
 # Statuses of an investigation still going on. The notice says Aurora is investigating,
 # so it is never posted once the investigation has ended, whether done or failed.
 _INVESTIGATING = ("queued", "pending", "running", "analyzing", "summarizing")
+# A follow-up on a finished incident puts it back in those statuses while it runs and
+# writes the report again. A delivery that comes due meanwhile looks again this often,
+# for as long as the incident was touched within _FOLLOW_UP_LIMIT: a run that died
+# without leaving them is not waited for.
+_FOLLOW_UP_WAIT = 60
+_FOLLOW_UP_LIMIT = "2 hours"
 
 
 def queue_started_notice(user_id, incident_id):
@@ -347,8 +383,7 @@ def _send_started_once(client, channel, data, mark, remember):
 def _started_notice_locked(cur, conn, user_id, org, incident_id):
     from utils.notifications.dispatcher import _get_incident_data
 
-    cur.execute(_LOCK, ("source-reply:" + incident_id,))
-    if not cur.fetchone()[0]:
+    if not _locked(cur, incident_id):
         return True
     mark = _started_mark(cur, incident_id, org)
     if mark is False:
@@ -444,7 +479,12 @@ def queue_for_incident_channel(user_id, channel, notices=True):
         org = set_rls_context(cur, conn, user_id)
         if not org:
             return
-        cur.execute("""SELECT user_id, id, aurora_status='complete' AND rca_unfinished_reason IS NULL
+        # The RCA is owed as queue_source_reply has it: also during a follow-up's rewrite.
+        cur.execute("""SELECT user_id, id,
+                       rca_unfinished_reason IS NULL AND (aurora_status='complete' OR (
+                           aurora_status IN ('running', 'summarizing') AND EXISTS (
+                               SELECT 1 FROM incident_lifecycle_events e
+                               WHERE e.incident_id=incidents.id AND e.event_type='rca_completed')))
                        FROM incidents WHERE org_id=%s AND source_type='incidentio'
                        AND slack_incident_channel=%s AND slack_source_reply_ts IS NULL
                        AND created_at > NOW() - %s::interval""", (org, channel, _JOIN_LOOKBACK))
@@ -471,27 +511,33 @@ def _deliver_source_reply(user_id, incident_id):
             return
         # Serialize immediate, sweep and redelivered tasks without locking an incident
         # row that the standard notification service updates on its own connection.
-        cur.execute(_LOCK, ("source-reply:" + incident_id,))
-        if not cur.fetchone()[0]:
+        if not _locked(cur, incident_id):
             return
-        cur.execute("""SELECT slack_source_reply_attempts, slack_source_reply_errors, slack_source_target
+        cur.execute("""SELECT slack_source_reply_attempts, slack_source_reply_errors, slack_source_target,
+                       updated_at > NOW() - %s::interval, slack_rca_posted_summary
                        FROM incidents WHERE id=%s AND org_id=%s AND user_id=%s
                        AND EXISTS (SELECT 1 FROM users u WHERE u.id=incidents.user_id AND u.org_id=incidents.org_id)
                        AND slack_source_reply_due <= NOW() AND slack_source_reply_ts IS NULL""",
-                    (incident_id, org, user_id))
+                    (_FOLLOW_UP_LIMIT, incident_id, org, user_id))
         row = cur.fetchone()
         if not row:
             return
-        attempts, errors, target = row
+        attempts, errors, target, touched, snapshot = row
         reply_ts = None
         retry_delay = None
+        posted = None
+        attempted = 1
         try:
             data = _get_incident_data(incident_id, user_id)
             if not data:
                 raise ValueError("Incident unavailable for Slack reply")
             cleanup_pending = target and target.get("unthreaded_ts")
             reply_pref = SOURCE_REPLY_PREFERENCES.get(data.get("source_type"))
-            if cleanup_pending or (
+            if not cleanup_pending and touched and data["aurora_status"] in _INVESTIGATING:
+                # Queued for a finished RCA, so a follow-up is running on the incident.
+                # The RCA is still owed: stay due, and spend none of the lookups.
+                retry_delay, attempted = _FOLLOW_UP_WAIT, 0
+            elif cleanup_pending or (
                 reply_pref and data["aurora_status"] == "complete" and not data.get("unfinished_reason")
                 and get_org_preference(org, "slack_investigation_complete_notifications", default=True, strict=True)
                 and get_org_preference(org, reply_pref, default=True, strict=True)
@@ -511,7 +557,12 @@ def _deliver_source_reply(user_id, incident_id):
                     scan_started = time.time()
                     target = _find_target(cur, client, org, team, data, target)
                     if target:
-                        reply_ts = _post_rca(client, org, target, data, incident_id, scan_started)
+                        if target.get("own"):
+                            # What a later report is compared with. Kept from the first attempt on:
+                            # a retry may find that attempt's post in Slack, with its report.
+                            posted = snapshot or data["aurora_summary"]
+                            data = dict(data, aurora_summary=posted)
+                        reply_ts = _post_rca(client, org, target, data, _delivery_id(incident_id), scan_started)
                     else:
                         lookups = attempts - errors + 1
                         retry_delay = _next_lookup_delay(data, lookups, scan_started)
@@ -519,9 +570,163 @@ def _deliver_source_reply(user_id, incident_id):
                             logger.info("No matching Slack thread for %s after %s lookups", incident_id, lookups)
         except Exception as error:
             errors, retry_delay = _after_failure(incident_id, error, errors)
-        cur.execute("""UPDATE incidents SET slack_source_reply_ts=%s, slack_source_target=%s,
-                       slack_source_reply_attempts=slack_source_reply_attempts+1, slack_source_reply_errors=%s,
-                       slack_source_reply_due=clock_timestamp() + %s * interval '1 second'
+        # A report written while this delivery ran was not queued as an update, since
+        # nothing was posted yet: when the report is no longer the one posted, it is due.
+        cur.execute("""UPDATE incidents SET slack_source_reply_ts=sent.ts, slack_source_target=%s,
+                       slack_source_reply_attempts=slack_source_reply_attempts+%s, slack_source_reply_errors=%s,
+                       slack_source_reply_due=clock_timestamp() + %s * interval '1 second',
+                       slack_rca_posted_summary=COALESCE(sent.report, slack_rca_posted_summary),
+                       slack_rca_update_due=CASE
+                           WHEN sent.ts IS NOT NULL AND sent.report IS NOT NULL
+                                AND aurora_summary IS DISTINCT FROM sent.report THEN clock_timestamp()
+                           ELSE slack_rca_update_due END
+                       FROM (SELECT %s::varchar AS ts, %s::text AS report) sent
                        WHERE id=%s AND org_id=%s""",
-                    (reply_ts, json.dumps(target) if target else None, errors, retry_delay, incident_id, org))
+                    (json.dumps(target) if target else None, attempted, errors, retry_delay, reply_ts, posted,
+                     incident_id, org))
+        conn.commit()
+
+
+# --- the RCA again, when a follow-up changed it -------------------------------------------
+
+# Follow-ups come in bursts while people work an incident: the changes of these
+# seconds after the first one make one post.
+_UPDATE_BATCH_SECONDS = 180
+
+
+def queue_rca_update(user_id, incident_id):
+    """A follow-up wrote the RCA of this incident again. When Aurora posted the RCA
+    in the incident's own Slack channel and the report is no longer the one posted,
+    have it compared, and posted again if its root cause or fix changed.
+
+    Due a few minutes from the first change, and not moved by later ones: one post
+    for a burst of follow-ups, and never held off for good by a busy channel. The
+    sweep delivers it, as the incident's owner: a follow-up runs as whoever asked.
+    Also while the next follow-up has the report written yet again: the delivery
+    waits for that one, and still has this report to post should it fail.
+    Nothing is queued for an RCA posted before reports were recorded
+    (slack_rca_posted_summary): there is nothing to compare it with."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        org = set_rls_context(cur, conn, user_id)
+        if not org:
+            return
+        cur.execute("""UPDATE incidents SET slack_rca_update_due = NOW() + %s * interval '1 second'
+                       WHERE id=%s AND org_id=%s AND slack_rca_update_due IS NULL
+                       AND slack_source_reply_ts IS NOT NULL AND slack_rca_posted_summary IS NOT NULL
+                       AND aurora_status IN ('complete', 'summarizing') AND rca_unfinished_reason IS NULL
+                       AND aurora_summary IS DISTINCT FROM slack_rca_posted_summary""",
+                    (_UPDATE_BATCH_SECONDS, incident_id, org))
+        conn.commit()
+
+
+def _post_update(org, user_id, data, first, state, pending, now):
+    """One attempt at the update. Returns the ts of the post, or None when there is
+    nothing to post.
+
+    `first`: (ts, target, report) of the RCA's first post. `state`: the updates
+    posted so far, {"count", "ts"}. `pending`: what this update's attempts keep.
+    `data["aurora_summary"]`: the report of this update."""
+    first_ts, first_target, posted = first
+    summary = data.get("aurora_summary")
+    reply_pref = SOURCE_REPLY_PREFERENCES.get(data.get("source_type"))
+    if not (
+        reply_pref and data["aurora_status"] == "complete" and not data.get("unfinished_reason")
+        and summary and posted and (first_target or {}).get("own")
+        and get_org_preference(org, "slack_investigation_complete_notifications", default=True, strict=True)
+        and get_org_preference(org, reply_pref, default=True, strict=True)
+    ):
+        return None
+    # Asked once per report: an attempt that follows a failed post has the answer
+    # of the one before.
+    of = hashlib.sha256(summary.encode()).hexdigest()
+    if pending.get("of") != of:
+        pending["change"] = rca_change.describe(user_id, org, posted, summary)
+        pending["of"] = of
+    if not pending["change"]:
+        logger.info("Follow-up left the root cause and fix of %s as posted", data["incident_id"])
+        return None
+    creds = get_credentials_from_db(user_id, "slack") or {}
+    if not creds.get("access_token") or not creds.get("team_id"):
+        raise ValueError("Slack workspace credentials unavailable")
+    team = creds["team_id"]
+    if first_target.get("team") != team:
+        logger.warning("No Slack RCA update for %s: workspace changed", data["incident_id"])
+        return None
+    client = SlackClient(creds["access_token"], retry_rate_limits=False)
+    # Where the first post went is looked up again, with the thread setting of today.
+    target, _ = _incident_channel_target(client, org, team, data, pending.get("target"))
+    if not target:
+        return None  # Aurora is no longer in the incident's channel
+    # One update, one report: a retry may find this attempt's post in Slack, so it
+    # stays with this report. A newer one is the next update.
+    pending["target"], pending["report"] = target, summary
+    delivery_id = _delivery_id(data["incident_id"], f"slack-rca-update-{state.get('count', 0) + 1}")
+    # The pin to move is on the last RCA that could be pinned, not on the last one posted.
+    reply_ts = _post_rca(client, org, target, dict(data, rca_change=pending["change"]), delivery_id, now,
+                         replaces=state.get("pinned") or first_ts)
+    if reply_ts and target.pop("pinned", None):
+        state["pinned"] = reply_ts
+    return reply_ts
+
+
+@celery_app.task(name="tasks.slack_source_reply.update")
+def deliver_rca_update(user_id, incident_id):
+    _deliver_rca_update(user_id, incident_id)
+
+
+def _deliver_rca_update(user_id, incident_id):
+    """Post the RCA again when its root cause or fix is no longer what Slack has.
+
+    Its due time, its errors and where it posted are kept apart from the first
+    post's (slack_rca_update_due, slack_rca_update), under the same lock."""
+    from utils.notifications.dispatcher import _get_incident_data
+
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+        org = set_rls_context(cur, conn, user_id)
+        if not org or not _locked(cur, incident_id):
+            return
+        cur.execute("""SELECT slack_source_reply_ts, slack_source_target, slack_rca_posted_summary,
+                       COALESCE(slack_rca_update, '{}'::jsonb), updated_at > NOW() - %s::interval, aurora_summary
+                       FROM incidents WHERE id=%s AND org_id=%s AND user_id=%s
+                       AND EXISTS (SELECT 1 FROM users u WHERE u.id=incidents.user_id AND u.org_id=incidents.org_id)
+                       AND slack_rca_update_due <= NOW()""",
+                    (_FOLLOW_UP_LIMIT, incident_id, org, user_id))
+        row = cur.fetchone()
+        if not row:
+            return
+        *first, state, touched, report = row
+        state = dict(state)
+        pending = dict(state.pop("pending", {}))
+        # The report of this update: the one an earlier attempt set out to post, else
+        # the incident's as it is now.
+        report = pending.get("report") or report
+        reply_ts = retry_delay = None
+        try:
+            data = _get_incident_data(incident_id, user_id)
+            if not data:
+                raise ValueError("Incident unavailable for Slack RCA update")
+            if touched and data["aurora_status"] in _INVESTIGATING:
+                # Another follow-up is writing the report again: its report is the one to judge.
+                retry_delay = _FOLLOW_UP_WAIT
+            else:
+                reply_ts = _post_update(org, user_id, dict(data, aurora_summary=report), first, state, pending,
+                                        time.time())
+        except Exception as error:
+            pending["errors"], retry_delay = _after_failure(incident_id, error, pending.get("errors", 0))
+        if reply_ts:
+            state.update(count=state.get("count", 0) + 1, ts=reply_ts)
+        if retry_delay is not None:
+            state["pending"] = pending
+        # A report written while this attempt ran was not queued, since this one was
+        # still due: when the report is no longer the one read here, it is due again.
+        cur.execute("""UPDATE incidents SET slack_rca_update=%s,
+                       slack_rca_posted_summary=COALESCE(%s, slack_rca_posted_summary),
+                       slack_rca_update_due=CASE
+                           WHEN %s THEN clock_timestamp() + %s * interval '1 second'
+                           WHEN %s AND aurora_summary IS DISTINCT FROM %s
+                               THEN clock_timestamp() + %s * interval '1 second' END
+                       WHERE id=%s AND org_id=%s""",
+                    (json.dumps(state) if state else None, report if reply_ts else None,
+                     retry_delay is not None, retry_delay or 0,
+                     report is not None, report, _UPDATE_BATCH_SECONDS, incident_id, org))
         conn.commit()

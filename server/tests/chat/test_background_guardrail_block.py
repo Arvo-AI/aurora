@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -77,6 +78,7 @@ def run(monkeypatch):
         "_extract_tool_calls_for_viz": lambda *a: [],
         "_append_block_message": lambda sid, uid, text: calls["saved"].append(text),
         "_send_response_to_slack": lambda *a, **k: calls.__setitem__("slack_early", calls["slack_early"] + 1),
+        "_answer_saved_this_turn": lambda *a: True,
     }
     for name, fn in stubs.items():
         monkeypatch.setattr(task, name, fn)
@@ -107,3 +109,84 @@ def test_a_blocked_monitor_run_is_an_error_and_skips_the_verdict(run):
     assert calls["saved"] == [task._ACTION_GUARDRAIL_USER_MSG]
     assert calls["action_status"] == ["error"]
     assert calls["after_run"] == 0
+
+
+def _slack_question(_fakes, monkeypatch, rca_complete=True, succeeded=True, answer_saved=True, agent_error=None):
+    """A question from Slack on an incident: what it left, and the reply sent early or not.
+    `_fakes`: the `run` fixture, asked for by the test for the fakes it installs."""
+    task = importlib.import_module("chat.background.task")
+    left = {"statuses": [], "rewrites": []}
+
+    async def _process(wf, state, ws, user_id, incident_id=None):
+        wf._last_state = {"agent_error": agent_error}
+        return succeeded
+
+    sent = []
+    monkeypatch.setattr(task, "_answer_saved_this_turn", lambda user_id, session_id: answer_saved)
+    monkeypatch.setattr(task, "_send_response_to_slack", lambda *a, **k: sent.append(k) or True)
+    monkeypatch.setitem(sys.modules, "main_chatbot", _module("main_chatbot", process_workflow_async=_process))
+    monkeypatch.setattr(task, "_rca_is_complete", lambda incident_id, user_id: rca_complete)
+    monkeypatch.setattr(task, "_update_incident_status_and_aurora",
+                        lambda incident_id, status, aurora_status, user_id=None: left["statuses"].append(aurora_status))
+    monkeypatch.setattr(task, "was_guardrail_blocked", lambda wf, state: False)
+    monkeypatch.setattr(task, "db_pool", MagicMock())
+    monkeypatch.setattr(task, "set_rls_context", lambda *a, **k: "org-1")
+    monkeypatch.setitem(sys.modules, "chat.background.summarization", _module(
+        "chat.background.summarization",
+        generate_incident_summary_from_chat=SimpleNamespace(delay=lambda **k: left["rewrites"].append(k))))
+
+    left["result"] = asyncio.run(task._execute_background_chat(
+        "user-1", "sess-1", "did the certificate expire?", incident_id="inc-1",
+        trigger_metadata={"source": "slack", "channel": "C1", "thread_ts": "1.0"},
+        send_notifications=False,  # as send_message_to_aurora starts it
+    ))
+    return left
+
+
+@pytest.mark.parametrize("rca_complete, rewrites", [(True, ["summarizing"]), (False, [])])
+def test_a_slack_question_rewrites_the_report_of_a_finished_rca_and_leaves_any_other_incident_alone(
+    run, monkeypatch, rca_complete, rewrites,
+):
+    assert _slack_question(run, monkeypatch, rca_complete=rca_complete)["statuses"] == rewrites
+
+
+def test_a_slack_questions_rewrite_cites_the_evidence_of_the_rca_it_follows(run, monkeypatch):
+    # The chat keeps only its last turns, so the session alone no longer holds it.
+    [rewrite] = _slack_question(run, monkeypatch)["rewrites"]
+    assert rewrite["include_recorded_steps"] is True
+
+
+@pytest.mark.parametrize("ended", [{"succeeded": False}, {"answer_saved": False}])
+def test_a_slack_question_without_an_answer_posts_no_earlier_one_and_rewrites_nothing(run, monkeypatch, ended):
+    left = _slack_question(run, monkeypatch, **ended)
+    # The session's newest answer is the one to an earlier question: the error is
+    # sent in its place, after the run (the result tells the sender which).
+    result = left["result"]
+    assert result["slack_sent_early"] is False
+    assert result["workflow_succeeded"] is False or result["answer_saved"] is False
+    assert (left["statuses"], left["rewrites"]) == ([], [])
+
+
+def test_a_slack_question_that_ended_on_a_model_error_says_so_and_rewrites_nothing(run, monkeypatch):
+    # The agent saved the error as its reply: that is posted, and it is no finding.
+    left = _slack_question(run, monkeypatch, agent_error="overloaded")
+    assert left["result"]["slack_sent_early"] is True
+    assert (left["statuses"], left["rewrites"]) == ([], [])
+
+
+@pytest.mark.parametrize("messages, answered", [
+    ([{"sender": "user", "text": "q1"}, {"sender": "bot", "text": "a1"}], True),
+    ([{"sender": "user", "text": "q1"}, {"sender": "bot", "text": "a1"}, {"sender": "user", "text": "q2"}], False),
+    ([{"sender": "user", "text": "q1"}, {"sender": "bot", "text": ""}], False),
+    ([], False),
+])
+def test_an_answer_counts_only_when_it_was_saved_after_the_question(monkeypatch, messages, answered):
+    task = importlib.import_module("chat.background.task")
+    pool = MagicMock()
+    cursor = pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (messages,)
+    monkeypatch.setattr(task, "db_pool", pool)
+    monkeypatch.setattr(task, "set_rls_context", lambda *a, **k: "org-1")
+    assert task._answer_saved_this_turn("user-1", "sess-1") is answered
+    cursor.fetchone.side_effect = RuntimeError("db down")
+    assert task._answer_saved_this_turn("user-1", "sess-1") is False

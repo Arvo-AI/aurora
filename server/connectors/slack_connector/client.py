@@ -254,6 +254,10 @@ class SlackClient:
         """Pin a message to its channel (pins:write). Best-effort for callers: short budget."""
         self._make_request("POST", "pins.add", {"channel": channel, "timestamp": ts}, timeout=10, max_retries=1)
 
+    def unpin_message(self, channel: str, ts: str) -> None:
+        """Take a message off its channel's pins (pins:write). Best-effort for callers: short budget."""
+        self._make_request("POST", "pins.remove", {"channel": channel, "timestamp": ts}, timeout=10, max_retries=1)
+
     def set_channel_topic(self, channel: str, topic: str) -> Dict[str, Any]:
         """Set channel topic/description."""
         return self._make_request("POST", "conversations.setTopic", {"channel": channel, "topic": topic})

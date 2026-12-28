@@ -31,9 +31,9 @@ def delivery(monkeypatch):
 
     def run(attempts=0, errors=0, target=None, now=1001):
         monkeypatch.setattr(worker, "time", SimpleNamespace(time=lambda: now))
-        cur.fetchone.side_effect = [(True,), (attempts, errors, target)]
+        cur.fetchone.side_effect = [(True,), (attempts, errors, target, True, None)]
         worker._deliver_source_reply("user", incident)
-        reply, target_json, failures, delay, _, _ = cur.execute.call_args.args[1]
+        target_json, _, failures, delay, reply, _, _, _ = cur.execute.call_args.args[1]
         run.target = json.loads(target_json) if target_json else None
         return reply, failures, delay
 

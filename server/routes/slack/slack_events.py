@@ -15,6 +15,7 @@ from routes.slack.slack_events_helpers import (
     get_thread_messages,
     get_channel_context_with_threads,
     get_session_from_thread,
+    get_incident_by_slack_message,
     get_latest_dm_session,
     link_dm_thread,
     send_message_to_aurora,
@@ -318,6 +319,7 @@ def process_event_callback(data: dict) -> None:
                                     session_id, incident_id = get_session_from_thread(
                                         user_id, channel, msg_thread_ts,
                                         access_as="general_viewer" if as_general_viewer else None,
+                                        client=client,
                                     )
                                     context_messages = get_thread_messages(client, channel, msg_thread_ts)
                                     final_thread_ts = msg_thread_ts
@@ -328,9 +330,16 @@ def process_event_callback(data: dict) -> None:
                                         session_id = get_latest_dm_session(
                                             user_id, channel, DM_FOLLOW_UP_WINDOW_MINUTES,
                                         )
+                                    elif not as_general_viewer:
+                                        # In an incident's own channel people ask at the top
+                                        # level too: a follow-up on that incident all the same.
+                                        incident_id, session_id = get_incident_by_slack_message(
+                                            user_id, None, channel, client,
+                                        )
                                     final_thread_ts = ts
-                                if final_thread_ts == ts and session_id:
-                                    # The chat already holds the conversation; no channel read.
+                                if direct and final_thread_ts == ts and session_id:
+                                    # The DM's chat already holds the conversation; no channel
+                                    # read. An incident's RCA session does not hold its channel's.
                                     sent_msg = client.send_message(
                                         channel=channel, text=response_text, thread_ts=thread_ts,
                                     )
