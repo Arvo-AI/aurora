@@ -10,7 +10,7 @@ from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from .openrouter_pricing_service import get_pricing_service
 from .provider_pricing_service import get_provider_pricing_service
-from .cache_control import claude_family
+from .cache_control import claude_family, price_step
 from .usage_normalizer import normalize_usage
 
 logger = logging.getLogger(__name__)
@@ -330,12 +330,9 @@ class LLMUsageTracker:
                 )
 
             # Haiku 5.5 bills 5x past 100K prompt tokens: input, output, reads, and writes
-            if (
-                using_static_pricing
-                and input_tokens > 100_000
-                and claude_family(model_name) == "claude-haiku-5-5"
-            ):
-                pricing = {k: v * 5 for k, v in pricing.items()}
+            step = price_step(model_name) if using_static_pricing else None
+            if step and input_tokens > step[0]:
+                pricing = {k: v * step[1] for k, v in pricing.items()}
 
             # Writes are a subset of input_tokens, so cap them at what reads left over
             cache_write_tokens = min(

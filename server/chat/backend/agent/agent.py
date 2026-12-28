@@ -416,12 +416,14 @@ class Agent:
                 segments = _prompt_future.result()
 
             # Collect prefetch result and append injected memories to the prompt
+            _injected_memory_chars = 0
             if _memory_prefetch:
                 try:
                     injected = await _memory_prefetch.get_result_async(timeout=6.0)
                     if injected:
                         memory_index = segments.knowledge_base_memory or ""
                         segments.knowledge_base_memory = (memory_index + "\n\n" + injected) if memory_index else injected
+                        _injected_memory_chars = len(injected)
                 except Exception:
                     logging.debug("Memory prefetch result unavailable")
 
@@ -433,7 +435,11 @@ class Agent:
                 static_prompt_text, dynamic_prompt_text = system_prompt_override, ""
             if tool_subset is not None:
                 tools = tool_subset
-
+            else:
+                from .rca_switches import TRIMS, investigation_switch
+                if investigation_switch(TRIMS, state):
+                    from .tools.rca_toolset import investigation_tools
+                    tools = investigation_tools(tools)
 
             prompt_text = ''
             if state.messages and hasattr(state.messages[-1], 'content'):
@@ -447,6 +453,10 @@ class Agent:
             # Only include zip-related tools if referenced
             if not self._prompt_references_zip(prompt_text, getattr(state, 'attachments', [])):
                 tools = [t for t in tools if getattr(t, 'name', None) not in ('analyze_zip_file',)]
+            # What every turn of this investigation re-sends, part by part
+            if getattr(segments, "is_rca_background", False) and system_prompt_override is None:
+                from .prompt.breakdown import log_prompt_breakdown
+                log_prompt_breakdown(segments, tools, injected_memory_chars=_injected_memory_chars)
 
             # Register canonicalized prefix + tools with cache middleware.
             # Skip for sub-agents: their `system_prompt_override` (the role brief)

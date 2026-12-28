@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from langchain_core.messages import BaseMessage, SystemMessage
 
@@ -77,6 +77,16 @@ def claude_family(model_id: str) -> str:
             name = name[len(prefix):]
             break
     return _VERSION_SUFFIX.sub("", name).replace(".", "-")
+
+
+# Prompt size, in tokens, past which a family's whole call (input, output, cache
+# reads and writes) is billed at a multiple of its rate, and that multiple.
+_PRICE_STEPS = {"claude-haiku-5-5": (100_000, 5)}
+
+
+def price_step(model_id: str) -> Optional[Tuple[int, int]]:
+    """``(prompt tokens, multiple)`` for a model billed more past a prompt size, else None."""
+    return _PRICE_STEPS.get(claude_family(model_id))
 
 
 def min_cacheable_chars(model_id: str) -> int:

@@ -2421,7 +2421,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     list_incidents,
                     "list_incidents",
                     "List Aurora incidents. Optionally filter by status "
-                    "(investigating/analyzed/merged/resolved) with pagination. "
+                    "(investigating/analyzed/merged/resolved), by service, or by text in the "
+                    "title or summary, with pagination. "
                     "Returns id, title, status, severity, service, summary, and timestamps.",
                     IntrospectionListIncidentsArgs,
                 ),
@@ -2444,7 +2445,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     list_services,
                     "list_services",
                     "List services in the infrastructure dependency graph. "
-                    "Optional filters: resource_type, provider. Use to enumerate "
+                    "Optional filters: resource_type, provider, name. Use to enumerate "
                     "what exists before drilling into a specific service.",
                     ListServicesArgs,
                 ),

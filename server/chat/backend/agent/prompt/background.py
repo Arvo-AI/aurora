@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -56,10 +57,65 @@ def _append_segment(
         parts.append("")
 
 
+_MAX_CLUSTERS_IN_PROMPT = 20
+_ID_SHOWN_WHOLE = re.compile(r"[A-Za-z0-9._:/@-]{1,128}")
+
+
+def _connected_clusters_segment(state: Optional[Any], user_id: str) -> str:
+    """The connected Kubernetes clusters, so an investigation need not ask for them.
+
+    Without this most investigations spend their whole first turn on
+    ``get_connected_clusters``, whose answer is a few lines. "" when the
+    switch is off, nothing is connected, or the lookup fails: the tool is
+    still there.
+    """
+    try:
+        from chat.backend.agent.rca_switches import TRIMS, investigation_switch
+        from utils.auth.connector_access import may_use
+        if not investigation_switch(TRIMS, state) or not may_use(user_id, "onprem"):
+            return ""
+        import json
+        from chat.backend.agent.tools.list_clusters_tool import get_connected_clusters
+
+        clusters = json.loads(get_connected_clusters(user_id=user_id)).get("clusters") or []
+        if not clusters:
+            return ""
+        from services.graph.service_names import name_shaped
+
+        lines = ["CONNECTED KUBERNETES CLUSTERS (use these cluster_id values directly; "
+                 "get_connected_clusters gives each cluster's notes):"]
+        # An id is used as written, so a cluster whose id cannot be shown whole is not listed
+        listed = [c for c in clusters if _ID_SHOWN_WHOLE.fullmatch(str(c.get("cluster_id") or ""))]
+        if not listed:
+            return ""
+        for cluster in listed[:_MAX_CLUSTERS_IN_PROMPT]:
+            # A name and its notes are text any member who may connect a cluster can set, and this
+            # is the system prompt of someone else's run. A name is shown when it is one word; a
+            # name that reads as a sentence and the notes stay behind the tool.
+            name = str(cluster.get("name") or "").strip()
+            named = f"{name}: " if name_shaped(name) and len(name) <= 100 else ""
+            source = " ".join(str(cluster.get("source") or "").split())[:40]
+            lines.append(f"- {named}cluster_id={cluster['cluster_id']}, source={source}")
+        more = len(clusters) - len(listed[:_MAX_CLUSTERS_IN_PROMPT])
+        if more:
+            lines.append(f"- ... and {more} more: call get_connected_clusters")
+        return "\n".join(lines)
+    except Exception:
+        logger.warning("Could not list connected clusters for the prompt", exc_info=True)
+        return ""
+
+
+def _note_preloaded_skills(state: Any, skill_ids=()) -> None:
+    """Tell ``load_skill`` which skills this run's prompt holds: none unless said otherwise."""
+    from chat.backend.agent.skills.load_skill_tool import set_preloaded_skills
+    set_preloaded_skills(getattr(state, 'user_id', None), getattr(state, 'session_id', None), skill_ids)
+
+
 def build_background_mode_segment(state: Optional[Any]) -> str:
     """Build background mode instructions for RCA or prediscovery chats."""
     if not state:
         return ""
+    _note_preloaded_skills(state)
 
     if not getattr(state, 'is_background', False):
         return ""
@@ -108,17 +164,26 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         try:
             from chat.backend.agent.skills.registry import SkillRegistry
             registry = SkillRegistry.get_instance()
+            preloaded: set = set()
             rca_skills_content = registry.load_skills_for_rca(
                 user_id=user_id,
                 source=source,
                 providers=providers,
                 integrations=integrations,
                 alert_details=rca_context.get('trigger_metadata', {}),
+                loaded_out=preloaded,
             )
             if rca_skills_content:
                 parts.extend(["", rca_skills_content])
+            # These skills are now in the prompt: load_skill must not send them again
+            from chat.backend.agent.rca_switches import TRIMS, investigation_switch
+            if investigation_switch(TRIMS, state):
+                _note_preloaded_skills(state, preloaded)
         except Exception as e:
             logger.warning(f"Failed to load RCA skills: {e}")
+        clusters = _connected_clusters_segment(state, user_id)
+        if clusters:
+            parts.extend(["", clusters])
     else:
         logger.warning("Skipping RCA skill loading — user_id missing from rca_context")
 

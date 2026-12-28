@@ -18,6 +18,7 @@ Key differences from Claude Code:
 """
 
 import logging
+import os
 import time
 from typing import List
 
@@ -229,6 +230,26 @@ def _conversation_text(messages: List, max_chars: int = 20000, personal: bool = 
     return f"EARLIER TURNS:\n\n{earlier}\n\nTHE NEWEST TURN:\n\n{turn}"
 
 
+def _prompt_cache_middleware(model_name: str) -> list:
+    """What makes the loop's turns read each other's prompt from the cache.
+
+    Every turn re-sends the memory index, the conversation and each result so
+    far. On Bedrock that is cached only where the request marks it; on any
+    doubt about who serves the model nothing is marked.
+    """
+    try:
+        from chat.backend.agent.middleware import BedrockPromptCacheMiddleware
+        from chat.backend.agent.providers import get_registry
+        from chat.backend.agent.utils.cache_control import CACHE_STYLE_BEDROCK, resolve_cache_style
+
+        provider = get_registry().get_provider_for_model(model_name, mode=os.getenv("LLM_PROVIDER_MODE"))
+        if resolve_cache_style(provider, model_name) == CACHE_STYLE_BEDROCK:
+            return [BedrockPromptCacheMiddleware()]
+    except Exception:
+        logger.warning("[MemoryCollector] could not set up prompt caching; running without", exc_info=True)
+    return []
+
+
 def _run_extraction_agent(
     conversation_messages: List,
     memory_index: str,
@@ -247,6 +268,7 @@ def _run_extraction_agent(
         model=llm,
         tools=tools,
         system_prompt=_AGENT_SYSTEM,
+        middleware=_prompt_cache_middleware(ModelConfig.MAIN_MODEL),
     )
 
     # Format the conversation for context
