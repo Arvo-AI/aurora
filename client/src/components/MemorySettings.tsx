@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import { DiscoverySettings } from "@/components/DiscoverySettings";
 import { MemoryEditDialog } from "@/components/MemoryEditDialog";
+import { PersonalMemoryCard } from "@/components/PersonalMemoryCard";
 import { useCanEditMemory } from "@/hooks/useCanEditMemory";
 import {
   type MemoryCategory,
@@ -320,17 +321,20 @@ export function MemorySettings() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Memory</h1>
         <p className="text-muted-foreground">
-          Manage your team&apos;s knowledge — context, runbooks, infrastructure docs, and learnings Aurora references during investigations.
+          What Aurora remembers: your own notes, and the knowledge your organization shares — context, runbooks, infrastructure docs, and learnings Aurora references during investigations.
         </p>
       </div>
 
       {canEdit === false && (
         <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 px-4 py-3">
           <p className="text-sm text-blue-800 dark:text-blue-200">
-            You have read-only access to memory. An admin can allow it on the Access tab.
+            You have read-only access to your organization&apos;s memory. An admin can give you edit access on the Access tab.
+            Your own memory, below, is always yours to edit.
           </p>
         </div>
       )}
+
+      <PersonalMemoryCard />
 
       {/* Memory Entries Section */}
       <Card>
@@ -338,7 +342,7 @@ export function MemorySettings() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Brain className="h-5 w-5 text-primary" />
-              <CardTitle>Memory Entries</CardTitle>
+              <CardTitle>Organization memory</CardTitle>
             </div>
             <div className="flex items-center gap-2">
               <Select value={filterCategory} onValueChange={(v) => setFilterCategory(v)}>

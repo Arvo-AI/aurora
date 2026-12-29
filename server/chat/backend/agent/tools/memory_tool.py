@@ -5,6 +5,9 @@ Agent-callable tools for listing, reading, and writing org memory.
 Memory lives in the same artifacts table but is scoped to memory categories
 defined in services.memory.MEMORY_CATEGORIES.
 
+Category "personal" is not org memory: it is the asker's own notes, kept in
+their own table, and every tool hands it to services.memory.personal.
+
 Reuses services/artifacts/store.py for persistence and versioning.
 """
 
@@ -12,10 +15,13 @@ import json
 import logging
 import re
 from contextlib import contextmanager
+from functools import wraps
 
 from pydantic import BaseModel, Field
 
 from services.memory import MEMORY_CATEGORIES, ALL_CATEGORIES, PROTECTED_ENTRIES
+from services.memory import personal
+from services.memory.personal import PERSONAL_CATEGORY
 from services.artifacts.store import create_version
 from utils.validation import strip_nul
 from utils.db.connection_pool import db_pool
@@ -24,7 +30,10 @@ from utils.auth.stateless_auth import set_rls_context
 logger = logging.getLogger(__name__)
 
 _AGENT_WRITE_LIMIT = 500_000  # Max chars the agent can write in a single tool call
-_CATEGORY_HELP = ", ".join(sorted(MEMORY_CATEGORIES))
+_CATEGORY_HELP = (
+    ", ".join(sorted(MEMORY_CATEGORIES))
+    + f", or {PERSONAL_CATEGORY} (the asker's own notes, which nobody else sees)"
+)
 _MAX_TITLE = 500
 _GREP_MAX_RESULTS = 10
 _GREP_SNIPPET_CHARS = 200
@@ -61,7 +70,7 @@ def _validate_category(category: str, allow_empty: bool = False) -> str | None:
         return None
     if not category or category not in ALL_CATEGORIES:
         return json.dumps({
-            "error": f"Invalid category. Must be one of: {', '.join(ALL_CATEGORIES)}"
+            "error": f"Invalid category. Must be one of: {', '.join(ALL_CATEGORIES + (PERSONAL_CATEGORY,))}"
         })
     return None
 
@@ -88,6 +97,16 @@ def _reject_edit(user_id: str | None) -> str | None:
         code, reason = refusal
         return json.dumps({"error": reason, "code": code})
     return None
+
+
+def _personal_rows(fetch, *args) -> list:
+    """The asker's personal rows for a call over every category. A failure there
+    must not cost the org rows, so it is logged and counts as none."""
+    try:
+        return fetch(*args)
+    except Exception:
+        logger.exception("[MemoryTool] Failed to read personal memory")
+        return []
 
 
 def _error_response(e: ValueError) -> str:
@@ -134,6 +153,8 @@ class ListMemoriesArgs(BaseModel):
 
 def list_memories(category: str = "", user_id: str | None = None, **kwargs) -> str:
     """List memory entries for the org, optionally filtered by category."""
+    if category == PERSONAL_CATEGORY:
+        return personal.list_tool(user_id)
     if err := _validate_category(category, allow_empty=True):
         return err
 
@@ -167,6 +188,8 @@ def list_memories(category: str = "", user_id: str | None = None, **kwargs) -> s
             }
             for row in rows
         ]
+        if not category:
+            entries += _personal_rows(personal.tool_entries, user_id)
         return json.dumps({"status": "ok", "count": len(entries), "memories": entries})
 
     except ValueError as e:
@@ -190,6 +213,8 @@ class ReadMemoryArgs(BaseModel):
 
 def read_memory(category: str, title: str, offset: int = 0, limit: int = 50000, user_id: str | None = None, **kwargs) -> str:
     """Read one memory entry by category and title. Supports pagination via offset/limit for large documents."""
+    if category == PERSONAL_CATEGORY:
+        return personal.read_tool(user_id, title, offset, limit)
     if err := _validate_category(category):
         return err
     if err := _validate_title(title):
@@ -271,6 +296,9 @@ def write_memory(
     **kwargs,
 ) -> str:
     """Create a new memory entry, or overwrite an existing one (requires overwrite=true)."""
+    # The Access tab's switches are about org memory. Personal notes are the asker's own.
+    if category == PERSONAL_CATEGORY:
+        return personal.write_tool(user_id, title, content, description, overwrite)
     # system writes (the incident index) are not the user editing memory.
     if not system and (err := _reject_edit(user_id)):
         return err
@@ -377,6 +405,8 @@ def append_to_memory(
     concurrent appends can't both pass a pre-lock existence check and duplicate
     a line. Internal callers only (not exposed in the tool schema).
     """
+    if category == PERSONAL_CATEGORY:
+        return personal.append_tool(user_id, title, content, description)
     if not system and (err := _reject_edit(user_id)):
         return err
     if err := _validate_category(category):
@@ -489,6 +519,8 @@ def edit_memory(
     **kwargs,
 ) -> str:
     """Find and replace text within a memory entry. Like sed — surgical edits without rewriting."""
+    if category == PERSONAL_CATEGORY:
+        return personal.edit_tool(user_id, title, old_text, new_text)
     if not system and (err := _reject_edit(user_id)):
         return err
     if err := _validate_category(category):
@@ -574,11 +606,32 @@ class GrepMemoriesArgs(BaseModel):
         default="",
         description=(
             f"Optionally limit search to a specific category: {_CATEGORY_HELP}. "
-            "Leave empty to search all."
+            "Leave empty to search all. Personal notes are matched as plain text, not regex."
         ),
     )
 
 
+def _with_personal_matches(grep_org):
+    """Make grep_memories cover the asker's own notes: alone for category
+    "personal", and beside the org matches when no category is given."""
+    @wraps(grep_org)
+    def grep(query: str, category: str = "", user_id: str | None = None, **kwargs) -> str:
+        text = (query or "").strip()
+        if not text or category:
+            if text and category == PERSONAL_CATEGORY:
+                return personal.grep_tool(user_id, text)
+            return grep_org(query, category, user_id, **kwargs)
+        result = grep_org(query, category, user_id, **kwargs)
+        mine = _personal_rows(personal.grep_matches, user_id, text)
+        found = json.loads(result)
+        if not mine or "matches" not in found:
+            return result
+        matches = found["matches"] + mine
+        return json.dumps({"status": "ok", "count": len(matches), "matches": matches})
+    return grep
+
+
+@_with_personal_matches
 def grep_memories(
     query: str,
     category: str = "",
@@ -715,6 +768,8 @@ def rename_memory(
     **kwargs,
 ) -> str:
     """Rename a memory entry's title and/or update its description without touching content."""
+    if category == PERSONAL_CATEGORY:
+        return personal.rename_tool(user_id, title, new_title, new_description)
     if not system and (err := _reject_edit(user_id)):
         return err
     if err := _validate_category(category):
@@ -789,6 +844,8 @@ def delete_memory(
     **kwargs,
 ) -> str:
     """Permanently delete a memory entry."""
+    if category == PERSONAL_CATEGORY:
+        return personal.delete_tool(user_id, title)
     if not system and (err := _reject_edit(user_id)):
         return err
     if err := _validate_category(category):

@@ -99,16 +99,37 @@ You MUST save at least one fact if the person who sent this message mentioned an
 # ---------------------------------------------------------------------------
 
 
-def _extract_memories(session_id: str, user_id: str, access_as: str | None = None):
-    """Extract learnings from one turn. access_as is set for a Slack guest."""
+_PERSONAL_NOTE = """
+
+PERSONAL MEMORY: category 'personal' holds notes about the one person who sent this message. Nobody else in the organization sees them. Save there what is about that person alone (how they want answers, their role and team, what they are working on, what they asked to have remembered for themselves). Everything about the organization, its systems or the team goes in the org categories."""
+
+_PERSONAL_ONLY_NOTE = """
+
+This person may not modify org memory, so org writes will be refused. Save only what belongs in category 'personal'. If nothing does, respond "DONE: nothing to extract"."""
+
+
+def _extract_memories(session_id: str, user_id: str, access_as: str | None = None, personal: bool = False):
+    """Extract learnings from one turn. access_as is set for a Slack guest.
+
+    personal is True when the turn was a person's own chat, the one place their
+    personal memory is used; the chat decides that, since this task has no run state.
+    """
+    from contextlib import ExitStack
+
+    from services.memory.personal import personal_owner, tool_entries, without_personal_memory
     from utils.auth.connector_access import pin_sender_access
 
     log_prefix = f"[MemoryCollector:{session_id[:8]}]"
 
     try:
-        # The session user is the connector owner. The pin makes this a viewer.
-        with pin_sender_access(user_id, access_as):
-            if not _caller_may_edit_memory(user_id):
+        with ExitStack() as stack:
+            # The session user is the connector owner. The pin makes this a viewer.
+            stack.enter_context(pin_sender_access(user_id, access_as))
+            if not personal:
+                stack.enter_context(without_personal_memory())
+            may_edit_org = _caller_may_edit_memory(user_id)
+            has_personal = personal_owner(user_id) is not None
+            if not may_edit_org and not has_personal:
                 logger.info("%s Skipping extraction; this user cannot modify memory", log_prefix)
                 return {"status": "skipped", "reason": "memory_edits_disabled"}
 
@@ -126,6 +147,11 @@ def _extract_memories(session_id: str, user_id: str, access_as: str | None = Non
 
             # Build memory index upfront so the agent has a map without wasting a turn
             memory_index = build_memory_index(user_id) or "(no existing memories)"
+            if has_personal:
+                mine = "\n".join(f"- personal/{e['title']}" for e in tool_entries(user_id))
+                memory_index += f"{_PERSONAL_NOTE}\nExisting personal entries:\n{mine or '(none)'}"
+                if not may_edit_org:
+                    memory_index += _PERSONAL_ONLY_NOTE
 
             # Run the extraction agent
             start_time = time.time()
@@ -152,9 +178,11 @@ def extract_memories_from_session(
     session_id: str,
     user_id: str,
     access_as: str | None = None,
+    personal: bool = False,
 ):
-    """Enqueue target. access_as is how a Slack guest is checked."""
-    return _extract_memories(session_id, user_id, access_as)
+    """Enqueue target. access_as is how a Slack guest is checked; personal says
+    the turn was a person's own chat, so their personal memory may be used."""
+    return _extract_memories(session_id, user_id, access_as, personal)
 
 
 # ---------------------------------------------------------------------------

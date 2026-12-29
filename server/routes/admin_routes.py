@@ -412,6 +412,8 @@ def delete_user(user_id, target_user_id):
             for tbl in (
                 "user_manual_vms",
                 "user_preferences", "rca_notification_emails", "rca_notification_phones",
+                # Personal memory is the person's own. It does not pass to an admin.
+                "user_memories",
             ):
                 cur.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
 

@@ -8,6 +8,7 @@ Supports markdown and PDF upload (PDF → text extraction → markdown).
 
 import logging
 import io
+import uuid
 from functools import wraps
 
 import psycopg2
@@ -27,6 +28,7 @@ from services.memory import (
     SERVICENOW_MEMORY_CATEGORY,
     SERVICENOW_MEMORY_TITLE,
 )
+from services.memory import personal
 from services.memory.queries import fetch_entry_by_id, fetch_entry_by_title
 from services.memory.platform_memory import get_spec, seed_platform_memory
 from services.memory.jira_memory import seed_jira_memory
@@ -45,13 +47,56 @@ def _require_memory_edit(fn):
     @require_permission("memory", "read")
     @wraps(fn)
     def wrapper(user_id, *args, **kwargs):
-        from utils.auth.viewer_run import memory_edit_refusal
+        from utils.auth.viewer_run import MEMORY_EDIT_DENIED, memory_edit_refusal
 
-        org_id = get_org_id_from_request()
-        if not org_id or memory_edit_refusal(user_id, org_id):
-            return jsonify({"error": "Forbidden"}), 403
+        refusal = memory_edit_refusal(user_id, get_org_id_from_request())
+        if refusal:
+            code, reason = refusal
+            # Only a refusal is a 403. A check that could not be made (the org or
+            # the switch could not be read) is not an answer about permission.
+            return jsonify({"error": reason, "code": code}), 403 if code == MEMORY_EDIT_DENIED else 503
         return fn(user_id, *args, **kwargs)
     return wrapper
+
+
+def _personal_memory(fn):
+    """A route over the caller's own notes (services/memory/personal.py).
+
+    Calls fn(cursor, org_id, user_id, ...) with the org's RLS set, and commits.
+    """
+    # Memory read is all it asks: the edit switches are about org memory, and a
+    # person may always edit their own notes.
+    @require_permission("memory", "read")
+    @wraps(fn)
+    def wrapper(user_id, *args, **kwargs):
+        org_id = get_org_id_from_request()
+        if not org_id:
+            return jsonify({"error": "No organization for this request"}), 403
+        try:
+            with db_pool.get_user_connection() as conn:
+                cursor = conn.cursor()
+                set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix="[Memory:personal]")
+                result = fn(cursor, org_id, user_id, *args, **kwargs)
+                conn.commit()
+            return result
+        except personal.PersonalMemoryError as exc:
+            status = 409 if exc.code in ("conflict", "full") else 400
+            return jsonify({"error": exc.message, "code": exc.code}), status
+        except Exception:
+            logger.exception("[Memory] Personal memory request failed")
+            return jsonify({"error": "Personal memory request failed"}), 500
+    return wrapper
+
+
+_NO_PERSONAL_ENTRY = ({"error": "Personal memory entry not found"}, 404)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 ALLOWED_EXTENSIONS = {"md", "txt", "pdf"}
@@ -417,6 +462,61 @@ def update_entry(user_id, entry_id):
     except Exception as e:
         logger.exception(f"[Memory] Error updating entry: {e}")
         return jsonify({"error": "Failed to update memory entry"}), 500
+
+
+# ---------------------------------------------------------------------------
+# Personal memory: the caller's own notes. Every query filters on the caller.
+# ---------------------------------------------------------------------------
+
+
+@memory_bp.route("/personal", methods=["GET"])
+@_personal_memory
+def list_personal_entries(cursor, org_id, user_id):
+    """List the caller's personal memory entries, without their content."""
+    entries = personal.list_entries(cursor, org_id, user_id)
+    for entry in entries:
+        del entry["content"]
+    return jsonify({"entries": entries}), 200
+
+
+@memory_bp.route("/personal", methods=["POST"])
+@_personal_memory
+def create_personal_entry(cursor, org_id, user_id):
+    data = request.get_json(force=True, silent=True) or {}
+    entry = personal.create_entry(
+        cursor, org_id, user_id,
+        str(data.get("title") or ""), str(data.get("content") or ""),
+        str(data.get("description") or ""), edited_by="user",
+    )
+    return jsonify({"id": entry["id"]}), 201
+
+
+@memory_bp.route("/personal/<entry_id>", methods=["GET"])
+@_personal_memory
+def get_personal_entry(cursor, org_id, user_id, entry_id):
+    entry = personal.get_entry(cursor, org_id, user_id, entry_id=entry_id) if _is_uuid(entry_id) else None
+    return (jsonify(entry), 200) if entry else _NO_PERSONAL_ENTRY
+
+
+@memory_bp.route("/personal/<entry_id>", methods=["PUT"])
+@_personal_memory
+def update_personal_entry(cursor, org_id, user_id, entry_id):
+    data = request.get_json(silent=True) or {}
+    fields = {k: str(data[k] or "") for k in ("title", "description", "content") if k in data}
+    if not fields:
+        return jsonify({"error": "No updatable fields provided"}), 400
+    if not _is_uuid(entry_id):
+        return _NO_PERSONAL_ENTRY
+    entry = personal.update_entry(cursor, org_id, user_id, entry_id, edited_by="user", **fields)
+    return (jsonify({"success": True}), 200) if entry else _NO_PERSONAL_ENTRY
+
+
+@memory_bp.route("/personal/<entry_id>", methods=["DELETE"])
+@_personal_memory
+def delete_personal_entry(cursor, org_id, user_id, entry_id):
+    if not _is_uuid(entry_id) or not personal.delete_entry(cursor, org_id, user_id, entry_id):
+        return _NO_PERSONAL_ENTRY
+    return jsonify({"success": True}), 200
 
 
 def _read_or_seed_policy(user_id, org_id, category, title, seed) -> dict | None:

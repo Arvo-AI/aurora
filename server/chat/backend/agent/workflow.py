@@ -1370,11 +1370,18 @@ class Workflow:
                 # The collector is a new task, so a Slack guest pin does not follow it.
                 try:
                     from services.memory.collector import extract_memories_from_session
+                    from services.memory.personal import personal_owner
                     access_as = (getattr(self, "_trigger_metadata", None) or {}).get("access_as")
                     extract_memories_from_session.delay(
                         session_id=session_id,
                         user_id=user_id,
                         access_as=access_as,
+                        # Personal memory is for a person's own chat. Only this
+                        # process knows whether that is what this run was.
+                        personal=(
+                            not getattr(input_state, "is_background", False)
+                            and personal_owner(user_id) is not None
+                        ),
                     )
                 except Exception:
                     logger.debug("[WORKFLOW FINAL] Memory save enqueue failed")

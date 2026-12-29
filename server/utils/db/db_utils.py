@@ -1762,6 +1762,24 @@ def initialize_tables():
                         ON artifact_versions(artifact_id, version_number DESC);
                     CREATE INDEX IF NOT EXISTS idx_artifact_versions_org ON artifact_versions(org_id);
                 """,
+                # Personal memory (services/memory/personal.py): notes that belong
+                # to one person. Not in ``artifacts`` on purpose: every query there
+                # is by org, and one that forgot an owner filter would show a
+                # person's notes to the whole org.
+                "user_memories": """
+                    CREATE TABLE IF NOT EXISTS user_memories (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        org_id VARCHAR(255) NOT NULL,
+                        user_id VARCHAR(255) NOT NULL,
+                        title VARCHAR(500) NOT NULL,
+                        description TEXT,
+                        content TEXT,
+                        last_edited_by VARCHAR(20) NOT NULL DEFAULT 'agent',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE (org_id, user_id, title)
+                    );
+                """,
                 "incident_lifecycle_events": """
                     CREATE TABLE IF NOT EXISTS incident_lifecycle_events (
                         id SERIAL PRIMARY KEY,
@@ -2393,6 +2411,7 @@ def initialize_tables():
             rls_tables.append("postmortem_versions")
             rls_tables.append("artifacts")
             rls_tables.append("artifact_versions")
+            rls_tables.append("user_memories")
             rls_tables.append("hpa_vpa_recommendations")
             rls_tables.append("recurrence_verdicts")
             rls_tables.append("detection_checks")
