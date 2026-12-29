@@ -1,4 +1,4 @@
-"""Optimized context manager with caching and async saves."""
+"""Optimized context manager with save deduplication and async saves."""
 
 import asyncio
 import json
@@ -92,7 +92,7 @@ class ContextManager:
     def save_context_history(cls, session_id: str, user_id: str, 
                            messages: List[Dict[str, Any]], 
                            tool_capture: Optional[List[Any]] = None) -> bool:
-        """Save LLM context with Redis-based dedup + cached serialization.
+        """Save LLM context with Redis-based dedup.
 
         Runs synchronously. The previous async-queue path was removed because
         it raced with asyncio.run() teardown in Celery tasks and silently
@@ -129,27 +129,6 @@ class ContextManager:
             )
     
     @classmethod
-    def get_optimized_serialization(cls, messages: List[Dict[str, Any]]) -> str:
-        """Get serialized messages with caching."""
-        instance = cls._get_instance()
-        
-        # Check cache first
-        cached = instance.cache.get_serialized(messages)
-        if cached:
-            return cached
-        
-        # Serialize (reuse existing serialization logic)
-        serialized_messages = [
-            LLMContextManager.serialize_message(msg) for msg in messages
-        ]
-        serialized = json.dumps(serialized_messages)
-        
-        # Cache for next time
-        instance.cache.set_serialized(messages, serialized)
-        
-        return serialized
-    
-    @classmethod
     def _get_instance(cls):
         """Get or create singleton instance."""
         if not hasattr(cls, '_instance'):
@@ -170,7 +149,7 @@ class ContextManager:
             processed_messages = self._redact_tool_messages(
                 processed_messages, user_id=user_id, session_id=session_id,
             )
-            serialized_messages = self._serialize_messages(processed_messages)
+            serialized_messages = [LLMContextManager.serialize_message(msg) for msg in processed_messages]
             
             with db_pool.get_user_connection() as conn:
                 cursor = conn.cursor()
@@ -228,16 +207,6 @@ class ContextManager:
         return _redact_tool_messages_impl(
             messages, user_id=user_id, session_id=session_id,
         )
-
-    def _serialize_messages(self, processed_messages):
-        """Serialize messages, using cache when possible."""
-        cached_serialized = self.cache.get_serialized(processed_messages)
-        if cached_serialized:
-            logger.debug(f"Using cached serialization for {len(processed_messages)} messages")
-            return json.loads(cached_serialized)
-        serialized = [LLMContextManager.serialize_message(msg) for msg in processed_messages]
-        self.cache.set_serialized(processed_messages, json.dumps(serialized))
-        return serialized
 
     @staticmethod
     def _upsert_session(cursor, conn, session_id, user_id, org_id, context_json, now) -> "bool | None":
