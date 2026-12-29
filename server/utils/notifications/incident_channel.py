@@ -264,14 +264,20 @@ def pin(client, channel: str, ts: str) -> bool:
     return False
 
 
-def unpin(client, channel: str, ts: str) -> None:
+def unpin(client, channel: str, ts: str) -> bool:
     """Take the pin off an RCA that a newer one has replaced, so the channel's pins
     show one RCA, the current one, and an incident with many updates never fills
-    Slack's limit of pins. Never worth a retry: someone may have unpinned it already."""
+    Slack's limit of pins. False when Slack could not be asked this time, so the
+    pin may still be there. True when it is off, or never will be by asking again
+    (someone unpinned it already, the message is gone, the scope is missing)."""
     try:
         client.unpin_message(channel, ts)
+        return True
     except SlackAPIError as error:
-        level = logging.INFO if error.error in _UNPIN_GIVE_UP else logging.WARNING
-        logger.log(level, "%s Earlier RCA not unpinned in %s: %s", _LOG, channel, error.error)
+        if error.error in _UNPIN_GIVE_UP:
+            logger.info("%s Earlier RCA not unpinned in %s: %s", _LOG, channel, error.error)
+            return True
+        logger.warning("%s Earlier RCA not unpinned in %s: %s", _LOG, channel, error.error)
     except Exception:
         logger.warning("%s Earlier RCA not unpinned in %s", _LOG, channel, exc_info=True)
+    return False

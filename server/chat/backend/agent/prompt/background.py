@@ -139,6 +139,10 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
     _source_segment = _SOURCE_SEGMENTS.get(source)
     if _source_segment:
         _append_segment(parts, _source_segment, leading_blank=True)
+        if source == "slack" and (rca_context.get("trigger_metadata") or {}).get("follows_rca"):
+            # Asked in the investigation's own chat: the report is rewritten and
+            # posted afterwards, so the answer need not be the report.
+            _append_segment(parts, "background_slack_follow_up", leading_blank=True)
     else:
         _append_segment(
             parts,

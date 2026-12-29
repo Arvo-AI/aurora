@@ -1,5 +1,7 @@
 """Slack @mentions run as the Aurora user behind the sender's email."""
 
+import sys
+
 import pytest
 
 from routes.slack import slack_events_helpers
@@ -57,6 +59,20 @@ def test_installer_is_used_when_the_profile_email_does_not_match():
         allow_unregistered=False,
     )
     assert (user_id, as_viewer, refusal) == (WORKSPACE, False, None)
+
+
+@pytest.mark.parametrize("allow_unregistered", [True, False])
+def test_installer_who_is_no_longer_a_full_member_is_refused(allow_unregistered):
+    """Made a guest or removed from the workspace: connecting Slack once is not a way in for good."""
+    user_id, as_viewer, refusal = classify_slack_sender(
+        matched_user_id=None,
+        installer_user_id=WORKSPACE,
+        is_full_member=False,
+        workspace_user_id=WORKSPACE,
+        allow_unregistered=allow_unregistered,
+    )
+    assert (user_id, as_viewer) == (None, False)
+    assert refusal == slack_events_helpers._NOT_A_MEMBER
 
 
 def test_unregistered_member_is_refused_when_the_org_disallows_it():
@@ -417,3 +433,108 @@ def test_thread_lookup_keeps_guest_and_owner_sessions_apart(monkeypatch):
     _patch_pool(monkeypatch, owner)
     assert get_session_from_thread("uid", "C1", "1.2") == ("sess-owner", None)
     assert owner.params[0][4] == ""
+
+
+@pytest.mark.parametrize("sender, account", [
+    ({"matched_user_id": "uid-match", "installer_user_id": None, "member": {"email": "a@x.io"}}, "uid-match"),
+    ({"matched_user_id": None, "installer_user_id": "uid-inst", "member": {"email": "a@x.io"}}, "uid-inst"),
+    # Made a guest, removed, or Slack's lookup failed: a message is refused, so a button is too.
+    ({"matched_user_id": None, "installer_user_id": "uid-inst", "member": None}, None),
+    # No account: buttons act on the org's data, which the general viewer may not.
+    ({"matched_user_id": None, "installer_user_id": None, "member": {"email": "a@x.io"}}, None),
+    ({"matched_user_id": None, "installer_user_id": None, "member": None}, None),
+])
+def test_a_button_click_runs_as_the_account_a_message_would(monkeypatch, sender, account):
+    described = {"workspace_user_id": WORKSPACE, "org_id": "org-1", **sender}
+    monkeypatch.setattr(slack_events_helpers, "describe_slack_sender", lambda slack_user, team: described)
+
+    def never(org_id):
+        raise AssertionError("a button never reads the unregistered-users setting")
+
+    monkeypatch.setattr(slack_events_helpers, "org_allows_unregistered_slack", never)
+
+    assert slack_events_helpers.aurora_user_for_slack_sender("U1", "T1") == account
+
+
+@pytest.fixture
+def threads(db_session, monkeypatch):
+    """The two tables the thread lookup reads, through the test's connection."""
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+
+    with db_session.cursor() as cursor:
+        cursor.execute("CREATE TEMP TABLE chat_sessions (id varchar(50), user_id text, org_id text, "
+                       "incident_id uuid, ui_state jsonb, created_at timestamp DEFAULT now())")
+        cursor.execute("CREATE TEMP TABLE incidents (id uuid, org_id text, user_id text, "
+                       "aurora_chat_session_id uuid, slack_incident_channel text)")
+        meta = '{"triggerMetadata": {"source": "slack", "channel": "C1", "thread_ts": "1.2"}}'
+        cursor.execute("INSERT INTO chat_sessions (id, user_id, org_id, ui_state) VALUES (%s, 'uid', 'org-1', %s)",
+                       (_RCA_CHAT, meta))
+        cursor.execute("INSERT INTO incidents VALUES (%s, 'org-1', 'uid', %s, NULL)", (_INCIDENT, _RCA_CHAT))
+
+    @contextmanager
+    def connection():
+        yield db_session
+
+    pool = MagicMock()
+    pool.get_admin_connection = connection
+    _set(monkeypatch, "db_pool", pool)
+    _set(monkeypatch, "set_rls_context", lambda *args, **kwargs: "org-1")
+    monkeypatch.setattr("utils.auth.enforcer.enforce_with_reload", lambda user, org, resource, action: (
+        (user, org, resource, action) == ("uid", "org-1", "incidents", "write") and _may_change_incidents()))
+    return db_session
+
+
+def _may_change_incidents():
+    return True
+
+
+_RCA_CHAT = "22222222-2222-2222-2222-222222222222"
+_INCIDENT = "33333333-3333-3333-3333-333333333333"
+
+
+def test_an_owner_who_may_no_longer_change_incidents_does_not_carry_on_the_investigation(threads, monkeypatch):
+    # A follow-up left this thread on the investigation's chat. Its owner is a viewer now.
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (_INCIDENT, None))
+
+    assert get_session_from_thread("uid", "C1", "1.2", client=_PUBLIC) == (None, _INCIDENT)
+
+
+def test_a_question_beside_an_incident_carries_on_its_own_chat(threads, monkeypatch):
+    with threads.cursor() as cursor:
+        cursor.execute("INSERT INTO chat_sessions (id, user_id, org_id, ui_state, created_at) "
+                       "SELECT 'sess-qa', user_id, org_id, ui_state, now() - interval '1 hour' FROM chat_sessions")
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (_INCIDENT, None))
+
+    assert get_session_from_thread("uid", "C1", "1.2", client=_PUBLIC) == ("sess-qa", None)
+
+
+def test_a_thread_no_lookup_ties_to_an_incident_still_finds_the_investigation_it_started(threads, monkeypatch):
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (None, None))
+
+    assert get_session_from_thread("uid", "C1", "1.2", client=_PUBLIC) == (_RCA_CHAT, _INCIDENT)
+
+
+def _cannot_be_read():
+    raise RuntimeError("policy store down")
+
+
+@pytest.mark.parametrize("right", [lambda: False, _cannot_be_read])
+def test_an_investigation_found_by_its_thread_alone_still_asks_for_the_right_to_change_incidents(
+        threads, monkeypatch, right):
+    """The incident lookup found nothing or failed, so the right it asks for was never asked."""
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (None, None))
+    monkeypatch.setattr(sys.modules[__name__], "_may_change_incidents", right)
+
+    assert get_session_from_thread("uid", "C1", "1.2", client=_PUBLIC) == (None, None)
+
+
+def test_a_guest_is_never_handed_an_investigation_by_its_thread(threads, monkeypatch):
+    """An investigation started from a guest's question keeps the guest's pin on its chat.
+    The guest shares a user id with the workspace's owner, whose right would be read."""
+    with threads.cursor() as cursor:
+        cursor.execute("UPDATE chat_sessions SET ui_state = jsonb_set(ui_state, '{triggerMetadata,access_as}', "
+                       "'\"general_viewer\"')")
+    _set(monkeypatch, "get_incident_by_slack_message", lambda *args: (None, None))
+
+    assert get_session_from_thread("uid", "C1", "1.2", access_as="general_viewer") == (None, None)

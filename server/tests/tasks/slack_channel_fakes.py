@@ -31,7 +31,7 @@ def slack(monkeypatch):
     """Slack behind the real client: one incident channel that incident.io opened with
     a post, and what Aurora posted and pinned there."""
     state = SimpleNamespace(
-        member=True, posts=[], pins=[], lose_response=False, pin_error=None, info_answer=None,
+        member=True, posts=[], pins=[], lose_response=False, pin_error=None, unpin_error=None, info_answer=None,
         parent_gone=False, deleted=[], pages=None, page_reads=[], limited_page=None,
         opening=[{"ts": "1003.000000", "text": "on it", "user": "U1"},
                  {"ts": "1001.000000", "app_id": INCIDENTIO_APP, "thread_ts": OPENING_POST},
@@ -46,6 +46,8 @@ def slack(monkeypatch):
             state.pins.append((json["channel"], json["timestamp"]))
             return _answer({"ok": True})
         if url.endswith("/pins.remove"):
+            if state.unpin_error:
+                return _answer({"ok": False, "error": state.unpin_error})
             if (json["channel"], json["timestamp"]) not in state.pins:
                 return _answer({"ok": False, "error": "no_pin"})
             state.pins.remove((json["channel"], json["timestamp"]))

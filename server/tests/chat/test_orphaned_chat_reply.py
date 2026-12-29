@@ -12,6 +12,8 @@ import utils.cache.redis_client as redis_client
 if redis_client.get_redis_client() is None:
     redis_client.get_redis_client = lambda: MagicMock(name="redis")
 
+import pytest
+
 import chat.background.task as task
 
 SESSION = "11111111-1111-1111-1111-111111111111"
@@ -155,3 +157,41 @@ def test_the_reply_target_is_stored_before_the_workflow_starts():
         in ("_remember_reply_target", "run_watched")
     }
     assert lines["_remember_reply_target"] < lines["run_watched"]
+
+
+def test_sweep_hands_on_the_turn_of_a_dead_slack_question(monkeypatch):
+    """Its chat's next question was waiting for an answer that will not come."""
+    from utils.notifications import text_turns
+
+    handed_on = []
+    monkeypatch.setattr(task, "_send_response_to_slack", lambda *a, **k: True)
+    monkeypatch.setattr(text_turns, "done", lambda session, turn, lost=False: handed_on.append((session, turn, lost)))
+    task._notify_orphaned_chat_reply("u1", SESSION, {
+        "triggerMetadata": {"source": "slack", "channel": "C1", "turn": "turn-3"},
+    })
+    assert handed_on == [(SESSION, "turn-3", True)]
+
+
+@pytest.mark.parametrize("source, sender", [("slack", "_send_response_to_slack"), ("text", "_send_response_to_text")])
+def test_sweep_hands_on_the_turn_even_when_the_reply_cannot_be_sent(monkeypatch, source, sender):
+    """The sweep does not come back to this session: left there, the next question waited for good."""
+    from utils.notifications import text_turns
+
+    def _down(*a, **k):
+        raise ConnectionError("down")
+
+    handed_on = []
+    monkeypatch.setattr(task, sender, _down)
+    monkeypatch.setattr(text_turns, "done", lambda session, turn, lost=False: handed_on.append((session, turn, lost)))
+    task._notify_orphaned_chat_reply("u1", SESSION, {"triggerMetadata": {"source": source, "turn": "turn-3"}})
+    assert handed_on == [(SESSION, "turn-3", True)]
+
+
+def test_sweep_hands_on_no_turn_for_a_chat_that_has_no_queue(monkeypatch):
+    from utils.notifications import text_turns
+
+    handed_on = []
+    monkeypatch.setattr(task, "_send_response_to_slack", lambda *a, **k: True)
+    monkeypatch.setattr(text_turns, "done", lambda *a, **k: handed_on.append(a))
+    task._notify_orphaned_chat_reply("u1", SESSION, {"triggerMetadata": {"source": "slack_button"}})
+    assert handed_on == []

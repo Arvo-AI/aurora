@@ -136,6 +136,10 @@ celery_app.conf.update(
         "routes.slack.slack_onboarding.publish_home_task": {"queue": "high"},
         "routes.slack.slack_onboarding.send_welcome_dm_task": {"queue": "high"},
         "routes.teams.teams_channel_metadata.bulk_activate_channels_task": {"queue": "high"},
+        # An investigation has ended and its incident shows "summarizing" until
+        # this has run: behind a backlog in the default queue the sweep takes the
+        # report for lost and calls it failed before it is written.
+        "chat.background.generate_incident_summary_from_chat": {"queue": "high"},
         # Check runs get their own queue, listed last on the workers. A backlog of
         # checks must never sit in front of an investigation in the default queue.
         "services.detection.runner.run_check": {"queue": "detection"},

@@ -101,6 +101,47 @@ def test_a_failed_beat_is_logged_and_the_next_one_still_runs(monkeypatch):
         assert _wait_for(lambda: len(calls) >= 3)
 
 
+@pytest.fixture
+def renewals(monkeypatch):
+    from utils.notifications import text_turns
+
+    seen = []
+    monkeypatch.setattr(text_turns, "renew", lambda session_id, turn: seen.append((session_id, turn)))
+    return seen
+
+
+def test_each_beat_renews_the_turn_of_a_queued_question(beats, renewals):
+    with liveness.session_heartbeat(SESSION, USER, interval=0.01, turn="turn-1"):
+        assert _wait_for(lambda: len(renewals) >= 3)
+    assert set(renewals) == {(SESSION, "turn-1")}
+
+
+def test_a_run_that_is_no_queued_question_renews_nothing(beats, renewals):
+    with liveness.session_heartbeat(SESSION, USER, interval=0.01):
+        assert _wait_for(lambda: len(beats) >= 3)
+    assert renewals == []
+
+
+def test_a_turn_that_cannot_be_renewed_does_not_stop_the_beats(beats, monkeypatch):
+    from utils.notifications import text_turns
+
+    def _down(session_id, turn):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(text_turns, "renew", _down)
+    with liveness.session_heartbeat(SESSION, USER, interval=0.01, turn="turn-1"):
+        assert _wait_for(lambda: len(beats) >= 3)
+
+
+def test_run_watched_beats_for_the_turn_it_is_given(beats, renewals):
+    async def work():
+        assert _wait_for(lambda: len(renewals) >= 1)
+        return "done"
+
+    assert liveness.run_watched(work(), SESSION, USER, interval=0.01, idle_seconds=60, turn="turn-1") == "done"
+    assert renewals[0] == (SESSION, "turn-1")
+
+
 def test_an_error_in_the_task_stops_the_heartbeat_and_propagates(beats):
     def _workflow_fails():
         with liveness.session_heartbeat(SESSION, USER, interval=0.01):
@@ -319,3 +360,13 @@ def test_every_background_run_goes_through_the_heartbeat_and_watchdog(module, fu
     workflow, session_arg, user_arg = calls[0].args
     assert getattr(workflow.func, "id", None) == "_execute_background_chat"
     assert (session_arg.id, user_arg.id) == ("session_id", "user_id")
+
+
+def test_a_queued_questions_run_is_watched_with_its_turn():
+    """Without it nothing renews the turn, and the sweep takes a long answer's turn for a dead worker's."""
+    import ast
+
+    server = Path(__file__).resolve().parents[2]
+    [call] = _run_watched_calls(server / "chat/background/task.py", "run_background_chat")
+    [turn] = [kw.value for kw in call.keywords if kw.arg == "turn"]
+    assert ast.unparse(turn) == "(trigger_metadata or {}).get('turn')"

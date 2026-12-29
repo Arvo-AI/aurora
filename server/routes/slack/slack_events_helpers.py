@@ -396,8 +396,9 @@ def classify_slack_sender(
     # Slack email is an account in this org, so that role and team apply.
     if matched_user_id:
         return matched_user_id, False, None
-    # The person who connected Slack, when the profile email doesn't match.
-    if installer_user_id:
+    # The person who connected Slack, when the profile email doesn't match, for as
+    # long as they are a full member: made a guest or removed, they are refused below.
+    if installer_user_id and is_full_member:
         return installer_user_id, False, None
     # Guest, external, or users.info failed. Don't guess a viewer.
     if not is_full_member or not workspace_user_id:
@@ -406,6 +407,26 @@ def classify_slack_sender(
     if not allow_unregistered:
         return None, False, _NO_ACCOUNT
     return workspace_user_id, True, None
+
+
+def admit_slack_sender(sender: dict) -> tuple:
+    """Who a described sender runs as now: (user_id, as_general_viewer, refusal).
+
+    The one place that decides it, when a message arrives and again when a
+    question that waited gets its turn.
+    """
+    # Read the toggle only when this person has no account to run as.
+    allow_unregistered = False
+    if not sender["matched_user_id"] and not sender["installer_user_id"]:
+        if sender["member"] and sender["org_id"]:
+            allow_unregistered = org_allows_unregistered_slack(sender["org_id"])
+    return classify_slack_sender(
+        matched_user_id=sender["matched_user_id"],
+        installer_user_id=sender["installer_user_id"],
+        is_full_member=sender["member"] is not None,
+        workspace_user_id=sender["workspace_user_id"],
+        allow_unregistered=allow_unregistered,
+    )
 
 
 def describe_slack_sender(slack_user_id: str, team_id: str) -> dict:
@@ -437,9 +458,17 @@ def describe_slack_sender(slack_user_id: str, team_id: str) -> dict:
 
 
 def aurora_user_for_slack_sender(slack_user_id: str, team_id: str) -> Optional[str]:
-    """Aurora account for a button click. People without an account get none."""
+    """Aurora account for a button click. People without an account get none,
+    and so does anyone a message from them would be refused for."""
     sender = describe_slack_sender(slack_user_id, team_id)
-    return sender["matched_user_id"] or sender["installer_user_id"]
+    user_id, _as_viewer, _refusal = classify_slack_sender(
+        matched_user_id=sender["matched_user_id"],
+        installer_user_id=sender["installer_user_id"],
+        is_full_member=sender["member"] is not None,
+        workspace_user_id=sender["workspace_user_id"],
+        allow_unregistered=False,
+    )
+    return user_id
 
 
 def _resolve_user_display_name(client, user_id: str, is_bot: bool, user_name_cache: dict) -> str:
@@ -840,6 +869,19 @@ def get_incident_by_slack_message(user_id: str, slack_message_ts: Optional[str],
         return None, None
 
 
+def _may_carry_on_investigation(user_id: str, org_id: str, guest: bool) -> bool:
+    """Whether an investigation's chat, found by its thread alone, is this sender's to carry on.
+
+    The incident lookup found no incident, or failed, so the right it asks for
+    is asked here; a failure to read it is the caller's to catch. Never for a
+    guest, who shares this user id with the workspace's owner: the right would
+    be read as the owner's.
+    """
+    from utils.auth.enforcer import enforce_with_reload
+
+    return not guest and bool(enforce_with_reload(user_id, org_id, "incidents", "write"))
+
+
 def get_session_from_thread(
     user_id: str, channel_id: str, thread_ts: str, access_as: Optional[str] = None, client=None,
 ):
@@ -864,9 +906,13 @@ def get_session_from_thread(
         # again, several incidents share the thread) carries on no chat that is
         # tied to one, the RCA session included: what is said now would land where
         # everyone who can open the incident reads it. A new chat starts.
+        # The same for a thread that is tied to an incident: the lookup above hands
+        # the investigation's chat to its owner while they may change incidents, so
+        # here it is never found (an owner since made a viewer would carry it on).
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                if not set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:session_by_thread]"):
+                org_id = set_rls_context(cursor, conn, user_id, log_prefix="[SlackEvents:session_by_thread]")
+                if not org_id:
                     return None, incident_id
                 cursor.execute(
                     """
@@ -878,6 +924,8 @@ def get_session_from_thread(
                     AND ((ui_state->'triggerMetadata'->>'thread_ts') = %s
                          OR COALESCE(ui_state->'triggerMetadata'->'dm_threads', '[]'::jsonb) ? %s)
                     AND COALESCE(ui_state->'triggerMetadata'->>'access_as', '') = %s
+                    AND NOT (%s AND EXISTS (SELECT 1 FROM incidents investigated
+                                            WHERE investigated.aurora_chat_session_id::text = chat_sessions.id))
                     AND (%s
                          OR NOT EXISTS (SELECT 1 FROM incidents own
                                         WHERE own.org_id = chat_sessions.org_id AND own.slack_incident_channel = %s)
@@ -888,7 +936,7 @@ def get_session_from_thread(
                     LIMIT 1
                     """,
                     (user_id, channel_id, str(thread_ts), str(thread_ts), access_as or "",
-                     incident_id is not None, channel_id)
+                     incident_id is not None, incident_id is not None, channel_id)
                 )
                 result = cursor.fetchone()
                 
@@ -909,7 +957,9 @@ def get_session_from_thread(
                     )
                     incident_result = cursor.fetchone()
                     incident_id = str(incident_result[0]) if incident_result else None
-                    
+                    if incident_id and not _may_carry_on_investigation(user_id, org_id, guest):
+                        return None, None
+
                     return session_id, incident_id
                 
                 return None, incident_id
@@ -1023,18 +1073,82 @@ def _slack_run_metadata(channel, thread_ts, thinking_message_ts=None, access_as=
     return meta
 
 
+_NO_LONGER_ALLOWED = "This wasn't answered: chats for your access could not be confirmed when its turn came. Ask again, or ask an admin."
+
+
+def refuse_if_no_longer_allowed(run: dict) -> bool:
+    """Whether a queued question may no longer run; if so its "Thinking..." says why.
+
+    A question can wait behind another one, so what let it in is read again when
+    its turn comes. Anything that cannot be read lets nobody in.
+    """
+    try:
+        allowed = _still_allowed(run)
+    except Exception:
+        logger.warning("Could not read whether a queued Slack question may still run", exc_info=True)
+        allowed = False
+    if allowed:
+        return False
+    logger.info("Dropping a queued Slack question: its sender's access could not be confirmed at its turn")
+    try:
+        from chat.background.task import _send_response_to_slack
+        _send_response_to_slack(run["user_id"], run["session_id"], run["trigger_metadata"],
+                                force_text=_NO_LONGER_ALLOWED)
+    except Exception:
+        logger.warning("Could not say that a queued Slack question was dropped", exc_info=True)
+    return True
+
+
+def _still_allowed(run: dict) -> bool:
+    """The checks a Slack question passed when it arrived, made again.
+
+    Its sender is still who the question runs as: a full member of the workspace
+    (not since made a guest or removed), with the same account, or still let in
+    without one by the org's setting. An account still has the Access tab's switch
+    for its role. A follow-up on an incident's investigation still has the right
+    to change incidents.
+    """
+    from utils.auth.stateless_auth import get_org_id_for_user
+    from utils.auth.viewer_run import viewer_may_run
+
+    user_id, meta = run["user_id"], run["trigger_metadata"]
+    as_guest = bool(meta.get("access_as"))
+    slack_user_id, team_id = meta.get("slack_user_id"), meta.get("slack_team_id")
+    if not slack_user_id or not team_id:
+        return False
+    now_user_id, now_guest, refusal = admit_slack_sender(describe_slack_sender(slack_user_id, team_id))
+    if refusal or now_user_id != user_id or bool(now_guest) != as_guest:
+        return False
+    # Whoever got this far has an org: none found means it could not be read.
+    org_id = get_org_id_for_user(user_id)
+    if not org_id:
+        return False
+    if not as_guest and not viewer_may_run(user_id, org_id):
+        return False
+    if run.get("incident_id"):
+        # It carries on the incident's investigation and rewrites its report, which
+        # took the right to change incidents when it was asked.
+        from utils.auth.enforcer import enforce_with_reload
+        return not as_guest and bool(enforce_with_reload(user_id, org_id, "incidents", "write"))
+    return True
+
+
 def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread_ts: str = None, 
                            incident_id: str = None, session_id: str = None, context_messages: list = None,
                            channel_context: str | None = None, thinking_message_ts: str | None = None,
                            label_user_id: str | None = None, access_as: str | None = None,
-                           slack_user_id: str | None = None, dm_threads: list | None = None):
+                           slack_sender: tuple | None = None, dm_threads: list | None = None):
     """
     Route a Slack message to Aurora's chat system.
     Uses background chat task to process the message.
     Creates a chat session in the database so it appears in chat history.
+
+    slack_sender: who asked, as (Slack user id, workspace id).
     """
+    slack_user_id, team_id = slack_sender or (None, None)
     # Import here to avoid circular dependency with chat.background.task
-    from chat.background.task import run_background_chat, create_background_chat_session
+    from chat.background.task import create_background_chat_session
+    from utils.notifications import text_turns
     
     try:
         # Only the incident's own RCA session (its owner continuing it) runs as
@@ -1093,18 +1207,26 @@ def send_message_to_aurora(user_id: str, message_text: str, channel: str, thread
         trigger_metadata = _slack_run_metadata(
             channel, thread_ts, thinking_message_ts, access_as, slack_user_id,
         )
+        if team_id:
+            # With slack_user_id, who to look up again when a queued question's turn comes.
+            trigger_metadata["slack_team_id"] = team_id
+        if rca_incident_id:
+            # The prompt says the report is rewritten and posted after the answer.
+            trigger_metadata["follows_rca"] = True
         
-        # Launch background chat task
+        # Launch background chat task, once the question before it in this chat
+        # is answered: two runs in one chat save over each other's turn, and each
+        # sends the newest answer saved, so both questions would get the same one.
         # For Slack @mentions, link to incident but don't send "investigation started" notifications
-        run_background_chat.delay(
-            user_id=user_id,
-            session_id=session_id,
-            initial_message=full_message,
-            trigger_metadata=trigger_metadata,
-            provider_preference=None,  # Use default providers
-            incident_id=rca_incident_id,
-            send_notifications=False  # Don't send investigation started notifications for Slack @mentions
-        )
+        text_turns.ask_run(session_id, {
+            "user_id": user_id,
+            "session_id": session_id,
+            "initial_message": full_message,
+            "trigger_metadata": trigger_metadata,
+            "provider_preference": None,  # Use default providers
+            "incident_id": rca_incident_id,
+            "send_notifications": False,  # Don't send investigation started notifications for Slack @mentions
+        })
         
         return True
         

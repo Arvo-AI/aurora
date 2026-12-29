@@ -275,9 +275,10 @@ def _post_rca(client, org, target, data, delivery_id, now, replaces=None):
     RCA's ts, or None. Both settings are read before the post, so a failed read
     retries the delivery instead of leaving a posted RCA unpinned.
 
-    `replaces`: the ts of the pinned RCA this one updates. Its pin moves to the new
-    one: taken off only once the new one is pinned, so an RCA stays pinned
-    throughout. target["pinned"] then names the new one.
+    `replaces`: the ts of each pinned RCA this one updates. The pin moves to the new
+    one: taken off them only once the new one is pinned, so an RCA stays pinned
+    throughout. target["pinned"] then names the new one, and target["still_pinned"]
+    those Slack could not be asked to unpin this time.
 
     In a shared channel the thread setting decides on every attempt, also after a
     send in the other mode failed; the incident's own channel is looked up again on
@@ -292,8 +293,12 @@ def _post_rca(client, org, target, data, delivery_id, now, replaces=None):
     reply_ts = post(client, target, data, delivery_id, now)
     if reply_ts and pin and incident_channel.pin(client, target["channel"], reply_ts):
         target["pinned"] = reply_ts
-        if replaces and replaces != reply_ts:
-            incident_channel.unpin(client, target["channel"], replaces)
+        still_pinned = [
+            ts for ts in dict.fromkeys(replaces or ()) if ts != reply_ts
+            and not incident_channel.unpin(client, target["channel"], ts)
+        ]
+        if still_pinned:
+            target["still_pinned"] = still_pinned
     return reply_ts
 
 
@@ -592,6 +597,13 @@ def _deliver_source_reply(user_id, incident_id):
 # Follow-ups come in bursts while people work an incident: the changes of these
 # seconds after the first one make one post.
 _UPDATE_BATCH_SECONDS = 180
+# The org's usage limit refused the comparison: nothing was judged, so the update
+# stays due and is asked about again this often, this many times (four hours).
+_REFUSED_WAIT = 900
+_MAX_REFUSALS = 16
+# Earlier RCAs whose pin Slack could not be asked to take off, tried again with
+# the next update: the newest few, so the record of an incident stays small.
+_MAX_STALE_PINS = 5
 
 
 def queue_rca_update(user_id, incident_id):
@@ -661,17 +673,31 @@ def _post_update(org, user_id, data, first, state, pending, now):
     # stays with this report. A newer one is the next update.
     pending["target"], pending["report"] = target, summary
     delivery_id = _delivery_id(data["incident_id"], f"slack-rca-update-{state.get('count', 0) + 1}")
-    # The pin to move is on the last RCA that could be pinned, not on the last one posted.
+    # The pin to move is on the last RCA that could be pinned, not on the last one
+    # posted. With it go the pins an earlier update could not take off.
     reply_ts = _post_rca(client, org, target, dict(data, rca_change=pending["change"]), delivery_id, now,
-                         replaces=state.get("pinned") or first_ts)
+                         replaces=[*state.get("still_pinned", ()), state.get("pinned") or first_ts])
+    still_pinned = target.pop("still_pinned", [])
     if reply_ts and target.pop("pinned", None):
         state["pinned"] = reply_ts
+        state.pop("still_pinned", None)
+        if still_pinned:
+            state["still_pinned"] = still_pinned[-_MAX_STALE_PINS:]
     return reply_ts
 
 
 @celery_app.task(name="tasks.slack_source_reply.update")
 def deliver_rca_update(user_id, incident_id):
     _deliver_rca_update(user_id, incident_id)
+
+
+def _after_failed_update(incident_id, error, pending):
+    """Count the failure in *pending* and say how long to wait, or None to give up."""
+    if isinstance(error, rca_change.Refused):
+        pending["refused"] = pending.get("refused", 0) + 1
+        return _REFUSED_WAIT if pending["refused"] < _MAX_REFUSALS else None
+    pending["errors"], retry_delay = _after_failure(incident_id, error, pending.get("errors", 0))
+    return retry_delay
 
 
 def _deliver_rca_update(user_id, incident_id):
@@ -712,7 +738,7 @@ def _deliver_rca_update(user_id, incident_id):
                 reply_ts = _post_update(org, user_id, dict(data, aurora_summary=report), first, state, pending,
                                         time.time())
         except Exception as error:
-            pending["errors"], retry_delay = _after_failure(incident_id, error, pending.get("errors", 0))
+            retry_delay = _after_failed_update(incident_id, error, pending)
         if reply_ts:
             state.update(count=state.get("count", 0) + 1, ts=reply_ts)
         if retry_delay is not None:
