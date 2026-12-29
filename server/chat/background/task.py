@@ -44,6 +44,13 @@ from chat.backend.agent.utils.message_content import extract_text_from_content
 
 logger = logging.getLogger(__name__)
 
+# A question someone asked Aurora in Slack (routes/slack: _slack_run_metadata). On an
+# incident it is not a run of the investigation: it does not take the incident's status,
+# task id or RCA session, and does not run the org's on-incident actions again. So
+# however it ends, the incident is as it was. The one thing it does: when the RCA is
+# complete, the report is written again from the chat (_rca_is_complete).
+SLACK_QUESTION_SOURCE = "slack"
+
 
 def _json_safe_result(result: Any) -> Dict[str, Any]:
     """Coerce a Celery task return value into something the result backend can
@@ -598,6 +605,8 @@ def run_background_chat(
             logger.warning(f"[BackgroundChat] Failed to eagerly persist user message: {e}")
     
     completed_successfully = False
+    # The reply that must be sent as it is (a block, an error), whatever the session holds.
+    _forced_reply = None
     # Tracks whether a chat reply (Slack/Google Chat) has been delivered so the
     # finally block can guarantee the "Thinking…" placeholder is never orphaned
     # if the happy-path send is skipped (task crash, cancellation, serialization).
@@ -606,6 +615,7 @@ def run_background_chat(
 
     try:
         is_action_source = (trigger_metadata or {}).get('source') == 'action'
+        is_question = (trigger_metadata or {}).get('source') == SLACK_QUESTION_SOURCE
         # The run that owns the incident's RCA: the primary one, or a user's
         # request to continue it. Follow-up chats in the session are not.
         is_continued = is_continuation(trigger_metadata)
@@ -647,8 +657,9 @@ def run_background_chat(
                         )
                     conn.commit()
 
-                    # Action-triggered chats must not overwrite the RCA session on the incident
-                    if not is_action_source:
+                    # Action-triggered chats must not overwrite the RCA session on the incident,
+                    # and neither must a question asked in Slack.
+                    if not is_action_source and not is_question:
                         # Store session ID and Celery task ID (if not already set by webhook handler)
                         # RLS already set on this conn at line above
                         with conn.cursor() as cursor:
@@ -703,8 +714,9 @@ def run_background_chat(
                     else:
                         logger.info(f"[BackgroundChat] Action session {session_id} linked to incident {incident_id} (aurora_chat_session_id not overwritten)")
 
-                    # Actions should not touch incident status or dispatch further on_incident actions
-                    if not is_action_source:
+                    # Actions should not touch incident status or dispatch further on_incident actions.
+                    # A question asked in Slack starts no investigation either.
+                    if not is_action_source and not is_question:
                         # Set incident aurora_status to running and stamp the moment
                         # the worker actually picked up the task. Used by the SRE
                         # metrics dashboard to compute pickup latency (MTTD as
@@ -783,7 +795,7 @@ def run_background_chat(
         hook_allowed, hook_message = get_hook("before_llm_call")(_hook_org_id, user_id)
         if not hook_allowed:
             logger.warning(f"[BackgroundChat] Hook blocked for user {user_id}: {hook_message}")
-            if incident_id and not is_action_source:
+            if incident_id and not is_action_source and not is_question:
                 try:
                     with db_pool.get_admin_connection() as conn:
                         with conn.cursor() as cursor:
@@ -840,7 +852,7 @@ def run_background_chat(
         
         # Update incident status to analyzed if incident_id provided
         # (may already be done inside _execute_background_chat as crash protection)
-        if incident_id and not is_action_source:
+        if incident_id and not is_action_source and not is_question:
             # Clear the Celery task ID since we're done
             try:
                 with db_pool.get_admin_connection() as conn:
@@ -965,6 +977,11 @@ def run_background_chat(
                     # A blocked turn posts the block reply itself. The newest saved
                     # answer can belong to another turn of the same session.
                     slack_block = _GUARDRAIL_USER_MSG if result.get("guardrail_blocked") else None
+                    # So can it when the run failed or saved no answer of its own.
+                    if not slack_block and (result.get("workflow_succeeded") is False
+                                            or result.get("answer_saved") is False):
+                        slack_block = _CHAT_ERROR_FALLBACK
+                    _forced_reply = slack_block
                     # Only treat as sent if a message was actually posted — a False
                     # return (e.g. no assistant text + no fallback) must still let the
                     # finally-block fallback fire so "Thinking…" isn't orphaned.
@@ -1024,7 +1041,8 @@ def run_background_chat(
 
         # Dispatch on_incident actions configured for after_rca timing.
         # Guarded: skip if already dispatched inside _execute_background_chat.
-        if not result.get('after_rca_dispatched') and incident_id and trigger_metadata and trigger_metadata.get('source') != 'action':
+        if (not result.get('after_rca_dispatched') and incident_id and trigger_metadata
+                and trigger_metadata.get('source') not in ('action', SLACK_QUESTION_SOURCE)):
             try:
                 from services.actions.executor import dispatch_on_incident_actions
                 dispatch_on_incident_actions(user_id, str(incident_id), timing='after_rca')
@@ -1049,7 +1067,7 @@ def run_background_chat(
                     incident_id, user_id, session_id, "time_limit", run_task_id=self.request.id,
                 ) if owns_rca else UNSUMMARIZED
             )
-            if ended == UNSUMMARIZED:
+            if ended == UNSUMMARIZED and not is_question:
                 _end_unsummarized_run(incident_id, user_id, is_continued)
                 if send_notifications:
                     try:
@@ -1107,7 +1125,7 @@ def run_background_chat(
                 )
             else:
                 ended = UNSUMMARIZED
-            if ended == UNSUMMARIZED:
+            if ended == UNSUMMARIZED and not is_question:
                 _end_unsummarized_run(incident_id, user_id, is_continued)
                 if send_notifications:  # a follow-up chat failing is not the investigation failing
                     try:
@@ -1154,8 +1172,8 @@ def run_background_chat(
             # draft; that is not the answer, so the error is sent instead. A run
             # that finished but could not post still sends what it saved.
             _fallback_kwargs = (
-                {"fallback_text": _CHAT_ERROR_FALLBACK} if completed_successfully
-                else {"force_text": _CHAT_ERROR_FALLBACK}
+                {"fallback_text": _CHAT_ERROR_FALLBACK} if completed_successfully and not _forced_reply
+                else {"force_text": _forced_reply or _CHAT_ERROR_FALLBACK}
             )
             if src in ("slack", "slack_button") and not _chat_reply_sent:
                 logger.warning("[BackgroundChat] Reply not sent on happy path for session %s; "
@@ -1928,11 +1946,16 @@ async def _execute_background_chat(
         guardrail_blocked = was_guardrail_blocked(wf, state)
 
         # Send Slack response immediately — don't wait for post-processing.
-        # Not for a blocked turn: its newest bot message is the previous answer,
-        # and the block reply is saved and posted further down.
+        # Not for a blocked turn, a run that did not finish or one that saved no
+        # answer: in a session that is carried on, the newest bot message is then
+        # the answer to an earlier question. The block reply, or the error, is
+        # posted further down.
         _slack_early_sent = False
-        if (trigger_metadata and trigger_metadata.get('source') in ['slack', 'slack_button']
-                and not guardrail_blocked):
+        from_slack = bool(trigger_metadata) and trigger_metadata.get('source') in ['slack', 'slack_button']
+        answer_saved = None
+        if from_slack and succeeded and not guardrail_blocked:
+            answer_saved = _answer_saved_this_turn(user_id, session_id)
+        if answer_saved:
             try:
                 _slack_early_sent = _send_response_to_slack(user_id, session_id, trigger_metadata)
             except Exception:
@@ -1974,7 +1997,12 @@ async def _execute_background_chat(
         # Also finalize the incident and enqueue post-RCA tasks here (inside the
         # async function) because asyncio.run() may never return to the caller.
         owns_rca = send_notifications or is_continuation(trigger_metadata)
-        if incident_id and not is_action_source:
+        is_question = (trigger_metadata or {}).get('source') == SLACK_QUESTION_SOURCE
+        # A question that was answered rewrites the report of a finished RCA, and
+        # leaves any other incident alone.
+        answered = bool(answer_saved) and not _agent_error
+        if incident_id and not is_action_source and (
+                not is_question or (answered and _rca_is_complete(incident_id, user_id))):
             try:
                 with db_pool.get_admin_connection() as conn:
                     with conn.cursor() as cursor:
@@ -2007,7 +2035,9 @@ async def _execute_background_chat(
                     session_id=session_id,
                     # A continuation's report replaces the card of the run it continued.
                     announce_completion=owns_rca,
-                    include_recorded_steps=is_continuation(trigger_metadata),
+                    # The chat keeps only its last turns: the evidence of the RCA a
+                    # question follows is in the tool calls recorded as it ran.
+                    include_recorded_steps=is_question or is_continuation(trigger_metadata),
                     finishes_rca=owns_rca,
                     **_connector_limit(trigger_metadata),
                 )
@@ -2093,7 +2123,7 @@ async def _execute_background_chat(
             )
 
         # Dispatch after_rca actions before returning (same reason as above).
-        if incident_id and trigger_metadata and trigger_metadata.get('source') != 'action':
+        if incident_id and trigger_metadata and trigger_metadata.get('source') not in ('action', SLACK_QUESTION_SOURCE):
             try:
                 from services.actions.executor import dispatch_on_incident_actions
                 dispatch_on_incident_actions(user_id, str(incident_id), timing='after_rca')
@@ -2107,6 +2137,7 @@ async def _execute_background_chat(
             "tool_calls": tool_calls,
             "guardrail_blocked": guardrail_blocked,
             "workflow_succeeded": bool(succeeded),
+            "answer_saved": answer_saved,
             "after_rca_dispatched": True,
             "slack_sent_early": _slack_early_sent,
             "action_notification_sent": action_notification_sent,
@@ -2403,6 +2434,26 @@ def _end_unsummarized_run(incident_id: str, user_id: str, is_continued: bool) ->
     _update_incident_aurora_status(incident_id, "complete" if is_continued else "error", user_id=user_id)
 
 
+def _rca_is_complete(incident_id: str, user_id: str) -> bool:
+    """Whether the incident's investigation has finished with its report. One whose
+    report is being written again right now (by an earlier question) has: what this
+    question added is then written after it."""
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:RcaComplete]"):
+                return False
+            cursor.execute("SELECT aurora_status FROM incidents WHERE id = %s", (incident_id,))
+            row = cursor.fetchone()
+    except Exception:
+        logger.warning("[BackgroundChat] Could not read the status of incident %s", incident_id, exc_info=True)
+        return False
+    status = row[0] if row else None
+    if status != "summarizing":
+        return status == "complete"
+    from chat.background.summarization import _has_completed_report
+    return _has_completed_report(incident_id, user_id)
+
+
 def _mark_inflight_findings_failed(incident_id: str, user_id: str, reason: str) -> int:
     """Mark every still-running rca_findings row for this incident as terminal.
 
@@ -2611,8 +2662,23 @@ def _close_dangling_code_fence(text: str) -> str:
     return text + ("" if text.endswith("\n") else "\n") + _CODE_FENCE
 
 
-def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str) -> Optional[str]:
-    """Last bot/assistant message already stored on the session, if any."""
+def _answer_saved_this_turn(user_id: str, session_id: str) -> bool:
+    """Whether the session's newest message is an answer: one saved after the
+    question of this turn. A run can end without one (an empty reply), and the
+    newest answer in a session that is carried on is then an earlier turn's.
+    A failed read counts as none: the error is sent, never an answer of unknown age."""
+    try:
+        return bool(_last_saved_assistant_text(user_id, session_id, "[BackgroundChat:AnswerSaved]",
+                                               this_turn=True))
+    except Exception:
+        logger.warning("[BackgroundChat] Could not read the answer of session %s", session_id, exc_info=True)
+        return False
+
+
+def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str,
+                               this_turn: bool = False) -> Optional[str]:
+    """Last bot/assistant message already stored on the session, if any.
+    `this_turn`: only one saved after the last message of the user."""
     with db_pool.get_admin_connection() as conn:
         with conn.cursor() as cursor:
             set_rls_context(cursor, conn, user_id, log_prefix=log_prefix)
@@ -2623,14 +2689,18 @@ def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str) -
             messages = row[0]
             if isinstance(messages, str):
                 messages = json.loads(messages)
-            if not isinstance(messages, list):
-                return None
-            for msg in reversed(messages):
-                if not isinstance(msg, dict):
-                    continue
-                if msg.get("sender") in ("bot", "assistant"):
-                    text = msg.get("text") or msg.get("content")
-                    return text if isinstance(text, str) and text else None
+            return _newest_answer(messages, this_turn) if isinstance(messages, list) else None
+
+
+def _newest_answer(messages: list, this_turn: bool) -> Optional[str]:
+    for msg in reversed(messages):
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("sender") in ("bot", "assistant"):
+            text = msg.get("text") or msg.get("content")
+            return text if isinstance(text, str) and text else None
+        if this_turn and msg.get("sender") == "user":
+            return None
     return None
 
 

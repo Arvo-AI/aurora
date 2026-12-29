@@ -39,6 +39,7 @@ _PROGRESS_KEY = "rca:incident-opening:v1:"
 _PROGRESS_SECONDS = 3600
 # Slack refuses these for good: a pin is a convenience, never worth a retry.
 _PIN_GIVE_UP = {"missing_scope", "already_pinned", "not_pinnable", "permission_denied", "too_many_pins"}
+_UNPIN_GIVE_UP = {"missing_scope", "no_pin", "not_pinned", "message_not_found", "permission_denied"}
 
 
 class LookupContinues(Exception):
@@ -249,13 +250,28 @@ def find_posted(client, channel: str, event: str, delivery_id: str, since: float
 def pin(client, channel: str, ts: str) -> bool:
     """Pin the RCA, a thread reply or its own message, so it stays findable in a long
     incident conversation. Needs the pins:write scope; an install without it still
-    gets the RCA."""
+    gets the RCA. True when the message is pinned, by this call or already."""
     try:
         client.pin_message(channel, ts)
         return True
     except SlackAPIError as error:
+        if error.error == "already_pinned":
+            return True
         level = logging.INFO if error.error in _PIN_GIVE_UP else logging.WARNING
         logger.log(level, "%s RCA not pinned in %s: %s", _LOG, channel, error.error)
     except Exception:
         logger.warning("%s RCA not pinned in %s", _LOG, channel, exc_info=True)
     return False
+
+
+def unpin(client, channel: str, ts: str) -> None:
+    """Take the pin off an RCA that a newer one has replaced, so the channel's pins
+    show one RCA, the current one, and an incident with many updates never fills
+    Slack's limit of pins. Never worth a retry: someone may have unpinned it already."""
+    try:
+        client.unpin_message(channel, ts)
+    except SlackAPIError as error:
+        level = logging.INFO if error.error in _UNPIN_GIVE_UP else logging.WARNING
+        logger.log(level, "%s Earlier RCA not unpinned in %s: %s", _LOG, channel, error.error)
+    except Exception:
+        logger.warning("%s Earlier RCA not unpinned in %s", _LOG, channel, exc_info=True)

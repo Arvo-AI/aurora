@@ -9,7 +9,7 @@ import os
 from typing import Dict, Any, Optional
 from datetime import datetime
 from connectors.slack_connector.client import SlackClient, get_slack_client_for_user, SlackAPIError
-from utils.notifications.slack_threading import escaped_fields
+from utils.notifications.slack_threading import escape_mrkdwn, escaped_fields
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +56,27 @@ def _get_incident_url(incident_id: str) -> str:
 
 
 def build_source_rca_reply(data: Dict[str, Any]):
-    """Render the report as a Slack message and its accessible text fallback."""
+    """Render the report as a Slack message and its accessible text fallback.
+
+    A report that replaces one already posted (`rca_change`, from
+    utils.notifications.rca_change) is rendered short: people have the first
+    report above it and Aurora's answer to the question that changed it, so the
+    update says what changed and what the finding is now, and links to the rest."""
     from routes.slack.slack_events_helpers import format_response_for_slack
 
     title, _, _ = escaped_fields(data)
+    url = _get_incident_url(data["incident_id"])
+    change = data.get("rca_change")
+    if change:
+        finding = f"*Root cause:* {escape_mrkdwn(change.get('root_cause') or 'Undetermined')}"
+        if change.get("fix"):
+            finding += f"\n*Fix:* {escape_mrkdwn(change['fix'])}"
+        return f"Updated RCA: {title}", [
+            {"type": "section", "text": {"type": "mrkdwn", "text":
+                f"*Updated RCA* · {title}\n*What changed:* {escape_mrkdwn(change['line'])}"}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": finding}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{url}|Read the full updated report>"}]},
+        ]
     report = format_response_for_slack(data["aurora_summary"], max_length=35000)
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"*Root cause analysis* · {title}"}}]
     # A Block Kit section allows 3,000 characters. Keep paragraph breaks and
@@ -74,7 +91,6 @@ def build_source_rca_reply(data: Dict[str, Any]):
                 end = 3000
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": report[:end]}})
         report = report[end:].lstrip()
-    url = _get_incident_url(data["incident_id"])
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{url}|View full investigation>"}]})
     return f"Root cause analysis: {title}", blocks
 

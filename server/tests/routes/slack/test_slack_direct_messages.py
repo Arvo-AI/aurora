@@ -90,6 +90,8 @@ def wired(monkeypatch):
     monkeypatch.setattr(slack_events, "get_latest_dm_session", lambda *a: calls["last_dm_session"])
     monkeypatch.setattr(slack_events, "link_dm_thread", lambda *a: calls["linked"].append(a))
     monkeypatch.setattr(slack_events, "get_session_from_thread", lambda *a, **k: (None, None))
+    monkeypatch.setattr(slack_events, "get_incident_by_slack_message",
+                        lambda *a: calls.get("own_channel", (None, None)))
     monkeypatch.setattr(slack_events, "get_thread_messages", lambda *a, **k: [])
     monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda user_id: "org-1")
     monkeypatch.setattr("utils.auth.viewer_run.viewer_may_run", lambda user_id, org_id: True)
@@ -183,6 +185,22 @@ def test_a_new_dm_chat_records_its_first_thread(wired):
 def test_a_new_dm_chat_links_nothing_yet(wired):
     _deliver(_dm())
     assert wired["linked"] == []
+
+
+def test_a_top_level_mention_in_an_incidents_own_channel_is_a_follow_up_on_it(wired):
+    wired["own_channel"] = ("inc-1", "sess-rca")
+    _deliver(_dm(type="app_mention", channel_type="channel", channel="C0INCIDENT"))
+    [run] = wired["aurora"]
+    assert (run["incident_id"], run["session_id"]) == ("inc-1", "sess-rca")
+    # The RCA session does not hold what people said in the channel: it is still read.
+    assert run["channel_context"] == "context"
+
+
+def test_a_dm_is_never_looked_up_as_an_incident_channel(wired):
+    wired["own_channel"] = ("inc-1", "sess-rca")
+    _deliver(_dm())
+    [run] = wired["aurora"]
+    assert (run["incident_id"], run["session_id"]) == (None, None)
 
 
 def test_a_channel_mention_records_no_dm_threads(wired):

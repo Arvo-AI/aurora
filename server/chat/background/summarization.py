@@ -964,6 +964,11 @@ def generate_incident_summary_from_chat(
     hook_allowed, hook_message = get_hook("before_llm_call")(get_org_id_for_user(user_id), user_id)
     if not hook_allowed:
         logger.warning(f"{_LOG_PREFIX} Hook blocked for user {user_id}: {hook_message}")
+        # Whoever asked for this rewrite set the incident to 'summarizing': one that
+        # has a complete report goes back to it, so its RCA can still be posted,
+        # carried on and asked about.
+        if _has_completed_report(incident_id, user_id):
+            _keep_earlier_report(incident_id, user_id, announce=False)
         return {"incident_id": incident_id, "status": "hook_blocked", "error": hook_message}
 
     summary_written = False  # guards the soft-limit handler's error overwrite
@@ -1123,12 +1128,8 @@ def generate_incident_summary_from_chat(
             else:
                 suggestions = []
 
-            if suggestions:
-                save_incident_suggestions(incident_id, suggestions)
-                logger.info(
-                    f"{_LOG_PREFIX} Saved {len(suggestions)} suggestions for incident {incident_id}"
-                )
         except Exception as e:
+            suggestions = []
             logger.exception(
                 f"{_LOG_PREFIX} Failed to generate recommendations for incident {incident_id}: {e}"
             )
@@ -1141,9 +1142,20 @@ def generate_incident_summary_from_chat(
             state_read_at=basics.get("read_at"),
         ) is not False
         if not summary_written:
+            if _newer_report_saved(incident_id, user_id, basics.get("read_at")):
+                # Nothing of this rewrite is kept: not its citations, not its status.
+                logger.info(f"{_LOG_PREFIX} A later rewrite already saved the report of {incident_id}")
+                return {"incident_id": incident_id, "status": "superseded"}
             raise RuntimeError("The incident summary could not be saved")
         # Citations replace the earlier report's only once its text is replaced,
         # so a report kept after a failed write keeps its own citations.
+        # So do the next steps: those of a rewrite whose report was not saved are dropped.
+        if suggestions:
+            try:
+                save_incident_suggestions(incident_id, suggestions)
+                logger.info(f"{_LOG_PREFIX} Saved {len(suggestions)} suggestions for incident {incident_id}")
+            except Exception:
+                logger.exception(f"{_LOG_PREFIX} Failed to save recommendations for incident {incident_id}")
         if used_citations:
             save_incident_citations(incident_id, used_citations)
             logger.info(
@@ -1431,6 +1443,25 @@ def _notify_unwritten_partial_report(user_id: str, incident_id: str, unfinished_
         logger.exception(f"{_LOG_PREFIX} Failed to notify about unwritten report for {incident_id}")
 
 
+def _newer_report_saved(incident_id: str, user_id: str, read_at: Optional[datetime]) -> bool:
+    """Two follow-ups can have the report written at once. The rewrite that read the
+    incident later has everything the earlier one has: once its report is saved,
+    _update_incident_summary does not write the earlier one's over it. Whether that
+    is why a report read at `read_at` was not saved."""
+    if read_at is None:
+        return False
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix=_LOG_PREFIX):
+                return False
+            cursor.execute("SELECT 1 FROM incidents WHERE id = %s AND aurora_summary_at > %s",
+                           (incident_id, read_at))
+            return cursor.fetchone() is not None
+    except Exception:
+        logger.exception(f"{_LOG_PREFIX} Could not check for a newer report of {incident_id}")
+        return False
+
+
 def _update_incident_summary(
     incident_id: str, summary: str, status: Optional[str] = "complete",
     user_id: Optional[str] = None, clear_unfinished: bool = False,
@@ -1485,8 +1516,13 @@ def _update_incident_summary(
                             rca_unfinished_reason = CASE WHEN %s THEN NULL ELSE rca_unfinished_reason END,
                             updated_at = %s
                         WHERE id = %s
+                          AND (%s OR %s::timestamp IS NULL OR aurora_summary_at IS NULL
+                               OR aurora_summary_at <= %s)
                         """,
-                        (summary, state_read_at, status, status, datetime.now(), clear_unfinished, datetime.now(), incident_id),
+                        # The report that finishes an RCA is always saved: nothing else
+                        # ends its unfinished state or announces it.
+                        (summary, state_read_at, status, status, datetime.now(), clear_unfinished, datetime.now(),
+                         incident_id, clear_unfinished, state_read_at, state_read_at),
                     )
 
                 rows_updated = cursor.rowcount

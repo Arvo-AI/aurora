@@ -29,6 +29,8 @@ def wired(monkeypatch):
     calls["reply"] = MagicMock()
     from tasks import slack_source_reply
     monkeypatch.setattr(slack_source_reply, "queue_source_reply", calls["reply"])
+    calls["update"] = MagicMock()
+    monkeypatch.setattr(slack_source_reply, "queue_rca_update", calls["update"])
     gchat = types.ModuleType("utils.notifications.google_chat_notification_service")
     gchat.send_google_chat_investigation_completed_notification = calls["gchat"]
     monkeypatch.setitem(sys.modules, "utils.notifications.google_chat_notification_service", gchat)
@@ -140,7 +142,29 @@ def test_source_reply_and_router_wait_for_first_conclusion(partial, refresh, rou
     dispatcher.notify_investigation_completed("u1", "i1", refresh_only=refresh)
     wired["slack"].assert_not_called()
     wired["reply"].assert_not_called()
+    assert wired["update"].called is refresh  # a partial report is never an update either
     routing.assert_not_called()
+
+
+def test_a_follow_up_report_is_queued_as_an_update_and_never_as_a_first_post(wired, monkeypatch):
+    incident = _incident(source_type="incidentio")
+    monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: incident)
+    dispatcher.notify_investigation_completed("u1", "i1", refresh_only=True)
+    wired["update"].assert_called_once_with("u1", "i1")
+    wired["reply"].assert_not_called()
+
+    wired["update"].reset_mock()
+    dispatcher.notify_investigation_completed("u1", "i1")
+    wired["reply"].assert_called_once_with("u1", "i1")
+    wired["update"].assert_not_called()
+
+
+@pytest.mark.parametrize("off", ["slack_investigation_complete_notifications", "slack_incidentio_rca_replies"])
+def test_no_update_is_queued_with_the_rca_post_turned_off(off, wired, monkeypatch):
+    monkeypatch.setattr(dispatcher, "_get_incident_data", lambda *args: _incident(source_type="incidentio"))
+    monkeypatch.setattr(dispatcher, "get_org_preference", lambda org, key, default=None: key != off)
+    dispatcher.notify_investigation_completed("u1", "i1", refresh_only=True)
+    wired["update"].assert_not_called()
 
 
 # --- team-channel routing: dispatched once per incident from the dispatcher ---------------
