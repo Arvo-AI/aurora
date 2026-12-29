@@ -158,7 +158,9 @@ def _adaptive_bedrock_converse():
         from zero. As a stream, the timeout limits silence, not the whole reply."""
 
         def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-            if self._streaming_disabled(**kwargs):  # this model or call cannot stream
+            # This model or call cannot stream. The library's check misses the flag
+            # that bind_tools() sets on a call for system tools.
+            if kwargs.get("disable_streaming") is True or self._streaming_disabled(**kwargs):
                 return super()._generate(messages, stop, run_manager, **kwargs)
             for last_try in (False, True):
                 try:

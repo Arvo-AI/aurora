@@ -115,6 +115,23 @@ class TestNativeReplyIsReadAsAStream:
         assert self._model(client, disable_streaming=True).invoke("hi").content == "ok"
         assert client.converse.call_count == 1 and not client.converse_stream.called
 
+    def test_call_that_cannot_stream_uses_plain_converse(self, client):
+        # What bind_tools() binds for system tools
+        assert self._model(client).invoke("hi", disable_streaming=True).content == "ok"
+        assert client.converse.call_count == 1 and not client.converse_stream.called
+
+    def test_context_error_drops_the_limit_for_one_call(self, client):
+        client.converse_stream.side_effect = [
+            Exception("input length and max_tokens exceed context limit: 190000 + 32000 > 200000"),
+            _stream_response(),
+            _stream_response(),
+        ]
+        model = self._model(client)
+        model.invoke("long")
+        model.invoke("short")
+        sent = [c.kwargs["inferenceConfig"].get("maxTokens") for c in client.converse_stream.call_args_list]
+        assert sent == [32000, None, 32000]
+
     def test_both_guards_still_retry(self, client):
         client.converse_stream.side_effect = [
             Exception("ValidationException: The maximum tokens you requested exceeds the model limit of 10000."),

@@ -8,6 +8,8 @@ import asyncio
 import importlib.util
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -22,6 +24,8 @@ _LIMIT_ERROR = (
     "Try again with a maximum tokens value that is lower than 10000."
 )
 _SAMPLING_ERROR = "ValidationException: temperature is deprecated for this model"
+# Names the limit but no model ceiling: this input plus the limit does not fit.
+_CONTEXT_ERROR = "input length and max_tokens exceed context limit: 190000 + 32000 > 200000"
 _LOG = logging.getLogger(__name__)
 
 
@@ -80,30 +84,39 @@ class _Base:
 
 
 class TestClampRejectedOutputLimit:
+    @staticmethod
+    def _clamp(guard, model, error, sent=None):
+        sent = model.max_tokens if sent is None else sent
+        return guard.clamp_rejected_output_limit(model, sent, ValueError(error), _LOG)
+
     def test_clamps_to_the_ceiling_the_error_states(self, guard):
         model = _Model(max_tokens=32000)
-        assert guard.clamp_rejected_output_limit(model, ValueError(_LIMIT_ERROR), _LOG) is True
+        assert self._clamp(guard, model, _LIMIT_ERROR) is model
         assert model.max_tokens == 10000
 
-    def test_drops_the_limit_when_no_ceiling_is_stated(self, guard):
+    def test_no_ceiling_drops_the_limit_for_that_retry_only(self, guard):
         model = _Model(max_tokens=32000)
-        err = ValueError("input length and max_tokens exceed context limit: 190000 + 32000 > 200000")
-        assert guard.clamp_rejected_output_limit(model, err, _LOG) is True
-        assert model.max_tokens is None
+        retry = self._clamp(guard, model, _CONTEXT_ERROR)
+        assert (retry.max_tokens, model.max_tokens) == (None, 32000)
 
-    def test_same_rejection_at_the_ceiling_drops_the_limit(self, guard):
+    def test_same_rejection_at_the_ceiling_drops_the_limit_for_that_retry(self, guard):
         model = _Model(max_tokens=10000)
-        assert guard.clamp_rejected_output_limit(model, ValueError(_LIMIT_ERROR), _LOG) is True
-        assert model.max_tokens is None
+        retry = self._clamp(guard, model, _LIMIT_ERROR)
+        assert (retry.max_tokens, model.max_tokens) == (None, 10000)
+
+    def test_a_call_sent_before_another_lowered_the_client_gets_the_ceiling(self, guard):
+        model = _Model(max_tokens=10000)
+        assert self._clamp(guard, model, _LIMIT_ERROR, sent=32000) is model
+        assert model.max_tokens == 10000
 
     def test_unrelated_error_is_left_alone(self, guard):
         model = _Model(max_tokens=32000)
-        assert guard.clamp_rejected_output_limit(model, ValueError("ThrottlingException: Too many tokens"), _LOG) is False
+        assert self._clamp(guard, model, "ThrottlingException: Too many tokens") is None
         assert model.max_tokens == 32000
 
-    def test_nothing_to_do_when_no_limit_is_set(self, guard):
+    def test_nothing_to_do_when_no_limit_was_sent(self, guard):
         model = _Model(max_tokens=None)
-        assert guard.clamp_rejected_output_limit(model, ValueError(_LIMIT_ERROR), _LOG) is False
+        assert self._clamp(guard, model, _LIMIT_ERROR) is None
 
 
 class TestAdaptiveClass:
@@ -137,23 +150,33 @@ class TestAdaptiveClass:
         assert (model.temperature, model.calls) == (None, 2)
 
     def test_falls_back_to_no_limit_when_the_clamp_is_rejected_too(self, guard):
-        base = type("_BaseAnyLimit", (_Base,), {"ceiling": -1})  # rejects every limit
-        cls = guard.make_adaptive_sampling_cls(base, heal_output_limit=True)
+        sent = []
+
+        class _AnyLimit(_Base):
+            ceiling = -1  # rejects every limit
+
+            def _check(self):
+                sent.append(self.max_tokens)
+                super()._check()
+
+        cls = guard.make_adaptive_sampling_cls(_AnyLimit, heal_output_limit=True)
         model = cls(max_tokens=32000)
         assert model._generate() == "ok"  # clamp to 10000, then drop the limit
-        assert (model.max_tokens, model.calls) == (None, 3)
+        assert (sent, model.max_tokens) == ([32000, 10000, None], 10000)
 
     def test_a_rejection_no_fix_changes_is_raised(self, guard):
+        sent = []
+
         class _AlwaysFails(_Base):
             def _check(self):
-                self.calls += 1
+                sent.append(self.max_tokens)
                 raise ValueError(_LIMIT_ERROR)
 
         cls = guard.make_adaptive_sampling_cls(_AlwaysFails, heal_output_limit=True)
         model = cls(max_tokens=32000)
         with pytest.raises(ValueError, match="model limit of 10000"):
             model._generate()
-        assert (model.max_tokens, model.calls) == (None, 3)  # bounded, no retry loop
+        assert sent == [32000, 10000, None]  # bounded, no retry loop
 
     def test_stream_retries_before_anything_is_yielded(self, guard):
         cls = guard.make_adaptive_sampling_cls(_Base, heal_output_limit=True)
@@ -188,3 +211,90 @@ class TestAdaptiveClass:
             assert (streamed.max_tokens, streamed.calls) == (10000, 2)
 
         asyncio.run(run())
+
+
+class TestLimitOfOneCall:
+    """A rejection that says nothing lasting about the model must not change the client."""
+
+    @staticmethod
+    def _long_input_cls(guard):
+        """A client class whose "long" input does not fit beside any limit, and what it sent."""
+        sent = []
+
+        class _LongInput(_Base):
+            def _check(self, text=None, **kwargs):
+                sent.append(self.max_tokens)
+                if text == "long" and self.max_tokens is not None:
+                    raise ValueError(_CONTEXT_ERROR)
+
+            def _generate(self, *args, **kwargs):
+                self._check(*args, **kwargs)
+                return "ok"
+
+            def _stream(self, *args, **kwargs):
+                self._check(*args, **kwargs)
+                yield "ok"
+
+            async def _agenerate(self, *args, **kwargs):
+                return self._generate(*args, **kwargs)
+
+            async def _astream(self, *args, **kwargs):
+                for chunk in self._stream(*args, **kwargs):
+                    yield chunk
+
+        return guard.make_adaptive_sampling_cls(_LongInput, heal_output_limit=True), sent
+
+    @pytest.mark.parametrize("path", ["_generate", "_stream", "_agenerate", "_astream"])
+    def test_the_next_call_sends_the_limit_again(self, guard, path):
+        cls, sent = self._long_input_cls(guard)
+        model = cls(max_tokens=32000)
+
+        async def drain(chunks):
+            return [chunk async for chunk in chunks]
+
+        for text in ("long", "short"):
+            result = getattr(model, path)(text)
+            if path == "_stream":
+                list(result)
+            elif path.startswith("_a"):
+                asyncio.run(drain(result) if path == "_astream" else result)
+
+        assert (sent, model.max_tokens) == ([32000, None, 32000], 32000)
+
+    def test_two_calls_at_once_both_retry_with_the_ceiling(self, guard):
+        both_sent = threading.Barrier(2)
+        first_retried = threading.Event()
+        sent = []
+
+        class _Parallel(_Base):
+            def _generate(self, name):
+                limit = self.max_tokens
+                sent.append((name, limit))
+                if limit > self.ceiling:
+                    both_sent.wait(timeout=5)
+                    if name == "second":  # rejected after the first lowered the client
+                        first_retried.wait(timeout=5)
+                    raise ValueError(_LIMIT_ERROR)
+                first_retried.set()
+                return "ok"
+
+        cls = guard.make_adaptive_sampling_cls(_Parallel, heal_output_limit=True)
+        model = cls(max_tokens=32000)
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(model._generate, ["first", "second"])) == ["ok", "ok"]
+
+        assert sorted(sent) == [("first", 10000), ("first", 32000), ("second", 10000), ("second", 32000)]
+        assert model.max_tokens == 10000
+
+    def test_a_limit_passed_by_the_call_leaves_the_clients_own(self, guard):
+        class _CallLimit(_Base):
+            def _generate(self, **kwargs):
+                if kwargs.get("max_tokens", self.max_tokens) > self.ceiling:
+                    raise ValueError(_LIMIT_ERROR)
+                return "ok"
+
+        cls = guard.make_adaptive_sampling_cls(_CallLimit, heal_output_limit=True)
+        model = cls(max_tokens=8000)
+        with pytest.raises(ValueError, match="model limit of 10000"):
+            model._generate(max_tokens=32000)
+        assert model.max_tokens == 8000
