@@ -124,6 +124,13 @@ _TOOL_METADATA: dict = {
     # and every run is rolled back (sqlserver_connector.client.run), so none keeps a change.
     "sqlserver_list_queries": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
     "sqlserver_run_query": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": False, "read_only": True},
+    # Redis. mutates=False: each tool sends a fixed set of read commands
+    # (redis_connector.client.READ_COMMANDS); none takes a command or returns a value.
+    "redis_list_instances": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "redis_overview": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "redis_slowlog": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
+    "redis_clients": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
+    "redis_scan_keys": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},
     # RabbitMQ — read-only management API
     "rabbitmq_get_overview": {"capability_tags": ["runtime_state", "observability"], "mutates": False, "cacheable": True, "read_only": True},
     "rabbitmq_list_nodes": {"capability_tags": ["runtime_state"], "mutates": False, "cacheable": True, "read_only": True},

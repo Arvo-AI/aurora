@@ -420,6 +420,12 @@ def _extract_endpoint(azure_type, properties):
         if hostname:
             return f"{hostname}:{port}" if port else hostname
 
+    # Azure Managed Redis: the port belongs to its database, so only the host is known here.
+    if normalized_type == "microsoft.cache/redisenterprise":
+        hostname = properties.get("hostName")
+        if hostname:
+            return hostname
+
     # Storage accounts
     if normalized_type == "microsoft.storage/storageaccounts":
         endpoints = properties.get("primaryEndpoints") or {}

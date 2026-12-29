@@ -362,6 +362,33 @@ export function parseSQLServerCommand(toolName: string, toolInput: string): stri
   return `SQL Server: ${query}${on}`
 }
 
+export function parseRedisCommand(toolName: string, toolInput: string): string {
+  if (toolName === "redis_list_instances") return "Redis: Connected instances"
+  const args = (() => {
+    try {
+      const parsed = JSON.parse(toolInput)
+      return parsed?.kwargs || parsed || {}
+    } catch {
+      return {}
+    }
+  })()
+  const text = (value: unknown): string => (typeof value === "string" ? value : "")
+  const node = text(args.node) ? `, node ${text(args.node)}` : ""
+  const on = text(args.instance) ? ` on ${text(args.instance)}${node}` : node.replace(", ", " on ")
+  switch (toolName) {
+    case "redis_overview":
+      return `Redis: Memory, clients and replication${on}`
+    case "redis_slowlog":
+      return `Redis: Slow commands${on}`
+    case "redis_clients":
+      return `Redis: Connected clients${on}`
+    case "redis_scan_keys":
+      return `Redis: Key names and sizes matching ${text(args.pattern) || "*"}${on}`
+    default:
+      return `Redis: ${toolName.replace("redis_", "").replace(/_/g, " ")}`
+  }
+}
+
 export function parseRabbitMQCommand(toolName: string, toolInput: string): string {
   const args = (() => {
     try {

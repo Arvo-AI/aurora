@@ -538,6 +538,17 @@ class ConnectorRegistry {
     });
 
     this.register({
+      id: "redis",
+      name: "Redis",
+      description: "Look inside a Redis instance during an investigation (ElastiCache, MemoryDB, Azure or self-hosted): memory, evictions, slow commands, clients and key sizes. Read-only.",
+      iconPath: "/redis.svg",
+      iconBgColor: "bg-white dark:bg-white",
+      category: "Infrastructure",
+      path: "/redis/auth",
+      storageKey: "isRedisConnected",
+    });
+
+    this.register({
       id: "jenkins",
       name: "Jenkins",
       description: "Connect to Jenkins to view jobs, builds, pipeline status, and build agents. Read-only access to your CI/CD server.",

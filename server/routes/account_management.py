@@ -13,7 +13,7 @@ import os
 
 account_management_bp = Blueprint("account_management", __name__)
 _DELETE_LOG_PREFIX = "[AccountMgmt:delete_connected_account]"
-OWN_DISCONNECT_ONLY = frozenset({"sqlserver"})
+OWN_DISCONNECT_ONLY = frozenset({"sqlserver", "redis"})
 
 # Providers that should appear under a single connector card in the UI.
 # E.g. "cloudbees_oc" and "cloudbees_fm" are stored separately but the

@@ -10,13 +10,15 @@ logger = logging.getLogger(__name__)
 def get_user_connections_from_db(user_id: str):
     """Return active connections using user_connections table.
 
-    A SQL Server connection's account id holds the database's host, port and name,
-    so it is listed only to those granted that database."""
+    A SQL Server or Redis connection's account id holds where the database or instance
+    is, so it is listed only to those granted it."""
+    from connectors.redis_connector import instances
     from connectors.sqlserver_connector import databases
 
+    granted = {databases.PROVIDER: databases.allowed, instances.PROVIDER: instances.allowed}
     return [
         c for c in list_active_connections(user_id)
-        if c["provider"] != databases.PROVIDER or databases.allowed(user_id, c["account_id"])
+        if c["provider"] not in granted or granted[c["provider"]](user_id, c["account_id"])
     ]
 
 @user_connections_bp.route('/api/user_connections', methods=['GET'])

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Redis connector, for Redis and Valkey wherever they run (Amazon ElastiCache
+  and MemoryDB, Azure Cache for Redis, Azure Managed Redis, self-hosted). Add
+  instances by host and port and sign in with a password (and optional user
+  name) or, on Azure, a Microsoft Entra app registration. Aurora reads server
+  health, memory, replication and cluster state, the slow log, client
+  connections and key names with their type, size and TTL. Besides signing
+  in, it sends only commands from a fixed read-only list, and never reads a
+  key's value. To learn whether a login could write, it queues a few writes
+  inside `MULTI` and discards them: none is executed. The page shows the
+  result and gives the ACL rule for a read-only user. Each instance is its own access scope and can be granted
+  to a team.
+- AWS read-only role: `elasticache:Describe*`/`List*` and
+  `memorydb:Describe*`/`List*`, so Aurora can find an instance's endpoint.
+
 ## [1.5.41] - 2026-12-26
 
 ### Added

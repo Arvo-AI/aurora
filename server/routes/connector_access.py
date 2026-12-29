@@ -70,6 +70,7 @@ _NAMES = {
     "sharepoint": "SharePoint",
     "cloudwatch": "CloudWatch",
     "sqlserver": "SQL Server",
+    "redis": "Redis",
 }
 
 
@@ -176,6 +177,16 @@ def _sqlserver_scopes(user_id: str) -> list:
     ]
 
 
+def _redis_scopes(user_id: str) -> list:
+    """Every instance is its own scope, even the only one, for the reason SQL Server's are."""
+    from connectors.redis_connector import instances
+
+    return [
+        _scope(r["account_id"], instances.display_name(r), [""], "redis")
+        for r in instances.list_instances(user_id)
+    ]
+
+
 def _catalog(user_id: str, grants: list) -> list:
     from connectors.mcp_connector.store import list_servers
     from utils.auth.stateless_auth import get_connected_providers
@@ -215,6 +226,8 @@ def _catalog(user_id: str, grants: list) -> list:
             add("gcp", _gcp_scopes(user_id))
         elif provider == "sqlserver":
             add("sqlserver", _sqlserver_scopes(user_id))
+        elif provider == "redis":
+            add("redis", _redis_scopes(user_id))
         else:
             add(provider, _connection_scopes(user_id, provider))
 

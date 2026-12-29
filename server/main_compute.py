@@ -536,6 +536,10 @@ app.register_blueprint(rabbitmq_bp, url_prefix="/rabbitmq")
 from routes.sqlserver import bp as sqlserver_bp  # noqa: F401
 app.register_blueprint(sqlserver_bp, url_prefix="/sqlserver")
 
+# --- Redis Routes ---
+from routes.redis import bp as redis_bp  # noqa: F401
+app.register_blueprint(redis_bp, url_prefix="/redis")
+
 # --- ThousandEyes Integration Routes ---
 from routes.thousandeyes import bp as thousandeyes_bp  # noqa: F401
 app.register_blueprint(thousandeyes_bp, url_prefix="/thousandeyes")

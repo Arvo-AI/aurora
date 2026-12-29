@@ -61,6 +61,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "coroot",   # Coroot connector tokens
     "rabbitmq", # RabbitMQ management API credentials
     "sqlserver", # SQL Server logins, one per database
+    "redis",    # Redis logins, one per instance
     "bitbucket", # Bitbucket connector tokens
     "dynatrace", # Dynatrace connector tokens
     "bigpanda", # BigPanda connector tokens
