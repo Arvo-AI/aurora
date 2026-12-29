@@ -21,10 +21,16 @@ premium. ``global`` names a profile geo rather than an AWS endpoint, so boto3 is
 still signed against a real region (``AWS_REGION`` / ``AWS_DEFAULT_REGION``,
 defaulting to us-east-1).
 
+Native mode sends an explicit output-token limit (``BEDROCK_MAX_OUTPUT_TOKENS``,
+default 32000). Without one, Bedrock Converse stops every reply at 4096 output tokens
+whatever the model can do, and thinking counts toward that — so a long reasoning step
+or a long report was cut off mid-way.
+
 Configuration is environment-variable based, like Ollama and Vertex. Bedrock-
 specific ``BEDROCK_*`` vars take precedence over the standard ``AWS_*`` vars.
 """
 
+import functools
 import logging
 import os
 
@@ -109,19 +115,67 @@ def _resolve_client_region(region: str | None) -> str | None:
     return _GLOBAL_HOME_REGION_FALLBACK
 
 
+# Output-token limit sent on native Converse calls when the caller sets none. Bedrock's
+# own default is 4096. A model with a lower ceiling rejects this by naming its ceiling,
+# and the adaptive subclass clamps to it (see _sampling_guard).
+_DEFAULT_MAX_OUTPUT_TOKENS = 32000
+
+
+def _max_output_tokens() -> int | None:
+    """Output-token limit for native Converse calls. ``BEDROCK_MAX_OUTPUT_TOKENS``
+    overrides the default; ``0`` sends no limit, so Bedrock's own default applies."""
+    raw = (os.getenv("BEDROCK_MAX_OUTPUT_TOKENS") or "").strip()
+    if not raw:
+        return _DEFAULT_MAX_OUTPUT_TOKENS
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            "Ignoring non-numeric BEDROCK_MAX_OUTPUT_TOKENS; using %s.",
+            _DEFAULT_MAX_OUTPUT_TOKENS,
+        )
+        return _DEFAULT_MAX_OUTPUT_TOKENS
+    return value if value > 0 else None
+
+
+@functools.lru_cache(maxsize=1)  # the guards below cache per base class: build it once
 def _adaptive_bedrock_converse():
     """Lazily import ``ChatBedrockConverse`` (so gateway-only deployments don't need
-    langchain-aws) and wrap it with the shared sampling self-heal. ``wrap_async=False``:
+    langchain-aws) and wrap it with the shared self-heal (rejected sampling params, and
+    an output limit above the model's ceiling). ``wrap_async=False``:
     Converse's async path dispatches to the sync one via ``BaseChatModel``, so wrapping
     async too would retry twice. ``ImportError`` propagates to the caller (kept as a
     friendly RuntimeError there)."""
+    from botocore.exceptions import EventStreamError
     from langchain_aws import ChatBedrockConverse
+    from langchain_core.language_models.chat_models import generate_from_stream
 
     from ._bedrock_cache_guard import make_bedrock_cache_safe_cls
 
+    class _StreamReadConverse(ChatBedrockConverse):
+        """Reads a non-streaming reply as a stream. Plain Converse sends nothing until
+        the reply is complete, so a long one hit the read timeout and was generated again
+        from zero. As a stream, the timeout limits silence, not the whole reply."""
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            # This model or call cannot stream. The library's check misses the flag
+            # that bind_tools() sets on a call for system tools.
+            if kwargs.get("disable_streaming") is True or self._streaming_disabled(**kwargs):
+                return super()._generate(messages, stop, run_manager, **kwargs)
+            for last_try in (False, True):
+                try:
+                    # No run_manager: it would report an internal call's tokens as chat output.
+                    return generate_from_stream(super()._stream(messages, stop, **kwargs))
+                except (EventStreamError, ConnectionError):
+                    # Bedrock failed after the reply started, where botocore no longer retries.
+                    if last_try:
+                        raise
+
     # Cache guard outermost: it strips markers, the sampling guard strips sampling params
     return make_bedrock_cache_safe_cls(
-        make_adaptive_sampling_cls(ChatBedrockConverse, wrap_async=False)
+        make_adaptive_sampling_cls(
+            _StreamReadConverse, wrap_async=False, heal_output_limit=True
+        )
     )
 
 
@@ -207,11 +261,19 @@ class BedrockProvider(BaseLLMProvider):
             "temperature": temperature,
             # `global` is a profile geo, not an AWS region — boto3 needs a real one to sign against.
             "region_name": _resolve_client_region(self.region),
-            # Same budget as the gateway branch above. botocore counts max_attempts as
-            # total tries, so this is the first call plus two retries.
-            "timeout": 120,
+            # Longest silence allowed. Bedrock sends nothing while Claude thinks, and a full
+            # output limit of thinking takes over 120 s on Haiku 5.5 and about 300 s at the
+            # speed of Sonnet 5 or Opus 5.5.
+            "timeout": 600,
+            # botocore counts this as retries: the first call plus three. It does not retry
+            # once the reply has started, so a long silence after that ends the call.
             "max_retries": 3,
         }
+        # Without maxTokens, Converse cuts every reply at 4096 output tokens. A caller's
+        # own max_tokens (in kwargs, applied below) still wins.
+        output_limit = _max_output_tokens()
+        if output_limit is not None:
+            config["max_tokens"] = output_limit
         # Pass explicit credentials only if set; otherwise rely on boto3's default
         # chain (env / shared config / IAM role).
         if self.access_key and self.secret_key:

@@ -513,6 +513,7 @@ config:
   # an IRSA role on the pods). Route models with LLM_PROVIDER_MODE=bedrock.
   BEDROCK_BASE_URL: ""   # gateway mode (OpenAI-compatible URL); empty = native AWS SDK
   BEDROCK_REGION: ""     # native mode AWS region; falls back to AWS_REGION
+  BEDROCK_MAX_OUTPUT_TOKENS: ""   # native mode output-token limit per reply; empty = 32000, 0 = no limit (Bedrock then stops at 4096)
   BEDROCK_PROFILE: ""    # native mode named AWS profile (alternative to keys)
 
   # --- Security ---

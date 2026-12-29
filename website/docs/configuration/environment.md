@@ -292,6 +292,7 @@ For native mode, set **`LLM_PROVIDER_MODE=bedrock`** to route clean model picks 
 | `BEDROCK_BASE_URL` | - | Gateway mode: OpenAI-compatible base URL (e.g. `.../v1`). When set, Aurora uses gateway mode. |
 | `BEDROCK_API_KEY` | `not-needed` | Gateway mode only. Optional — many VPC gateways need no key. |
 | `BEDROCK_REGION` | - | Native mode AWS region. Falls back to `AWS_REGION` / `AWS_DEFAULT_REGION`. Set to `global` to use Bedrock's `global.` inference profiles, which bill at the direct list price instead of the ~10% cross-region premium. |
+| `BEDROCK_MAX_OUTPUT_TOKENS` | `32000` | Native mode output-token limit sent with every call. Without one, Bedrock stops each reply at 4096 output tokens. A model with a lower ceiling is clamped to it automatically. `0` sends no limit. |
 | `BEDROCK_ACCESS_KEY_ID` | _(AWS_ACCESS_KEY_ID)_ | Native mode access key. Omit to use an IAM role / default credential chain. |
 | `BEDROCK_SECRET_ACCESS_KEY` | _(AWS_SECRET_ACCESS_KEY)_ | Native mode secret key. |
 | `BEDROCK_SESSION_TOKEN` | _(AWS_SESSION_TOKEN)_ | Native mode session token, used alongside `BEDROCK_ACCESS_KEY_ID` / `BEDROCK_SECRET_ACCESS_KEY` for temporary / STS credentials. Omit for long-lived keys, a profile, or an IAM role. |

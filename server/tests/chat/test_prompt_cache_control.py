@@ -7,6 +7,7 @@ converter, plus the retry-without-markers fallback.
 from unittest.mock import MagicMock
 
 import pytest
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,7 @@ from chat.backend.agent.utils.cache_control import (
     with_bedrock_last_message_cache_point,
     with_bedrock_tools_cache_point,
 )
+from chat.backend.agent.utils.message_content import extract_text_from_content
 
 @pytest.fixture(autouse=True)
 def _clear_bedrock_cache_rejections():
@@ -67,10 +69,98 @@ class TestNativeClientBudget:
             "anthropic/claude-sonnet-5", request_timeout=25
         )
 
-        assert model.timeout == 120 and model.max_retries == 3
+        # 600: Bedrock is silent while Claude thinks, for longer than 120 s at the output limit
+        assert model.timeout == 600 and model.max_retries == 3
         cfg = model._get_effective_config()
-        assert (cfg.connect_timeout, cfg.read_timeout) == (120, 120)
+        assert (cfg.connect_timeout, cfg.read_timeout) == (600, 600)
         assert cfg.retries["max_attempts"] == 3
+
+
+class TestNativeReplyIsReadAsAStream:
+    """``invoke`` reads the reply as a stream, so the read timeout limits silence."""
+
+    @pytest.fixture()
+    def client(self, monkeypatch):
+        pytest.importorskip("langchain_aws.chat_models.bedrock_converse")
+        for name in ("BEDROCK_BASE_URL", "BEDROCK_MAX_OUTPUT_TOKENS"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+        client = MagicMock()
+        client.converse.return_value = _converse_response()
+        client.converse_stream.side_effect = lambda **_: _stream_response()
+        return client
+
+    def _model(self, client, **kwargs):
+        return BedrockProvider().get_chat_model("anthropic/claude-sonnet-5", client=client, **kwargs)
+
+    def test_invoke_streams_without_reporting_tokens(self, client):
+        class _Tokens(BaseCallbackHandler):
+            seen = 0
+
+            def on_llm_new_token(self, *args, **kwargs):
+                self.seen += 1
+
+        tokens = _Tokens()
+        model = self._model(client)
+        reply = model.invoke("hi", config={"callbacks": [tokens]})
+
+        assert client.converse_stream.call_count == 1 and not client.converse.called
+        assert extract_text_from_content(reply.content) == "ok"
+        assert reply.response_metadata["stopReason"] == "end_turn"
+        assert reply.usage_metadata["output_tokens"] == 5
+        assert tokens.seen == 0  # an internal call must not show up as chat output
+        assert type(self._model(client)) is type(model)  # built once, not per call
+
+    def test_model_that_cannot_stream_uses_plain_converse(self, client):
+        assert self._model(client, disable_streaming=True).invoke("hi").content == "ok"
+        assert client.converse.call_count == 1 and not client.converse_stream.called
+
+    def test_call_that_cannot_stream_uses_plain_converse(self, client):
+        # What bind_tools() binds for system tools
+        assert self._model(client).invoke("hi", disable_streaming=True).content == "ok"
+        assert client.converse.call_count == 1 and not client.converse_stream.called
+
+    def test_context_error_drops_the_limit_for_one_call(self, client):
+        client.converse_stream.side_effect = [
+            Exception("input length and max_tokens exceed context limit: 190000 + 32000 > 200000"),
+            _stream_response(),
+            _stream_response(),
+        ]
+        model = self._model(client)
+        model.invoke("long")
+        model.invoke("short")
+        sent = [c.kwargs["inferenceConfig"].get("maxTokens") for c in client.converse_stream.call_args_list]
+        assert sent == [32000, None, 32000]
+
+    def test_both_guards_still_retry(self, client):
+        client.converse_stream.side_effect = [
+            Exception("ValidationException: The maximum tokens you requested exceeds the model limit of 10000."),
+            Exception("ValidationException: cachePoint is not supported for this model"),
+            _stream_response(),
+        ]
+        system = build_cached_system_prompt("anthropic/claude-sonnet-5", BIG, provider=_bedrock())
+        reply = self._model(client).invoke([system, HumanMessage("hi")])
+
+        assert extract_text_from_content(reply.content) == "ok"
+        sent = [c.kwargs for c in client.converse_stream.call_args_list]
+        assert [s["inferenceConfig"]["maxTokens"] for s in sent] == [32000, 10000, 10000]
+        assert [BEDROCK_CACHE_POINT in s["system"] for s in sent] == [True, True, False]
+
+    def test_error_after_the_reply_started_is_retried_once(self, client):
+        from botocore.exceptions import EventStreamError
+
+        def breaks():
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "half"}, "contentBlockIndex": 0}}
+            raise EventStreamError({"Error": {"Code": "serviceUnavailableException"}}, "ConverseStream")
+
+        client.converse_stream.side_effect = [{"stream": breaks()}, _stream_response()]
+        assert extract_text_from_content(self._model(client).invoke("hi").content) == "ok"
+
+        client.converse_stream.side_effect = [{"stream": breaks()}, {"stream": breaks()}]
+        with pytest.raises(EventStreamError):
+            self._model(client).invoke("hi")
+        assert client.converse_stream.call_count == 4
 
 
 class TestProviderStyles:
@@ -325,6 +415,16 @@ def _converse_response(cache_read=0, cache_write=0):
         "metrics": {"latencyMs": 1},
         "ResponseMetadata": {},
     }
+
+
+def _stream_response():
+    return {"stream": iter([
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "ok"}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 100, "outputTokens": 5, "totalTokens": 105}, "metrics": {"latencyMs": 1}}},
+    ])}
 
 
 class TestCacheSafeConverse:
