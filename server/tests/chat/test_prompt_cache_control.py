@@ -129,6 +129,22 @@ class TestNativeReplyIsReadAsAStream:
         assert [s["inferenceConfig"]["maxTokens"] for s in sent] == [32000, 10000, 10000]
         assert [BEDROCK_CACHE_POINT in s["system"] for s in sent] == [True, True, False]
 
+    def test_error_after_the_reply_started_is_retried_once(self, client):
+        from botocore.exceptions import EventStreamError
+
+        def breaks():
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "half"}, "contentBlockIndex": 0}}
+            raise EventStreamError({"Error": {"Code": "serviceUnavailableException"}}, "ConverseStream")
+
+        client.converse_stream.side_effect = [{"stream": breaks()}, _stream_response()]
+        assert extract_text_from_content(self._model(client).invoke("hi").content) == "ok"
+
+        client.converse_stream.side_effect = [{"stream": breaks()}, {"stream": breaks()}]
+        with pytest.raises(EventStreamError):
+            self._model(client).invoke("hi")
+        assert client.converse_stream.call_count == 4
+
 
 class TestProviderStyles:
     def test_anthropic_direct_uses_cache_control(self):

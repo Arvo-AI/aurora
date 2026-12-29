@@ -146,6 +146,7 @@ def _adaptive_bedrock_converse():
     Converse's async path dispatches to the sync one via ``BaseChatModel``, so wrapping
     async too would retry twice. ``ImportError`` propagates to the caller (kept as a
     friendly RuntimeError there)."""
+    from botocore.exceptions import EventStreamError
     from langchain_aws import ChatBedrockConverse
     from langchain_core.language_models.chat_models import generate_from_stream
 
@@ -159,8 +160,14 @@ def _adaptive_bedrock_converse():
         def _generate(self, messages, stop=None, run_manager=None, **kwargs):
             if self._streaming_disabled(**kwargs):  # this model or call cannot stream
                 return super()._generate(messages, stop, run_manager, **kwargs)
-            # No run_manager: it would report an internal call's tokens as chat output.
-            return generate_from_stream(super()._stream(messages, stop, **kwargs))
+            for last_try in (False, True):
+                try:
+                    # No run_manager: it would report an internal call's tokens as chat output.
+                    return generate_from_stream(super()._stream(messages, stop, **kwargs))
+                except (EventStreamError, ConnectionError):
+                    # Bedrock failed after the reply started, where botocore no longer retries.
+                    if last_try:
+                        raise
 
     # Cache guard outermost: it strips markers, the sampling guard strips sampling params
     return make_bedrock_cache_safe_cls(
@@ -256,8 +263,8 @@ class BedrockProvider(BaseLLMProvider):
             # output limit of thinking takes over 120 s on Haiku 5.5 and about 300 s at the
             # speed of Sonnet 5 or Opus 5.5.
             "timeout": 600,
-            # botocore counts this as retries: the first call plus three. A reply that has
-            # started streaming is never retried.
+            # botocore counts this as retries: the first call plus three. It does not retry
+            # once the reply has started, so a long silence after that ends the call.
             "max_retries": 3,
         }
         # Without maxTokens, Converse cuts every reply at 4096 output tokens. A caller's
