@@ -24,11 +24,14 @@ def client(monkeypatch):
     """The memory blueprint with auth and the database stubbed. Org memory edits
     are refused for the caller, as for a viewer."""
     pytest.importorskip("flask")
+    # Evicted so the routes bind to this fixture's app; monkeypatch puts every
+    # module back afterwards, so no later test meets a mocked one.
     for mod in [m for m in list(sys.modules) if m.startswith(("routes.", "utils.auth.rbac"))]:
-        del sys.modules[mod]
+        monkeypatch.delitem(sys.modules, mod)
     for heavy in ("celery_config", "celery", "routes.audit_routes"):
-        sys.modules.setdefault(heavy, MagicMock())
-    sys.modules["routes.audit_routes"].record_audit_event = MagicMock()
+        if heavy not in sys.modules:
+            monkeypatch.setitem(sys.modules, heavy, MagicMock())
+    monkeypatch.setattr(sys.modules["routes.audit_routes"], "record_audit_event", MagicMock(), raising=False)
 
     from flask import Flask
 
@@ -152,3 +155,21 @@ def test_a_check_that_could_not_be_made_is_not_a_403(client, code):
     resp = client.post("/entries", json={"category": "context", "title": "t", "content": "c"}, headers=HEADERS)
     assert resp.status_code == 503
     assert resp.get_json() == {"error": "Try again shortly.", "code": code}
+
+
+def test_a_failure_answers_500_without_its_detail(client):
+    client.store.list_entries.side_effect = RuntimeError("SENTINEL-7f3a relation missing")
+
+    response = client.get("/personal", headers=HEADERS)
+
+    assert response.status_code == 500
+    assert "SENTINEL" not in response.get_data(as_text=True)
+
+
+def test_a_caller_with_no_org_is_refused_before_any_read(client, monkeypatch):
+    from routes.memory import routes as memory_routes
+
+    monkeypatch.setattr(memory_routes, "get_org_id_from_request", lambda *a, **k: None)
+
+    assert client.get("/personal", headers=HEADERS).status_code == 403
+    assert client.store.list_entries.call_count == 0

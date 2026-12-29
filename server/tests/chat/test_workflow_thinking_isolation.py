@@ -168,3 +168,90 @@ def test_a_tool_output_that_is_not_a_json_object_still_reaches_its_tool_call(wor
     workflow._associate_tool_calls_with_output(ui, [ToolMessage(content=content, tool_call_id="call-1")])
 
     assert ui[0]["toolCalls"][0]["output"] == content
+
+
+def test_a_personal_memory_call_is_saved_with_the_chat_without_its_note(workflow):
+    """Whoever may audit chats reads the saved chat: it keeps that the call was made."""
+    from langchain_core.messages import ToolMessage
+
+    calls = [
+        {"id": "call-1", "name": "write_memory",
+         "args": {"category": "personal", "title": "Style", "content": "Short answers."}},
+        {"id": "call-2", "name": "read_memory", "args": {"category": "personal", "title": "Style"}},
+        {"id": "call-3", "name": "read_memory", "args": {"category": "runbook", "title": "Deploys"}},
+    ]
+    ui = workflow._convert_to_ui_messages([
+        AIMessage(content="", tool_calls=calls),
+        ToolMessage(content='{"status": "ok"}', tool_call_id="call-1"),
+        ToolMessage(content='{"content": "Short answers."}', tool_call_id="call-2"),
+        ToolMessage(content='{"content": "Deploy on Tuesdays."}', tool_call_id="call-3"),
+    ])
+
+    saved = {call["id"]: call for message in ui for call in message.get("toolCalls", [])}
+    assert "Short answers" not in str(ui)
+    assert "Style" not in str(ui)
+    assert saved["call-1"]["input"] == '{"category": "personal"}'
+    assert '"withheld"' in saved["call-2"]["output"]
+    assert saved["call-3"]["output"] == '{"content": "Deploy on Tuesdays."}'
+    assert "Deploys" in saved["call-3"]["input"]
+
+
+def test_a_personal_call_cut_short_is_not_saved_with_the_chat(workflow):
+    """A call cut at the output limit is parsed into no tool call, and its
+    arguments are text that stops mid-way."""
+    cut = '{"category": "personal", "title": "Me", "content": "My salary review'
+    other = '{"command": "kubectl get po'
+    ui = workflow._convert_to_ui_messages([AIMessage(content="", additional_kwargs={"tool_calls": [
+        {"id": "call-1", "function": {"name": "write_memory", "arguments": cut}},
+        {"id": "call-2", "function": {"name": "cloud_exec", "arguments": other}},
+    ]})])
+
+    saved = {call["id"]: call["input"] for message in ui for call in message.get("toolCalls", [])}
+    assert saved["call-1"] == '{"category": "personal"}'
+    assert "kubectl get po" in saved["call-2"]
+
+
+def test_a_personal_memory_output_matched_by_position_is_withheld_too(workflow):
+    from langchain_core.messages import ToolMessage
+
+    ui = [{"sender": "bot", "toolCalls": [
+        {"id": "call-1", "tool_name": "read_memory", "input": '{"category": "personal"}', "status": "running"},
+        # The pairing is by position: this call may be handed the note's text.
+        {"id": "call-2", "tool_name": "cloud_exec", "input": '{"command": "kubectl get pods"}', "status": "running"},
+        {"id": "call-3", "tool_name": "cloud_exec", "input": '{"command": "kubectl get nodes"}', "status": "running"},
+    ]}]
+
+    workflow._associate_tool_calls_with_output(ui, [
+        ToolMessage(content="pods", tool_call_id="drifted-1", name="cloud_exec"),
+        ToolMessage(content='{"content": "Short answers."}', tool_call_id="drifted-2", name="read_memory"),
+        ToolMessage(content="nodes", tool_call_id="drifted-3", name="cloud_exec"),
+    ])
+
+    outputs = [call["output"] for call in ui[0]["toolCalls"]]
+    assert "Short answers" not in str(outputs)
+    assert outputs[2] == "nodes"
+
+
+def test_a_personal_result_under_another_tools_call_is_withheld(workflow):
+    """A cancelled turn restores call ids by position, and capture gives a
+    result no tool name: the note can arrive under a cloud command's id, or
+    under no id any call has."""
+    from langchain_core.messages import ToolMessage
+
+    note = '{"memory": "personal", "content": "Short answers."}'
+    ui = [{"sender": "bot", "toolCalls": [
+        {"id": "call-1", "tool_name": "cloud_exec", "input": '{"command": "kubectl get pods"}', "status": "running"},
+        {"id": "call-2", "tool_name": "cloud_exec", "input": '{"command": "kubectl get nodes"}', "status": "running"},
+        {"id": "call-3", "tool_name": "cloud_exec", "input": '{"command": "kubectl get ns"}', "status": "running"},
+    ]}]
+
+    workflow._associate_tool_calls_with_output(ui, [
+        ToolMessage(content=note, tool_call_id="call-1"),
+        ToolMessage(content=note, tool_call_id="drifted"),
+        ToolMessage(content="namespaces", tool_call_id="call-3"),
+    ])
+
+    outputs = [call["output"] for call in ui[0]["toolCalls"]]
+    assert "Short answers" not in str(outputs)
+    assert ["withheld" in output for output in outputs] == [True, True, False]
+    assert outputs[2] == "namespaces"

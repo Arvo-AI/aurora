@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -26,8 +26,13 @@ interface PersonalEntry {
   updated_at: string | null;
 }
 
-// Mirrors MAX_CONTENT in the server module; the server enforces it.
+// Mirror the limits in the server module; the server enforces them.
 const MAX_CONTENT = 50_000;
+const MAX_TITLE = 500;
+const MAX_DESCRIPTION = 500;
+
+// Characters as the server counts them (code points): an emoji is one, not two.
+const chars = (text: string) => Array.from(text).length;
 const API = "/api/proxy/memory/personal";
 
 interface Draft {
@@ -68,17 +73,25 @@ export function PersonalMemoryCard() {
   // The title the server refused as already taken; cleared once the title changes.
   const [takenTitle, setTakenTitle] = useState<string | null>(null);
 
+  // Only the newest list load and the newest open may change the page: an
+  // older answer that arrives late would bring back a deleted note or replace
+  // a draft the person has since started.
+  const loadRun = useRef(0);
+  const openRun = useRef(0);
+
   const load = useCallback(async () => {
+    const run = ++loadRun.current;
     setLoadFailed(false);
     try {
       const res = await fetch(API, { cache: "no-store" });
       if (!res.ok) throw new Error("Failed to load personal memory");
-      setEntries((await res.json()).entries || []);
+      const data = await res.json();
+      if (run === loadRun.current) setEntries(data.entries || []);
     } catch (error) {
       console.error("Error loading personal memory:", error);
-      setLoadFailed(true);
+      if (run === loadRun.current) setLoadFailed(true);
     } finally {
-      setIsLoading(false);
+      if (run === loadRun.current) setIsLoading(false);
     }
   }, []);
 
@@ -94,11 +107,13 @@ export function PersonalMemoryCard() {
     });
 
   const openEntry = async (entry: PersonalEntry) => {
+    const run = ++openRun.current;
     setIsOpening(entry.id);
     try {
       const res = await fetch(`${API}/${entry.id}`, { cache: "no-store" });
       if (!res.ok) throw new Error((await errorOf(res, "Failed to open the note")).message);
       const full = await res.json();
+      if (run !== openRun.current) return;
       openDraft({
         id: entry.id,
         title: full.title,
@@ -106,9 +121,9 @@ export function PersonalMemoryCard() {
         content: full.content || "",
       });
     } catch (error) {
-      fail("Could not open the note", error);
+      if (run === openRun.current) fail("Could not open the note", error);
     } finally {
-      setIsOpening(null);
+      if (run === openRun.current) setIsOpening(null);
     }
   };
 
@@ -159,11 +174,19 @@ export function PersonalMemoryCard() {
     }
   };
 
-  const tooLong = (draft?.content.length ?? 0) > MAX_CONTENT;
+  const tooLong = chars(draft?.content.trim() ?? "") > MAX_CONTENT;
+  const titleTooLong = chars(draft?.title.trim() ?? "") > MAX_TITLE;
+  const descriptionTooLong = chars(draft?.description.trim() ?? "") > MAX_DESCRIPTION;
   const titleTaken = !!draft && takenTitle !== null && draft.title.trim() === takenTitle;
   const canSave =
-    !!draft && !!draft.title.trim() && !!draft.content.trim() && !tooLong && !titleTaken && !isSaving;
+    !!draft && !!draft.title.trim() && !!draft.content.trim() && !tooLong && !titleTooLong &&
+    !descriptionTooLong && !titleTaken && !isSaving;
   const openDraft = (next: Draft | null) => {
+    // A note still being fetched must not land on top of this draft.
+    if (!next?.id) {
+      openRun.current += 1;
+      setIsOpening(null);
+    }
     setTakenTitle(null);
     setDraft(next);
   };
@@ -182,7 +205,14 @@ export function PersonalMemoryCard() {
           <AlertTriangle className="h-4 w-4 flex-shrink-0" />
           Your notes could not be loaded. They are still saved.
         </p>
-        <Button variant="outline" size="sm" onClick={load}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setIsLoading(true);
+            load();
+          }}
+        >
           <RotateCw className="mr-2 h-4 w-4" />
           Retry
         </Button>
@@ -255,15 +285,16 @@ export function PersonalMemoryCard() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-4">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1 basis-64">
             <div className="flex items-center gap-2">
-              <UserRound className="h-5 w-5 text-primary" />
+              <UserRound className="h-5 w-5 shrink-0 text-primary" />
               <CardTitle>My memory</CardTitle>
             </div>
             <CardDescription className="mt-1.5">
               Notes Aurora keeps about you: how you like answers, your role, what you are working on.
-              Only you can see them, and Aurora uses them only in chats you start.
+              They stay out of your organization&apos;s memory, and Aurora uses them only in chats you
+              start here in Aurora, not in Slack or in incident chats. What Aurora quotes from them in a chat is part of that chat.
             </CardDescription>
           </div>
           <Button
@@ -285,7 +316,9 @@ export function PersonalMemoryCard() {
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{draft?.id ? "Edit note" : "New note"}</DialogTitle>
-            <DialogDescription>Only you can see this. Do not put passwords or tokens here.</DialogDescription>
+            <DialogDescription>
+              Only you can open your notes here. Do not put passwords or tokens in them.
+            </DialogDescription>
           </DialogHeader>
           {draft && (
             <div className="space-y-4">
@@ -295,10 +328,13 @@ export function PersonalMemoryCard() {
                   id="personal-note-title"
                   placeholder="e.g. How I like answers"
                   value={draft.title}
-                  maxLength={500}
-                  aria-invalid={titleTaken}
+                  disabled={isSaving}
+                  aria-invalid={titleTaken || titleTooLong}
                   onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                 />
+                {titleTooLong && (
+                  <p className="text-sm text-destructive">A title holds at most {MAX_TITLE} characters.</p>
+                )}
                 {titleTaken && (
                   <p className="text-sm text-destructive">
                     You already have a note with this title. Choose another, or edit that note.
@@ -311,8 +347,15 @@ export function PersonalMemoryCard() {
                   id="personal-note-description"
                   placeholder="One line, shown in the list"
                   value={draft.description}
+                  disabled={isSaving}
+                  aria-invalid={descriptionTooLong}
                   onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                 />
+                {descriptionTooLong && (
+                  <p className="text-sm text-destructive">
+                    A description holds at most {MAX_DESCRIPTION} characters.
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="personal-note-content">Content</Label>
@@ -321,6 +364,7 @@ export function PersonalMemoryCard() {
                   placeholder="What should Aurora remember about you?"
                   className="min-h-[220px] text-sm"
                   value={draft.content}
+                  disabled={isSaving}
                   onChange={(e) => setDraft({ ...draft, content: e.target.value })}
                 />
                 {tooLong && (
@@ -344,10 +388,10 @@ export function PersonalMemoryCard() {
       </Dialog>
 
       <Dialog open={confirmDelete !== null} onOpenChange={(open) => !open && setConfirmDelete(null)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Delete this note?</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words [overflow-wrap:anywhere]">
               &ldquo;{confirmDelete?.title}&rdquo; will be removed from your memory. This cannot be undone.
             </DialogDescription>
           </DialogHeader>

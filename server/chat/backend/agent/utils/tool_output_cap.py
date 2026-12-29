@@ -14,6 +14,8 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from services.memory.saved_text import is_personal_result
+
 logger = logging.getLogger(__name__)
 
 # Outputs below this are passed through unchanged (~10K tokens)
@@ -136,7 +138,9 @@ def cap_tool_output(output: str, tool_name: str = "unknown") -> str:
     Returns:
         The original output (if small) or a summarized version.
     """
-    if len(output) <= PASS_THROUGH_CHARS:
+    # A summary would not carry a personal result's mark, and would be saved
+    # as ordinary tool output. Such a result is bounded by the note's own limit.
+    if len(output) <= PASS_THROUGH_CHARS or is_personal_result(output, tool_name):
         return output
 
     logger.info(

@@ -99,16 +99,6 @@ def _reject_edit(user_id: str | None) -> str | None:
     return None
 
 
-def _personal_rows(fetch, *args) -> list:
-    """The asker's personal rows for a call over every category. A failure there
-    must not cost the org rows, so it is logged and counts as none."""
-    try:
-        return fetch(*args)
-    except Exception:
-        logger.exception("[MemoryTool] Failed to read personal memory")
-        return []
-
-
 def _error_response(e: ValueError) -> str:
     """Convert a ValueError from _memory_connection into a JSON response."""
     if str(e) == "no_user":
@@ -146,7 +136,7 @@ class ListMemoriesArgs(BaseModel):
         default="",
         description=(
             f"Filter by category: {_CATEGORY_HELP}. "
-            "Leave empty to list all memory entries."
+            "Leave empty to list the organization's entries; personal notes are listed only for personal."
         ),
     )
 
@@ -188,8 +178,6 @@ def list_memories(category: str = "", user_id: str | None = None, **kwargs) -> s
             }
             for row in rows
         ]
-        if not category:
-            entries += _personal_rows(personal.tool_entries, user_id)
         return json.dumps({"status": "ok", "count": len(entries), "memories": entries})
 
     except ValueError as e:
@@ -397,7 +385,8 @@ def append_to_memory(
     system: bool = False,
     **kwargs,
 ) -> str:
-    """Append content to an existing memory entry. Creates the entry if it doesn't exist.
+    """Append content to an existing memory entry. Creates the entry if it doesn't
+    exist, except in personal memory, where a missing note is one its owner deleted.
 
     skip_if_contains: optional idempotency marker. When set, the append is
     skipped (returning status "skipped") if the marker is already present in the
@@ -606,28 +595,22 @@ class GrepMemoriesArgs(BaseModel):
         default="",
         description=(
             f"Optionally limit search to a specific category: {_CATEGORY_HELP}. "
-            "Leave empty to search all. Personal notes are matched as plain text, not regex."
+            "Leave empty to search the organization's memory; personal notes are searched only for personal, as plain text, not regex."
         ),
     )
 
 
 def _with_personal_matches(grep_org):
-    """Make grep_memories cover the asker's own notes: alone for category
-    "personal", and beside the org matches when no category is given."""
+    """Make grep_memories search the asker's own notes for category "personal".
+    They are searched only then: a call that names no category returns org
+    memory alone, so the category tells which calls carry a person's notes
+    (``services.memory.saved_text``)."""
     @wraps(grep_org)
     def grep(query: str, category: str = "", user_id: str | None = None, **kwargs) -> str:
         text = (query or "").strip()
-        if not text or category:
-            if text and category == PERSONAL_CATEGORY:
-                return personal.grep_tool(user_id, text)
-            return grep_org(query, category, user_id, **kwargs)
-        result = grep_org(query, category, user_id, **kwargs)
-        mine = _personal_rows(personal.grep_matches, user_id, text)
-        found = json.loads(result)
-        if not mine or "matches" not in found:
-            return result
-        matches = found["matches"] + mine
-        return json.dumps({"status": "ok", "count": len(matches), "matches": matches})
+        if text and category == PERSONAL_CATEGORY:
+            return personal.grep_tool(user_id, text)
+        return grep_org(query, category, user_id, **kwargs)
     return grep
 
 
@@ -955,7 +938,7 @@ def build_memory_tools(user_id: str, session_id: str | None = None) -> list:
         StructuredTool.from_function(
             func=_append,
             name="append_to_memory",
-            description="Append content to an existing memory entry. Creates it if it doesn't exist. Pass description to update the index summary.",
+            description="Append content to an existing memory entry. Creates it if it doesn't exist (not in category 'personal': use write_memory for a new personal note). Pass description to update the index summary.",
             args_schema=AppendToMemoryArgs,
         ),
         StructuredTool.from_function(

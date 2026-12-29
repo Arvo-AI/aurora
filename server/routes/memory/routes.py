@@ -52,8 +52,9 @@ def _require_memory_edit(fn):
         refusal = memory_edit_refusal(user_id, get_org_id_from_request())
         if refusal:
             code, reason = refusal
-            # Only a refusal is a 403. A check that could not be made (the org or
-            # the switch could not be read) is not an answer about permission.
+            # Only a refusal is a 403. A switch that could not be read is not an
+            # answer about permission. (A request with no organization never gets
+            # here: require_permission has already answered it 403.)
             return jsonify({"error": reason, "code": code}), 403 if code == MEMORY_EDIT_DENIED else 503
         return fn(user_id, *args, **kwargs)
     return wrapper

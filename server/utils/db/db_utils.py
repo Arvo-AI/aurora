@@ -1770,7 +1770,9 @@ def initialize_tables():
                     CREATE TABLE IF NOT EXISTS user_memories (
                         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                         org_id VARCHAR(255) NOT NULL,
-                        user_id VARCHAR(255) NOT NULL,
+                        -- The notes go with the person, and a write that lands
+                        -- after the person was removed is refused.
+                        user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                         title VARCHAR(500) NOT NULL,
                         description TEXT,
                         content TEXT,

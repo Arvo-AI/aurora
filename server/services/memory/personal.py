@@ -10,7 +10,10 @@ hand any call with that category to the functions here.
 
 Who gets it (``personal_owner``): a person in their own chat. Not a Slack guest,
 who runs under the id of whoever connected Slack; not a run Aurora started by
-itself; not a background run (an RCA, an action), whose output the org reads.
+itself; not a background run (an RCA, an action), whose output the org reads;
+not an incident's chat, which everyone with the incident reads and continues.
+What Aurora writes in a chat stays part of that chat: whoever may read the chat
+(the org's chat auditors, someone given its share link) reads what was quoted.
 The Access tab's "can modify memories" switches are about org memory and do not
 apply: a viewer may always edit their own notes.
 """
@@ -32,21 +35,28 @@ from utils.validation import strip_nul
 
 logger = logging.getLogger(__name__)
 
-PERSONAL_CATEGORY = "personal"
+from services.memory.saved_text import PERSONAL_CATEGORY, marked  # noqa: F401  (callers import the name)
 
 MAX_ENTRIES = 200  # per person
 MAX_CONTENT = 50_000  # characters in one entry
 MAX_TITLE = 500
+MAX_DESCRIPTION = 500
 # Characters of personal memory written into the prompt in full. Entries past
 # the budget are listed by title, and the agent reads them with read_memory.
 PROMPT_BUDGET = 6_000
+# The notes that do not fit are listed by title, and the list is bounded too.
+LIST_BUDGET = 4_000
+LIST_LINE = 200
 
 _GREP_MAX_RESULTS = 10
 _GREP_SNIPPET_CHARS = 200
 
 COLUMNS = "id, title, description, content, last_edited_by, updated_at"
 
-_OFF: ContextVar[bool] = ContextVar("personal_memory_off", default=False)
+# Set by a task that has no chat run of its own (memory extraction): True or
+# False is that task's answer, and the run state is not consulted, since a
+# worker thread still holds the state of whatever ran on it last.
+_TASK: ContextVar[Optional[bool]] = ContextVar("personal_memory_task", default=None)
 
 
 class PersonalMemoryError(Exception):
@@ -59,34 +69,73 @@ class PersonalMemoryError(Exception):
 
 
 @contextmanager
-def without_personal_memory():
-    """Turn personal memory off for the work inside (a task with no run state)."""
-    token = _OFF.set(True)
+def task_personal_memory(enabled: bool):
+    """Decide personal memory for the work inside a task that is not a chat run.
+    The task says whether the chat it works on was the person's own."""
+    token = _TASK.set(bool(enabled))
     try:
         yield
     finally:
-        _OFF.reset(token)
+        _TASK.reset(token)
 
 
 def personal_owner(user_id: Optional[str]) -> Optional[str]:
     """The person whose personal memory this run may use, or None for nobody."""
-    if not user_id or _OFF.get():
+    task = _TASK.get()
+    if not user_id or task is False:
         return None
     from utils.auth.connector_access import pinned_roles, running_as_aurora
-    from utils.cloud.cloud_utils import get_state_context
+    from utils.cloud.cloud_utils import get_state_context, get_user_context
 
     # A Slack guest keeps the connector owner's id, and Aurora's own runs keep
     # the id of the account they belong to. Neither is that person asking.
     if pinned_roles() is not None or running_as_aurora():
         return None
+    if task:
+        return user_id
     if getattr(get_state_context(), "is_background", False):
+        return None
+    session_id = get_user_context().get("session_id")
+    if session_id and not own_private_chat(user_id, session_id):
         return None
     return user_id
 
 
+def own_private_chat(user_id: str, session_id: str) -> bool:
+    """False for a chat other people read and continue: an incident's, one
+    that is not this person's, or one a thread outside the web chat still
+    continues (a Slack thread's chat is kept under its connector owner, who can
+    open it from their chat list). A turn sent on the web unlinks the thread:
+    it finds no chat after that and starts another, so from then on the chat
+    is its owner's alone. A chat with no row yet is a new one of
+    theirs. A failed lookup counts as not theirs."""
+    from utils.auth.viewer_run import CHAT_SCOPE_SQL
+
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix="[PersonalMemory:session]"):
+                return False
+            cursor.execute(
+                f"""SELECT cs.user_id, {CHAT_SCOPE_SQL},
+                           (cs.started_by_aurora OR cs.ui_state->>'isBackground' = 'true'
+                            OR COALESCE(cs.ui_state->'triggerMetadata'->>'source', '') <> '') IS TRUE
+                    FROM chat_sessions cs WHERE cs.id = %s""",
+                (session_id,),
+            )
+            row = cursor.fetchone()
+    except Exception:
+        logger.exception("[PersonalMemory] Could not check who the chat belongs to")
+        return False
+    if row is None:
+        return True
+    owner_id, incident_linked, action_run, began_elsewhere = row
+    return owner_id == user_id and not (incident_linked or action_run or began_elsewhere)
+
+
 NOT_AVAILABLE = (
     "Personal memory is not available here: it is used only in a chat the person "
-    "started themselves, not for a Slack guest or a run Aurora started."
+    "started themselves in Aurora, not in Slack, in an incident's chat or in a run "
+    "Aurora started."
 )
 
 
@@ -135,12 +184,23 @@ def get_entry(cursor, org_id: str, owner: str, *, entry_id: str = "", title: str
 
 
 def _clean_title(title: Optional[str]) -> str:
-    title = strip_nul(title or "").strip()
+    """A title as stored and looked up: one line, single spaces. The prompt and
+    the lists show titles on one line, and what they show must be readable back."""
+    title = " ".join(strip_nul(title or "").split())
     if not title:
         raise PersonalMemoryError("invalid", "title is required")
     if len(title) > MAX_TITLE:
         raise PersonalMemoryError("invalid", f"Title exceeds maximum length ({MAX_TITLE} chars).")
     return title
+
+
+def _clean_description(description: Optional[str]) -> Optional[str]:
+    description = strip_nul(description or "").strip()
+    if len(description) > MAX_DESCRIPTION:
+        raise PersonalMemoryError(
+            "too_large", f"A description holds at most {MAX_DESCRIPTION} characters."
+        )
+    return description or None
 
 
 def _clean_content(content: Optional[str]) -> str:
@@ -154,12 +214,20 @@ def _clean_content(content: Optional[str]) -> str:
     return content
 
 
+def lock_owner(cursor, org_id: str, owner: str) -> None:
+    """Make this person's writes take turns until the transaction ends. A write
+    that looks a title up and then creates it takes this first: a row lock
+    holds nothing while the row does not exist yet."""
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"user_memories:{org_id}:{owner}",))
+
+
 def create_entry(cursor, org_id: str, owner: str, title: str, content: str,
                  description: str = "", *, edited_by: str) -> Dict:
     """Insert a new entry. Raises ``conflict`` when the title is taken."""
     title, content = _clean_title(title), _clean_content(content)
-    # Serialise this person's inserts, so two at once cannot both pass the count.
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"user_memories:{org_id}:{owner}",))
+    description = _clean_description(description)
+    # Two inserts at once must not both pass the count.
+    lock_owner(cursor, org_id, owner)
     cursor.execute(
         "SELECT COUNT(*) FROM user_memories WHERE org_id = %s AND user_id = %s", (org_id, owner)
     )
@@ -172,7 +240,7 @@ def create_entry(cursor, org_id: str, owner: str, title: str, content: str,
             VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (org_id, user_id, title) DO NOTHING
             RETURNING {COLUMNS}""",
-        (org_id, owner, title, strip_nul(description or "").strip() or None, content, edited_by),
+        (org_id, owner, title, description, content, edited_by),
     )
     row = cursor.fetchone()
     if row is None:
@@ -190,7 +258,7 @@ def update_entry(cursor, org_id: str, owner: str, entry_id: str, *, edited_by: s
         values.append(_clean_title(title))
     if description is not None:
         sets.append("description = %s")
-        values.append(strip_nul(description).strip() or None)
+        values.append(_clean_description(description))
     if content is not None:
         sets.append("content = %s")
         values.append(_clean_content(content))
@@ -227,19 +295,41 @@ def _one_line(value: object, max_chars: int = 500) -> str:
 
 
 _PROMPT_HEADER = """PERSONAL MEMORY (category 'personal' in the memory tools):
-Notes about the one person you are talking to. Nobody else in the organization sees them, and they are used only in chats this person starts.
+Notes about the one person you are talking to. They are not part of the organization's memory, and they are used only in chats this person starts.
 - Save to 'personal' what is about this person alone: how they want answers, their role and team, what they are working on, anything they ask you to remember for themselves ("I prefer...", "for me, always...").
 - Save to an org category what is about the organization, its systems or how the team works, so that everyone gets it.
 - This person may always edit their personal memory, even when they may not modify org memory. If an org memory write is refused, tell them, and offer to keep the note in their personal memory.
+- list_memories and grep_memories return these notes only for category 'personal'.
+- When they ask you to forget something, take it out with edit_memory. A note left with no text is deleted.
+- What is below is all of it as it stands now. This person can change or delete a note themselves, on the Memory tab. A note you saved earlier in this chat that is not below is one they deleted: do not save it again and do not go on applying it, unless they ask for it again.
 - Apply what is below to how you answer them. Do not repeat it to other people or post it where others read it unless they ask you to.
 """
+
+
+def title_lines(entries: List[Dict]) -> List[str]:
+    """One line a note, its title and what it is about, up to LIST_BUDGET
+    characters in all; then how many are left out. For a prompt, which must
+    stay bounded whatever a person has saved."""
+    lines, used = [], 0
+    for shown, entry in enumerate(entries):
+        summary = _one_line(entry.get("description"))
+        line = f"- personal/{entry['title']}"
+        # The title is kept whole so it reads the note back; the summary gives way.
+        line += f"  # {summary}"[:max(0, LIST_LINE - len(line))] if summary else ""
+        if used + len(line) > LIST_BUDGET:
+            lines.append(f"({len(entries) - shown} more: list_memories('personal') shows every title.)")
+            break
+        used += len(line)
+        lines.append(line)
+    return lines
 
 
 def build_personal_memory(user_id: str) -> str:
     """The personal-memory part of the system prompt: how to use it, and this person's notes.
 
     The caller decides whether the run may have it (``personal_owner``).
-    Newest entries are written in full up to PROMPT_BUDGET; the rest by title.
+    Newest entries are written in full up to PROMPT_BUDGET; the rest by title,
+    up to LIST_BUDGET.
     """
     with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
         org_id = set_rls_context(cursor, conn, user_id, log_prefix="[PersonalMemory:prompt]")
@@ -252,19 +342,18 @@ def build_personal_memory(user_id: str) -> str:
         lines.append("(This person has no personal memory yet.)")
     listed, used = [], 0
     for entry in entries:
-        content = entry["content"] or ""
-        if used + len(content) > PROMPT_BUDGET:
+        block = f"## personal/{_one_line(entry['title'])}\n{entry['content'] or ''}\n"
+        if used + len(block) > PROMPT_BUDGET:
             listed.append(entry)
             continue
-        used += len(content)
-        lines.append(f"## personal/{_one_line(entry['title'])}\n{content}\n")
+        used += len(block)
+        lines.append(block)
     if listed:
         lines.append("Not shown in full. Read with read_memory('personal', title):")
-        for entry in listed:
-            summary = _one_line(entry["description"])
-            lines.append(f"- personal/{_one_line(entry['title'])}" + (f"  # {summary}" if summary else ""))
-    # LangChain reads {text} as a template variable.
-    return "\n".join(lines).replace("{", "{{").replace("}", "}}")
+        lines += title_lines(listed)
+    # The prompt reaches the model as plain text, so a brace stays as written:
+    # doubled, the model would read and quote a note that is not the one stored.
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -303,17 +392,19 @@ def _personal(user_id: Optional[str], operation: str):
 
 
 def _tool(operation: str):
-    """Turn a refusal or a failure inside a personal tool into its JSON error."""
+    """Turn a refusal or a failure inside a personal tool into its JSON error,
+    and mark every result as personal memory's, so no saved copy keeps it."""
     def decorate(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs) -> str:
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
             except PersonalMemoryError as exc:
-                return _error(exc.message, code=exc.code)
+                result = _error(exc.message, code=exc.code)
             except Exception:
                 logger.exception("[PersonalMemory] Failed to %s", operation)
-                return _error(f"Failed to {operation} personal memory.")
+                result = _error(f"Failed to {operation} personal memory.")
+            return marked(result)
         return wrapper
     return decorate
 
@@ -375,6 +466,7 @@ def write_tool(user_id: Optional[str], title: str, content: str, description: st
                overwrite: bool = False) -> str:
     title = _clean_title(title)
     with _personal(user_id, "write") as (cursor, conn, org_id, owner):
+        lock_owner(cursor, org_id, owner)
         existing = get_entry(cursor, org_id, owner, title=title, lock=True)
         if existing and not overwrite:
             return json.dumps({
@@ -386,8 +478,9 @@ def write_tool(user_id: Optional[str], title: str, content: str, description: st
                 ),
             })
         if existing:
+            # A description that is not given again goes with the text it described.
             update_entry(cursor, org_id, owner, existing["id"], edited_by="agent",
-                         content=content, description=description or None)
+                         content=content, description=description or "")
         else:
             create_entry(cursor, org_id, owner, title, content, description, edited_by="agent")
         conn.commit()
@@ -410,8 +503,16 @@ def append_tool(user_id: Optional[str], title: str, content: str, description: s
             update_entry(cursor, org_id, owner, existing["id"], edited_by="agent",
                          content=merged, description=description or None)
         else:
-            create_entry(cursor, org_id, owner, title, addition,
-                         description or addition[:150], edited_by="agent")
+            # Appending is how a note thought to exist is added to. One that is
+            # gone was deleted by its owner, and must not come back by its old title.
+            return json.dumps({
+                "status": "not_found",
+                "message": (
+                    f"No memory entry '{title}' in category '{PERSONAL_CATEGORY}'. If you saved it earlier, "
+                    "this person has deleted it since: leave what it said out. Save what is new "
+                    "with write_memory, under a title of its own."
+                ),
+            })
         conn.commit()
     return json.dumps({"status": "ok", "message": f"Appended to {PERSONAL_CATEGORY}/{title}."})
 
@@ -436,10 +537,19 @@ def edit_tool(user_id: Optional[str], title: str, old_text: str, new_text: str) 
                 "status": "ambiguous",
                 "message": f"old_text matches {count} places. Include more surrounding text.",
             })
-        update_entry(cursor, org_id, owner, existing["id"], edited_by="agent",
-                     content=current.replace(old_text, new_text or "", 1))
+        changed = current.replace(old_text, new_text or "", 1)
+        # Forgetting a note is an edit that takes its text away: there is no
+        # delete tool in a chat, and a note cannot be stored empty.
+        if changed.strip():
+            # The description was written for the text as it was, and may
+            # repeat what this edit took out in other words: it goes too.
+            update_entry(cursor, org_id, owner, existing["id"], edited_by="agent", content=changed,
+                         description="")
+        else:
+            delete_entry(cursor, org_id, owner, existing["id"])
         conn.commit()
-    return json.dumps({"status": "ok", "message": f"Edited {PERSONAL_CATEGORY}/{existing['title']}."})
+    done = "Edited" if changed.strip() else "The edit left nothing in the note, so it was deleted:"
+    return json.dumps({"status": "ok", "message": f"{done} {PERSONAL_CATEGORY}/{existing['title']}."})
 
 
 @_tool("rename")

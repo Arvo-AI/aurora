@@ -250,7 +250,7 @@ class LLMManager:
                                     )
                                 else:
                                     logger.info(
-                                        f"  Part {j}: {part.get('type', 'unknown')} - {str(part)[:100]}..."
+                                        f"  Part {j}: not an image, {len(str(part))} characters"
                                     )
             elif hasattr(prompt, "content") and isinstance(prompt.content, list):
                 logger.info(
@@ -265,7 +265,7 @@ class LLMManager:
                             )
                         else:
                             logger.info(
-                                f"  Part {j}: {part.get('type', 'unknown')} - {str(part)[:100]}..."
+                                f"  Part {j}: not an image, {len(str(part))} characters"
                             )
         except Exception as e:
             logger.error(f"Error logging multimodal content: {e}")
@@ -332,16 +332,11 @@ class LLMManager:
                     result = {}
                 else:
                     result = dict(parsed)
-                logger.info(f"Structured output result: {str(result)[:200]}...")
+                logger.info("Structured output result: fields %s", sorted(result))
             else:
                 llm_response = model.invoke(prompt)
                 result = {"messages": [llm_response]}
-                response_content = (
-                    str(result.get("messages", [{}])[0])[:200]
-                    if result.get("messages")
-                    else "No response"
-                )
-                logger.info(f"LLM response preview: {response_content}...")
+                logger.info("LLM response: %d characters", len(str(getattr(llm_response, "content", ""))))
 
         except Exception as e:
             error_message = str(e)

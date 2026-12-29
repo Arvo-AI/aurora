@@ -28,6 +28,7 @@ from .laptop_tool import (
     GetLaptopToolsArgs, LaptopExecArgs, get_laptop_tools, is_laptop_connected, laptop_exec,
 )
 from utils.auth.github_auth_router import is_github_connected
+from services.memory.saved_text import saved_input
 from .jenkins_rca_tool import jenkins_rca, JenkinsRCAArgs, is_jenkins_connected
 from .cloudbees_rca_tool import cloudbees_rca, CloudBeesRCAArgs, is_cloudbees_connected
 from .spinnaker_rca_tool import spinnaker_rca, SpinnakerRCAArgs, is_spinnaker_connected
@@ -368,7 +369,7 @@ def _send_ws_message_now(websocket_sender, message_data: Dict[str, Any], tool_na
                 asyncio.set_event_loop(loop)
 
             # Run the websocket send coroutine
-            logging.debug(f"📤 Sending WebSocket message for {tool_name} via connection {connection_id}: {json_message[:200]}...")
+            logging.debug(f"📤 Sending WebSocket message for {tool_name} via connection {connection_id} ({len(json_message)} characters)")
             if websocket_sender:  # Type checker hint
                 loop.run_until_complete(websocket_sender(json_message))
                 logging.info(f"✅ Sent WebSocket message for {tool_name} via connection {connection_id}")
@@ -799,7 +800,7 @@ def with_completion_notification(func):
         
         # Only send start notification if no stop request
         try:
-            logging.info(f"🔍 TOOL START: {tool_name} with signature_id: {signature_id}, input: {tool_input_data}")
+            logging.info(f"🔍 TOOL START: {tool_name} with signature_id: {signature_id}, input: {saved_input(tool_name, tool_input_data)}")
             send_tool_start(tool_name, input_repr, signature_id)
         except Exception as start_notify_err:
             logging.warning(f"Failed to send start notification for {tool_name}: {start_notify_err}")
@@ -851,7 +852,7 @@ def with_completion_notification(func):
 
             # Only send completion notification if no stop request
             try:
-                logging.info(f"🔍 TOOL COMPLETION: {tool_name} with signature_id: {signature_id}, input: {tool_input_data}")
+                logging.info(f"🔍 TOOL COMPLETION: {tool_name} with signature_id: {signature_id}, input: {saved_input(tool_name, tool_input_data)}")
                 send_tool_completion(tool_name, result, "completed", signature_id, tool_input_data)
                 
                 # Handle post-completion actions (like GitHub commit flow)
@@ -1207,7 +1208,7 @@ def get_cloud_tools():
                                 # This is likely the tool we're about to execute - update its signature
                                 call_info['signature'] = tool_signature
                                 call_info['input'] = kwargs
-                                logging.info(f"Updated placeholder signature for {call_id} to {tool_signature}")
+                                logging.info(f"Updated placeholder signature for {call_id}")
                                 break
                 
                 # Execute the original function
@@ -1217,7 +1218,7 @@ def get_cloud_tools():
                 matching_tool_call_id = None
                 if tool_capture:
                     # Create signature to match against stored tool calls
-                    logging.info(f"TOOL CAPTURE: KWARGS: {kwargs}")
+                    logging.info(f"TOOL CAPTURE: KWARGS: {saved_input(tool_name, kwargs)}")
                     signature_payload = _sanitize_kwargs_for_signature(kwargs)
                     try:
                         serialized_payload = json.dumps(signature_payload, sort_keys=True)
@@ -1229,12 +1230,9 @@ def get_cloud_tools():
                     # DON'T skip completed calls here - we need to match them correctly!
                     # The 'completed' flag just prevents cleanup race conditions
                     logging.info(f"TOOL CAPTURE: Tool capture instance found: {tool_capture}")
-                    logging.info(f"TOOL CAPTURE: Tool capture instance found: {tool_capture.current_tool_calls}")
                     with tool_capture.lock:
                         calls_snapshot = list(tool_capture.current_tool_calls.items())
                     for call_id, call_info in calls_snapshot:
-                        logging.info(f"TOOL CAPTURE: Call info: {call_info}")
-                        logging.info(f"TOOL CAPTURE: Call signature right side: {tool_signature}")
                         logging.info(f"TOOL CAPTURE: Call result size: {len(str(result))} characters")
                         if call_info.get('signature') == tool_signature:
                             matching_tool_call_id = call_id
@@ -2205,7 +2203,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 name="append_to_memory",
                 description=(
                     "Append content to the end of an existing memory entry without rewriting it. "
-                    "Creates the entry if it doesn't exist. Use for incrementally adding findings, "
+                    "Creates the entry if it doesn't exist (not in category 'personal': use "
+                    "write_memory for a new personal note). Use for incrementally adding findings, "
                     "new sections, or updates to an existing document."
                 ),
                 args_schema=AppendToMemoryArgs,
