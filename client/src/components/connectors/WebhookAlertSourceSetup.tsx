@@ -21,14 +21,17 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useUser } from "@/hooks/useAuthHooks";
 import { useConnectorAuth } from "@/hooks/use-connector-auth";
 import { useToast } from "@/hooks/use-toast";
 import { webhookAlertSourceService, type WebhookAlertSourceStatus } from "@/lib/services/webhook-alert-source";
+import { isAdmin } from "@/lib/roles";
 import { copyToClipboard, getUserFriendlyError } from "@/lib/utils";
 import {
   connectionPhase,
   copyFields,
   investigates,
+  type ConnectionPhase,
   type WebhookAlertSource,
   type WebhookDetails,
 } from "@/lib/webhook-alert-sources";
@@ -117,16 +120,19 @@ const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: "med
 
 // What the page has to say about the state it is in: what to do while
 // waiting, a request that was refused, and what "Connected" does not cover.
-function StateNotice({ source, status, secretChanged }: Readonly<{
+function StateNotice({ source, status, secretChanged, admin }: Readonly<{
   source: WebhookAlertSource;
   status: WebhookAlertSourceStatus | null;
   secretChanged: boolean;
+  // What to do while waiting is the admin's to do.
+  admin: boolean;
 }>) {
   const phase = connectionPhase(status);
   if (phase === "connected") {
     return (
       <p className="text-sm">
-        {status?.verifiedAt && `Connected since ${when(status.verifiedAt)}. `}
+        Connected{status?.connectedBy && ` by ${status.connectedBy}`}
+        {status?.verifiedAt && ` since ${when(status.verifiedAt)}`}.{" "}
         {source.connectedNote}{" "}
         <Link href="/incidents" className="text-blue-600 hover:underline">
           View incidents
@@ -134,7 +140,7 @@ function StateNotice({ source, status, secretChanged }: Readonly<{
       </p>
     );
   }
-  if (phase !== "waiting") return null;
+  if (phase !== "waiting" || !admin) return null;
   return (
     <>
       <output className="block rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
@@ -232,7 +238,7 @@ function Actions({ source, hasSecret, firstSetup, replacing, busy, start, onStar
           {replacing ? "Keep the current one" : `Replace ${secretName}`}
         </Button>
       )}
-      {hasSecret && !pasted && (
+      {hasSecret && !pasted && !firstSetup && (
         <Button variant="outline" onClick={() => onAsk("rotate")} disabled={busy}>
           <RefreshCw className="mr-2 h-4 w-4" />
           Rotate {secretName}
@@ -244,6 +250,49 @@ function Actions({ source, hasSecret, firstSetup, replacing, busy, start, onStar
         </Button>
       )}
     </div>
+  );
+}
+
+function Intro({ source, admin, phase, status, mustCreateFirst }: Readonly<{
+  source: WebhookAlertSource;
+  admin: boolean;
+  phase: ConnectionPhase;
+  status: WebhookAlertSourceStatus | null;
+  mustCreateFirst: boolean;
+}>) {
+  const connectedBy = status?.connectedBy;
+  const secretName = source.secretLabel.toLowerCase();
+  if (!admin) {
+    // Setting it up and changing it are an admin's: say who to ask and what to
+    // expect, not steps this member cannot take.
+    const whose = connectedBy ? connectedBy + "’s" : "the connecting admin’s";
+    const text: Record<ConnectionPhase, string> = {
+      none: `Ask an admin of your organization to set up ${source.name} alerts. Only an admin can, because alerts are investigated with the access of the admin who connects ${source.name}.`,
+      waiting: `${connectedBy ?? "An admin"} is setting up ${source.name} alerts. This page updates by itself once ${source.name} sends its first request.`,
+      connected: `Alerts are investigated with ${whose} access. Only an admin can change or disconnect ${source.name} alerts.`,
+    };
+    return <p className="text-sm">{text[phase]}</p>;
+  }
+  if (phase !== "none") {
+    if (status?.connectedByYou || !connectedBy) return null;
+    // Another admin's connection: changing its secret makes it this admin's.
+    return (
+      <p className="text-sm">
+        Alerts are investigated with {connectedBy}’s access. If you change the {secretName}, they are
+        investigated with yours.
+      </p>
+    );
+  }
+  return (
+    <>
+      {mustCreateFirst && (
+        <p className="text-sm">
+          {source.wording?.intro ??
+            `Start by creating the endpoint URL and ${secretName} that ${source.name} needs. Aurora then shows them with the steps to follow. Nothing is connected until ${source.name} sends its first request.`}
+        </p>
+      )}
+      <p className="text-sm">Alerts from {source.name} are investigated with your access.</p>
+    </>
   );
 }
 
@@ -300,6 +349,10 @@ function useWaitingPoll(
 
 export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAlertSource }>) {
   const { toast } = useToast();
+  // Whoever holds the secret can post alerts that are investigated with the
+  // access of the admin who connected the source, so only admins see it.
+  const { user } = useUser();
+  const admin = isAdmin(user?.role);
   const service = useMemo(() => webhookAlertSourceService(source.id), [source.id]);
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState<WebhookDetails | null>(null);
@@ -355,7 +408,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
 
   // A minted secret exists only once connected. A platform that signs needs
   // the URL first: its secret is issued when the webhook is created.
-  const showDetails = hasSecret || pasted;
+  const showDetails = admin && (hasSecret || pasted);
   useEffect(() => {
     if (isCheckingStatus || !showDetails) return;
     void loadDetails();
@@ -372,6 +425,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   // rotation, and nothing would correct it, since the page stops asking once
   // connected.
   const changes = useRef(0);
+  // The status as of the latest render. A token save that finishes after a
+  // rotation or a disconnect must add to that, not to the status it began with.
+  const latestStatus = useRef(status);
+  latestStatus.current = status;
   const changed = (next: WebhookAlertSourceStatus) => {
     changes.current += 1;
     updateLocalState(next);
@@ -472,7 +529,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
   // Nothing in the steps is left to do: they stay within reach, out of the way.
   // A pasted secret is the last step, so saving it finishes them.
   const stepsDone = connected || (pasted && hasSecret);
-  const showSecretInput = pasted && (!hasSecret || replacing);
+  const showSecretInput = admin && pasted && (!hasSecret || replacing);
   const steps = <SetupSteps source={source} />;
 
   return (
@@ -497,7 +554,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
         ) : (
           <div className="space-y-6">
             {investigated && <AccessSummary source={investigated.source} phase={phase} state={investigated.state} />}
-            {investigated && !showsAccessCard(investigated.source, phase) && (
+            {investigated && admin && !showsAccessCard(investigated.source, phase) && (
               <InvestigationNote source={investigated.source} />
             )}
             <Card id={cardId} tabIndex={-1} className="outline-none">
@@ -513,16 +570,11 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <StateNotice source={source} status={status} secretChanged={secretChanged} />
+                <StateNotice source={source} status={status} secretChanged={secretChanged} admin={admin} />
 
-                {mustCreateFirst && (
-                  <p className="text-sm">
-                    {source.wording?.intro ??
-                      `Start by creating the endpoint URL and ${secretName} that ${source.name} needs. Aurora then shows them with the steps to follow. Nothing is connected until ${source.name} sends its first request.`}
-                  </p>
-                )}
-                {!mustCreateFirst && !stepsDone && steps}
-                {stepsDone && (
+                <Intro source={source} admin={admin} phase={phase} status={status} mustCreateFirst={mustCreateFirst} />
+                {admin && !mustCreateFirst && !stepsDone && steps}
+                {admin && stepsDone && (
                   <details className="text-sm">
                     <summary className="cursor-pointer text-muted-foreground">Setup instructions</summary>
                     <div className="mt-3 space-y-4">{steps}</div>
@@ -543,7 +595,8 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                   />
                 )}
 
-                <Actions
+                {/* Only an admin may hold the secret, so only an admin creates or changes it. */}
+                {admin && <Actions
                   source={source}
                   hasSecret={hasSecret}
                   firstSetup={firstSetup}
@@ -553,7 +606,7 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                   onStart={handleConnect}
                   onToggleReplace={() => setReplacing((open) => !open)}
                   onAsk={(kind) => { focus.remember(); setConfirm(kind); }}
-                />
+                />}
               </CardContent>
             </Card>
             {investigated && showsAccessCard(investigated.source, phase) && (
@@ -561,7 +614,10 @@ export function WebhookAlertSourceSetup({ source }: Readonly<{ source: WebhookAl
                 source={investigated.source}
                 state={investigated.state}
                 service={service}
-                onChange={(investigation) => status && changed({ ...status, investigation })}
+                onChange={(investigation) => {
+                  const current = latestStatus.current;
+                  if (current) changed({ ...current, investigation });
+                }}
               />
             )}
             {connected && repliesInThread(source.id) && <AlertThreadReplyToggle source={source.id} />}

@@ -109,13 +109,25 @@ def test_closing_event_with_no_open_incident(flow):
     flow.resolved_actions.assert_not_called()
 
 
-def test_closes_of_one_source_are_applied_one_at_a_time(flow):
-    # Two alerts in one incident, closed at once, would each see the other open.
+def test_an_orgs_closes_are_applied_one_at_a_time_whatever_their_source(flow):
+    # Two alerts in one incident, closed at once, would each see the other open,
+    # and a folded alert can come from another source.
     pipeline.ingest(USER, _event(pipeline.STATE_CLOSED))
+    pipeline.ingest(USER, _event(pipeline.STATE_CLOSED, source="railway", external_id="deployment:p:e:s"))
 
     cursor = flow.conn.cursor.return_value.__enter__.return_value
     locks = [call.args[1][0] for call in cursor.execute.call_args_list if "pg_advisory_xact_lock" in call.args[0]]
-    assert locks == [f"{ORG}:gcpmonitoring:inc-1", f"{ORG}:gcpmonitoring:closing"]
+    assert locks == [
+        f"{ORG}:gcpmonitoring:inc-1", f"{ORG}:alert-closing",
+        f"{ORG}:railway:deployment:p:e:s", f"{ORG}:alert-closing",
+    ]
+
+
+def test_an_alert_that_names_nothing_is_not_folded_into_another_incident(flow):
+    flow.correlated.return_value = True
+
+    assert pipeline.ingest(USER, _event(correlate=False)) == pipeline.OPENED
+    flow.correlated.assert_not_called()
 
 
 def test_resolved_actions_run_for_each_incident_and_a_failure_stops_nothing(monkeypatch):

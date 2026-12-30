@@ -341,7 +341,7 @@ def _ensure_llm_context_history(
 
 # RCA sources that use rca_context in system prompt. Not "text": a person's
 # question by text is answered as in the web chat, not investigated as an alert.
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action',
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'railway', 'action',
                 # A monitor asked for on the Monitoring page: it investigates with
                 # everything an RCA has (services/detection/requests.py).
                 'monitor_request',

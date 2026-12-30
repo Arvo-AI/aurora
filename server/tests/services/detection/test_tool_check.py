@@ -130,6 +130,8 @@ def test_an_answer_that_is_an_error_or_cannot_be_searched_is_never_read_as_healt
     ({"results_by_account": {"b1": {"nodes": []}, "b2": {"error": "connection refused"}}}, "b2: connection refused"),
     # Every result was dropped for its size, so count reads 0.
     ({"success": True, "results": [], "count": 0, "truncated_all": True}, "the tool's results were too large"),
+    # Railway answered some fields and gave an error for the others.
+    ({"metrics": [], "partial": "Railway answered only in part (timeout)."}, "Railway answered only in part"),
 ])
 def test_an_answer_with_part_of_it_missing_is_never_read_as_healthy(answer, said):
     output, error = reading(json.dumps(answer), "length(@)")

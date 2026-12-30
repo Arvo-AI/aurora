@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
-const { gcpmonitoring, ocimonitoring, vercel } = WEBHOOK_ALERT_SOURCES;
+const { gcpmonitoring, ocimonitoring, vercel, railway } = WEBHOOK_ALERT_SOURCES;
 
 test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
   const fields = copyFields(gcpmonitoring, {
@@ -12,6 +12,18 @@ test('Google Cloud Monitoring shows the basic-auth user name and password', () =
     ['Endpoint URL', 'https://api.example.test/gcpmonitoring/webhook/u1', false],
     ['User name', 'aurora', false],
     ['Password', 's3cret', true],
+  ]);
+});
+
+test('Railway shows the header to add, and the secret only inside its value', () => {
+  const fields = copyFields(railway, {
+    webhookUrl: 'https://api.example.test/railway/webhook/u1',
+    headerName: 'Authorization', headerValue: 'Bearer s3cret', webhookSecret: 's3cret',
+  });
+  assert.deepEqual(fields.map((f) => [f.label, f.value, f.secret]), [
+    ['Endpoint URL', 'https://api.example.test/railway/webhook/u1', false],
+    ['Header name', 'Authorization', false],
+    ['Header value', 'Bearer s3cret', true],
   ]);
 });
 
@@ -52,10 +64,31 @@ test('a stored secret is waiting until a request has passed the check against it
 test('each source says how an investigation gets beyond the alert, and what it is left with otherwise', () => {
   assert.equal(vercel.investigation?.access, 'token');
   assert.equal(gcpmonitoring.investigation?.access, 'connector');
-  for (const source of [vercel, gcpmonitoring, ocimonitoring]) {
+  for (const source of [vercel, gcpmonitoring, ocimonitoring, railway]) {
     assert.ok(investigates(source), source.id);
     assert.match(source.investigation.without, /^Without (it|a token), alerts still open incidents/, source.id);
   }
+});
+
+test('a source read with a token says how to create one', () => {
+  for (const source of [vercel, railway]) {
+    const guide = source.investigation?.token;
+    assert.ok(guide, source.id);
+    assert.ok(guide.steps.length > 0 && guide.warning.length > 0, source.id);
+  }
+  // Vercel is read with its CLI, so its commands need an allow rule that matches them.
+  const readRule = vercel.investigation?.token?.readRule;
+  assert.ok(readRule);
+  const rule = new RegExp(readRule.pattern);
+  for (const command of ['vercel logs --project web --since 1h', 'vc ls web', 'vercel alerts inspect ag_1']) {
+    assert.ok(rule.test(command), command);
+  }
+  assert.ok(!rule.test('echo vercel logs --project web'));
+  // Railway is read through its API: no command runs, so there is no rule to add.
+  assert.equal(railway.investigation?.token?.readRule, undefined);
+  // Only Vercel needs to be told which team the token is for.
+  assert.ok(vercel.investigation?.token?.scopeField);
+  assert.equal(railway.investigation?.token?.scopeField, undefined);
 });
 
 test('a source investigated through another connector names that connector', () => {

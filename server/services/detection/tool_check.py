@@ -94,7 +94,9 @@ def _error_of(answer: Any) -> Optional[str]:
             return "%s: %s" % (account, error)
     if answer.get("truncated_all"):
         return "the tool's results were too large and were left out: narrow its args"
-    return None
+    # Set when the platform left fields out, which the path would read as empty.
+    partial = answer.get("partial")
+    return partial if isinstance(partial, str) else None
 
 
 def reading(raw: Any, path: str) -> Tuple[str, str]:

@@ -38,6 +38,7 @@ _NAMES = {
     "gcpmonitoring": "Google Cloud Monitoring",
     "ocimonitoring": "Oracle Cloud Monitoring",
     "vercel": "Vercel",
+    "railway": "Railway",
     "newrelic": "New Relic",
     "sentry": "Sentry",
     "pagerduty": "PagerDuty",

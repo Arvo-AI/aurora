@@ -143,7 +143,9 @@ _SHARED_ORG_TABLES = frozenset({
 # Connectors whose credentials belong to the org, not to the member who saved them:
 # its other members keep using them, and what goes with them (SQL Server's approved
 # queries) stays in the org. Other connectors move or go with the member.
-_ORG_OWNED_PROVIDERS = ("sqlserver", "redis")
+# The webhook alert sources are here because whichever admin last set the secret
+# holds the row: their move must not take the org's alerts and access token along.
+_ORG_OWNED_PROVIDERS = ("sqlserver", "redis", "gcpmonitoring", "ocimonitoring", "vercel", "railway")
 
 
 def _hand_over_org_owned(cursor, user_id: str, old_org_id: str) -> None:

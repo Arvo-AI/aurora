@@ -9,7 +9,8 @@ import { fetchR, jsonFetcher, useQuery } from "@/lib/query";
 import { canWrite } from "@/lib/roles";
 
 // The sources whose own Slack message Aurora can find, to reply under it. Oracle
-// Cloud posts through each customer's own incoming webhook, so it has none.
+// Cloud posts through each customer's own incoming webhook, so it has none, and
+// Railway has no Slack app.
 const THREAD_REPLY_SOURCES = ["cloudwatch", "sentry", "pagerduty", "incidentio", "gcpmonitoring", "vercel"] as const;
 type Source = (typeof THREAD_REPLY_SOURCES)[number];
 

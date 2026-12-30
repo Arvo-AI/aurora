@@ -34,7 +34,7 @@ ALERT_PROVIDERS = {
     "pagerduty", "opsgenie", "incidentio", "servicenow", "bigpanda",
     "datadog", "grafana", "newrelic", "dynatrace", "sentry", "splunk",
     "elastic", "coroot", "netdata", "cloudwatch", "thousandeyes",
-    "gcpmonitoring", "ocimonitoring", "vercel",
+    "gcpmonitoring", "ocimonitoring", "vercel", "railway",
 }
 ROOT_CAUSE_PROVIDERS = {
     "aws", "gcp", "azure", "kubectl", "onprem", "github", "gitlab",
@@ -200,7 +200,7 @@ _PROVIDER_LABELS = {
     "sentry": "Sentry", "splunk": "Splunk", "elastic": "Elastic", "coroot": "Coroot",
     "netdata": "Netdata", "cloudwatch": "CloudWatch", "thousandeyes": "ThousandEyes",
     "gcpmonitoring": "Google Cloud Monitoring", "ocimonitoring": "Oracle Cloud Monitoring",
-    "vercel": "Vercel",
+    "vercel": "Vercel", "railway": "Railway",
     "aws": "AWS", "gcp": "Google Cloud", "azure": "Azure", "kubectl": "Kubernetes",
     "onprem": "On-prem", "github": "GitHub", "gitlab": "GitLab", "bitbucket": "Bitbucket",
     "cloudflare": "Cloudflare", "flyio": "Fly.io", "ovh": "OVH", "scaleway": "Scaleway",
