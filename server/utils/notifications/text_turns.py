@@ -130,7 +130,8 @@ def _working(session_id: str) -> Dict[str, Any]:
 
 def _put_back(client: Any, session_id: str) -> None:
     """Return the texts of a run that died to the front of the queue. One that ended left none."""
-    took = _working(session_id).get("took")
+    # Not through recall(): it answers "nothing" when Redis fails, and what is kept would be deleted.
+    took = json.loads(client.get(_WORKING % session_id) or "{}").get("took")
     if took:
         client.lpush(_WAITING % session_id, *reversed(took))
     client.delete(_WORKING % session_id)
@@ -143,7 +144,11 @@ def _next(client: Any, session_id: str) -> None:
         turn_id = uuid.uuid4().hex
         if not client.set(running, turn_id, nx=True, ex=_turn_seconds()):
             return  # the turn being answered starts the next one when it ends
-        _put_back(client, session_id)
+        try:
+            _put_back(client, session_id)
+        except Exception:
+            _end(client, session_id, turn_id)  # still kept: the next question tries again
+            raise
         raw = client.lpop(waiting)
         if raw is None:
             _end(client, session_id, turn_id)

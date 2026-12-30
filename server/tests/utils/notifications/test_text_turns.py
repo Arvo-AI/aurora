@@ -285,6 +285,30 @@ def test_a_dead_run_nobody_reported_leaves_its_texts_to_the_next_question(turns,
     assert text_turns.gather(SESSION, _turn(turns)) == ["third", "fourth"]
 
 
+@pytest.mark.parametrize("fails", ["get", "lpush"])
+def test_a_redis_that_fails_while_they_are_put_back_leaves_them_for_the_next_question(turns, pauses, monkeypatch, fails):
+    for text in ("first", "second", "third"):
+        _ask(text)
+    text_turns.gather(SESSION, _turn(turns))
+    redis = turns["redis"]
+    working, failed = getattr(redis, fails), []
+
+    def fails_once(key, *args):
+        if key == (text_turns._WORKING if fails == "get" else text_turns._WAITING) % SESSION and not failed:
+            failed.append(key)
+            raise ConnectionError("redis down")
+        return working(key, *args)
+
+    monkeypatch.setattr(redis, fails, fails_once)
+    with pytest.raises(ConnectionError):
+        text_turns.done(SESSION, None, lost=True)
+    assert turns["asked"]() == ["first"]
+
+    _ask("fourth")
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third", "fourth"]
+
+
 def test_texts_that_were_answered_are_not_put_back(turns, pauses):
     """The run ended, and then the sweep reports it lost as well."""
     _ask("first")
