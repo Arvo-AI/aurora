@@ -236,6 +236,8 @@ def test_a_list_keeps_its_lines():
 
 def test_a_code_block_loses_its_fence_only():
     assert ts.reply_text("Run this:\n```bash\nkubectl get pods\n```") == "Run this:\nkubectl get pods"
+    # Written on one line, the command is not taken for a fence.
+    assert ts.reply_text("Run this:\n```kubectl get pods```\nThen look.") == "Run this:\nkubectl get pods\nThen look."
 
 
 @pytest.mark.parametrize("said", ["orders_db_main is at 81%", "p95 > 200 ms on /cart", "issue #42 is open", "3*4 nodes"])

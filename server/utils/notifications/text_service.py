@@ -212,6 +212,8 @@ def is_opt_in(text: Any) -> bool:
 # The end of a sentence or of a line. The period of a list number ("2.") ends
 # nothing: a text cut there arrived as "... restarted twice. 2."
 _BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
+# A line that only opens or closes a code block: "```bash". One with the code on it stays.
+_FENCE = re.compile(r"\s*```[\w+-]*\s*$")
 _PLAIN_PUNCTUATION = str.maketrans({
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "…": "...", " ": " ",
@@ -236,7 +238,7 @@ def reply_text(answer: Any, session_id: Any = None) -> str:
 
     An answer that had to be cut says where the rest is: its chat, *session_id*.
     """
-    lines = [_plain(line) for line in str(answer or "").splitlines() if not line.lstrip().startswith("```")]
+    lines = [_plain(line) for line in str(answer or "").splitlines() if not _FENCE.match(line)]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if len(text) <= MAX_REPLY_CHARS:
         return text

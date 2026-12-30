@@ -61,11 +61,18 @@ def done(session_id: str, turn_id: Optional[str], lost: bool = False) -> None:
 
     *lost*: the conversation's run is known to be dead (its worker was killed)
     and may not have recorded which turn it was. Whatever turn is being
-    answered is then that run's, and it is ended.
+    answered is then that run's, and it is ended. The texts it had taken go
+    back to the front of the queue.
     """
     client = store._redis()
     if client is None or not session_id:
         return
+    held = _working(session_id)
+    if held and held["turn"] == (turn_id or (lost and store.recall(_RUNNING % session_id))):
+        if lost:
+            for raw in reversed(held["took"]):
+                client.lpush(_WAITING % session_id, raw)
+        client.delete(_WORKING % session_id)
     if lost and not turn_id:
         client.delete(_RUNNING % session_id)
     else:
@@ -78,25 +85,30 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
     for, oldest first: those already waiting, and those that come while the
     person is still typing.
 
-    They are kept with the turn, so a run that is delivered again after its
-    worker died finds them.
+    They stay on the queue until the person pauses, and are kept with the turn
+    before they leave it, so a run that dies or cannot reach Redis loses none:
+    ``done`` puts back what a dead run had taken.
     """
     client = store._redis()
     if client is None or not turn_id:
         return []
     held = _working(session_id)
-    texts = held["texts"] if held.get("turn") == turn_id else []
+    took = held["took"] if held.get("turn") == turn_id else []
     until = time.monotonic() + _LONGEST_WAIT_SECONDS
+    waiting, seen = _WAITING % session_id, 0
     # A run whose turn was given away takes nothing: what waits is the next run's.
     while store.recall(_RUNNING % session_id) == turn_id:
         time.sleep(_PAUSE_SECONDS)
-        came = _take(client, session_id)
-        texts += came
-        if came and time.monotonic() < until:
+        count = client.llen(waiting)
+        if count > seen and time.monotonic() < until:
+            seen = count
             continue
-        store.remember(_WORKING % session_id, json.dumps({"turn": turn_id, "texts": texts}), _turn_seconds())
+        came = [raw.decode() if isinstance(raw, bytes) else raw for raw in client.lrange(waiting, 0, -1)]
+        took = took + came
+        client.set(_WORKING % session_id, json.dumps({"turn": turn_id, "took": took}), ex=_turn_seconds())
+        client.ltrim(waiting, len(came), -1)
         break
-    return texts
+    return [json.loads(raw)["text"] for raw in took]
 
 
 def kept_waiting(session_id: str) -> bool:
@@ -115,16 +127,6 @@ def kept_waiting(session_id: str) -> bool:
 
 def _working(session_id: str) -> Dict[str, Any]:
     return json.loads(store.recall(_WORKING % session_id) or "{}")
-
-
-def _take(client: Any, session_id: str) -> List[str]:
-    """Take every waiting text off the queue."""
-    texts = []
-    while True:
-        raw = client.lpop(_WAITING % session_id)
-        if raw is None:
-            return texts
-        texts.append(json.loads(raw)["text"])
 
 
 def _next(client: Any, session_id: str) -> None:

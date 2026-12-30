@@ -38,6 +38,14 @@ class FakeRedis:
         queue = self.lists.get(key) or []
         return queue.pop(0) if queue else None
 
+    def lrange(self, key, start, stop):
+        assert (start, stop) == (0, -1)
+        return [value.encode() for value in self.lists.get(key) or []]
+
+    def ltrim(self, key, start, stop):
+        assert stop == -1
+        self.lists[key] = (self.lists.get(key) or [])[start:]
+
     def llen(self, key):
         return len(self.lists.get(key) or [])
 
@@ -233,6 +241,52 @@ def test_a_run_delivered_again_still_has_the_texts_it_took(turns, pauses):
     _ask("second")
     assert text_turns.gather(SESSION, _turn(turns)) == ["second"]
     assert text_turns.gather(SESSION, _turn(turns)) == ["second"]
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["its turn known", "its turn not recorded"])
+def test_the_texts_a_dead_run_had_taken_are_answered_by_the_next_one(turns, pauses, recorded):
+    for text in ("first", "second", "third"):
+        _ask(text)
+    dead = _turn(turns)
+    assert text_turns.gather(SESSION, dead) == ["second", "third"]
+    _ask("fourth")
+
+    text_turns.done(SESSION, dead if recorded else None, lost=True)
+
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third", "fourth"]
+    assert text_turns.gather(SESSION, dead) == []  # delivered again too late, it takes nothing
+
+
+def test_texts_that_were_answered_are_not_put_back(turns, pauses):
+    """The run ended, and then the sweep reports it lost as well."""
+    _ask("first")
+    _ask("second")
+    turn = _turn(turns)
+    text_turns.gather(SESSION, turn)
+    text_turns.done(SESSION, turn)
+    text_turns.done(SESSION, turn, lost=True)
+    text_turns.done(SESSION, None, lost=True)
+    assert turns["asked"]() == ["first"]
+
+
+@pytest.mark.parametrize("fails", ["lrange", "set", "ltrim"])
+def test_a_redis_that_fails_while_gathering_loses_no_text(turns, pauses, monkeypatch, fails):
+    for text in ("first", "second", "third"):
+        _ask(text)
+    turn = _turn(turns)
+
+    def down(*args, **kwargs):
+        raise ConnectionError("redis down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(turns["redis"], fails, down)
+        with pytest.raises(ConnectionError):
+            text_turns.gather(SESSION, turn)
+
+    text_turns.done(SESSION, turn)
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third"]
 
 
 def test_a_run_whose_turn_is_over_takes_nothing(turns, pauses):
