@@ -290,3 +290,46 @@ def test_a_delivery_is_handled_once_whatever_the_event_says(world, monkeypatch):
         response = client.post("/text/inbound", json=event, headers={"webhook-id": delivery})
         assert response.status_code == 200
     assert handled == ["is prod ok?", "is prod ok?"]
+
+
+# --- the conversation a question joins ---------------------------------------
+
+
+@pytest.fixture
+def conversation(monkeypatch):
+    """The real _ask_aurora, with its session store, queue and Linq replaced."""
+    import sys
+    import types
+
+    from utils.notifications import text_turns
+
+    state = {"sessions": {}, "kept_for": [], "asked": [], "sent": [], "kept_waiting": False}
+    task = types.ModuleType("chat.background.task")
+    task.create_background_chat_session = lambda **kwargs: "session-1"
+    monkeypatch.setitem(sys.modules, "chat.background.task", task)
+
+    def remember(key, value, seconds):
+        state["sessions"][key] = value
+        state["kept_for"].append(seconds)
+
+    monkeypatch.setattr(inbound.recipients, "remember", remember)
+    monkeypatch.setattr(inbound.recipients, "recall", state["sessions"].get)
+    monkeypatch.setattr(text_turns, "ask", lambda session_id, user_id, phone, text, chat_id: state["asked"].append((session_id, text)))
+    monkeypatch.setattr(text_turns, "kept_waiting", lambda session_id: state["kept_waiting"])
+    monkeypatch.setattr(inbound, "send_text", lambda to, body: state["sent"].append((to, body)) or True)
+    return state
+
+
+def test_an_answer_hours_later_is_still_the_same_conversation(conversation):
+    inbound._ask_aurora(_member(), PHONE, "why is checkout slow?", "chat-1")
+    inbound._ask_aurora(_member(), PHONE, "ok do that", "chat-1")
+    assert conversation["asked"] == [("session-1", "why is checkout slow?"), ("session-1", "ok do that")]
+    assert min(conversation["kept_for"]) == 4 * 3600
+    assert conversation["sent"] == []
+
+
+def test_a_text_that_has_to_wait_is_told_so(conversation):
+    """Silence for as long as the text before it takes reads as nobody being there."""
+    conversation["kept_waiting"] = True
+    inbound._ask_aurora(_member(), PHONE, "you there?", "chat-1")
+    assert conversation["sent"] == [(PHONE, inbound.STILL_WORKING_TEXT)]

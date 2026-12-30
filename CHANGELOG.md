@@ -22,6 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AWS read-only role: `elasticache:Describe*`/`List*` and
   `memorydb:Describe*`/`List*`, so Aurora can find an instance's endpoint.
 
+### Fixed
+- Texting Aurora: a question by text is answered as in the web chat. It used to
+  run with the prompt of an alert investigation, which looked for an incident
+  and a root cause whatever was asked. The new instructions for texts: read
+  short and casual texts in the light of the conversation, look things up
+  instead of asking, say first what a text cannot do, and state only what was
+  checked.
+- Texting Aurora: several texts in a row get one answer, and so does everything
+  that waited while Aurora was working. The first text that has to wait is told
+  so. A conversation lasts until four hours pass without a text (was 30
+  minutes).
+- Texting Aurora: answers keep their line breaks and are no longer cut at 480
+  characters, or on the number of the next list item. The limit is 1,600, and
+  an answer that is cut links to its chat. Names like `orders_db` and
+  comparisons like `p95 > 200` arrive as written, in incident texts too.
+- Texting Aurora: a run that ends without an answer says so. It used to send
+  the answer to the previous question again.
+
 ## [1.5.41] - 2026-12-26
 
 ### Added

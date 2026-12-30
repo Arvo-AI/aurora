@@ -24,7 +24,7 @@ from typing import Any, Dict, Optional
 
 import requests
 
-from utils.notifications.rca_note import extract_note_body
+from utils.notifications.rca_note import extract_note_body, to_plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +34,13 @@ _SEND_TIMEOUT_SECONDS = 10
 _SIGNATURE_TOLERANCE_SECONDS = 300
 _E164 = re.compile(r"^\+[1-9]\d{7,14}$")
 
-# The whole text, link included. Long enough for the cause in a sentence or
-# two; the report itself is behind the link.
+# A notice, link included. Long enough for the cause in a sentence or two; the
+# report itself is behind the link.
 MAX_TEXT_CHARS = 480
+# An answer to a question. Aurora is asked for less (background_source_text.md);
+# this is where one that runs long is cut. Linq takes 10,000 characters, a phone
+# that falls back to SMS about 1,600.
+MAX_REPLY_CHARS = 1600
 
 
 def is_text_configured() -> bool:
@@ -205,7 +209,9 @@ def is_opt_in(text: Any) -> bool:
 # What a text says
 # ---------------------------------------------------------------------------
 
-_MARKDOWN_NOISE = re.compile(r"[*_`#>]+|\[\d+\]")
+# The end of a sentence or of a line. The period of a list number ("2.") ends
+# nothing: a text cut there arrived as "... restarted twice. 2."
+_BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
 _PLAIN_PUNCTUATION = str.maketrans({
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "…": "...", " ": " ",
@@ -216,29 +222,39 @@ def _plain(text: Any) -> str:
     """Markdown markers out, typographic punctuation made plain, whitespace collapsed.
 
     A text shows its characters as they are: asterisks and backticks would
-    arrive as noise. Curly quotes and long dashes become their plain forms so
+    arrive as noise. Those inside a name or a comparison are not markers
+    (orders_db, p95 > 200). Curly quotes and long dashes become their plain forms so
     a report written in English stays in the compact SMS character set when
     the provider falls back from iMessage.
     """
-    cleaned = _MARKDOWN_NOISE.sub("", str(text or "")).translate(_PLAIN_PUNCTUATION)
+    cleaned = to_plain_text(str(text or ""), max_chars=None).translate(_PLAIN_PUNCTUATION)
     return " ".join(cleaned.split())
 
 
-def reply_text(answer: Any) -> str:
-    """Aurora's chat answer as one text: plain, and cut to fit."""
-    return _cut(_plain(answer), MAX_TEXT_CHARS)
+def reply_text(answer: Any, session_id: Any = None) -> str:
+    """Aurora's chat answer as one text: plain, its lines kept, and cut to fit.
+
+    An answer that had to be cut says where the rest is: its chat, *session_id*.
+    """
+    lines = [_plain(line) for line in str(answer or "").splitlines() if not line.lstrip().startswith("```")]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if len(text) <= MAX_REPLY_CHARS:
+        return text
+    link = _link("/chat?sessionId=%s" % session_id) if session_id else ""
+    tail = "\n\nThe rest is in Aurora%s" % (":" + link if link else ".")
+    return _cut(text, MAX_REPLY_CHARS - len(tail)) + tail
 
 
 def _cut(text: str, limit: int) -> str:
-    """*text* within *limit* characters, ending on a sentence when one fits."""
+    """*text* within *limit* characters, ending on a sentence or a line when one fits."""
     if limit <= 0:
         return ""
     if len(text) <= limit:
         return text
     head = text[:limit]
-    stop = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
-    if stop >= limit // 2:
-        return head[:stop + 1]
+    stop = max((match.end() for match in _BREAK.finditer(head)), default=0)
+    if stop > limit // 2:
+        return head[:stop].rstrip()
     if limit <= 3:
         # No room for an ellipsis: the limit is the limit.
         return head
@@ -320,6 +336,7 @@ UNKNOWN_SENDER_TEXT = (
 # the number until the phone texts again.
 TEXTS_OFF_TEXT = "Aurora: texts to this number are off. Text START to turn them back on."
 TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
+STILL_WORKING_TEXT = "Still working on your last text. I'll answer this one right after."
 # The same words Slack uses when a viewer's role may not start a chat.
 ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."
 

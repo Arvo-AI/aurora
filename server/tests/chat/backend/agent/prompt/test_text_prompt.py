@@ -1,0 +1,73 @@
+"""A question by text runs in the background, but a person asked it. It gets the
+interactive prompt with the rules for a phone, not an alert investigation's: that
+one opens with "investigating a production alert" and asks for 15 to 20 tool calls
+and a list of validated fixes, whatever was asked."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from chat.backend.agent.prompt import composer
+
+
+@pytest.fixture
+def prompt_for(monkeypatch):
+    from chat.backend.agent.skills.registry import SkillRegistry
+
+    registry = SimpleNamespace(
+        build_index=lambda user_id: "INTEGRATION INDEX",
+        load_skills_for_rca=lambda **kwargs: "EVERY INVESTIGATION GUIDE",
+    )
+    monkeypatch.setattr(SkillRegistry, "get_instance", classmethod(lambda cls: registry))
+    monkeypatch.setattr(composer, "build_memory_index", lambda user_id: "")
+    monkeypatch.setattr(composer, "build_manual_vm_access_segment", lambda user_id: "")
+    monkeypatch.setattr(composer, "build_provider_context_segment", lambda **kwargs: "")
+    monkeypatch.setattr(composer, "build_prerequisite_segment", lambda **kwargs: "")
+
+    def build(source, rca_context=None, is_background=True):
+        state = SimpleNamespace(
+            user_id="u1", is_background=is_background, trigger_source=source, rca_context=rca_context,
+            model="anthropic/claude", incident_id=None, mode="ask",
+        )
+        return composer.assemble_system_prompt(composer.build_prompt_segments(["aws"], "ask", False, state))
+
+    return build
+
+
+def _alert(source):
+    return {"source": source, "providers": ["aws"], "integrations": {}, "user_id": "u1"}
+
+
+def test_a_text_is_not_treated_as_an_alert(prompt_for):
+    prompt = prompt_for("text")
+    assert "TEXT MESSAGE CONVERSATION" in prompt
+    assert "MODE: ASK (READ-ONLY)" in prompt
+    for investigation in ("investigating a production alert", "VALIDATED FIXES", "15-20+ tool calls",
+                          "BACKGROUND RCA MODE", "EVERY INVESTIGATION GUIDE"):
+        assert investigation not in prompt
+
+
+def test_a_text_goes_without_the_rules_for_a_screen(prompt_for):
+    """A minimum number of tool calls, and a report format for a page with panels."""
+    prompt = prompt_for("text")
+    assert "TOOL CALL MINIMUM" not in prompt
+    assert "**Steps taken**" not in prompt
+
+
+def test_a_text_knows_the_integrations_as_the_web_chat_does(prompt_for):
+    assert "INTEGRATION INDEX" in prompt_for("text")
+    assert "INTEGRATION INDEX" in prompt_for(None, is_background=False)
+
+
+@pytest.mark.parametrize("source", ["slack", "grafana"])
+def test_other_background_runs_keep_the_investigation_prompt(prompt_for, source):
+    prompt = prompt_for(source, _alert(source))
+    assert "investigating a production alert" in prompt
+    assert "BACKGROUND RCA MODE" in prompt
+    assert "TEXT MESSAGE CONVERSATION" not in prompt
+
+
+def test_the_web_chat_prompt_is_unchanged(prompt_for):
+    prompt = prompt_for(None, is_background=False)
+    assert "TOOL CALL MINIMUM" in prompt and "**Steps taken**" in prompt
+    assert "TEXT MESSAGE CONVERSATION" not in prompt

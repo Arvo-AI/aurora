@@ -7,6 +7,9 @@ never sees the first one's answer. Questions therefore wait their turn: a text
 that arrives while one is being answered is queued, and starts when that run
 has saved its turn and sent its answer.
 
+People text one thought in several messages. A run therefore answers every text
+that waits when it starts, together (``gather``), and not one text per run.
+
 A turn ends through ``done``: at the end of the task, and from the sweep for
 dead workers when the task never got there. If neither happens the turn ends by
 itself after the longest a run may take, and the next text starts the queue
@@ -18,8 +21,9 @@ before.
 
 import json
 import logging
+import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from utils.notifications import text_recipients as store
 
@@ -27,8 +31,13 @@ logger = logging.getLogger(__name__)
 
 _WAITING = "text-turn:waiting:%s"   # the questions of a conversation, oldest first
 _RUNNING = "text-turn:running:%s"   # the id of the turn being answered
+_WORKING = "text-turn:working:%s"   # the turn whose run has started, and the texts it took
 # Longer than any run, so a turn never ends under a run that is still going.
 _GRACE_SECONDS = 300
+# A run starts when nothing new has come for this long, and waits no longer than
+# this in all for someone who keeps typing.
+_PAUSE_SECONDS = 4
+_LONGEST_WAIT_SECONDS = 20
 
 
 def ask(session_id: str, user_id: str, phone: str, text: str, chat_id: str) -> None:
@@ -62,6 +71,60 @@ def done(session_id: str, turn_id: Optional[str], lost: bool = False) -> None:
     else:
         _end(client, session_id, turn_id)
     _next(client, session_id)
+
+
+def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
+    """The texts to answer together with the one the run of *turn_id* was started
+    for, oldest first: those already waiting, and those that come while the
+    person is still typing.
+
+    They are kept with the turn, so a run that is delivered again after its
+    worker died finds them.
+    """
+    client = store._redis()
+    if client is None or not turn_id:
+        return []
+    held = _working(session_id)
+    texts = held["texts"] if held.get("turn") == turn_id else []
+    until = time.monotonic() + _LONGEST_WAIT_SECONDS
+    # A run whose turn was given away takes nothing: what waits is the next run's.
+    while store.recall(_RUNNING % session_id) == turn_id:
+        time.sleep(_PAUSE_SECONDS)
+        came = _take(client, session_id)
+        texts += came
+        if came and time.monotonic() < until:
+            continue
+        store.remember(_WORKING % session_id, json.dumps({"turn": turn_id, "texts": texts}), _turn_seconds())
+        break
+    return texts
+
+
+def kept_waiting(session_id: str) -> bool:
+    """True once per turn, when a text waits behind a run that is already at work.
+
+    Not while that run still gathers: it answers the text itself.
+    """
+    client = store._redis()
+    if client is None or not client.llen(_WAITING % session_id):
+        return False
+    turn_id = _working(session_id).get("turn")
+    if not turn_id or store.recall(_RUNNING % session_id) != turn_id:
+        return False
+    return store.claim_once("text-turn:told:%s" % turn_id, _turn_seconds())
+
+
+def _working(session_id: str) -> Dict[str, Any]:
+    return json.loads(store.recall(_WORKING % session_id) or "{}")
+
+
+def _take(client: Any, session_id: str) -> List[str]:
+    """Take every waiting text off the queue."""
+    texts = []
+    while True:
+        raw = client.lpop(_WAITING % session_id)
+        if raw is None:
+            return texts
+        texts.append(json.loads(raw)["text"])
 
 
 def _next(client: Any, session_id: str) -> None:

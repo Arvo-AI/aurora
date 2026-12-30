@@ -24,7 +24,7 @@ def texting(monkeypatch):
     state = {"owner": {"id": 7, "org_id": "org-1", "user_id": "asker", "is_enabled": True}, "sent": [], "saved": "The node pool ran out of memory."}
     monkeypatch.setattr(text_recipients, "find_sender", lambda phone: state["owner"])
     monkeypatch.setattr(text_service, "send_text", lambda phone, body: state["sent"].append((phone, body)) or True)
-    monkeypatch.setattr(task, "_last_saved_assistant_text", lambda user_id, session_id, prefix: state["saved"])
+    monkeypatch.setattr(task, "_last_saved_assistant_text", lambda user_id, session_id, prefix, this_turn=False: state["saved"])
     return state
 
 
@@ -61,6 +61,41 @@ def test_nothing_saved_and_nothing_forced_sends_nothing(texting):
     assert task._send_response_to_text("asker", "s1", META) is False
     assert task._send_response_to_text("asker", "s1", META, fallback_text="Sorry, something went wrong.") is True
     assert texting["sent"] == [(PHONE, "Sorry, something went wrong.")]
+
+
+def test_a_run_that_saved_no_answer_does_not_repeat_the_one_before(texting, monkeypatch):
+    """The conversation is reused, so its newest answer can belong to an earlier
+    question. Sent again it reads as an answer to this one."""
+    messages = [
+        {"sender": "user", "text": "how is checkout?"},
+        {"sender": "bot", "text": "Checkout is healthy."},
+        {"sender": "user", "text": "and payments?"},
+    ]
+    monkeypatch.setattr(task, "_last_saved_assistant_text", lambda user_id, session_id, prefix, this_turn=False: (
+        task._newest_answer(messages, this_turn)))
+    assert task._send_response_to_text("asker", "s1", META) is False
+    assert texting["sent"] == []
+
+
+def test_a_question_by_text_is_not_run_as_an_alert():
+    """With an RCA context it got the investigation's prompt, every integration's
+    investigation guide, and with the orchestrator on a triage for sub-agents."""
+    assert task._build_rca_context("asker", META) is None
+
+
+def test_a_run_answers_every_text_that_waits_when_it_starts():
+    """Right before anything reads the message: what is saved, checked by the
+    input rail and asked is the same text."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(task.__file__).read_text(encoding="utf-8"))
+    run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_background_chat")
+    gathered = [n.lineno for n in ast.walk(run) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "gather"]
+    reads = [n.lineno for n in ast.walk(run)
+             if isinstance(n, ast.Name) and n.id == "initial_message" and isinstance(n.ctx, ast.Load)]
+    assert len(gathered) == 1
+    assert min(reads) >= gathered[0]
 
 
 def test_a_killed_workers_text_question_is_answered_with_the_interrupted_notice(texting):

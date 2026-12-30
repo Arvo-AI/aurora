@@ -16,11 +16,12 @@ logger = logging.getLogger(__name__)
 # Trigger sources that speak on a chat platform get a platform-specific
 # "critical requirements" segment (reply format, threading); every other source
 # gets the general one. Add a platform by adding one entry.
+TEXT_SOURCE = "text"
 _SOURCE_SEGMENTS: Dict[str, str] = {
     "slack": "background_source_slack",
     "teams": "background_source_teams",
     "google_chat": "background_source_google_chat",
-    "text": "background_source_text",
+    TEXT_SOURCE: "background_source_text",
 }
 
 
@@ -63,6 +64,13 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
 
     if not getattr(state, 'is_background', False):
         return ""
+
+    if getattr(state, 'trigger_source', None) == TEXT_SOURCE:
+        # A person's question, not an alert: how to talk by text, and none of the
+        # investigation's mandates below.
+        text_parts: List[str] = []
+        _append_segment(text_parts, _SOURCE_SEGMENTS[TEXT_SOURCE])
+        return "\n".join(text_parts)
 
     rca_context = getattr(state, 'rca_context', None)
     if not rca_context:

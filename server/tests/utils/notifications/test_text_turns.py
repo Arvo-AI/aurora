@@ -179,3 +179,91 @@ def test_the_run_carries_its_turn(monkeypatch):
     # Without a queue there is no turn to carry, and the run starts as it always did.
     assert text_turns._run(SESSION, None, question) is True
     assert "turn" not in started[1]["trigger_metadata"]
+
+
+# --- one thought in several texts ----------------------------------------------
+
+
+@pytest.fixture
+def pauses(turns, monkeypatch):
+    """Time that passes only in gather(); *came* are the texts that arrive during each pause."""
+    clock = {"now": 0.0, "came": []}
+
+    def sleep(seconds):
+        clock["now"] += seconds
+        for text in (clock["came"].pop(0) if clock["came"] else []):
+            _ask(text)
+
+    monkeypatch.setattr(text_turns.time, "sleep", sleep)
+    monkeypatch.setattr(text_turns.time, "monotonic", lambda: clock["now"])
+    return clock
+
+
+def _turn(turns):
+    return turns["runs"][-1]["turn"]
+
+
+def test_texts_sent_in_a_row_are_answered_together(turns, pauses):
+    _ask("is checkout ok")
+    pauses["came"] = [["it feels slow"], ["since the deploy"]]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["it feels slow", "since the deploy"]
+    text_turns.done(SESSION, _turn(turns))
+    assert turns["asked"]() == ["is checkout ok"]  # nothing is left to answer on its own
+
+
+def test_everything_that_waited_for_an_answer_gets_one_answer(turns, pauses):
+    _ask("check every service")
+    text_turns.gather(SESSION, _turn(turns))
+    for text in ("all good?", "continue", "you there"):
+        _ask(text)
+    text_turns.done(SESSION, _turn(turns))
+    assert turns["asked"]() == ["check every service", "all good?"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["continue", "you there"]
+
+
+def test_someone_who_keeps_typing_does_not_hold_the_answer_back(turns, pauses):
+    _ask("first")
+    pauses["came"] = [["more"]] * 100
+    taken = text_turns.gather(SESSION, _turn(turns))
+    assert len(taken) * text_turns._PAUSE_SECONDS == text_turns._LONGEST_WAIT_SECONDS
+
+
+def test_a_run_delivered_again_still_has_the_texts_it_took(turns, pauses):
+    _ask("first")
+    _ask("second")
+    assert text_turns.gather(SESSION, _turn(turns)) == ["second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["second"]
+
+
+def test_a_run_whose_turn_is_over_takes_nothing(turns, pauses):
+    _ask("first")
+    old = _turn(turns)
+    text_turns.done(SESSION, old)
+    _ask("second")
+    _ask("third")
+    assert text_turns.gather(SESSION, old) == []
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third"]
+
+
+def test_without_a_turn_there_is_nothing_to_gather(turns, pauses, monkeypatch):
+    assert text_turns.gather(SESSION, None) == []
+    monkeypatch.setattr(text_recipients, "_redis", lambda: None)
+    assert text_turns.gather(SESSION, "turn-1") == []
+    assert text_turns.kept_waiting(SESSION) is False
+
+
+def test_the_first_text_to_wait_behind_a_working_run_is_told_so_once(turns, pauses):
+    _ask("first")
+    assert text_turns.kept_waiting(SESSION) is False
+    _ask("second, sent in the same breath")
+    assert text_turns.kept_waiting(SESSION) is False  # the run answers it itself
+    text_turns.gather(SESSION, _turn(turns))
+
+    _ask("third")
+    assert text_turns.kept_waiting(SESSION) is True
+    _ask("fourth")
+    assert text_turns.kept_waiting(SESSION) is False
+    text_turns.done(SESSION, _turn(turns))
+    text_turns.gather(SESSION, _turn(turns))
+    _ask("fifth")
+    assert text_turns.kept_waiting(SESSION) is True  # another answer to wait for

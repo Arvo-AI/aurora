@@ -24,6 +24,7 @@ from utils.notifications.text_service import (
     CONFIRMED_TEXT,
     PENDING_SENDER_TEXT,
     ROLE_REFUSED_TEXT,
+    STILL_WORKING_TEXT,
     TEXTS_OFF_TEXT,
     TEXTS_ON_TEXT,
     UNKNOWN_SENDER_TEXT,
@@ -41,8 +42,10 @@ text_inbound_bp = Blueprint('text_inbound', __name__)
 
 _HOUR_SECONDS = 3600
 _DAY_SECONDS = 86400
-# A follow-up within this long continues the same conversation.
-_CONVERSATION_SECONDS = 1800
+# A follow-up within this long continues the same conversation. People answer a
+# text when they get to it, so "do it" two hours later is still about the last
+# answer. Not a day: every run reads the whole conversation again.
+_CONVERSATION_SECONDS = 4 * _HOUR_SECONDS
 # Codes one phone may try in an hour, and how many wrong ones Aurora answers.
 # Past the first it stops looking, past the second it stays silent.
 MAX_CODE_TRIES_PER_HOUR = 10
@@ -186,7 +189,8 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
     """Hand a question to Aurora's chat, read-only, as the member who owns the number.
 
     One question at a time per conversation: a text that arrives while the one
-    before it is being answered waits for that answer (text_turns).
+    before it is being answered waits for that answer (text_turns), and the
+    first to wait is told so.
     """
     from chat.background.task import create_background_chat_session
     from utils.notifications import text_turns
@@ -204,3 +208,5 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
     recipients.remember(session_key, session_id, _CONVERSATION_SECONDS)
 
     text_turns.ask(session_id, user_id, phone, text, chat_id)
+    if text_turns.kept_waiting(session_id):
+        send_text(phone, STILL_WORKING_TEXT)

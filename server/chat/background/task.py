@@ -332,8 +332,9 @@ def _ensure_llm_context_history(
         return None
 
 
-# RCA sources that use rca_context in system prompt
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action', 'text',
+# RCA sources that use rca_context in system prompt. Not "text": a person's
+# question by text is answered as in the web chat, not investigated as an alert.
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action',
                 # A monitor asked for on the Monitoring page: it investigates with
                 # everything an RCA has (services/detection/requests.py).
                 'monitor_request',
@@ -562,6 +563,14 @@ def run_background_chat(
     # Block until prewarm completes (avoids cold-start on first task after child fork)
     from celery_config import _prewarm_ready
     _prewarm_ready.wait(timeout=30)
+
+    if (trigger_metadata or {}).get("source") == "text":
+        # One thought often comes as several texts: they are one question.
+        try:
+            from utils.notifications import text_turns
+            initial_message = "\n".join([initial_message, *text_turns.gather(session_id, trigger_metadata.get("turn"))])
+        except Exception:
+            logger.exception("[BackgroundChat] Could not read the texts waiting for session %s", session_id)
 
     logger.info(f"[BackgroundChat] Starting for user {user_id}, session {session_id}")
     logger.info(f"[BackgroundChat] Trigger: {_loggable_trigger(trigger_metadata)}")
@@ -2960,11 +2969,12 @@ def _send_response_to_text(
             return False
 
         # A killed worker may have saved a partial draft. That is not the answer.
+        # Nor is what an earlier turn of the conversation saved.
         if force_text:
             answer = force_text
         else:
             answer = _last_saved_assistant_text(
-                user_id, session_id, "[BackgroundChat:TextResponse]",
+                user_id, session_id, "[BackgroundChat:TextResponse]", this_turn=True,
             ) or fallback_text
             if not answer:
                 return False
@@ -2978,7 +2988,7 @@ def _send_response_to_text(
         owner = find_sender(phone)
         if not owner or not owner["is_enabled"] or owner["user_id"] != user_id:
             return False
-        body = reply_text(answer)
+        body = reply_text(answer, session_id)
         return bool(body) and send_text(phone, body)
     except Exception:
         logger.exception("[BackgroundChat] Error sending response by text")
