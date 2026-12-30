@@ -298,14 +298,16 @@ def test_a_delivery_is_handled_once_whatever_the_event_says(world, monkeypatch):
 @pytest.fixture
 def conversation(monkeypatch):
     """The real _ask_aurora, with its session store, queue and Linq replaced."""
+    import itertools
     import sys
     import types
 
     from utils.notifications import text_turns
 
+    created = itertools.count(1)
     state = {"sessions": {}, "kept_for": [], "asked": [], "sent": [], "kept_waiting": False}
     task = types.ModuleType("chat.background.task")
-    task.create_background_chat_session = lambda **kwargs: "session-1"
+    task.create_background_chat_session = lambda **kwargs: "session-%d" % next(created)
     monkeypatch.setitem(sys.modules, "chat.background.task", task)
 
     def remember(key, value, seconds):
