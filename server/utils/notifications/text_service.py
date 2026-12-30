@@ -229,7 +229,7 @@ def is_opt_in(text: Any) -> bool:
 # nothing: a text cut there arrived as "... restarted twice. 2."
 _BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
 # A line that only opens or closes a code block: "```bash". One with the code on it stays.
-_FENCE = re.compile(r"\s*```[\w+-]*\s*$")
+_FENCE = re.compile(r"\s*(?:[-*+]\s+|\d+[.)]\s+)?```[\w+-]*\s*$")
 # One that opens a block with more behind it ("```kubectl get pods", closed on a later line).
 _OPENING = re.compile(r"\s*```(?=[^`]*$)")
 _CODE = re.compile(r"(?<!`)(`{1,3})([^`]+)\1")
@@ -282,6 +282,9 @@ def reply_text(answer: Any, session_id: Any = None) -> str:
         elif not in_code and _OPENING.match(line):
             in_code = True
             lines.append(_OPENING.sub("", line).rstrip())
+        elif in_code and line.rstrip().endswith("```"):
+            in_code = False
+            lines.append(line.rstrip().rstrip("`").rstrip())
         else:
             lines.append(line.rstrip() if in_code else _plain_but_code(line))  # code is sent as it stands
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()

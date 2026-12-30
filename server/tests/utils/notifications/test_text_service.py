@@ -247,8 +247,13 @@ def test_code_arrives_as_it_was_written(code):
     assert ts.reply_text("Run:\n```bash\n%s\n```\n**Then** look." % code) == "Run:\n%s\nThen look." % code
 
 
-def test_a_code_block_that_starts_on_its_fence_ends_where_it_is_closed():
-    answer = "```kubectl get pods\nkubectl get nodes\n```\n**Cause:** see `api` [1].\n## Next"
+@pytest.mark.parametrize("block", [
+    "```kubectl get pods\nkubectl get nodes\n```",
+    "```bash\nkubectl get pods\nkubectl get nodes```",
+    "- ```bash\nkubectl get pods\nkubectl get nodes\n```",
+], ids=["opened with code behind it", "closed behind the code", "opened in a list item"])
+def test_a_code_block_ends_where_it_is_closed(block):
+    answer = block + "\n**Cause:** see `api` [1].\n## Next"
     assert ts.reply_text(answer) == "kubectl get pods\nkubectl get nodes\nCause: see api.\nNext"
 
 
