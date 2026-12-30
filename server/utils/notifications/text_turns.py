@@ -88,6 +88,9 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
     They stay on the queue until the person pauses, and are kept with the turn
     before they leave it, so a run that dies or cannot reach Redis loses none:
     ``done`` puts back what a dead run had taken.
+
+    Each is checked again, like the one the run was started for: a text whose
+    number is off or has changed hands since is dropped.
     """
     client = store._redis()
     if client is None or not turn_id:
@@ -104,7 +107,7 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
             seen = count
             continue
         came = [raw.decode() if isinstance(raw, bytes) else raw for raw in client.lrange(waiting, 0, -1)]
-        took = took + came
+        took = [raw for raw in took + came if _still_theirs(json.loads(raw))]
         client.set(_WORKING % session_id, json.dumps({"turn": turn_id, "took": took}), ex=_turn_seconds())
         client.ltrim(waiting, len(came), -1)
         break

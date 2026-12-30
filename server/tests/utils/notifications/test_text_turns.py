@@ -258,6 +258,19 @@ def test_the_texts_a_dead_run_had_taken_are_answered_by_the_next_one(turns, paus
     assert text_turns.gather(SESSION, dead) == []  # delivered again too late, it takes nothing
 
 
+@pytest.mark.parametrize("owner", [
+    {"user_id": "u1", "is_enabled": False}, {"user_id": "u2", "is_enabled": True}, None,
+], ids=["switched off", "someone else's now", "removed"])
+def test_a_text_whose_number_is_no_longer_the_askers_is_not_gathered(turns, pauses, owner):
+    _ask("first")
+    _ask("second")
+    turns["owner"] = owner
+    assert text_turns.gather(SESSION, _turn(turns)) == []
+    turns["owner"] = {"user_id": "u1", "is_enabled": True}
+    text_turns.done(SESSION, _turn(turns))
+    assert turns["asked"]() == ["first"]  # dropped, not left for the next run
+
+
 def test_texts_that_were_answered_are_not_put_back(turns, pauses):
     """The run ended, and then the sweep reports it lost as well."""
     _ask("first")
