@@ -61,18 +61,13 @@ def done(session_id: str, turn_id: Optional[str], lost: bool = False) -> None:
 
     *lost*: the conversation's run is known to be dead (its worker was killed)
     and may not have recorded which turn it was. Whatever turn is being
-    answered is then that run's, and it is ended. The texts it had taken go
-    back to the front of the queue.
+    answered is then that run's, and it is ended.
     """
     client = store._redis()
     if client is None or not session_id:
         return
-    held = _working(session_id)
-    if held and held["turn"] == (turn_id or (lost and store.recall(_RUNNING % session_id))):
-        if lost:
-            for raw in reversed(held["took"]):
-                client.lpush(_WAITING % session_id, raw)
-        client.delete(_WORKING % session_id)
+    if not lost and turn_id and _working(session_id).get("turn") == turn_id:
+        client.delete(_WORKING % session_id)  # answered: nothing to put back
     if lost and not turn_id:
         client.delete(_RUNNING % session_id)
     else:
@@ -87,7 +82,7 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
 
     They stay on the queue until the person pauses, and are kept with the turn
     before they leave it, so a run that dies or cannot reach Redis loses none:
-    ``done`` puts back what a dead run had taken.
+    the next turn puts back what a dead run had taken.
 
     Each is checked again, like the one the run was started for: a text whose
     number is off or has changed hands since is dropped.
@@ -108,7 +103,8 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
             continue
         came = [raw.decode() if isinstance(raw, bytes) else raw for raw in client.lrange(waiting, 0, -1)]
         took = [raw for raw in took + came if _still_theirs(json.loads(raw))]
-        client.set(_WORKING % session_id, json.dumps({"turn": turn_id, "took": took}), ex=_turn_seconds())
+        # Kept for longer than the turn: when nobody reports a dead run, its turn just runs out.
+        client.set(_WORKING % session_id, json.dumps({"turn": turn_id, "took": took}), ex=2 * _turn_seconds())
         client.ltrim(waiting, len(came), -1)
         break
     return [json.loads(raw)["text"] for raw in took]
@@ -132,6 +128,14 @@ def _working(session_id: str) -> Dict[str, Any]:
     return json.loads(store.recall(_WORKING % session_id) or "{}")
 
 
+def _put_back(client: Any, session_id: str) -> None:
+    """Return the texts of a run that died to the front of the queue. One that ended left none."""
+    took = _working(session_id).get("took")
+    if took:
+        client.lpush(_WAITING % session_id, *reversed(took))
+    client.delete(_WORKING % session_id)
+
+
 def _next(client: Any, session_id: str) -> None:
     """Start the oldest waiting question, unless one is being answered."""
     waiting, running = _WAITING % session_id, _RUNNING % session_id
@@ -139,6 +143,7 @@ def _next(client: Any, session_id: str) -> None:
         turn_id = uuid.uuid4().hex
         if not client.set(running, turn_id, nx=True, ex=_turn_seconds()):
             return  # the turn being answered starts the next one when it ends
+        _put_back(client, session_id)
         raw = client.lpop(waiting)
         if raw is None:
             _end(client, session_id, turn_id)

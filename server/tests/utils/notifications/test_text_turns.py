@@ -31,8 +31,9 @@ class FakeRedis:
     def rpush(self, key, value):
         self.lists.setdefault(key, []).append(value)
 
-    def lpush(self, key, value):
-        self.lists.setdefault(key, []).insert(0, value)
+    def lpush(self, key, *values):
+        for value in values:
+            self.lists.setdefault(key, []).insert(0, value)
 
     def lpop(self, key):
         queue = self.lists.get(key) or []
@@ -269,6 +270,19 @@ def test_a_text_whose_number_is_no_longer_the_askers_is_not_gathered(turns, paus
     turns["owner"] = {"user_id": "u1", "is_enabled": True}
     text_turns.done(SESSION, _turn(turns))
     assert turns["asked"]() == ["first"]  # dropped, not left for the next run
+
+
+def test_a_dead_run_nobody_reported_leaves_its_texts_to_the_next_question(turns, pauses):
+    """Its turn runs out by itself. A second delivery of the task ends before it gathers."""
+    for text in ("first", "second", "third"):
+        _ask(text)
+    text_turns.gather(SESSION, _turn(turns))
+    del turns["redis"].values[text_turns._RUNNING % SESSION]
+
+    _ask("fourth")
+
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third", "fourth"]
 
 
 def test_texts_that_were_answered_are_not_put_back(turns, pauses):
