@@ -106,8 +106,8 @@ def gather(session_id: str, turn_id: Optional[str]) -> List[str]:
         # Kept for longer than the turn: when nobody reports a dead run, its turn just runs out.
         client.set(_WORKING % session_id, json.dumps({"turn": turn_id, "took": took}), ex=2 * _turn_seconds())
         client.ltrim(waiting, len(came), -1)
-        break
-    return [json.loads(raw)["text"] for raw in took]
+        return [json.loads(raw)["text"] for raw in took]
+    return []
 
 
 def kept_waiting(session_id: str) -> bool:
@@ -133,8 +133,11 @@ def _put_back(client: Any, session_id: str) -> None:
     # Not through recall(): it answers "nothing" when Redis fails, and what is kept would be deleted.
     took = json.loads(client.get(_WORKING % session_id) or "{}").get("took")
     if took:
-        client.lpush(_WAITING % session_id, *reversed(took))
-    client.delete(_WORKING % session_id)
+        # Both or neither: put back twice, a text would be answered twice.
+        both = client.pipeline(transaction=True)
+        both.lpush(_WAITING % session_id, *reversed(took))
+        both.delete(_WORKING % session_id)
+        both.execute()
 
 
 def _next(client: Any, session_id: str) -> None:

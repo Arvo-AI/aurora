@@ -53,6 +53,28 @@ class FakeRedis:
     def expire(self, key, seconds):
         return True
 
+    def pipeline(self, transaction):
+        assert transaction
+        return FakeTransaction(self)
+
+
+class FakeTransaction:
+    """Commands that run together when they are executed."""
+
+    def __init__(self, redis):
+        self.redis = redis
+        self.commands = []
+
+    def lpush(self, *args):
+        self.commands.append((self.redis.lpush, args))
+
+    def delete(self, *args):
+        self.commands.append((self.redis.delete, args))
+
+    def execute(self):
+        for command, args in self.commands:
+            command(*args)
+
 
 @pytest.fixture
 def turns(monkeypatch):
@@ -307,6 +329,21 @@ def test_a_redis_that_fails_while_they_are_put_back_leaves_them_for_the_next_que
     _ask("fourth")
     assert turns["asked"]() == ["first", "second"]
     assert text_turns.gather(SESSION, _turn(turns)) == ["third", "fourth"]
+
+
+def test_a_late_run_does_not_answer_texts_that_wait_to_be_put_back(turns, pauses):
+    """Its turn ran out, and the texts it took are the next turn's."""
+    _ask("first")
+    _ask("second")
+    late = _turn(turns)
+    text_turns.gather(SESSION, late)
+    del turns["redis"].values[text_turns._RUNNING % SESSION]
+
+    assert text_turns.gather(SESSION, late) == []
+
+    _ask("third")
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third"]
 
 
 def test_texts_that_were_answered_are_not_put_back(turns, pauses):
