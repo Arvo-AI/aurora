@@ -2125,16 +2125,21 @@ async def _execute_background_chat(
                 logger.exception("[BackgroundChat] Failed to enqueue post-RCA summarization")
                 _update_incident_aurora_status(incident_id, "complete", user_id=user_id)
 
-            # Save durable learnings from this RCA to org memory
-            try:
-                from services.memory.collector import extract_memories_from_session
-                extract_memories_from_session.delay(
-                    session_id=session_id,
-                    user_id=user_id,
-                    access_as=(trigger_metadata or {}).get("access_as"),
-                )
-            except Exception:
-                logger.debug("[BackgroundChat] Memory save enqueue failed")
+            # Durable learnings from this RCA are saved to org memory by the workflow,
+            # which queues the memory collector when it stores the finished
+            # conversation. Queueing it here as well ran two collectors side by
+            # side on one conversation, so this is only for a run that stopped
+            # before that point (a timeout).
+            if not succeeded:
+                try:
+                    from services.memory.collector import extract_memories_from_session
+                    extract_memories_from_session.delay(
+                        session_id=session_id,
+                        user_id=user_id,
+                        access_as=(trigger_metadata or {}).get("access_as"),
+                    )
+                except Exception:
+                    logger.debug("[BackgroundChat] Memory save enqueue failed")
 
         # Fallback: rebuild llm_context_history from UI messages if the save was lost.
         llm_context = _ensure_llm_context_history(session_id, user_id)

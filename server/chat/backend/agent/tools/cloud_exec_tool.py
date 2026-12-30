@@ -3179,7 +3179,11 @@ Security & Compliance
             
         # Soft limit: Log warning for large responses but DON'T block - LLM sees full output
         # Frontend truncation is handled by send_tool_completion() via WebSocket
-        final_response = json.dumps(response, indent=2)
+        # Indentation is for a person reading. In an investigation the reader is the
+        # model, which pays for the whitespace again on every later turn.
+        from chat.backend.agent.rca_switches import TRIMS, investigation_switch
+        _indent = None if investigation_switch(TRIMS) else 2
+        final_response = json.dumps(response, indent=_indent)
         response_tokens = count_tokens(final_response)
         
         # Proactive sizing threshold (token-based only; no row caps)
@@ -3264,7 +3268,7 @@ Security & Compliance
                             response["chat_output"] = filtered_output if isinstance(filtered_output, str) else str(filtered_output)
                             response["data"] = response.get("preview_data")
                             response["final_command"] = projection_cmd
-                            final_response = json.dumps(response, indent=2)
+                            final_response = json.dumps(response, indent=_indent)
                             response_tokens = count_tokens(final_response)
                         else:
                             logger.warning(f"Projection retry command failed (code {filtered_result.returncode}); returning original output.")
@@ -3276,7 +3280,7 @@ Security & Compliance
                             "suggested_command": projection_cmd,
                             "reason": projection_reason
                         }
-                    final_response = json.dumps(response, indent=2)
+                    final_response = json.dumps(response, indent=_indent)
                     response_tokens = count_tokens(final_response)
 
             # If still large or filtering unavailable, attach guidance note
@@ -3285,7 +3289,7 @@ Security & Compliance
                     f"Response is large ({response_tokens} tokens). "
                     "UI may truncate to ~10KB per field. Apply provider projections (e.g., --format/--query) to reduce payload size without limiting rows."
                 )
-                final_response = json.dumps(response, indent=2)
+                final_response = json.dumps(response, indent=_indent)
         except Exception as sizing_error:
             logger.debug(f"Output sizing/ filtering check failed: {sizing_error}")
             

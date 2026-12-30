@@ -111,7 +111,8 @@ def test_a_blocked_monitor_run_is_an_error_and_skips_the_verdict(run):
     assert calls["after_run"] == 0
 
 
-def _slack_question(_fakes, monkeypatch, rca_complete=True, succeeded=True, answer_saved=True, agent_error=None):
+def _slack_question(_fakes, monkeypatch, rca_complete=True, succeeded=True, answer_saved=True, agent_error=None,
+                    trigger_metadata=None):
     """A question from Slack on an incident: what it left, and the reply sent early or not.
     `_fakes`: the `run` fixture, asked for by the test for the fakes it installs."""
     task = importlib.import_module("chat.background.task")
@@ -137,7 +138,7 @@ def _slack_question(_fakes, monkeypatch, rca_complete=True, succeeded=True, answ
 
     left["result"] = asyncio.run(task._execute_background_chat(
         "user-1", "sess-1", "did the certificate expire?", incident_id="inc-1",
-        trigger_metadata={"source": "slack", "channel": "C1", "thread_ts": "1.0"},
+        trigger_metadata=trigger_metadata or {"source": "slack", "channel": "C1", "thread_ts": "1.0"},
         send_notifications=False,  # as send_message_to_aurora starts it
     ))
     return left
@@ -190,3 +191,20 @@ def test_an_answer_counts_only_when_it_was_saved_after_the_question(monkeypatch,
     assert task._answer_saved_this_turn("user-1", "sess-1") is answered
     cursor.fetchone.side_effect = RuntimeError("db down")
     assert task._answer_saved_this_turn("user-1", "sess-1") is False
+
+
+@pytest.mark.parametrize("succeeded, queued", [(True, 0), (False, 1)])
+def test_the_memory_collector_is_queued_here_only_for_a_run_the_workflow_did_not_finish(
+        run, monkeypatch, succeeded, queued):
+    # A finished workflow queues the collector itself when it stores the conversation
+    calls = []
+    monkeypatch.setitem(sys.modules, "services.memory.collector", _module(
+        "services.memory.collector",
+        extract_memories_from_session=SimpleNamespace(delay=lambda **k: calls.append(k))))
+
+    # An investigation someone started by hand: one that timed out is still finalized
+    _slack_question(run, monkeypatch, succeeded=succeeded,
+                    trigger_metadata={"source": "manual", "access_as": "user-2"})
+
+    expected = [{"session_id": "sess-1", "user_id": "user-1", "access_as": "user-2"}] * queued
+    assert calls == expected

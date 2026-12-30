@@ -23,6 +23,9 @@ PASS_THROUGH_CHARS = 40_000
 
 # Outputs above this are truncated before summarization
 MAX_SUMMARIZATION_INPUT_CHARS = 400_000
+# Under a price step, how much of it a summary's input may fill. Nothing has
+# counted this text yet, so its size is only an estimate.
+_SUMMARY_STEP_MARGIN = 0.9
 
 # One tool output is summarized from two places back to back: capture_tool_end
 # (for the stored context history) and cap_tool_output (for what the model
@@ -55,6 +58,54 @@ def _redacted_copy(output: str) -> str:
     except Exception:
         logger.warning("[ToolOutputCap] output redaction unavailable before summarization", exc_info=True)
         return output
+
+
+def _summarization_input_chars(model: str) -> int:
+    """How much of a tool output is given to ``model`` to summarize.
+
+    In an alert investigation with ``RCA_UNDER_PRICE_STEP`` on, no more than
+    fits under the model's price step: one summary of a 400,000-character
+    output otherwise costs as much as the rest of the investigation.
+    """
+    from ..rca_switches import UNDER_PRICE_STEP, investigation_switch
+    from .cache_control import price_step
+    from .tool_result_clearing import DENSE_CHARS_PER_TOKEN
+
+    step = price_step(model)
+    if step is None or not investigation_switch(UNDER_PRICE_STEP):
+        return MAX_SUMMARIZATION_INPUT_CHARS
+    return min(MAX_SUMMARIZATION_INPUT_CHARS, int(step[0] * _SUMMARY_STEP_MARGIN * DENSE_CHARS_PER_TOKEN))
+
+
+def _cut_to(output: str, max_chars: int) -> str:
+    """*output* (the redacted copy) cut to ``max_chars`` for the summarizer.
+
+    At the usual limit the start is kept, which the redaction has covered.
+    Under a smaller one the end is kept too: in a log the newest lines are
+    last. The redaction stops before the end of a very long output, so the end
+    is scanned here; if that fails, the end is left out.
+    """
+    if max_chars >= MAX_SUMMARIZATION_INPUT_CHARS:
+        return output[:max_chars] + "\n\n[Output truncated before summarization]"
+    half = max_chars // 2
+    left_out = len(output) - 2 * half
+    try:
+        end = _redacted_end(output, half)
+    except Exception:
+        logger.warning("[ToolOutputCap] could not scan the end of the output; summarizing its start only", exc_info=True)
+        return output[:half] + f"\n\n[{left_out + half:,} characters left out here before summarization]"
+    return output[:half] + f"\n\n[{left_out:,} characters left out here before summarization]\n\n" + end
+
+
+def _redacted_end(output: str, keep: int) -> str:
+    """The last ``keep`` characters of *output*, redacted when the guardrails are on."""
+    from utils.security.config import config as guardrails_config
+
+    if not guardrails_config.enabled:
+        return output[-keep:]
+    from utils.security.output_redaction import redact_end
+
+    return redact_end(output, keep)
 
 
 def summarize_tool_output_once(
@@ -97,15 +148,13 @@ def summarize_tool_output_once(
 
     # Truncate before summarization if extremely large
     content_to_summarize = output
-    if len(output) > MAX_SUMMARIZATION_INPUT_CHARS:
+    max_chars = _summarization_input_chars(model)
+    if len(output) > max_chars:
         logger.info(
             f"[ToolOutputCap] {tool_name}: truncating from {len(output):,} to "
-            f"{MAX_SUMMARIZATION_INPUT_CHARS:,} chars before summarization"
+            f"{max_chars:,} chars before summarization"
         )
-        content_to_summarize = (
-            output[:MAX_SUMMARIZATION_INPUT_CHARS]
-            + "\n\n[Output truncated before summarization]"
-        )
+        content_to_summarize = _cut_to(output, max_chars)
 
     summary = LLMManager().summarize(
         content_to_summarize,

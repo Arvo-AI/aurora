@@ -10,12 +10,13 @@ from services.graph.memgraph_client import get_memgraph_client
 logger = logging.getLogger(__name__)
 
 
-def write_services(user_id, services):
+def write_services(user_id, services, org_id=None):
     """Batch upsert service nodes into Memgraph.
 
     Args:
         user_id: The user who owns these resources.
         services: List of dicts with keys: name, resource_type, provider, and optional props.
+        org_id: The org the run was started for; the user's org now when not given.
 
     Returns:
         Number of services successfully upserted.
@@ -23,7 +24,7 @@ def write_services(user_id, services):
     if not services:
         return 0
     client = get_memgraph_client()
-    count = client.batch_upsert_services(user_id, services)
+    count = client.batch_upsert_services(user_id, services, org_id)
     logger.info(f"Graph Writer: upserted {count}/{len(services)} services for user {user_id}")
     return count
 

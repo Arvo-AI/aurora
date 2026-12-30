@@ -4,10 +4,12 @@ Context safety-net middleware for LangChain create_agent.
 Primary context management happens upstream — tool outputs are capped/summarized
 before entering the ReAct message list (see utils/tool_output_cap.py).
 
-This middleware provides two functions:
+This middleware provides three functions:
 1. Injects correlated RCA context updates into background sessions, and keeps
    them in place for the rest of the run.
-2. Safety net: if accumulated messages still exceed the model's context window
+2. Clears old tool results before an alert investigation's request reaches its
+   model's price step, when that is switched on (see utils/tool_result_clearing.py).
+3. Safety net: if accumulated messages still exceed the model's context window
    (e.g., 200+ iterations on a 200K model), trims to the most recent messages.
 """
 
@@ -23,6 +25,7 @@ from ..utils.chat_context_manager import ChatContextManager
 from ..utils.message_content import without_signed_thinking
 from utils.cloud.cloud_utils import get_state_context
 from chat.background.context_updates import apply_rca_context_updates
+from ..utils.tool_result_clearing import clearing_for_run
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,9 @@ class ContextSafetyMiddleware(AgentMiddleware):
         # (the update, the message it comes after in each conversation of this run).
         # A routed run has several: the gatherer's, the review, the conclusion.
         self._updates: List[tuple] = []
+        # Decided on the first model call of the run (None: not decided yet).
+        self._clearing = None
+        self._clearing_decided = False
         logger.info(
             f"ContextSafetyMiddleware initialized: model={model_name}, "
             f"max_tokens={self.max_tokens}"
@@ -63,6 +69,19 @@ class ContextSafetyMiddleware(AgentMiddleware):
     @staticmethod
     def _budget(model_name: str) -> int:
         return int(ChatContextManager.get_context_limit(model_name) * _SAFETY_NET_RATIO)
+
+    def _without_old_results(self, request: ModelRequest, state) -> ModelRequest:
+        """``request`` with old tool results cleared, when that is on for this run."""
+        try:
+            if not self._clearing_decided:
+                self._clearing_decided = True
+                self._clearing = clearing_for_run(state, self.model_name, routed=bool(self._per_model))
+            if self._clearing is not None:
+                return request.override(messages=self._clearing.apply(request.messages))
+        except Exception:
+            # Sending the conversation whole is always correct
+            logger.warning("[ContextSafety] Tool result clearing failed; sending everything", exc_info=True)
+        return request
 
     async def awrap_model_call(
         self,
@@ -88,7 +107,10 @@ class ContextSafetyMiddleware(AgentMiddleware):
             except Exception as e:
                 logger.warning(f"[ContextSafety] Failed to append context update: {e}")
 
-        # 2. Safety net — trim if still over budget despite upstream capping.
+        # 2. A long alert investigation stays under its model's price step (off by default).
+        request = self._without_old_results(request, state)
+
+        # 3. Safety net — trim if still over budget despite upstream capping.
         max_tokens = self._per_model.get(id(getattr(request, "model", None)), self.max_tokens)
         estimated_tokens = count_tokens_approximately(request.messages)
         if estimated_tokens <= max_tokens:

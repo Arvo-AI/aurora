@@ -10,6 +10,7 @@ import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from utils.auth.stateless_auth import get_org_id_for_user
 from utils.log_sanitizer import safe_provider, hash_for_log
 from services.discovery.graph_writer import write_services, write_dependencies
 from services.discovery.providers import (
@@ -180,37 +181,8 @@ def _setup_provider_env(provider_name, user_id, credentials):
     return None, credentials
 
 
-def run_discovery_for_user(user_id, connected_providers):
-    """Run discovery, guaranteeing ephemeral credential dirs are removed.
-
-    Wrapper exists so cleanup also runs when the pipeline raises: Azure's
-    AZURE_CONFIG_DIR is a per-call mkdtemp, so an exception on the happy path would
-    otherwise leak one directory per discovery run.
-    """
-    cleanup = []
-    try:
-        return _run_discovery_for_user(user_id, connected_providers, cleanup)
-    finally:
-        for tmpdir in cleanup:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-
-
-def _run_discovery_for_user(user_id, connected_providers, _cleanup_dirs=None):
-    """Run the full 3-phase discovery pipeline for a single user.
-
-    Args:
-        user_id: The user ID.
-        connected_providers: Dict mapping provider name to credentials dict.
-            e.g. {"gcp": {"project_id": "..."}, "aws": {"access_key_id": "..."}}
-
-    Returns:
-        Summary dict with counts, timing, and a ``provider_errors`` key that
-        maps each provider name to its list of error strings. This allows
-        callers to do accurate per-provider failure tracking without guessing
-        from error message text.
-    """
-    start_time = time.time()
-    summary = {
+def _new_summary(user_id):
+    return {
         "user_id": user_id,
         "phase1_nodes": 0,
         "phase1_relationships": 0,
@@ -220,6 +192,50 @@ def _run_discovery_for_user(user_id, connected_providers, _cleanup_dirs=None):
         "errors": [],
         "provider_errors": {},
     }
+
+
+def run_discovery_for_user(user_id, connected_providers, org_id=None):
+    """Run discovery, guaranteeing ephemeral credential dirs are removed.
+
+    Wrapper exists so cleanup also runs when the pipeline raises: Azure's
+    AZURE_CONFIG_DIR is a per-call mkdtemp, so an exception on the happy path would
+    otherwise leak one directory per discovery run.
+    """
+    # What this run finds belongs to the org it started for, even if the user changes org meanwhile
+    started_for, org_id = org_id, get_org_id_for_user(user_id, fresh=True)
+    if not org_id or (started_for and str(started_for) != str(org_id)):
+        # Before anything is discovered. A failed lookup ends here too: written without
+        # an org, the services would take whichever org a later lookup returned.
+        logger.warning("[Discovery] Skipped for user %s: not in the organization the run was started for", user_id)
+        summary = _new_summary(user_id)
+        summary["skipped"] = True
+        summary["errors"].append("The user is not in the organization this run was started for")
+        return summary
+    cleanup = []
+    try:
+        return _run_discovery_for_user(user_id, connected_providers, cleanup, org_id)
+    finally:
+        for tmpdir in cleanup:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _run_discovery_for_user(user_id, connected_providers, _cleanup_dirs=None, org_id=None):
+    """Run the full 3-phase discovery pipeline for a single user.
+
+    Args:
+        user_id: The user ID.
+        connected_providers: Dict mapping provider name to credentials dict.
+            e.g. {"gcp": {"project_id": "..."}, "aws": {"access_key_id": "..."}}
+        org_id: The org the user is in, read by the caller when the run started.
+
+    Returns:
+        Summary dict with counts, timing, and a ``provider_errors`` key that
+        maps each provider name to its list of error strings. This allows
+        callers to do accurate per-provider failure tracking without guessing
+        from error message text.
+    """
+    start_time = time.time()
+    summary = _new_summary(user_id)
 
     # =====================================================================
     # Phase 1: Bulk Asset Discovery (parallel per provider)
@@ -288,7 +304,7 @@ def _run_discovery_for_user(user_id, connected_providers, _cleanup_dirs=None):
                 summary["provider_errors"].setdefault(provider_name, []).append(error_msg)
 
     # Write Phase 1 nodes to Memgraph
-    summary["phase1_nodes"] = write_services(user_id, all_nodes)
+    summary["phase1_nodes"] = write_services(user_id, all_nodes, org_id)
 
     # Write Phase 1 relationships to Memgraph
     if all_phase1_relationships:
@@ -314,7 +330,7 @@ def _run_discovery_for_user(user_id, connected_providers, _cleanup_dirs=None):
             k8s_nodes = k8s_result.get("nodes", [])
             k8s_rels = k8s_result.get("relationships", [])
             if k8s_nodes:
-                summary["phase2_nodes"] += write_services(user_id, k8s_nodes)
+                summary["phase2_nodes"] += write_services(user_id, k8s_nodes, org_id)
                 all_nodes.extend(k8s_nodes)
             if k8s_rels:
                 summary["phase2_relationships"] += write_dependencies(user_id, k8s_rels)

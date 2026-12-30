@@ -5,7 +5,8 @@ Graph API Routes - /api/graph/* endpoints for the infrastructure dependency grap
 import logging
 from flask import Blueprint, request, jsonify
 from utils.auth.rbac_decorators import require_permission
-from services.graph.memgraph_client import get_memgraph_client
+from utils.auth.stateless_auth import get_org_id_from_request
+from services.graph.memgraph_client import HAND_ADDED_PROVIDER, get_memgraph_client
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ def create_service(user_id):
         user_id=user_id,
         name=data["name"],
         resource_type=data.get("resource_type", "external"),
-        provider=data.get("provider", "external"),
+        provider=data.get("provider", HAND_ADDED_PROVIDER),
         display_name=data.get("display_name", data["name"]),
         sub_type=data.get("sub_type", ""),
         criticality=data.get("criticality", "medium"),
@@ -83,6 +84,9 @@ def create_service(user_id):
         cloud_resource_id=data.get("cloud_resource_id", ""),
         vpc_id=data.get("vpc_id", ""),
         metadata=data.get("metadata", {}),
+        added_by_hand=True,
+        # The org this request was authorized for, not whichever the user is in by the time of the write
+        org_id=get_org_id_from_request(),
     )
     return jsonify(result), 201
 

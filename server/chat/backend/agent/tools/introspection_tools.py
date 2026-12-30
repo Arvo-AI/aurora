@@ -107,13 +107,52 @@ class ListIncidentsArgs(BaseModel):
             "resolved (closed by a user), or merged. Omit to list every non-merged incident."
         ),
     )
+    service: Optional[str] = Field(
+        default=None,
+        description="Only incidents on this service: part of the name, any case, matched against the "
+                    "alert's service, the services it affected and its title.",
+    )
+    query: Optional[str] = Field(
+        default=None,
+        description="Only incidents whose title or summary contains this text (any case).",
+    )
     limit: int = Field(default=20, description="Max incidents to return (1–100, default 20).")
     offset: int = Field(default=0, description="Paging offset (>= 0, default 0).")
 
 
+# In an investigation a list of incidents is for finding the relevant one; its
+# full report is one get_incident call away.
+_BRIEF_SUMMARY_CHARS = 300
+_BRIEF_TITLE_CHARS = 200
+_SERVICE_LIST_CAP = 100
+
+
+def _like(text: str) -> str:
+    """``text`` as a LIKE pattern that matches it literally, anywhere."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _trims_on() -> bool:
+    from chat.backend.agent.rca_switches import TRIMS, investigation_switch
+    return investigation_switch(TRIMS)
+
+
+def _clip_title(title: Optional[str]) -> Optional[str]:
+    if not title or len(title) <= _BRIEF_TITLE_CHARS:
+        return title
+    return title[:_BRIEF_TITLE_CHARS].rstrip() + " …"
+
+
+def _brief(summary: Optional[str]) -> Optional[str]:
+    if not summary or len(summary) <= _BRIEF_SUMMARY_CHARS:
+        return summary
+    return summary[:_BRIEF_SUMMARY_CHARS].rstrip() + " … [cut; get_incident returns the full summary]"
+
+
 @introspection_tool
-def list_incidents(status=None, limit=20, offset=0, *, user_id, **_) -> dict:
-    """List Aurora incidents with optional status filter and pagination."""
+def list_incidents(status=None, limit=20, offset=0, service=None, query=None, *, user_id, **_) -> dict:
+    """List Aurora incidents, filtered by status, service or text, with pagination."""
     limit, offset = clamp(limit, 1, 100), max(0, int(offset))
 
     with _cursor(user_id) as (cur, org_id):
@@ -125,6 +164,15 @@ def list_incidents(status=None, limit=20, offset=0, *, user_id, **_) -> dict:
         else:
             # Hide merged by default unless caller explicitly filters for them
             where += " AND i.status != 'merged'"
+        if service and str(service).strip():
+            # Many alerts carry no service field, so the name is also looked for
+            # in the services the incident affected and in its title.
+            where += (" AND (i.alert_service ILIKE %s OR i.alert_title ILIKE %s"
+                      " OR EXISTS (SELECT 1 FROM unnest(i.affected_services) AS s WHERE s ILIKE %s))")
+            params += [_like(str(service).strip())] * 3
+        if query and str(query).strip():
+            where += " AND (i.alert_title ILIKE %s OR i.aurora_summary ILIKE %s)"
+            params += [_like(str(query).strip())] * 2
 
         cur.execute(f"SELECT COUNT(*) FROM incidents i WHERE {where}", tuple(params))
         total = cur.fetchone()[0]
@@ -138,6 +186,15 @@ def list_incidents(status=None, limit=20, offset=0, *, user_id, **_) -> dict:
         )
         rows = cur.fetchall()
 
+    if _trims_on():
+        return {
+            "incidents": [
+                {"id": str(r[0]), "status": r[1], "severity": r[2], "title": _clip_title(r[3]),
+                 "service": r[4], "startedAt": iso_utc(r[8]), "summary": _brief(r[7])}
+                for r in rows
+            ],
+            "total": total,
+        }
     incidents = [
         {
             "id": str(r[0]), "status": r[1], "severity": r[2], "title": r[3],
@@ -258,17 +315,79 @@ class ListServicesArgs(BaseModel):
     provider: Optional[str] = Field(
         default=None, description="Filter by cloud provider (e.g. 'aws', 'gcp')."
     )
+    name: Optional[str] = Field(
+        default=None, description="Only services whose name contains this text (any case)."
+    )
+
+
+def _shown_services(user_id, services) -> list:
+    """Of a user's services in the map, those a run of theirs may be shown.
+
+    What the run may see of the map is the same here as in its prompt: a
+    service reached through a connector the run may use in full, and found
+    for the org the user is in now. The map keeps a service under the user
+    whose discovery found it, and that user can have changed org since. A
+    service written before the map recorded the org is shown; discovery adds
+    the org the next time it finds it.
+    """
+    from services.graph.rca_context import usable_services
+
+    return usable_services(user_id, _of_the_users_org(user_id, services))
+
+
+def _of_the_users_org(user_id, services) -> list:
+    from utils.auth.stateless_auth import get_org_id_for_user
+
+    org_id = get_org_id_for_user(user_id, fresh=True)
+    return [s for s in services if org_id and s.get("org_id") in (None, org_id)]
+
+
+def _shown_nodes(user_id) -> list:
+    from services.graph.memgraph_client import get_memgraph_client
+
+    return _shown_services(user_id, get_memgraph_client().list_services(user_id))
+
+
+def _shown_node(name, shown) -> dict:
+    """The service called ``name`` among those shown, or an error saying there is none.
+
+    Two services can share a name (one in AWS, one in a cluster): the one this
+    run may see is the one meant. A Kubernetes Service is stored as
+    ``svc/<name>`` and an investigation's context gives it as ``<name>``, so
+    that is found too, after a service of exactly that name.
+    """
+    for wanted in (name, f"svc/{name}"):
+        for service in shown:
+            if service.get("name") == wanted:
+                return service
+    raise IntrospectionError(f"Service '{name}' not found in graph.")
 
 
 @introspection_tool
-def list_services(resource_type=None, provider=None, *, user_id, **_) -> dict:
+def list_services(resource_type=None, provider=None, name=None, *, user_id, **_) -> dict:
     """List services in the infrastructure dependency graph."""
     from services.graph.memgraph_client import get_memgraph_client
 
-    services = get_memgraph_client().list_services(
-        user_id, resource_type=resource_type, provider=provider
-    )
-    return {"services": services, "total": len(services)}
+    found = get_memgraph_client().list_services(user_id, resource_type=resource_type, provider=provider)
+    from services.graph.rca_context import usable_services
+
+    # In the user's org: the note below is about connector access only
+    found = _of_the_users_org(user_id, found)
+    services = usable_services(user_id, found)
+    # Counted before the name filter: a count that followed it would spell out a hidden name, one letter per call
+    hidden = len(found) - len(services)
+    if name and str(name).strip():
+        wanted = str(name).strip().lower()
+        services = [s for s in services if wanted in str(s.get("name") or "").lower()]
+    total = len(services)
+    notes = []
+    if total > _SERVICE_LIST_CAP and _trims_on():
+        services = services[:_SERVICE_LIST_CAP]
+        notes.append(f"First {_SERVICE_LIST_CAP} of {total}. Narrow with name, resource_type or provider.")
+    if hidden:
+        # Without this an empty list reads as an empty map
+        notes.append(f"{hidden} more in the map are not listed: this run's access to their connector is limited.")
+    return {"services": services, "total": total, **({"note": " ".join(notes)} if notes else {})}
 
 
 class ServiceImpactArgs(BaseModel):
@@ -282,7 +401,13 @@ def service_impact(name, *, user_id, **_) -> dict:
         raise IntrospectionError("Service name is required.")
     from services.graph.memgraph_client import get_memgraph_client
 
-    return get_memgraph_client().get_impact_radius(user_id, name.strip())
+    shown = _shown_nodes(user_id)
+    node = _shown_node(name.strip(), shown)
+    names = {s.get("name") for s in shown}
+    # By id: by name, the map could start from a namesake this run may not see
+    radius = get_memgraph_client().get_impact_radius(user_id, node["id"])
+    impact = {level: [n for n in listed if n in names] for level, listed in radius["impact"].items()}
+    return {**radius, "service": name.strip(), "impact": impact, "total_affected": sum(map(len, impact.values()))}
 
 
 class GraphGetServiceArgs(BaseModel):
@@ -296,9 +421,14 @@ def graph_get_service(name, *, user_id, **_) -> dict:
         raise IntrospectionError("Service name is required.")
     from services.graph.memgraph_client import get_memgraph_client
 
-    service = get_memgraph_client().get_service(user_id, name.strip())
+    shown = _shown_nodes(user_id)
+    node = _shown_node(name.strip(), shown)
+    service = get_memgraph_client().get_service(user_id, node["name"], service_id=node["id"])
     if not service:
         raise IntrospectionError(f"Service '{name}' not found in graph.")
+    names = {s.get("name") for s in shown}
+    for side in ("upstream", "downstream"):
+        service[side] = [link for link in service.get(side) or [] if link.get("name") in names]
     return service
 
 

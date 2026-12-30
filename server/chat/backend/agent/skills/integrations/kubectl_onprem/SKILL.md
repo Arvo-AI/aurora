@@ -23,7 +23,7 @@ metadata:
 ## Overview
 On-prem Kubernetes cluster integration for running kubectl commands on connected clusters. Commands are either relayed through the Aurora agent installed on the cluster, or executed directly using uploaded kubeconfig credentials.
 
-**IMPORTANT:** Always call `get_connected_clusters` first to discover available clusters and their `cluster_id` before running any kubectl commands.
+**IMPORTANT:** You need a `cluster_id` before running any kubectl command. When your instructions list the connected clusters (CONNECTED KUBERNETES CLUSTERS), use the `cluster_id` values given there. Otherwise call `get_connected_clusters` first.
 
 **Note:** For cloud-managed clusters (GCP GKE, AWS EKS, Azure AKS), use `terminal_exec` with kubectl commands instead.
 
@@ -31,7 +31,7 @@ On-prem Kubernetes cluster integration for running kubectl commands on connected
 
 ### Tool: get_connected_clusters
 
-Discover available on-prem clusters. Call this before using `on_prem_kubectl`.
+Discover available on-prem clusters. Call this before using `on_prem_kubectl`, unless your instructions already list the connected clusters.
 
 **Usage:**
 `get_connected_clusters()`
@@ -49,7 +49,7 @@ Specify the cluster using the `cluster_id` returned by `get_connected_clusters`.
 
 ### RCA Investigation Flow
 
-1. Discover available clusters:
+1. Discover available clusters, unless your instructions already list them:
    `get_connected_clusters()`
 2. List pods and check status:
    `on_prem_kubectl(cluster_id='ID', command='get pods -n NAMESPACE')`

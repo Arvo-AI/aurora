@@ -110,6 +110,40 @@ def _extract_rail_text_from_payload(payload: Dict[str, Any]) -> str:
     return combined[:3000]
 
 
+_SOURCE_HEADING = "# ROOT CAUSE ANALYSIS REQUIRED - "
+_ALERT_HEADING = "## ALERT: "
+_INFRASTRUCTURE_HEADING = "## CONNECTED INFRASTRUCTURE:"
+_PAYLOAD_OPEN = "<alert_payload>"
+_PAYLOAD_CLOSE = "</alert_payload>"
+
+
+def alert_source(prompt: str) -> str:
+    """The provider that sent the alert (``grafana``), read back out of a prompt ``build_rca_prompt`` made."""
+    first_line = (prompt or "").partition("\n")[0]
+    if not (first_line.startswith(_SOURCE_HEADING) and first_line.endswith(" ALERT")):
+        return ""
+    return first_line[len(_SOURCE_HEADING):-len(" ALERT")].strip().lower()
+
+
+def alert_title_and_payload(prompt: str) -> Optional[tuple[str, Any]]:
+    """The alert's title and payload, read back out of a prompt ``build_rca_prompt`` made.
+
+    The payload is the parsed object, or its text when it was cut short. None
+    for any other text. The rest of the prompt (the source, the connected
+    tools) says nothing about what the alert is on.
+    """
+    _, heading, rest = (prompt or "").partition(_ALERT_HEADING)
+    title, infrastructure, rest = rest.partition("\n\n" + _INFRASTRUCTURE_HEADING)
+    _, opened, rest = rest.partition(_PAYLOAD_OPEN + "\n")
+    payload_text, closed, _ = rest.rpartition("\n" + _PAYLOAD_CLOSE)
+    if not (heading and infrastructure and opened and closed):
+        return None
+    try:
+        return title, json.loads(payload_text)
+    except ValueError:
+        return title, payload_text
+
+
 def build_rca_prompt(
     source: str,
     title: str,
@@ -165,17 +199,17 @@ def build_rca_prompt(
         truncation_note = ""
 
     prompt_parts = [
-        f"# ROOT CAUSE ANALYSIS REQUIRED - {source.upper()} ALERT",
+        f"{_SOURCE_HEADING}{source.upper()} ALERT",
         "",
-        f"## ALERT: {title}",
+        f"{_ALERT_HEADING}{title}",
         "",
-        "## CONNECTED INFRASTRUCTURE:",
+        _INFRASTRUCTURE_HEADING,
         f"You have access to: {', '.join(providers) if providers else 'No cloud/monitoring providers connected'}",
         "",
         "## WEBHOOK PAYLOAD:",
-        truncation_note + "<alert_payload>",
+        truncation_note + _PAYLOAD_OPEN,
         json_content,
-        "</alert_payload>",
+        _PAYLOAD_CLOSE,
     ]
 
     prompt = "\n".join(prompt_parts)

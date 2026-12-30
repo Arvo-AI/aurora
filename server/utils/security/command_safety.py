@@ -258,15 +258,17 @@ def check_command_safety(
         )
         return _fail_verdict("missing user context")
 
-    prompt = _USER_PROMPT.format(
-        payload=json.dumps(
-            {"user_message": user_message, "tool_name": tool_name, "command": command},
-            ensure_ascii=False,
-        )
+    payload = json.dumps(
+        {"user_message": user_message, "tool_name": tool_name, "command": command},
+        ensure_ascii=False,
     )
+    prompt = _USER_PROMPT.format(payload=payload)
+    # Up to the end of the user's message the prompt is the same for every
+    # command of one conversation.
+    shared = prompt.index(payload) + len('{"user_message": ' + json.dumps(user_message, ensure_ascii=False))
 
     try:
-        verdict = _call_llm(prompt, user_id, session_id)
+        verdict = _call_llm(prompt, user_id, session_id, shared_chars=shared)
         if verdict.conclusion:
             logger.warning(
                 "[CommandSafety] BLOCKED user=%s session=%s tool=%s cmd_fp=%s",
@@ -304,11 +306,10 @@ def _fail_verdict(detail: str) -> SafetyVerdict:
     return SafetyVerdict(observation="error", thought=thought, conclusion=True)
 
 
-@lru_cache(maxsize=1)
-def _create_safety_llm():
-    """Build the structured-output LLM once and cache it.
+def _safety_model() -> str:
+    """The model that judges commands.
 
-    Model selection (first match wins):
+    First match wins:
     1. ``GUARDRAILS_LLM_MODEL`` - explicit override from config.
     2. ``google/gemini-2.5-flash-lite`` when ``LLM_PROVIDER_MODE=openrouter`` -
        the safety judge runs on every user message, so the default points at
@@ -317,15 +318,20 @@ def _create_safety_llm():
     3. ``ModelConfig.MAIN_MODEL`` - fall back to whatever the chat agent uses.
     """
     from chat.backend.agent.llm import ModelConfig
-    from chat.backend.agent.providers import create_chat_model
 
     if config.llm_model:
-        model = config.llm_model
-    elif os.getenv("LLM_PROVIDER_MODE", "").lower() == "openrouter":
-        model = "google/gemini-2.5-flash-lite"
-    else:
-        model = ModelConfig.MAIN_MODEL
+        return config.llm_model
+    if os.getenv("LLM_PROVIDER_MODE", "").lower() == "openrouter":
+        return "google/gemini-2.5-flash-lite"
+    return ModelConfig.MAIN_MODEL
 
+
+@lru_cache(maxsize=1)
+def _create_safety_llm():
+    """Build the structured-output LLM once and cache it."""
+    from chat.backend.agent.providers import create_chat_model
+
+    model = _safety_model()
     base = create_chat_model(
         model,
         temperature=0.0,
@@ -342,17 +348,55 @@ def _create_safety_llm():
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="safety-llm")
 
 
-def _call_llm(prompt: str, user_id: Optional[str], session_id: Optional[str]) -> SafetyVerdict:
+@lru_cache(maxsize=1)
+def _served_by_bedrock() -> bool:
+    """Whether the judge's model is one whose prompt Bedrock caches where a request marks it."""
+    try:
+        from chat.backend.agent.providers import get_registry
+        from chat.backend.agent.utils.cache_control import CACHE_STYLE_BEDROCK, resolve_cache_style
+
+        model = _safety_model()
+        provider = get_registry().get_provider_for_model(model, mode=os.getenv("LLM_PROVIDER_MODE"))
+        return resolve_cache_style(provider, model) == CACHE_STYLE_BEDROCK
+    except Exception:
+        logger.warning("[CommandSafety] could not set up prompt caching; judging without", exc_info=True)
+        return False
+
+
+def _cache_marked(messages: list, shared_chars: int) -> list:
+    """*messages* with Bedrock cache points after the instructions and after the user's message.
+
+    An investigation has some twenty commands judged against one alert, each
+    re-sending the instructions and the alert in full. The text the model reads
+    is unchanged: the points only mark where a stored copy may be used.
+    """
+    from chat.backend.agent.utils.cache_control import BEDROCK_CACHE_POINT
+
+    system, prompt = messages[0]["content"], messages[1]["content"]
+    return [
+        {"role": "system", "content": [{"type": "text", "text": system}, dict(BEDROCK_CACHE_POINT)]},
+        {"role": "user", "content": [
+            {"type": "text", "text": prompt[:shared_chars]},
+            dict(BEDROCK_CACHE_POINT),
+            {"type": "text", "text": prompt[shared_chars:]},
+        ]},
+    ]
+
+
+def _call_llm(
+    prompt: str, user_id: Optional[str], session_id: Optional[str], shared_chars: int = 0,
+) -> SafetyVerdict:
     llm = _create_safety_llm()
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": prompt},
     ]
+    sent = _cache_marked(messages, shared_chars) if 0 < shared_chars < len(prompt) and _served_by_bedrock() else messages
 
     start = time.time()
     error_msg = None
     try:
-        future = _executor.submit(llm.invoke, messages)
+        future = _executor.submit(llm.invoke, sent)
         result = future.result(timeout=guardrails_llm_timeout_seconds())
     except Exception as e:
         error_msg = str(e)

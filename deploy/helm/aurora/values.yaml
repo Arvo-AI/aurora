@@ -440,6 +440,15 @@ config:
   # read-only sub-agents. Set RCA_ORCHESTRATOR_MODEL and RCA_SUBAGENT_MODEL
   # when enabling.
   ORCHESTRATOR_ENABLED: "false"
+  # Leave out of each alert investigation what it never uses (fewer tokens per turn).
+  RCA_TRIMS: "true"
+  # Past incidents and memories for the alert's services in place of the whole
+  # memory index, read from the service map and Postgres when it starts.
+  RCA_GRAPH_CONTEXT: "true"
+  # Keep the model calls of an alert investigation under the prompt size at which
+  # its model is billed at a multiple of its rate (Haiku 5.5: 100,000 tokens).
+  # Results are not cleared in routed runs or orchestrator sub-agents.
+  RCA_UNDER_PRICE_STEP: "true"
   # Infrastructure visualization LLM extraction (disabled for cost; see cost-optimization design doc).
   VISUALIZATION_ENABLED: "false"
   # * Only when ORCHESTRATOR_ENABLED=true — triage + synthesis brain.
