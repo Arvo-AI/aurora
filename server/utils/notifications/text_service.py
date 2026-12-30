@@ -238,7 +238,12 @@ def reply_text(answer: Any, session_id: Any = None) -> str:
 
     An answer that had to be cut says where the rest is: its chat, *session_id*.
     """
-    lines = [_plain(line) for line in str(answer or "").splitlines() if not _FENCE.match(line)]
+    lines, in_code = [], False
+    for line in str(answer or "").splitlines():
+        if _FENCE.match(line):
+            in_code = not in_code
+        else:
+            lines.append(line.rstrip() if in_code else _plain(line))  # code is sent as it stands
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if len(text) <= MAX_REPLY_CHARS:
         return text

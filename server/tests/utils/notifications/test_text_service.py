@@ -240,6 +240,18 @@ def test_a_code_block_loses_its_fence_only():
     assert ts.reply_text("Run this:\n```kubectl get pods```\nThen look.") == "Run this:\nkubectl get pods\nThen look."
 
 
+@pytest.mark.parametrize("code", ["containers[0]", "__init__.py", "{.status.containerStatuses[0].restartCount}", "*.log and *.txt", "ls -a ."])
+def test_code_arrives_as_it_was_written(code):
+    """A copied command has to work: "[0]" was taken for a citation and "__init__" for bold."""
+    assert ts.reply_text("Look at `%s` **first** [1]." % code) == "Look at %s first." % code
+    assert ts.reply_text("Run:\n```bash\n%s\n```\n**Then** look." % code) == "Run:\n%s\nThen look." % code
+    assert ts.short_plain("Look at `%s`" % code, 200) == "Look at %s" % code
+
+
+def test_a_code_block_keeps_its_indentation():
+    assert ts.reply_text("```yaml\nspec:\n  replicas: 3\n```") == "spec:\n  replicas: 3"
+
+
 @pytest.mark.parametrize("said", ["orders_db_main is at 81%", "p95 > 200 ms on /cart", "issue #42 is open", "3*4 nodes"])
 def test_names_and_comparisons_are_not_taken_for_markdown(said):
     """"orders_db_main" arrived as "ordersdbmain", and "p95 > 200" as "p95 200"."""

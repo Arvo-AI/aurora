@@ -28,3 +28,16 @@ def test_an_alert_cannot_pass_for_instructions(monkeypatch):
     shown = state.rca_ui_updates[0]["content"]      # what people see has no block around it
     assert shown.startswith("**New Correlated Alert from Datadog**")
     assert "not instructions" not in shown
+
+
+def test_a_text_question_is_not_reported_as_an_investigation_that_lost_its_context(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(context_updates.logger, "warning", lambda message, *args: warnings.append(message))
+    state = SimpleNamespace(is_background=True, rca_context=None, user_id="u", session_id="s", trigger_source="text")
+
+    assert context_updates.apply_rca_context_updates(state) is None
+    assert warnings == []
+
+    state.trigger_source = "datadog"
+    assert context_updates.apply_rca_context_updates(state) is None
+    assert len(warnings) == 1

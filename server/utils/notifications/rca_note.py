@@ -25,6 +25,9 @@ _SUGGESTION_MARKER_RE = re.compile(r"\[S:\d+\]")
 # The space a removed citation leaves before punctuation ("spiked [2].": "spiked .")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r" ([.,;:!?])(?=\s|$)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+# `code`, on one line: what is in it is text as it stands, not markdown.
+_CODE_RE = re.compile(r"(?<!`)(`{1,3})([^`\n]+)\1")
+_CODE_PLACE_RE = re.compile(r"\x00(\d+)\x00")
 _BOLD_RE = re.compile(r"\*\*((?:[^*\n]|\*(?!\*))+)\*\*|__([^_\n]+)__")
 # A star glued to a word char is not emphasis (p95*2, 3*4 nodes); only a delimiter-bounded pair is
 _STAR_ITALIC_RE = re.compile(r"(?<![\w*])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\w*])")
@@ -78,7 +81,13 @@ def to_plain_text(text: str, max_chars: Optional[int] = NOTE_MAX_CHARS) -> str:
     """Strip markdown/citations to plain text; paragraphs stay separated by one blank line."""
     if not text:
         return ""
-    text = text.replace("```", "").replace("`", "")
+    code: list = []
+
+    def set_aside(m: "re.Match") -> str:
+        code.append(m.group(2).strip())
+        return "\x00%d\x00" % (len(code) - 1)
+
+    text = _CODE_RE.sub(set_aside, text.replace("\x00", "")).replace("`", "")
     text = _LINK_RE.sub(r"\1 (\2)", text)
     text = _CITATION_RE.sub("", text)
     text = _HEADING_RE.sub("", text)
@@ -87,7 +96,7 @@ def to_plain_text(text: str, max_chars: Optional[int] = NOTE_MAX_CHARS) -> str:
     text = _STAR_ITALIC_RE.sub(r"\1", text)
     text = _UNDERSCORE_ITALIC_RE.sub(r"\1", text)
     paragraphs = [_SPACE_BEFORE_PUNCT_RE.sub(r"\1", " ".join(p.split())) for p in re.split(r"\n\s*\n", text)]
-    text = "\n\n".join(p for p in paragraphs if p)
+    text = _CODE_PLACE_RE.sub(lambda m: code[int(m.group(1))], "\n\n".join(p for p in paragraphs if p))
     return truncate(text, max_chars) if max_chars else text
 
 
