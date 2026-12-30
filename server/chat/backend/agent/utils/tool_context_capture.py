@@ -37,6 +37,7 @@ from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
 from chat.backend.agent.utils.tool_call_history import OUTPUT_EXCERPT_MAX_CHARS
 from utils.text.text_utils import truncate
+from services.memory.saved_text import is_personal_result, saved_input, saved_output
 # Import langchain components - direct imports for LangChain 1.2.6+
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
@@ -120,7 +121,7 @@ class ToolContextCapture:
         """
         if not self._persist_steps:
             return None
-        args = (tool_name, tool_call_id, _capped_input_json(tool_input), datetime.now(timezone.utc))
+        args = (tool_name, tool_call_id, _capped_input_json(saved_input(tool_name, tool_input)), datetime.now(timezone.utc))
         if self.incident_id:
             return self._insert_step(*args)
         return _STEP_WRITER.submit(self._insert_step, *args)
@@ -335,9 +336,10 @@ class ToolContextCapture:
                 logger.debug("tool_history append failed", exc_info=True)
         run_id = tool_info.get("run_id")  # Get the run_id from the tool info
         
-        self._record_step_end(tool_info.get("step_id"), output, is_error)
+        # The status comes from the real output; a personal note's text is not recorded.
+        self._record_step_end(tool_info.get("step_id"), saved_output(tool_name, tool_input, output, tool_name), is_err_bool)
         
-        logger.debug(f"Tool info: {tool_name}, input: {tool_input}, run_id: {run_id}")
+        logger.debug(f"Tool info: {tool_name}, run_id: {run_id}")
         
         # Create the tool call message (for agent flow)
         tool_call_msg = AIMessage(
@@ -363,7 +365,7 @@ class ToolContextCapture:
         
         # Store summarized content separately - DON'T create InternalToolMessage for agent flow
         content_tokens = count_tokens(original_content)
-        if content_tokens > SUMMARIZATION_THRESHOLD_TOKENS:
+        if content_tokens > SUMMARIZATION_THRESHOLD_TOKENS and not is_personal_result(original_content, tool_name):
             logger.info(f" Tool output length {content_tokens} tokens exceeds {SUMMARIZATION_THRESHOLD_TOKENS} token threshold, summarizing for LLM context")
             try:
                 # cap_tool_output summarizes this same output right after, for the
@@ -376,7 +378,6 @@ class ToolContextCapture:
                 summarized_content = summary + '\n\n[Summarized from longer output]'
                 summary_tokens = count_tokens(summarized_content)
                 logger.debug(f" SUMMARIZATION CREATED: {content_tokens} -> {summary_tokens} tokens")
-                logger.debug(f" SUMMARY CONTENT: {summarized_content[:200]}...")
                 
                 self._store_summarized_result(
                     tool_call_id,
@@ -409,7 +410,8 @@ class ToolContextCapture:
         # This ensures proper matching in workflow._associate_tool_calls_with_output
         tool_result_msg = ToolMessage(
             content=original_content,
-            tool_call_id=tool_call_id  # Must use tool_call_id for proper UI association
+            tool_call_id=tool_call_id,  # Must use tool_call_id for proper UI association
+            name=tool_name,  # whose output this is, for what is saved of it
         )
         
         # DEBUG: Verify tool_call_id is correct immediately after creation
@@ -434,7 +436,7 @@ class ToolContextCapture:
         # The with_completion_notification wrapper needs to access this entry for matching
         # The wrapper will mark it as 'completed' and then the cleanup happens there
         # This prevents the race condition where tool is removed before wrapper can process it
-        logger.debug(f"Current tool calls: {self.current_tool_calls} and tool_call_id: {tool_call_id}")
+        logger.debug("Current tool calls: %d, tool_call_id: %s", len(self.current_tool_calls), tool_call_id)
         with self.lock: # Use lock for concurrent access
             if tool_call_id in self.current_tool_calls:
                 tool_signature = self.current_tool_calls[tool_call_id]['signature']
@@ -515,7 +517,6 @@ class ToolContextCapture:
             if is_internal:
                 internal_messages.append(msg)
                 logger.debug(f"INTERNAL MESSAGE DETECTED: {msg_type} - FILTERING OUT FROM WEBSOCKET")
-                logger.debug(f"Internal message content preview: {msg.content[:100]}...")
             else:
                 external_messages.append(msg)
                 logger.debug(f"External message: {msg_type} - will go to WebSocket")
@@ -586,9 +587,12 @@ class ToolContextCapture:
                     "input": tool_input
                 }
                 
+                # A personal call's note is in its input, and this result can
+                # end up saved under another call's id: it keeps neither.
                 tool_result_msg = ToolMessage(
-                    content=json.dumps(cancellation_result),
-                    tool_call_id=call_id
+                    content=saved_output(tool_name, tool_input, json.dumps(cancellation_result), tool_name),
+                    tool_call_id=call_id,
+                    name=tool_name,
                 )
                 
                 # Add both messages to external_messages

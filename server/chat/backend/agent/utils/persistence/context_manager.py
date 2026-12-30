@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional
 from .redis_cache import RedisCache
 from .async_save_queue import AsyncSaveQueue
 from chat.backend.agent.utils.llm_context_manager import LLMContextManager
+from services.memory.saved_text import saved_history
 from utils.security.config import config as _guardrails_config
 from utils.security.output_redaction import redact as _redact
 from utils.security.audit_events import emit_redaction_event as _emit_redaction
@@ -149,7 +150,10 @@ class ContextManager:
             processed_messages = self._redact_tool_messages(
                 processed_messages, user_id=user_id, session_id=session_id,
             )
-            serialized_messages = [LLMContextManager.serialize_message(msg) for msg in processed_messages]
+            # A personal note's text is not stored with the chat's model context.
+            serialized_messages = saved_history(
+                [LLMContextManager.serialize_message(msg) for msg in processed_messages]
+            )
             
             with db_pool.get_user_connection() as conn:
                 cursor = conn.cursor()
@@ -188,6 +192,7 @@ class ContextManager:
                 processed.append(ToolMessage(
                     content=summarized_data['summarized_output'],
                     tool_call_id=msg.tool_call_id,
+                    name=getattr(msg, 'name', None),
                 ))
             else:
                 processed.append(msg)

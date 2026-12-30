@@ -143,6 +143,14 @@ def build_prompt_segments(
         except Exception:
             logging.exception("Failed to build memory index for prompt")
             memory_context = ""
+        # The asker's own notes: only in a chat they started themselves.
+        try:
+            from services.memory.personal import build_personal_memory, personal_owner
+            if not is_background and personal_owner(user_id):
+                personal_memory = build_personal_memory(user_id)
+                memory_context = "\n\n".join(p for p in (memory_context, personal_memory) if p)
+        except Exception:
+            logging.exception("Failed to build personal memory for prompt")
 
     # Build org-level command policy segment
     security_policy = ""

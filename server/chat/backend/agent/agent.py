@@ -1003,7 +1003,7 @@ class Agent:
                             elif isinstance(part, str):
                                 text_parts.append(part)
                         current_query = ' '.join(text_parts)
-                        logging.info(f"Extracted text from multimodal message: {current_query}")
+                        logging.info("Extracted text from multimodal message: %d characters", len(current_query))
                 elif isinstance(state.messages[-1], dict):
                     current_query = state.messages[-1].get("content", "")
                 else:
@@ -1129,7 +1129,7 @@ class Agent:
                                         token_count += 1
                                         # Log first few tokens for debugging
                                         if token_count <= 5:
-                                            logging.info(f"Streaming token #{token_count}: '{chunk_obj.content}'")
+                                            logging.info("Streaming token #%d: %d characters", token_count, len(chunk_obj.content))
 
                                 # Handle tool call events
                                 elif event_type == "on_chat_model_end":

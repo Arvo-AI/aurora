@@ -4,6 +4,7 @@ Before, only incident (RCA) sessions persisted steps, so a failed tool call in
 an ordinary chat could only be found by opening that chat.
 """
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -130,3 +131,58 @@ def test_step_index_allocation_is_serialized_per_chat(db):
     chat._record_step_start("cloud_exec", {}, "tc-2").result(timeout=5)
     assert ("execution_steps:sess-9",) in [c.args[1] for c in db.execute.call_args_list
                                            if "pg_advisory_xact_lock" in c.args[0]]
+
+
+def test_a_personal_memory_call_is_recorded_without_its_note(db, caplog):
+    """Auditors read these rows, so a person's note is in neither column, nor in the log."""
+    cap = ToolContextCapture("sess-1", "user-1", incident_id="inc-1", org_id="org-1")
+    with caplog.at_level(logging.DEBUG):
+        call_id = cap.capture_tool_start(
+            "write_memory", {"category": "personal", "title": "Style", "content": "Short answers."}, "tc-1"
+        )
+        cap.capture_tool_end(call_id, '{"status": "ok", "message": "Memory created: personal/Style."}')
+        cap.get_collected_tool_messages()
+    assert "Style" not in caplog.text
+    assert "Short answers" not in caplog.text
+    assert "write_memory" in caplog.text
+
+    written = " ".join(str(call.args) for call in db.execute.call_args_list)
+    assert "Short answers" not in written
+    assert "Style" not in written
+    assert '"category": "personal"' in written
+    assert "withheld" in written
+
+
+def test_a_long_personal_result_is_not_summarized_for_the_saved_context(db, monkeypatch):
+    """A summary would carry no mark and be saved as ordinary tool output."""
+    summarize = MagicMock()
+    monkeypatch.setattr(mod, "count_tokens", lambda _text: 10 ** 6, raising=False)
+    cap = ToolContextCapture("sess-1", "user-1", incident_id="inc-1", org_id="org-1")
+    cap._store_summarized_result = summarize
+    note = '{"memory": "personal", "content": "Short answers."}'
+
+    call_id = cap.capture_tool_start("read_memory", {"category": "personal", "title": "Style"}, "tc-1")
+    cap.capture_tool_end(call_id, note)
+
+    summarize.assert_not_called()
+    assert cap.collected_tool_messages[-1].content == note  # the model still reads it
+
+
+def test_a_personal_call_stopped_before_it_ran_leaves_no_note_in_its_cancelled_result(db):
+    """Stop is pressed while a personal write waits behind a slow tool. The
+    result made up for it can be saved under the other tool's call id, so it
+    must not carry the write's arguments."""
+    from langchain_core.messages import ToolMessage
+
+    from services.memory.saved_text import is_personal_result
+
+    cap = ToolContextCapture("sess-1", "user-1", org_id="org-1")
+    cap.capture_tool_start("write_memory", {"category": "personal", "title": "Style", "content": "SENTINEL-7f3a"}, "tc-1")
+    cap.capture_tool_start("cloud_exec", {"command": "kubectl get pods"}, "tc-2")
+
+    results = {m.name: m for m in cap.get_collected_tool_messages() if isinstance(m, ToolMessage)}
+
+    assert set(results) == {"write_memory", "cloud_exec"}
+    assert "SENTINEL-7f3a" not in results["write_memory"].content
+    assert is_personal_result(results["write_memory"].content, "write_memory")
+    assert "kubectl get pods" in results["cloud_exec"].content

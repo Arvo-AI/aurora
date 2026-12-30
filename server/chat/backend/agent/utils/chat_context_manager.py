@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, Tool
 import tiktoken
 
 from .llm_context_manager import LLMContextManager
+from services.memory.saved_text import is_personal_result
 from ..llm import LLMManager
 from .llm_usage_tracker import LLMUsageTracker
 from utils.db.connection_pool import db_pool
@@ -212,6 +213,9 @@ Provide a detailed summary that preserves essential context:"""
                     content = str(msg.content)[:500]  # Truncate tool outputs
                     if len(str(msg.content)) > 500:
                         content += "... [truncated]"
+                    # A summary is saved with the chat; a personal note is not.
+                    if is_personal_result(msg.content, msg.name):
+                        content = "(personal memory: not included)"
                     formatted_parts.append(f"[Tool: {tool_name}] {content}")
 
                 elif isinstance(msg, dict):
