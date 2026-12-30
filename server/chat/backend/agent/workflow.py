@@ -1798,6 +1798,8 @@ class Workflow:
                             "update_count": update.get("update_count", 1),
                             "source": update.get("source", "pagerduty"),
                             "injected_at": injected_at,
+                            # What tells a later save that these are in the chat already.
+                            "update_ids": update.get("update_ids") or [],
                         }),
                         "output": redacted_content,
                         "status": "completed",
@@ -1913,7 +1915,10 @@ class Workflow:
                     if not (isinstance(m, dict) and m.get('_streaming'))
                 ]
 
-                to_append = list(turn_ui_messages)
+                # An alert this run read may be in the chat already: another run's
+                # end saves what was read and not yet saved.
+                from chat.background.context_updates import cards_not_in_chat
+                to_append = cards_not_in_chat(existing, list(turn_ui_messages))
                 if (
                     to_append
                     and existing

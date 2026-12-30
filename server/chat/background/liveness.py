@@ -132,12 +132,31 @@ class _Watchdog:
             logger.error("%s interrupted the blocked call through the soft time limit", _LOG)
 
 
+def _vouch(session_id: str, user_id: str, turn: Optional[str]) -> None:
+    """One beat: the worker running this session, and this turn of it, is alive."""
+    try:
+        touch_session(session_id, user_id)
+    except Exception:
+        # One missed beat is harmless; the sweep allows several.
+        logger.warning("%s could not refresh session %s", _LOG, session_id, exc_info=True)
+    if not turn:
+        return
+    # A queued question's turn is vouched for as its session is: the session can
+    # read as finished while this run still answers.
+    try:
+        from utils.notifications import text_turns
+        text_turns.renew(session_id, turn)
+    except Exception:
+        logger.warning("%s could not renew the turn of session %s", _LOG, session_id, exc_info=True)
+
+
 def _beat_until_stopped(
     session_id: Optional[str],
     user_id: Optional[str],
     interval: float,
     stop: threading.Event,
     watchdog: Optional[_Watchdog],
+    turn: Optional[str] = None,
 ) -> None:
     # The first beat is immediate: a task that waited in the queue starts with a
     # session that already looks stale.
@@ -149,11 +168,7 @@ def _beat_until_stopped(
                 logger.warning("%s stall check failed", _LOG, exc_info=True)
         # A watchdog that gave up stops vouching, so the sweep sees a dead worker.
         if session_id and user_id and not (watchdog is not None and watchdog.gave_up):
-            try:
-                touch_session(session_id, user_id)
-            except Exception:
-                # One missed beat is harmless; the sweep allows several.
-                logger.warning("%s could not refresh session %s", _LOG, session_id, exc_info=True)
+            _vouch(session_id, user_id, turn)
         if stop.wait(interval):
             return
 
@@ -164,6 +179,7 @@ def session_heartbeat(
     user_id: Optional[str],
     interval: float = HEARTBEAT_INTERVAL_SECONDS,
     watchdog: Optional[_Watchdog] = None,
+    turn: Optional[str] = None,
 ) -> Iterator[None]:
     """Beat (and watch, given a watchdog) for the duration of the ``with`` block.
 
@@ -181,7 +197,7 @@ def session_heartbeat(
         args=(
             str(session_id) if has_session else None,
             str(user_id) if has_session else None,
-            interval, stop, watchdog,
+            interval, stop, watchdog, turn,
         ),
         name=f"session-heartbeat-{str(session_id)[:8]}",
         daemon=True,
@@ -202,8 +218,12 @@ def run_watched(
     *,
     interval: float = HEARTBEAT_INTERVAL_SECONDS,
     idle_seconds: Optional[float] = None,
+    turn: Optional[str] = None,
 ) -> Any:
     """``asyncio.run(coro)`` under the heartbeat and the stall watchdog.
+
+    *turn*: the run's turn in its conversation's queue of questions, if it has
+    one (``utils.notifications.text_turns``); each beat renews it.
 
     Raises :class:`InvestigationStalled` when the watchdog stopped the run, so
     the caller's normal error path fails the session and tells the user.
@@ -217,7 +237,7 @@ def run_watched(
     # asyncio.run copies this context into the task, and tool threads copy it on.
     token = set_tracker(tracker)
     try:
-        with session_heartbeat(session_id, user_id, interval=interval, watchdog=watchdog):
+        with session_heartbeat(session_id, user_id, interval=interval, watchdog=watchdog, turn=turn):
             try:
                 return asyncio.run(watchdog.watch(coro))
             except (Exception, asyncio.CancelledError) as exc:

@@ -23,8 +23,7 @@ from routes.slack.slack_events_helpers import (
     mention_bot_ids,
     strip_bot_mentions,
     describe_slack_sender,
-    classify_slack_sender,
-    org_allows_unregistered_slack,
+    admit_slack_sender,
     aurora_user_for_slack_sender,
 )
 from utils.secrets.secret_ref_utils import get_user_token_data
@@ -231,18 +230,7 @@ def process_event_callback(data: dict) -> None:
                     if not client:
                         logger.error("Failed to create Slack client for workspace %s", sanitize(team_id))
                     else:
-                        # Read the toggle only when this person has no account to run as.
-                        allow_unregistered = False
-                        if not sender["matched_user_id"] and not sender["installer_user_id"]:
-                            if sender["member"] and sender["org_id"]:
-                                allow_unregistered = org_allows_unregistered_slack(sender["org_id"])
-                        user_id, as_general_viewer, refusal = classify_slack_sender(
-                            matched_user_id=sender["matched_user_id"],
-                            installer_user_id=sender["installer_user_id"],
-                            is_full_member=sender["member"] is not None,
-                            workspace_user_id=workspace_user_id,
-                            allow_unregistered=allow_unregistered,
-                        )
+                        user_id, as_general_viewer, refusal = admit_slack_sender(sender)
                         if refusal:
                             logger.info(
                                 "Refusing Slack user %s in workspace %s",
@@ -393,7 +381,7 @@ def process_event_callback(data: dict) -> None:
                                     thinking_message_ts=thinking_ts,
                                     label_user_id=label_user_id,
                                     access_as="general_viewer" if as_general_viewer else None,
-                                    slack_user_id=slack_user_id,
+                                    slack_sender=(slack_user_id, team_id),
                                     dm_threads=dm_threads,
                                 )
                         except Exception as e:

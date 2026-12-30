@@ -1,12 +1,13 @@
 """Quick incident summarization for SREs using LLM."""
 
+import functools
 import json
 import logging
 import os
 import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from celery_config import celery_app
 from langchain_core.messages import HumanMessage
@@ -16,6 +17,7 @@ from chat.backend.agent.llm import ModelConfig
 from chat.backend.agent.utils.llm_usage_tracker import tracked_invoke
 from chat.backend.agent.utils.message_content import extract_text_from_content
 from utils.auth.stateless_auth import set_rls_context
+from utils.cache.redis_client import get_redis_client
 from utils.db.connection_pool import db_pool
 from utils.query_helpers import iso_utc
 
@@ -594,10 +596,24 @@ _REVIEWED_CONCLUSION_HEADER = (
     "follow the conclusion below, including the order of its remediation steps and its "
     "exact commands.\n\n"
 )
+# The same conclusion when the report is written again after a follow-up. Read as
+# the last word, it had what the follow-up found called wrong, and the report kept
+# the earlier root cause.
+_EARLIER_CONCLUSION_HEADER = (
+    "=== EARLIER REVIEWED CONCLUSION ===\n"
+    "A second, stronger model reviewed the investigation and wrote the conclusion below. "
+    "The conversation went on after it was written. Where evidence gathered since then "
+    "contradicts the conclusion, follow that evidence. Everywhere else the conclusion "
+    "stands over the earlier notes, including the order of its remediation steps and its "
+    "exact commands.\n\n"
+)
 
 
-def _fetch_reviewed_conclusion(user_id: str, incident_id: str, session_id: str) -> str:
+def _fetch_reviewed_conclusion(user_id: str, incident_id: str, session_id: str, follow_up: bool = False) -> str:
     """The strong model's report from this routed investigation, or "".
+
+    *follow_up*: the report is being written again after a follow-up, which the
+    review never saw.
 
     Looked up by the session being summarized: an incident can be investigated
     more than once, and an earlier run's report says nothing about this one.
@@ -623,7 +639,8 @@ def _fetch_reviewed_conclusion(user_id: str, incident_id: str, session_id: str) 
     except Exception as e:
         logger.warning(f"{_LOG_PREFIX} Failed to read reviewed conclusion for {incident_id}: {e}")
         return ""
-    return _REVIEWED_CONCLUSION_HEADER + row[0] if row and row[0] else ""
+    header = _EARLIER_CONCLUSION_HEADER if follow_up else _REVIEWED_CONCLUSION_HEADER
+    return header + row[0] if row and row[0] else ""
 
 
 def _fetch_agent_reasoning(user_id: str, incident_id: str) -> str:
@@ -894,6 +911,53 @@ def _limited(owner_id: str, access_as: Optional[str], work: Callable, /, **argum
         return work(**arguments)
 
 
+_REWRITE_SECONDS = 420
+_REWRITING = "incident-summary:writing:%s"
+# How long a report waits before it looks again for the one being written.
+_REWRITE_WAIT_SECONDS = 20
+
+
+def _one_report_at_a_time(write):
+    """Decorates the task's function: an incident's reports are written one at a time.
+
+    Two follow-ups can each ask for the report. Written side by side, the one that
+    read the incident first can read its evidence last, and each replaces the
+    other's citations and next steps. So the second waits for the first, and then
+    reads everything the first one saved and all that was gathered since. A worker
+    that dies holds the report for as long as a report may take, no longer.
+    Without Redis nothing is held: a report is then only kept from being saved
+    over one that read the incident later (_update_incident_summary).
+    """
+    @functools.wraps(write)
+    def _in_turn(task, incident_id: str, user_id: str, session_id: str, **options) -> Dict[str, Any]:
+        key, mine = _REWRITING % incident_id, uuid4().hex
+        client = get_redis_client()
+        try:
+            held = client is not None and not client.set(key, mine, nx=True, ex=_REWRITE_SECONDS)
+        except Exception:
+            logger.warning(f"{_LOG_PREFIX} Could not take turns on the report of {incident_id}", exc_info=True)
+            client, held = None, False
+        if held:
+            # Asked again as the same attempt: waiting uses up none of its retries
+            # and gives it no new ones. If it cannot be asked again, this fails and
+            # the report being written stands.
+            task.apply_async(
+                kwargs={"incident_id": incident_id, "user_id": user_id, "session_id": session_id, **options},
+                countdown=_REWRITE_WAIT_SECONDS, retries=task.request.retries,
+            )
+            return {"incident_id": incident_id, "status": "waiting"}
+        try:
+            return write(task, incident_id, user_id, session_id, **options)
+        finally:
+            try:
+                if client is not None and client.get(key) == mine:
+                    client.delete(key)
+            except Exception:
+                logger.warning(f"{_LOG_PREFIX} Could not hand on the report of {incident_id}", exc_info=True)
+
+    return _in_turn
+
+
 @celery_app.task(
     bind=True,
     name="chat.background.generate_incident_summary_from_chat",
@@ -902,11 +966,12 @@ def _limited(owner_id: str, access_as: Optional[str], work: Callable, /, **argum
     # stay well under soft_time_limit minus the summary-generation work, so
     # the check's own asyncio.wait_for — not the Celery soft limit — is the
     # bound that fires.
-    time_limit=420,
+    time_limit=_REWRITE_SECONDS,
     soft_time_limit=330,
     max_retries=2,
     default_retry_delay=10,
 )
+@_one_report_at_a_time
 def generate_incident_summary_from_chat(
     self,
     incident_id: str,
@@ -1027,7 +1092,9 @@ def generate_incident_summary_from_chat(
         # routinely promotes absence of evidence into a confident root cause.
         # Same code path applies to both single-agent and orchestrator runs.
         agent_reasoning = _fetch_agent_reasoning(user_id, incident_id)
-        reviewed_conclusion = _fetch_reviewed_conclusion(user_id, incident_id, session_id)
+        reviewed_conclusion = _fetch_reviewed_conclusion(
+            user_id, incident_id, session_id, follow_up=not (finishes_rca or stopped_early),
+        )
         if reviewed_conclusion:
             agent_reasoning = f"{agent_reasoning}\n\n{reviewed_conclusion}".strip()
 

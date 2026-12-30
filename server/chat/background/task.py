@@ -635,6 +635,14 @@ def run_background_chat(
     except Exception as _dedup_err:
         logger.warning(f"[BackgroundChat] DEDUP check failed (proceeding anyway): {_dedup_err}")
 
+    # A question that waited so long for a worker that the sweep answered for it:
+    # its chat has gone to the next question, and the two must not run together.
+    if (trigger_metadata or {}).get("source") in ("text", SLACK_QUESTION_SOURCE):
+        if _turn_is_over(session_id, user_id, trigger_metadata.get("turn")):
+            logger.warning("[BackgroundChat] Session %s: this question's turn is over, not starting it", session_id)
+            _answer_for_unstarted_question(user_id, session_id, trigger_metadata)
+            return {"session_id": session_id, "status": "superseded", "error": None}
+
     # Block until prewarm completes (avoids cold-start on first task after child fork)
     from celery_config import _prewarm_ready
     _prewarm_ready.wait(timeout=30)
@@ -916,6 +924,7 @@ def run_background_chat(
                 ),
                 session_id,
                 user_id,
+                turn=(trigger_metadata or {}).get("turn"),
             )
         except Exception as e:
             logger.error(f"[BackgroundChat] Exception in asyncio.run(_execute_background_chat): {e}", exc_info=True)
@@ -1136,7 +1145,8 @@ def run_background_chat(
         logger.error("[BackgroundChat] Timeout after %s for session %s", timed_out_after, session_id)
         _update_session_status(session_id, "failed", user_id=user_id)
         if incident_id and not is_action_source:
-            _mark_inflight_findings_failed(incident_id, user_id, f"parent task timed out after {timed_out_after}")
+            if not is_question:  # the investigation's sub-agents are not the question's
+                _mark_inflight_findings_failed(incident_id, user_id, f"parent task timed out after {timed_out_after}")
             # The RCA that gathered evidence ends with a partial report, not a
             # bare failure. A follow-up chat failing is not the investigation failing.
             ended = (
@@ -1180,7 +1190,10 @@ def run_background_chat(
         logger.exception(f"[BackgroundChat] Failed for session {session_id}: {e}")
         _update_session_status(session_id, "failed", user_id=user_id)
         if incident_id and not is_action_source:
-            if not isinstance(e, OwnerRemoved):  # a refused run started nothing; what is running is another run's
+            if is_question:
+                pass  # the investigation's sub-agents are not a question's
+            elif not isinstance(e, OwnerRemoved):
+                # A refused run started nothing: what is running is another run's.
                 _mark_inflight_findings_failed(incident_id, user_id, f"parent task failed: {e}")
             from chat.background.liveness import InvestigationStalled
 
@@ -1296,15 +1309,6 @@ def run_background_chat(
             logger.error("[BackgroundChat] Fallback chat reply failed for session %s: %s",
                          session_id, _final_reply_err, exc_info=True)
 
-        # One question at a time per text conversation: this one is saved and
-        # answered, or has failed for good, so the next one waiting may start.
-        if (trigger_metadata or {}).get("source") == "text":
-            try:
-                from utils.notifications import text_turns
-                text_turns.done(session_id, trigger_metadata.get("turn"))
-            except Exception:
-                logger.exception("[BackgroundChat] Could not start the next waiting text for session %s", session_id)
-
         # Release dedup lock so Celery retries can re-acquire after failure
         if _dedup_acquired and _dedup_redis is not None:
             try:
@@ -1329,6 +1333,7 @@ def run_background_chat(
                             conn.commit()
                             logger.warning(f"[BackgroundChat] Finally block marked session {session_id} as failed")
                             _propagate_suggestion_status(session_id, "failed")
+                            _save_queued_alerts(user_id, session_id)
             except Exception as cleanup_err:
                 logger.error(f"[BackgroundChat] Failed to cleanup session {session_id}: {cleanup_err}")
 
@@ -1352,6 +1357,17 @@ def run_background_chat(
                                                trigger_metadata['run_id'], failed=True)
                 except Exception:
                     logger.debug("Failed to mark action run as error in finally block")
+
+        # One question at a time per conversation, by text or in Slack: this one is
+        # saved and answered, or has failed for good, so the next one waiting may start. Last of all:
+        # starting it reopens the chat, which the cleanup above would take for this
+        # run's and fail.
+        if (trigger_metadata or {}).get("source") in ("text", SLACK_QUESTION_SOURCE):
+            try:
+                from utils.notifications import text_turns
+                text_turns.done(session_id, trigger_metadata.get("turn"))
+            except Exception:
+                logger.exception("[BackgroundChat] Could not start the next waiting question for session %s", session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -2324,6 +2340,102 @@ def _update_session_status(session_id: str, status: str, user_id: str) -> None:
 
     if rows_updated > 0 and status in TERMINAL_SESSION_STATUSES:
         _propagate_suggestion_status(session_id, status)
+        _save_queued_alerts(user_id, session_id)
+
+
+def _save_queued_alerts(user_id: str, session_id: str) -> None:
+    """Correlated alerts the ended run never read go into its chat, not to waste."""
+    try:
+        from chat.background.context_updates import save_queued_updates
+        save_queued_updates(user_id, session_id)
+    except Exception:
+        logger.warning("[BackgroundChat] Could not save the alerts queued for session %s", session_id,
+                       exc_info=True)
+
+
+def _answer_for_unstarted_question(user_id: str, session_id: str, trigger_metadata: Dict[str, Any]) -> None:
+    """A queued question that will not start is not left on "Thinking…", nor its turn held.
+
+    Usually the sweep has done both. But its chat can also read as failed because
+    another run in it failed, or its turn can have been given away while it waited
+    for a worker (the incident page's chat does not queue), and then nobody
+    answered for it. In Slack the answer is an edit of the question's own
+    placeholder, so saying it twice shows once; a text would be sent twice, so
+    there only the turn is handed on. Only its own turn is ended.
+    """
+    if trigger_metadata.get("source") == SLACK_QUESTION_SOURCE:
+        try:
+            _send_response_to_slack(user_id, session_id, trigger_metadata, force_text=_WORKER_LOST_REPLY)
+        except Exception:
+            logger.exception("[BackgroundChat] Could not answer for the unstarted question of session %s", session_id)
+    try:
+        from utils.notifications import text_turns
+        text_turns.done(session_id, trigger_metadata.get("turn"))
+    except Exception:
+        logger.exception("[BackgroundChat] Could not start the next waiting question for session %s", session_id)
+
+
+def _turn_is_over(session_id: str, user_id: str, turn_id: Optional[str]) -> bool:
+    """Whether the sweep has answered for this queued question, so it must not start.
+
+    The sweep takes a session by its row and only then gives the turn away, so
+    the turn alone can still read as this run's. The first beat settles it on the
+    row: once it lands the sweep no longer takes the session, and when it does
+    not land on a session the sweep has failed, the sweep was first.
+    """
+    if not turn_id:
+        return False
+    from chat.background.liveness import touch_session
+    from utils.notifications import text_turns
+
+    if not text_turns.is_current(session_id, turn_id):
+        return True
+    try:
+        if touch_session(session_id, user_id):
+            # Asked again: the sweep may have handed the chat on and the next
+            # question reopened it since the first look, and the beat then
+            # landed on that question's chat.
+            return not text_turns.is_current(session_id, turn_id)
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            if not set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:Turn]"):
+                return False
+            cursor.execute("SELECT status, ui_state->'triggerMetadata'->>'turn' FROM chat_sessions WHERE id = %s",
+                           (session_id,))
+            row = cursor.fetchone()
+        # Failed while this run's turn was the one it was reopened for: the sweep
+        # answered for this run. Failed with another turn stored, it was never
+        # reopened for this one (started by the version before), and it runs.
+        return bool(row) and row[0] == "failed" and row[1] == turn_id
+    except Exception:
+        logger.warning("[BackgroundChat] Could not check the turn of session %s", session_id, exc_info=True)
+        return False
+
+
+def reopen_session(session_id: str, user_id: str, trigger_metadata: Optional[Dict[str, Any]] = None) -> None:
+    """A chat that is carried on has a run again, which answers to *trigger_metadata*.
+
+    Its last run left it completed or failed. In progress, the worker's heartbeat
+    counts (it only touches a session in progress), the sweep answers for a worker
+    that dies, and a continuation of the investigation waits for the answer. The
+    old run's last beat is dropped, so this run is not judged on it while queued.
+    Where its reply goes is stored with it, not when a worker picks it up: the
+    sweep answers for a run that never started, and would answer the question
+    before it.
+
+    Raises when the chat could not be reopened, and the run must then not be
+    started: found on a chat still marked failed, it would take itself for one
+    the sweep has answered for (_turn_is_over).
+    """
+    target = None
+    if trigger_metadata and trigger_metadata.get("source") in _CHAT_REPLY_SOURCES:
+        target = json.dumps(trigger_metadata, default=str)
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        if not set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:Reopen]"):
+            raise RuntimeError(f"No organization for the owner of session {session_id}")
+        # In one statement: a chat reopened without its new reply target would
+        # have the sweep answer the question before.
+        cursor.execute(_REOPEN_SQL, (target, target, session_id))
+        conn.commit()
 
 
 def _propagate_suggestion_status(session_id: str, status: str) -> None:
@@ -2777,9 +2889,19 @@ def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str,
             return _newest_answer(messages, this_turn) if isinstance(messages, list) else None
 
 
+def _is_alert_card(msg: dict) -> bool:
+    """A correlated alert saved to the chat: a bot message with no text of its own."""
+    calls = msg.get("toolCalls")
+    return (not msg.get("text") and isinstance(calls, list) and bool(calls)
+            and all(isinstance(c, dict) and c.get("tool_name") == "rca_context_update" for c in calls))
+
+
 def _newest_answer(messages: list, this_turn: bool) -> Optional[str]:
     for msg in reversed(messages):
         if not isinstance(msg, dict):
+            continue
+        # An alert can be saved after the answer; it is not what the run said.
+        if _is_alert_card(msg):
             continue
         if msg.get("sender") in ("bot", "assistant"):
             text = msg.get("text") or msg.get("content")
@@ -3315,6 +3437,9 @@ def _is_task_dead(task_id: str, last_activity, threshold, cursor=None, incident_
 # still be queued behind long investigations, so it keeps the old allowance.
 _DEAD_WORKER_MINUTES = 5
 _NEVER_STARTED_MINUTES = 20
+# A report is written within minutes, waiting for another one included. An incident
+# still 'summarizing' after this lost the worker writing it.
+_STALLED_REPORT_MINUTES = 30
 # Alert RCAs deliberately held back (rca_dispatch.py): never started, never lost.
 _NOT_YET_INVESTIGATED = ('queued',)
 
@@ -3336,6 +3461,77 @@ _WORKER_GONE_SQL = """(
     (heartbeat_at IS NOT NULL AND GREATEST(heartbeat_at, updated_at) < %s)
     OR (heartbeat_at IS NULL AND updated_at < %s)
 )"""
+
+
+# The sessions of one user whose worker is gone, each with the incident whose
+# investigation died with it. Parameters: user, then those of _WORKER_GONE_SQL.
+# An investigation that has ended (with a report, in error, or refused by the usage
+# limit) did not die with its session: a question asked about it afterwards did.
+_STALE_SESSIONS_SQL = """
+    SELECT cs.id, i.id as incident_id, i.rca_celery_task_id,
+           i.rca_run_task_id
+    FROM chat_sessions cs
+    LEFT JOIN incidents i ON i.aurora_chat_session_id = cs.id::uuid
+         AND COALESCE(i.aurora_status, '') NOT IN ('complete', 'summarizing', 'error', 'hook_blocked', 'queued', 'idle')
+    WHERE cs.status = 'in_progress' AND cs.user_id = %s
+      AND (
+          (cs.heartbeat_at IS NOT NULL AND GREATEST(cs.heartbeat_at, cs.updated_at) < %s)
+          OR (cs.heartbeat_at IS NULL AND cs.updated_at < %s)
+      )
+"""
+
+# Ends the reports of one user that nobody is writing any more, in one statement,
+# so that a report saved meanwhile is never written over: an incident that has had
+# a complete report goes back to it, any other ends as a failed summary. The time
+# of the summary is left alone, so a report that does arrive late is still saved.
+# Parameters: the failed summary's text, user, the time before which a report
+# still being written is lost.
+_END_STALLED_REPORTS_SQL = """
+    UPDATE incidents i SET
+        aurora_status = CASE WHEN stalled.reported THEN 'complete' ELSE 'error' END,
+        aurora_summary = CASE WHEN stalled.reported THEN i.aurora_summary ELSE %s END,
+        status = CASE WHEN NOT stalled.reported AND i.status = 'investigating' THEN 'analyzed' ELSE i.status END,
+        analyzed_at = COALESCE(i.analyzed_at, NOW()),
+        updated_at = NOW()
+    FROM (
+        SELECT s.id, EXISTS (
+            SELECT 1 FROM incident_lifecycle_events e
+            WHERE e.incident_id = s.id AND e.event_type = 'rca_completed'
+        ) AS reported
+        FROM incidents s
+        WHERE s.user_id = %s AND s.aurora_status = 'summarizing' AND s.status != 'merged' AND s.updated_at < %s
+        FOR UPDATE OF s
+    ) stalled
+    WHERE i.id = stalled.id
+    RETURNING i.id, stalled.reported
+"""
+_STALLED_REPORT_TEXT = "Summary generation was interrupted. View investigation chat for details."
+
+# Of the chats with questions waiting, those of one user that have had no run for
+# a while. Parameters: user, the chats' ids, the time before which a run is over.
+_FINISHED_CHATS_SQL = """
+    SELECT id FROM chat_sessions
+    WHERE user_id = %s AND id = ANY(%s) AND status NOT IN ('in_progress', 'cancelled') AND updated_at < %s
+"""
+
+
+def _announce_unwritten_report(user_id: str, incident_id: str, reported: bool) -> None:
+    """Tell whoever waits for a report the sweep ended.
+
+    The investigation's own report (none was ever completed): the failure, as when
+    the summary fails. An incident that keeps an earlier report: nothing, unless a
+    continuation was writing, whose Slack notice still says it is continuing. A
+    follow-up's rewrite is not news.
+    """
+    try:
+        if reported:
+            from utils.notifications.slack_notification_service import finish_continue_notice
+            finish_continue_notice(user_id, {"incident_id": incident_id}, failed=True)
+        else:
+            from utils.notifications.dispatcher import notify_investigation_failed
+            notify_investigation_failed(user_id, incident_id, error_message=_STALLED_REPORT_TEXT)
+    except Exception:
+        logger.exception("[BackgroundChat:Cleanup] Failed to announce the unwritten report of %s", incident_id)
 
 
 def _beat_since(cursor, session_id: str, threshold: datetime) -> bool:
@@ -3423,15 +3619,19 @@ def _claim_orphaned_sessions(cursor, where: str, params: tuple) -> list:
 _CHAT_REPLY_SOURCES = frozenset({"slack", "slack_button", "google_chat", "google_chat_button", "teams", "text"})
 
 # Merges into ui_state.triggerMetadata; a non-object value there is replaced.
-_REMEMBER_REPLY_TARGET_SQL = """
-    UPDATE chat_sessions
-    SET ui_state = jsonb_set(
+_REPLY_TARGET_MERGED = """jsonb_set(
         CASE WHEN jsonb_typeof(ui_state) = 'object' THEN ui_state ELSE '{}'::jsonb END,
         '{triggerMetadata}',
         CASE WHEN jsonb_typeof(ui_state->'triggerMetadata') = 'object'
              THEN ui_state->'triggerMetadata' ELSE '{}'::jsonb END || %s::jsonb
-    )
-    WHERE id = %s
+    )"""
+_REMEMBER_REPLY_TARGET_SQL = f"UPDATE chat_sessions SET ui_state = {_REPLY_TARGET_MERGED} WHERE id = %s"
+# Parameters: the run's reply target as JSON or NULL (twice), the session.
+_REOPEN_SQL = f"""
+    UPDATE chat_sessions
+    SET status = 'in_progress', heartbeat_at = NULL, updated_at = NOW(),
+        ui_state = CASE WHEN %s::jsonb IS NULL THEN ui_state ELSE {_REPLY_TARGET_MERGED} END
+    WHERE id = %s AND status != 'cancelled'
 """
 
 
@@ -3485,9 +3685,6 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
-            # The task never reached its end, so it did not hand the turn on.
-            from utils.notifications import text_turns
-            text_turns.done(session_id, meta.get("turn"), lost=True)
         elif src == "team_routing":
             from utils.notifications import text_routing
             text_routing.finish(meta.get("incident_id"))
@@ -3498,6 +3695,17 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             "[BackgroundChat:Cleanup] Failed to post the interrupted reply for session %s",
             session_id,
         )
+    _save_queued_alerts(user_id, session_id)
+    if src in ("text", SLACK_QUESTION_SOURCE):
+        # The task never reached its end, so it did not hand the turn on. Whether
+        # or not the reply above could be sent: the sweep does not come back to
+        # this session, and the next question would wait for good.
+        try:
+            from utils.notifications import text_turns
+            text_turns.done(session_id, meta.get("turn"), lost=True)
+        except Exception:
+            logger.exception("[BackgroundChat:Cleanup] Could not start the next waiting question for session %s",
+                             session_id)
 
 
 def cleanup_orphaned_investigations(threshold_minutes: int = 25) -> int:
@@ -3571,6 +3779,7 @@ def _sweep_stale_background_chats() -> Dict[str, Any]:
             dead_task_count = 0
             orphaned_count = 0
             stale_findings_count = 0
+            stalled_report_count = 0
 
             with conn.cursor() as cursor:
                 db_now = _db_now(cursor)
@@ -3581,6 +3790,15 @@ def _sweep_stale_background_chats() -> Dict[str, Any]:
                 # 35 min is the net for a row that never got that update, not the parent wall clock.
                 findings_threshold = db_now - timedelta(minutes=35)
 
+                from utils.notifications import text_turns
+                waiting_chats = text_turns.waiting_sessions()
+                # Correlated alerts whose save failed when their run ended.
+                try:
+                    from chat.background.context_updates import save_updates_left_queued
+                    save_updates_left_queued()
+                except Exception:
+                    logger.exception("[BackgroundChat:Cleanup] Could not save the alerts left queued")
+
                 for uid in _affected_users(cursor):
                     if not set_rls_context(cursor, conn, uid, log_prefix="[BackgroundChat:Cleanup]"):
                         continue
@@ -3589,17 +3807,7 @@ def _sweep_stale_background_chats() -> Dict[str, Any]:
                     # A live worker writes heartbeat_at every 30 seconds, so 5 quiet
                     # minutes means it is gone. A session never beaten may still be
                     # queued, so it gets the old 20 minutes.
-                    cursor.execute("""
-                        SELECT cs.id, i.id as incident_id, i.rca_celery_task_id,
-                               i.rca_run_task_id
-                        FROM chat_sessions cs
-                        LEFT JOIN incidents i ON i.aurora_chat_session_id = cs.id::uuid
-                        WHERE cs.status = 'in_progress' AND cs.user_id = %s
-                          AND (
-                              (cs.heartbeat_at IS NOT NULL AND GREATEST(cs.heartbeat_at, cs.updated_at) < %s)
-                              OR (cs.heartbeat_at IS NULL AND cs.updated_at < %s)
-                          )
-                    """, (uid, dead_worker_threshold, stale_threshold))
+                    cursor.execute(_STALE_SESSIONS_SQL, (uid, dead_worker_threshold, stale_threshold))
                     for session_id, incident_id, stale_task_id, rca_run_task_id in cursor.fetchall():
                         # The claim repeats the staleness test: Postgres re-evaluates an
                         # UPDATE's WHERE after locking the row, so a beat that landed since
@@ -3677,6 +3885,43 @@ def _sweep_stale_background_chats() -> Dict[str, Any]:
                             uid, str(inc_id), session_id if rca_run_task_id else None,
                             "Investigation worker died unexpectedly", rca_run_task_id,
                         )
+
+                    # --- 2a. Reports that were never written ---
+                    # The worker writing a report died, or could not put the incident
+                    # back after a refusal: nothing else takes it out of 'summarizing',
+                    # where its RCA is neither posted nor asked about.
+                    cursor.execute(
+                        _END_STALLED_REPORTS_SQL,
+                        (_STALLED_REPORT_TEXT, uid, db_now - timedelta(minutes=_STALLED_REPORT_MINUTES)),
+                    )
+                    stalled_reports = cursor.fetchall()
+                    conn.commit()
+                    for inc_id, reported in stalled_reports:
+                        logger.warning("[BackgroundChat:Cleanup] Report of incident %s was never written; %s",
+                                       inc_id, "its earlier report is kept" if reported else "recorded as failed")
+                        stalled_report_count += 1
+                        _announce_unwritten_report(uid, str(inc_id), reported)
+
+                    # --- 2b. Chats whose turn was never handed on ---
+                    # A worker can die after its chat is marked finished and before it
+                    # starts the next question (see _execute_background_chat's end).
+                    # A chat that is not in progress has no queued run, unless a run
+                    # that does not queue (the incident page's chat) ended in it
+                    # meanwhile: a live question renews its turn with each heartbeat,
+                    # so a turn that has gone quiet there is a dead worker's.
+                    if waiting_chats:
+                        cursor.execute(_FINISHED_CHATS_SQL, (uid, waiting_chats, dead_worker_threshold))
+                        for (session_id,) in cursor.fetchall():
+                            # Not a turn taken or renewed since: a question that has just
+                            # claimed the chat may not have reopened it yet, and one still
+                            # waiting for a worker renews nothing, so a turn gets as long as
+                            # a run that never started does. One chat that cannot
+                            # be restarted now does not end the sweep for everyone else.
+                            try:
+                                text_turns.restart(str(session_id), _NEVER_STARTED_MINUTES * 60)
+                            except Exception:
+                                logger.exception("[BackgroundChat:Cleanup] Could not start the next waiting "
+                                                 "question for session %s", session_id)
 
                     # --- 3a. Unpublished reservations on analyzed incidents ---
                     # A re-delivered alert can queue (and the drain reserve) an
@@ -3811,10 +4056,15 @@ def _sweep_stale_background_chats() -> Dict[str, Any]:
                 if stale_actions_count > 0:
                     conn.commit()
 
-            if cleaned_count or dead_task_count or orphaned_count or stale_actions_count or stale_findings_count:
-                logger.info("[BackgroundChat:Cleanup] stale=%d dead_tasks=%d orphaned=%d stale_actions=%d stale_findings=%d",
-                            cleaned_count, dead_task_count, orphaned_count, stale_actions_count, stale_findings_count)
-            return {"cleaned": cleaned_count, "dead_tasks": dead_task_count, "orphaned": orphaned_count, "stale_actions": stale_actions_count, "stale_findings": stale_findings_count}
+            if (cleaned_count or dead_task_count or orphaned_count or stale_actions_count or stale_findings_count
+                    or stalled_report_count):
+                logger.info("[BackgroundChat:Cleanup] stale=%d dead_tasks=%d orphaned=%d stale_actions=%d "
+                            "stale_findings=%d stalled_reports=%d",
+                            cleaned_count, dead_task_count, orphaned_count, stale_actions_count,
+                            stale_findings_count, stalled_report_count)
+            return {"cleaned": cleaned_count, "dead_tasks": dead_task_count, "orphaned": orphaned_count,
+                    "stale_actions": stale_actions_count, "stale_findings": stale_findings_count,
+                    "stalled_reports": stalled_report_count}
 
     except Exception as e:
         logger.exception(f"[BackgroundChat:Cleanup] Failed: {e}")
