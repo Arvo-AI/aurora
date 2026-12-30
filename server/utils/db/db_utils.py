@@ -1677,6 +1677,31 @@ def initialize_tables():
 
                     CREATE INDEX IF NOT EXISTS idx_saml_requests_expires ON saml_requests(expires_at);
                 """,
+                # SCIM provisioning: one bearer token per org, stored as a digest.
+                # Looked up by the token before any org is known, so not
+                # RLS-protected. A row here is what "SCIM is on" means.
+                "org_scim_tokens": """
+                    CREATE TABLE IF NOT EXISTS org_scim_tokens (
+                        org_id VARCHAR(255) PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+                        token_digest VARCHAR(80) NOT NULL UNIQUE,
+                        created_by VARCHAR(255) REFERENCES users(id) ON DELETE SET NULL,
+                        created_at TIMESTAMP DEFAULT NOW(),
+                        last_used_at TIMESTAMP
+                    );
+                """,
+                # An alert webhook's address carries the id of whoever set it
+                # up. When that member is removed, this says which admin now
+                # holds what they connected, so the address keeps working.
+                # Read before any org is known, so not RLS-protected.
+                "removed_member_heirs": """
+                    CREATE TABLE IF NOT EXISTS removed_member_heirs (
+                        user_id VARCHAR(255) PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                        heir_user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        removed_at TIMESTAMP DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_removed_member_heirs_heir ON removed_member_heirs(heir_user_id);
+                """,
                 "knowledge_base_memory": """
                     CREATE TABLE IF NOT EXISTS knowledge_base_memory (
                         id SERIAL PRIMARY KEY,
@@ -4350,6 +4375,22 @@ def initialize_tables():
             except Exception as e:
                 logging.warning(f"Error adding SSO columns: {e}")
                 cursor.execute("ROLLBACK TO SAVEPOINT sp_sso_cols")
+
+            # Migration: SCIM identity. What the IdP calls the user (userName,
+            # externalId), kept as sent so its lookups and comparisons match.
+            try:
+                cursor.execute("SAVEPOINT sp_scim_cols")
+                cursor.execute("""
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_user_name TEXT;
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_external_id TEXT;
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_email_sent BOOLEAN;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_org_scim_user_name
+                        ON users (org_id, LOWER(scim_user_name)) WHERE scim_user_name IS NOT NULL;
+                """)
+                cursor.execute("RELEASE SAVEPOINT sp_scim_cols")
+            except Exception as e:
+                logging.warning(f"Error adding SCIM columns: {e}")
+                cursor.execute("ROLLBACK TO SAVEPOINT sp_scim_cols")
 
             conn.commit()
 

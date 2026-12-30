@@ -5,17 +5,19 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
-from services.actions.ownership import reassign_actions_to_admin
-from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
+from services.member_removal import LAST_ADMIN, MemberRemovalRefused, remove_org_member
+from services.connectors.ownership import reassign_clusters_to_admin
+from services.member_handover import keep_in_org, pass_on_webhook_addresses
+from services.member_roles import LastAdmin, lock_for_role_change, permissions_follow_row
 from utils.auth.token_management import purge_mcp_user_credentials
+from utils.auth.scim_tokens import FORGET_NAMES
 from utils.auth.service_tokens import revoke_member_mcp_tokens
-from utils.secrets.pending_deletions import drain_secret_deletions
 from utils.db.connection_pool import db_pool
 from utils.db.org_backfill import migrate_user_to_org, _USER_SCOPED_TABLES_SQL, _INCIDENT_CHILD_TABLES_SQL
 from utils.auth import VALID_ROLES, normalize_email
 from utils.auth.rbac_decorators import require_permission, require_auth_only
-from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
+from utils.auth.stateless_auth import forget_org, get_org_id_from_request, set_rls_context
 from utils.auth.enforcer import assign_role_to_user, remove_role_from_user, get_user_roles_in_org
 from utils.log_sanitizer import sanitize
 from routes.audit_routes import record_audit_event
@@ -162,6 +164,15 @@ def _hand_over_org_owned(cursor, user_id: str, old_org_id: str) -> None:
             f"WHERE user_id = %s AND org_id = %s AND provider = ANY(%s)",
             (row[0], user_id, old_org_id, list(_ORG_OWNED_PROVIDERS)),
         )
+    # Webhook addresses of removed members that this member had taken over stay
+    # with the organization too.
+    pass_on_webhook_addresses(cursor, old_org_id, user_id, row[0])
+    # So do the clusters, servers, report addresses and settings this member
+    # holds for it, some of them a removed member's: they pass to an admin who
+    # stays, whichever way the rest of the leaver's data goes afterwards.
+    # Other connectors still move or go with the member, as above.
+    reassign_clusters_to_admin(cursor, old_org_id, user_id)
+    keep_in_org(cursor, old_org_id, user_id)
     logger.info("Handed over org-owned credentials of user %s in org %s", sanitize(user_id), sanitize(old_org_id))
 
 
@@ -249,7 +260,7 @@ def _transfer_user_to_org(cursor, user_id: str, old_org_id, new_org_id: str, new
             _delete_user_org_data(cursor, user_id, old_org_id)
         revoke_member_mcp_tokens(cursor, user_id, old_org_id)
         cursor.execute(
-            "UPDATE users SET org_id = %s, role = %s WHERE id = %s RETURNING id, email, name",
+            f"UPDATE users SET org_id = %s, role = %s, {FORGET_NAMES} WHERE id = %s RETURNING id, email, name",
             (new_org_id, new_role, user_id),
         )
         row = cursor.fetchone()
@@ -263,7 +274,7 @@ def _transfer_user_to_org(cursor, user_id: str, old_org_id, new_org_id: str, new
     else:
         logger.info("[DBG] _transfer_user_to_org: BRANCH=orgless_join (old_org_id is None, deleting shared resources)")
         cursor.execute(
-            "UPDATE users SET org_id = %s, role = %s WHERE id = %s RETURNING id, email, name",
+            f"UPDATE users SET org_id = %s, role = %s, {FORGET_NAMES} WHERE id = %s RETURNING id, email, name",
             (new_org_id, new_role, user_id),
         )
         row = cursor.fetchone()
@@ -453,13 +464,33 @@ def add_member(user_id):
 
                 old_org_id = user_row[0]
                 set_rls_context(cursor, conn, target_user_id, log_prefix="[OrgAddMember]")
+                if old_org_id == org_id:
+                    # Already a member, so this changes their role: under the
+                    # role API's lock, and the last admin stays one.
+                    try:
+                        if not lock_for_role_change(cursor, org_id, target_user_id, keeps_admin=role == "admin"):
+                            return jsonify({"error": "User not found"}), 404  # left since the read above
+                    except LastAdmin:
+                        return jsonify({"error": "An organization needs at least one admin. Make someone else an admin first."}), 409
                 row = _transfer_user_to_org(cursor, target_user_id, old_org_id, org_id, role)
 
                 if not row:
                     conn.rollback()
                     return jsonify({"error": "User not found"}), 404
 
-                conn.commit()
+                # The permission before the commit: a member whose role column says
+                # one thing and whose permissions say nothing is refused everywhere.
+                try:
+                    assign_role_to_user(target_user_id, role, org_id)
+                    conn.commit()
+                    # After the commit: a lookup made before it would remember the old one again.
+                    forget_org(target_user_id)
+                except Exception:
+                    conn.rollback()
+                    logger.exception("Failed to add member; the role is taken back")
+                    # Someone who was already a member keeps the role they had.
+                    permissions_follow_row(org_id, target_user_id, granted=role)
+                    return jsonify({"error": "Failed to add member"}), 500
 
                 if old_org_id and old_org_id != org_id:
                     try:
@@ -467,11 +498,6 @@ def add_member(user_id):
                             remove_role_from_user(target_user_id, r, old_org_id)
                     except Exception as e:
                         logger.error("Failed to remove old Casbin roles: %s", e)
-
-                try:
-                    assign_role_to_user(target_user_id, role, org_id)
-                except Exception as e:
-                    logger.error("Failed to assign Casbin role: %s", e)
 
                 # Adding someone who is already a member changes their role.
                 # A role that cannot connect a laptop keeps none.
@@ -503,82 +529,18 @@ def remove_member(user_id, target_user_id):
         return jsonify({"error": "Cannot remove yourself"}), 400
 
     try:
-        with db_pool.get_admin_connection() as conn:
-            with conn.cursor() as cursor:
-                # No RLS needed — first query is on users (not RLS-protected); set_rls_context called below
-                cursor.execute(
-                    "SELECT COUNT(*) FROM users WHERE org_id = %s AND role = 'admin' AND id != %s",
-                    (org_id, target_user_id),
-                )
-                remaining_admins = cursor.fetchone()[0]
-                cursor.execute(
-                    "SELECT role FROM users WHERE id = %s AND org_id = %s",
-                    (target_user_id, org_id),
-                )
-                target_row = cursor.fetchone()
-                # Not in this org — don't delete another org's onboarding row
-                if not target_row:
-                    return jsonify({"error": "User not found in this org"}), 404
-                if target_row and target_row[0] == 'admin' and remaining_admins < 1:
-                    return jsonify({"error": "Cannot remove the last admin"}), 400
-
-                # Clear FK references before deleting the user.
-                # No ON DELETE CASCADE, so a leftover onboarding row blocks the delete.
-                cursor.execute(
-                    "DELETE FROM onboarding_selections WHERE user_id = %s AND org_id = %s",
-                    (target_user_id, org_id),
-                )
-                cursor.execute(
-                    "DELETE FROM org_invitations WHERE invited_by = %s", (target_user_id,)
-                )
-                cursor.execute(
-                    "UPDATE organizations SET created_by = NULL WHERE created_by = %s", (target_user_id,)
-                )
-                # Clean up user-scoped data (RLS-protected tables).
-                # Reassign while the user row still exists so RLS can see the org.
-                # Pin the org this request already checked, not a cached users.org_id.
-                rls_org = set_rls_context(
-                    cursor, conn, target_user_id, org_id=org_id, log_prefix="[OrgRemoveMember]"
-                )
-                if rls_org:
-                    reassign_actions_to_admin(cursor, rls_org, target_user_id)
-                    reassign_connectors_to_admin(cursor, rls_org, target_user_id)
-                    # Their laptops are their own logins: they do not pass to an admin.
-                    laptop_store.revoke_user_installs(cursor, rls_org, target_user_id)
-                # A token acts as its owner. Leaving it active would keep the
-                # removed member's access to the org alive from outside.
-                revoke_member_mcp_tokens(cursor, target_user_id, org_id)
-                # Their own Entra links go with them. The secrets are queued in this
-                # transaction and deleted after it commits, or retried later.
-                mcp_links = purge_mcp_user_credentials(cursor, org_id, user_id=target_user_id)
-                for tbl in (
-                    "user_manual_vms",
-                    "user_preferences", "rca_notification_emails", "rca_notification_phones",
-                ):
-                    cursor.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
-
-                cursor.execute(
-                    "DELETE FROM users WHERE id = %s AND org_id = %s RETURNING id",
-                    (target_user_id, org_id),
-                )
-                row = cursor.fetchone()
-                conn.commit()
-
-                if not row:
-                    return jsonify({"error": "User not found in this org"}), 404
-
-                for r in get_user_roles_in_org(target_user_id, org_id):
-                    remove_role_from_user(target_user_id, r, org_id)
-
-                record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
-                                   {"target_user_id": target_user_id}, request)
-                # Never raises: a secret it cannot delete stays queued for the retry task.
-                drain_secret_deletions([ref for _, _, ref in mcp_links])
-
-                return jsonify({"removed": True})
+        remove_org_member(org_id, target_user_id)
+    except MemberRemovalRefused as refused:
+        if refused.code == LAST_ADMIN:
+            return jsonify({"error": "Cannot remove the last admin"}), 400
+        return jsonify({"error": "User not found in this org"}), 404
     except Exception as e:
         logger.error("Error removing member: %s", e)
         return jsonify({"error": "Failed to remove member"}), 500
+
+    record_audit_event(org_id, user_id, "remove_member", "organization", org_id,
+                       {"target_user_id": target_user_id}, request)
+    return jsonify({"removed": True})
 
 
 @org_bp.route("/my-invitations", methods=["GET"])
@@ -855,7 +817,9 @@ def join_org(user_id):
     try:
         with db_pool.get_admin_connection() as conn:
             with conn.cursor() as cursor:
-                # First queries are on users/org_invitations (not RLS-protected); set_rls_context called below
+                # Before anything is locked: it commits, and a commit after the
+                # locking reads below would let go of the invitation and the account.
+                set_rls_context(cursor, conn, user_id, log_prefix="[OrgJoin]")
                 new_org_id = None
                 new_role = "viewer"
 
@@ -883,7 +847,9 @@ def join_org(user_id):
                         conn.commit()
                         return jsonify({"error": "Invitation has expired"}), 410
 
-                    cursor.execute("SELECT email FROM users WHERE id = %s", (user_id,))
+                    # Locked from here to the move: an identity provider changing the address
+                    # in between would move an account the invitation was not for.
+                    cursor.execute("SELECT email FROM users WHERE id = %s FOR UPDATE", (user_id,))
                     user_email_row = cursor.fetchone()
                     if not user_email_row or user_email_row[0].lower() != inv_email.lower():
                         return jsonify({"error": "Invitation email does not match your account"}), 403
@@ -892,7 +858,7 @@ def join_org(user_id):
                     new_role = inv_role or "viewer"
                 else:
                     # Direct org_id join requires a pending invitation matching this user's email
-                    cursor.execute("SELECT email FROM users WHERE id = %s", (user_id,))
+                    cursor.execute("SELECT email FROM users WHERE id = %s FOR UPDATE", (user_id,))  # as above
                     email_row = cursor.fetchone()
                     if not email_row:
                         return jsonify({"error": "User not found"}), 404
@@ -941,7 +907,6 @@ def join_org(user_id):
                 if not allowed:
                     return jsonify({"error": msg or "Seat limit reached"}), 403
 
-                set_rls_context(cursor, conn, user_id, log_prefix="[OrgJoin]")
                 _transfer_user_to_org(cursor, user_id, old_org_id, new_org_id, new_role)
 
                 if invitation_id:
@@ -957,6 +922,10 @@ def join_org(user_id):
                 org_row = cursor.fetchone()
 
                 conn.commit()
+                # What the workers remember of where this member's work is saved
+                # is the organization they left. After the commit: a lookup made
+                # before it would remember that one again.
+                forget_org(user_id)
 
                 # Casbin updates after commit so DB state is consistent on failure
                 if old_org_id:

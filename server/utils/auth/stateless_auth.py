@@ -43,7 +43,8 @@ def resolve_org_id(user_id: str) -> Optional[str]:
     except Exception as e:
         logger.debug("resolve_org_id: DB lookup failed for user: %s", e)
 
-    return None
+    # A background task whose user was removed while it ran: see below.
+    return _org_of_work_in_progress(user_id)
 
 # ---------------------------------------------------------------------------
 # AWS credential cache (per-process, 55-minute TTL)
@@ -631,6 +632,41 @@ import time as _time
 # Cache for user_id -> org_id mapping used by background tasks (with TTL)
 _user_org_cache: dict[str, tuple[str | None, float]] = {}
 _USER_ORG_CACHE_TTL = 300  # 5 minutes
+# Where a user's work was being saved when their account was last seen. Only
+# set_rls_context reads it: see there. Kept in Redis, because the task that
+# writes an investigation's report runs in another worker process than the
+# investigation did.
+_LAST_KNOWN_ORG_TTL = 6 * 3600
+
+
+def _last_known_org_key(user_id: str) -> str:
+    return f"aurora:last_known_org:{user_id}"
+
+
+def _remember_org(user_id: str, org_id: str) -> None:
+    try:
+        from utils.cache.redis_client import get_redis_client
+        client = get_redis_client()
+        if client:
+            client.setex(_last_known_org_key(user_id), _LAST_KNOWN_ORG_TTL, org_id)
+    except Exception as e:
+        logger.warning("Could not record where a user's work is saved: %s", type(e).__name__)
+
+
+def forget_org(user_id: str) -> None:
+    """For a member who is moving to another organization.
+
+    Removed from the new one before any worker looked them up again, their
+    work in progress would otherwise be saved in the one they left.
+    """
+    _user_org_cache.pop(user_id, None)
+    try:
+        from utils.cache.redis_client import get_redis_client
+        client = get_redis_client()
+        if client:
+            client.delete(_last_known_org_key(user_id))
+    except Exception as e:
+        logger.warning("Could not forget where a user's work was saved: %s", type(e).__name__)
 
 
 def get_org_id_for_user(user_id: str, *, fresh: bool = False) -> Optional[str]:
@@ -653,9 +689,15 @@ def get_org_id_for_user(user_id: str, *, fresh: bool = False) -> Optional[str]:
                 row = cursor.fetchone()
                 org_id = row[0] if row and row[0] else None
                 _user_org_cache[user_id] = (org_id, _time.monotonic())
+                if org_id:
+                    _remember_org(user_id, org_id)
                 return org_id
     except Exception as e:
         logger.warning("Error looking up org_id for user %s: %s", sanitize(user_id), type(e).__name__)
+        if fresh:
+            # The caller asked because the remembered answer may be wrong: not
+            # knowing must not leave that answer in use.
+            _user_org_cache.pop(user_id, None)
         return None
 
 
@@ -700,6 +742,52 @@ def users_by_org() -> Dict[str, List[str]]:
         return by_org
 
 
+# Set once in a Celery worker (celery_config.py), before its pool forks.
+_background_worker = False
+
+
+def account_is_gone(user_id: str) -> bool:
+    """True only when the lookup worked and found no account.
+
+    Someone who moved to another organization still has one, and a lookup that
+    failed says nothing: neither may fall back to where they used to be.
+    """
+    try:
+        from utils.db.connection_pool import db_pool
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM users WHERE id = %s", (user_id,))
+            return cursor.fetchone() is None
+    except Exception as e:
+        logger.warning("Could not check whether an account still exists: %s", type(e).__name__)
+        return False
+
+
+def _org_of_work_in_progress(user_id: str) -> Optional[str]:
+    """The organization a user's work was being saved to, once the user is gone.
+
+    An investigation that is running when its owner is removed still has its
+    result to save, and the result belongs to the organization. The account no
+    longer says which one, so the answer the workers last got is used, for a
+    few hours, and only once the account is seen to be gone. Only a background
+    worker gets it: a request to the API or the
+    chat server for a removed user has no organization, as before. The whole
+    worker process, not the task's own thread: an investigation's steps and
+    saves run on other threads of it.
+    """
+    if not _background_worker or not account_is_gone(user_id):
+        return None
+    try:
+        from utils.cache.redis_client import get_redis_client
+        client = get_redis_client()
+        known = client.get(_last_known_org_key(user_id)) if client else None
+    except Exception as e:
+        logger.warning("Could not read where a user's work is saved: %s", type(e).__name__)
+        return None
+    if isinstance(known, bytes):
+        known = known.decode()
+    return known if isinstance(known, str) and known else None
+
+
 def set_rls_context(
     cursor, conn, user_id: str, *, org_id: Optional[str] = None, log_prefix: str = ""
 ) -> Optional[str]:
@@ -718,7 +806,7 @@ def set_rls_context(
     background callers, which have no request to read the header from.
     """
     if org_id is None:
-        org_id = get_org_id_for_user(user_id)
+        org_id = get_org_id_for_user(user_id) or _org_of_work_in_progress(user_id)
     if not org_id:
         logger.error("%s Missing org_id for user %s; cannot set RLS context", log_prefix, sanitize(user_id))
         return None

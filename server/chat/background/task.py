@@ -489,6 +489,82 @@ def _build_rca_context(
     }
 
 
+class OwnerRemoved(RuntimeError):
+    """The run was queued for someone who has since left the organization it was queued in."""
+
+
+def _refuse_a_removed_owner(user_id: str, session_id: str) -> None:
+    """A run queued for someone who has since left the organization does not start.
+
+    Removed, it would act with the organization's connections for a person who
+    is no longer in it. Moved to another organization, it would run what was
+    asked in the first one with the second one's connections. Raised inside
+    the run, so the error path closes the session, the incident and the action
+    run. A run that was already going is not stopped: it finishes and its
+    result stays with the organization.
+    """
+    from utils.auth.stateless_auth import account_is_gone, get_org_id_for_user
+
+    # Read from the account, which also replaces what this worker remembered:
+    # everything the run does next resolves the organization from there.
+    org_id = get_org_id_for_user(user_id, fresh=True)
+    if not org_id:
+        # Asked only now: asked first, a removal between the two reads left no
+        # organization to compare and the run started. A read that failed is
+        # not a removal.
+        if account_is_gone(user_id):
+            raise OwnerRemoved("The account this run was queued for has been removed")
+    elif _session_org(session_id, user_id, org_id) not in (org_id, _UNKNOWN_ORG):
+        raise OwnerRemoved("The account this run was queued for is no longer in the organization it was queued in")
+
+
+_UNKNOWN_ORG = object()
+
+
+def _session_org(session_id: str, user_id: str, org_id: str):
+    """The organization the run's chat belongs to, as *org_id* can see it.
+
+    Every run is queued with a chat that already exists. None when the chat is
+    not in *org_id* (a move deletes it or leaves it out of sight), and
+    ``_UNKNOWN_ORG`` when it could not be read: a failed lookup is not a move.
+    """
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            set_rls_context(cursor, conn, user_id, org_id=org_id, log_prefix="[BackgroundChat:Owner]")
+            cursor.execute("SELECT org_id FROM chat_sessions WHERE id = %s", (session_id,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+    except Exception:
+        logger.warning("[BackgroundChat] Could not read the organization of session %s", session_id, exc_info=True)
+        return _UNKNOWN_ORG
+
+
+def _end_refused_run(incident_id: str, user_id: str, is_continued: bool, owns_rca: bool = True) -> str:
+    """Close the incident of a run that was refused before it claimed the RCA.
+
+    The partial-report path would find no claim and take the RCA for finished,
+    leaving the incident running. A continuation is given back, so the earlier
+    report stands; a first run has no report and fails. A follow-up chat does
+    not own the investigation: its incident stays as it is.
+    """
+    if not owns_rca:
+        return REPORTED
+    if not is_continued:
+        return UNSUMMARIZED
+    give_back_continuation(incident_id, user_id)
+    _close_continue_notice(user_id, incident_id)
+    return REPORTED
+
+
+def _close_continue_notice(user_id: str, incident_id: str) -> None:
+    """A Slack click marked the card and its thread as continuing; nothing ran."""
+    try:
+        from utils.notifications.slack_notification_service import finish_continue_notice
+        finish_continue_notice(user_id, {"incident_id": incident_id}, blocked=True)
+    except Exception:
+        logger.debug("[BackgroundChat] Could not close the continuation notice", exc_info=True)
+
+
 # Captured at import, after celery_config has loaded dotenv. Celery bakes
 # these into the task and will not re-read the env later.
 _INVESTIGATION_HARD_TIMEOUT = investigation_timeout_seconds()
@@ -620,6 +696,7 @@ def run_background_chat(
         # request to continue it. Follow-up chats in the session are not.
         is_continued = is_continuation(trigger_metadata)
         owns_rca = send_notifications or is_continued
+        _refuse_a_removed_owner(user_id, session_id)
         # A failed start update has to raise so the error path marks the run failed.
         _run_id = (trigger_metadata or {}).get("run_id")
         if _run_id:
@@ -1103,7 +1180,8 @@ def run_background_chat(
         logger.exception(f"[BackgroundChat] Failed for session {session_id}: {e}")
         _update_session_status(session_id, "failed", user_id=user_id)
         if incident_id and not is_action_source:
-            _mark_inflight_findings_failed(incident_id, user_id, f"parent task failed: {e}")
+            if not isinstance(e, OwnerRemoved):  # a refused run started nothing; what is running is another run's
+                _mark_inflight_findings_failed(incident_id, user_id, f"parent task failed: {e}")
             from chat.background.liveness import InvestigationStalled
 
             # The RCA that gathered evidence ends with a partial report, whatever
@@ -1112,13 +1190,10 @@ def run_background_chat(
             if isinstance(e, ContinuationBlocked):
                 # Nothing ran: the earlier report stands and the attempt is returned.
                 give_back_continuation(incident_id, user_id)
-                try:
-                    # A Slack click marked the card and its thread as continuing.
-                    from utils.notifications.slack_notification_service import finish_continue_notice
-                    finish_continue_notice(user_id, {"incident_id": incident_id}, blocked=True)
-                except Exception:
-                    logger.debug("[BackgroundChat] Could not close the continuation notice", exc_info=True)
+                _close_continue_notice(user_id, incident_id)
                 ended = REPORTED
+            elif isinstance(e, OwnerRemoved):
+                ended = _end_refused_run(incident_id, user_id, is_continued, owns_rca)
             elif owns_rca:
                 ended = _summarize_unfinished_investigation(
                     incident_id, user_id, session_id, reason, run_task_id=self.request.id,
@@ -1842,6 +1917,11 @@ async def _execute_background_chat(
 
         state = State(
             user_id=user_id,
+            # Resolved while the account still says it: a step that runs after
+            # the owner is removed files its findings under this organization.
+            # Read from the account, not a worker's cached answer: someone who
+            # has just joined another organization runs in that one.
+            org_id=get_org_id_for_user(user_id, fresh=True),
             session_id=session_id,
             incident_id=context_incident_id,
             incident_start_time=incident_start_time,

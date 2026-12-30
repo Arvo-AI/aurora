@@ -116,15 +116,18 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
                 cursor.execute(
                     """SELECT user_id, aurora_chat_session_id, aurora_status, status,
                               rca_unfinished_reason, rca_continuations, aurora_summary, alert_title,
-                              alert_metadata->>'access_as'
-                       FROM incidents WHERE id = %s FOR UPDATE""",
+                              alert_metadata->>'access_as',
+                              EXISTS (SELECT 1 FROM users u
+                                      WHERE u.id = incidents.user_id AND u.org_id = incidents.org_id)
+                       FROM incidents WHERE id = %s FOR UPDATE OF incidents""",
                     (incident_id,),
                 )
                 row = cursor.fetchone()
             session_status = None
             if row:
-                owner_id, session_id, aurora_status, status, reason, used, report, alert, access_as = row
-                refusal = _refusal(status, aurora_status, reason, session_id, used)
+                (owner_id, session_id, aurora_status, status, reason, used, report, alert, access_as,
+                 owner_is_a_member) = row
+                refusal = _refusal(status, aurora_status, reason, session_id, used, owner_is_a_member)
                 if refusal is None:
                     # A follow-up chat may be running in the session right now.
                     cursor.execute(
@@ -271,7 +274,7 @@ def with_recorded_evidence(prompt: str, evidence: Optional[str]) -> str:
     return f"{evidence}\n\n{prompt}" if evidence else prompt
 
 
-def _refusal(status, aurora_status, reason, session_id, used) -> Optional[ContinueRefused]:
+def _refusal(status, aurora_status, reason, session_id, used, owner_is_a_member=True) -> Optional[ContinueRefused]:
     """Why this incident cannot be continued now, or None when it can."""
     if status == "merged":
         return ContinueRefused("This incident was merged into another investigation")
@@ -279,6 +282,12 @@ def _refusal(status, aurora_status, reason, session_id, used) -> Optional[Contin
         return ContinueRefused("The investigation is already running")
     if not reason or not session_id:
         return ContinueRefused("The investigation already finished")
+    if not owner_is_a_member:
+        # It runs as its owner, with the connections they could use. Started,
+        # it would be refused in the worker and the incident left running.
+        return ContinueRefused(
+            "The member this investigation ran for is no longer in the organization, so it cannot be continued"
+        )
     if continuations_left(used) <= 0:
         return ContinueRefused(f"This investigation was already continued {MAX_CONTINUATIONS} times")
     return None

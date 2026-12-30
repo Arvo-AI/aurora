@@ -66,7 +66,10 @@ const SSO_ERRORS: Record<string, string> = {
   sso_identity_mismatch: "This Aurora account is linked to a different identity. Contact your administrator.",
   sso_missing_email: "Your identity provider didn't send an email address. Contact your administrator.",
   sso_missing_subject: "Your identity provider didn't send a user identifier. Contact your administrator.",
+  sso_not_provisioned: "Your organization manages Aurora access through its identity provider, and you aren't assigned to Aurora there. If you had access before, it has been removed. Ask your IT administrator to assign you.",
   sso_internal: "Something went wrong during single sign-on. Please try again.",
+  // Not from the SAML callback: the chat sends a person here when their account is removed while it is open.
+  account_removed: "Your account was removed from this organization, so you were signed out. If you didn't expect this, ask an admin of your organization.",
 }
 
 const QUERY_ERRORS: Record<string, string> = {
@@ -262,6 +265,14 @@ function AuthPage() {
     const code = searchParams.get("error")
     const message = errorFromQuery(code)
     if (message) setError(message)
+    // An SSO refusal has been shown; take it out of the address. Left there, a
+    // password sign-in from this page reports it as its own failure, because
+    // signIn() reads ?error= from the URL it returns to.
+    if (code && Object.hasOwn(SSO_ERRORS, code)) {
+      const url = new URL(globalThis.location.href)
+      url.searchParams.delete("error")
+      globalThis.history.replaceState(null, "", url.toString())
+    }
     // Their email already had an account: finish the Slack install right after they sign in.
     if (code === "slack_account_exists") sessionStorage.setItem(SLACK_RESUME_KEY, "1")
     // Their GitHub email already had an account: link the install right after they sign in.

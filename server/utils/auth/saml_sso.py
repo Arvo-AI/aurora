@@ -17,6 +17,7 @@ import bcrypt
 import psycopg2.errors
 
 from utils.auth import VALID_ROLES, normalize_email
+from utils.auth.scim_tokens import scim_enabled
 from utils.web.public_url import external_backend_url
 
 logger = logging.getLogger(__name__)
@@ -262,6 +263,11 @@ def _person_name(sources: tuple) -> str | None:
     # Entra's `name` claim is the UPN, not a personal name.
     if "@" in display:
         display = ""
+    return person_name(given, surname, display)
+
+
+def person_name(given: str, surname: str, display: str) -> str | None:
+    """One stored name from the parts an IdP sends (SAML claims, SCIM attributes)."""
     name = _join_name(given, surname, display)
     return _fit_name(name) if name else None
 
@@ -393,6 +399,51 @@ def _store_display_name(cur, user_id: str, name: str | None) -> None:
     )
 
 
+def email_domain_verified(cur, org_id: str, email: str) -> bool:
+    """Whether this org has proved it owns the email's domain."""
+    cur.execute(
+        """SELECT 1 FROM org_sso_domains
+            WHERE org_id = %s AND domain = %s AND verified_at IS NOT NULL""",
+        (org_id, email_domain(email)),
+    )
+    return cur.fetchone() is not None
+
+
+def new_member_role(cur, org_id: str) -> str:
+    """The role a new member gets, whether or not SSO is currently enabled."""
+    cur.execute("SELECT default_role FROM org_sso_configs WHERE org_id = %s", (org_id,))
+    row = cur.fetchone()
+    return row[0] if row and row[0] in VALID_ROLES else "viewer"
+
+
+def unusable_password() -> str:
+    """A password hash nothing matches."""
+    return bcrypt.hashpw(os.urandom(32), bcrypt.gensalt()).decode("utf-8")
+
+
+def insert_idp_user(
+    cur, org_id: str, email: str, name: str | None, role: str, *,
+    sso_subject: str | None = None, scim_user_name: str | None = None,
+    scim_external_id: str | None = None,
+) -> str:
+    """Insert an account that only the IdP can sign in to; returns its id.
+
+    Unusable password: these users never need one, and must_change_password
+    would block them on first login. Raises ``UniqueViolation`` on a clash.
+    """
+    unusable = unusable_password()
+    cur.execute(
+        """INSERT INTO users (email, password_hash, name, role, org_id,
+                              email_verified, must_change_password,
+                              sso_subject, scim_user_name, scim_external_id,
+                              created_at)
+           VALUES (%s, %s, %s, %s, %s, TRUE, FALSE, %s, %s, %s, NOW())
+           RETURNING id""",
+        (email, unusable, name, role, org_id, sso_subject, scim_user_name, scim_external_id),
+    )
+    return cur.fetchone()[0]
+
+
 def resolve_user(
     cur, org_id: str, identity: dict, default_role: str, _retried: bool = False,
 ) -> tuple[str, bool]:
@@ -408,12 +459,7 @@ def resolve_user(
 
     # The org's IdP vouching for an address is only trusted for domains the
     # org proved it owns; otherwise any IdP could mint any victim's email.
-    cur.execute(
-        """SELECT 1 FROM org_sso_domains
-            WHERE org_id = %s AND domain = %s AND verified_at IS NOT NULL""",
-        (org_id, email_domain(email)),
-    )
-    if not cur.fetchone():
+    if not email_domain_verified(cur, org_id, email):
         raise SsoError("domain_not_allowed")
 
     # Returning SSO user — matched on the IdP's immutable ID.
@@ -457,18 +503,16 @@ def resolve_user(
     if existing:
         raise SsoError("account_in_other_org")
 
-    # First login — just-in-time provision. Unusable password: SSO users never
-    # need one, and must_change_password would block them on first login.
-    unusable = bcrypt.hashpw(os.urandom(32), bcrypt.gensalt()).decode("utf-8")
+    # With SCIM on, the IdP says who has an account. Someone it removed, but
+    # who can still reach the SAML app, must not get a new one by signing in.
+    if scim_enabled(cur, org_id):
+        raise SsoError("not_provisioned")
+
+    # First login — just-in-time provision.
     cur.execute("SAVEPOINT sso_provision")
     try:
-        cur.execute(
-            """INSERT INTO users (email, password_hash, name, role, org_id,
-                                  email_verified, must_change_password,
-                                  sso_subject, created_at)
-               VALUES (%s, %s, %s, %s, %s, TRUE, FALSE, %s, NOW())
-               RETURNING id""",
-            (email, unusable, identity["name"], default_role, org_id, subject),
+        user_id = insert_idp_user(
+            cur, org_id, email, identity["name"], default_role, sso_subject=subject,
         )
     except psycopg2.errors.UniqueViolation:
         cur.execute("ROLLBACK TO SAVEPOINT sso_provision")
@@ -477,7 +521,7 @@ def resolve_user(
         if _retried:
             raise
         return resolve_user(cur, org_id, identity, default_role, _retried=True)
-    return cur.fetchone()[0], True
+    return user_id, True
 
 
 def org_requires_sso(cur, org_id: str | None, email: str) -> bool:

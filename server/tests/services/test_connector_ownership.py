@@ -6,6 +6,7 @@ import psycopg2.errors
 import pytest
 
 from services.connectors.ownership import reassign_connectors_to_admin
+from utils.auth.service_tokens import token_digest
 
 
 def _ids():
@@ -92,6 +93,26 @@ def test_reassign_moves_org_credentials_and_drops_personal_oauth(db_session):
         ]
         # grafana moved, slack deleted, shared aws dropped, ovh moved.
         assert moved == 4
+
+
+def test_reassign_keeps_a_departing_members_clusters_connected(db_session):
+    ids = _ids()
+    with db_session.cursor() as cur:
+        _seed(cur, ids)
+        cur.execute("SET myapp.current_org_id = %s", (ids["org"],))
+        cur.execute(
+            """INSERT INTO kubectl_agent_tokens (token, user_id, org_id, cluster_name, status)
+               VALUES (%s, %s, %s, 'prod', 'active'), (%s, %s, %s, 'staging', 'active')""",
+            (token_digest(ids["leaving"]), ids["leaving"], ids["org"],
+             token_digest(ids["admin"]), ids["admin"], ids["org"]),
+        )
+        assert reassign_connectors_to_admin(cur, ids["org"], ids["leaving"]) == 1
+        cur.execute(
+            "SELECT cluster_name, user_id, status FROM kubectl_agent_tokens WHERE org_id = %s ORDER BY cluster_name",
+            (ids["org"],),
+        )
+        assert cur.fetchall() == [("prod", ids["admin"], "active"), ("staging", ids["admin"], "active")]
+    db_session.rollback()
 
 
 def test_second_token_for_the_same_org_provider_is_rejected(db_session):

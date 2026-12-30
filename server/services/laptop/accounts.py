@@ -579,6 +579,11 @@ def claim(user_id: str, code: str) -> Dict[str, Any]:
     if outcome == "no_user":
         _release_claim(unclaimed_org)
         raise ClaimError("User not found.", 404)
+    # They may have left their own organization: what the workers remember of
+    # where their work is saved is that one. After the commit, as every move
+    # does; for someone who stayed it is looked up again.
+    from utils.auth.stateless_auth import forget_org
+    forget_org(user_id)
 
     _state_cache.pop(unclaimed_org, None)
     store._resolve_cache.clear()

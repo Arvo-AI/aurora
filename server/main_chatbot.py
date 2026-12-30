@@ -54,7 +54,7 @@ from chat.backend.agent.tools.cloud_tools import register_websocket_connection, 
 from chat.backend.agent.access import ModeAccessController
 from utils.text.text_utils import clean_markdown
 from utils.internal.api_handler import handle_http_request
-from utils.auth.internal_service import account_ready
+from utils.auth.internal_service import ACCOUNT_NOT_READY, ACCOUNT_REMOVED, account_refusal, close_when_removed
 from utils.auth.stateless_auth import validate_user_exists, get_org_id_for_user, set_rls_context
 
 
@@ -114,8 +114,11 @@ def _validate_ws_token(websocket) -> dict | None:
         uid, org = payload.get("userId"), payload.get("orgId")
         if not isinstance(uid, str) or not isinstance(org, str) or not org:
             return None
-        if not account_ready(uid, org):
-            return None
+        refusal = account_refusal(uid, org)
+        if refusal:
+            # A removed account is told so: its browser signs out, where any
+            # other refusal is a connection it may try again.
+            return {"refused": refusal} if refusal == ACCOUNT_REMOVED else None
 
         jti = payload.get("jti")
         if not jti:
@@ -894,6 +897,9 @@ async def handle_connection(websocket) -> None:
     # Validate JWT token from handshake query string
     token_payload = await asyncio.to_thread(_validate_ws_token, websocket)
     token_user_id = None
+    if token_payload and token_payload.get("refused"):
+        await websocket.close(code=1008, reason=token_payload["refused"])
+        return
     if token_payload:
         token_user_id = token_payload.get("userId")
         logger.info(f"WebSocket authenticated via token: user={token_user_id}")
@@ -948,6 +954,17 @@ async def handle_connection(websocket) -> None:
         },
     }))
 
+    def stop_runs():
+        """The account no longer belongs here: what it started on this connection stops."""
+        from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
+        for running_session, (running_task, _wf) in session_tasks.items():
+            cancel_pending_confirmations_for_session(running_session, user_id=token_user_id)
+            running_task.cancel()
+
+    # A member removed while a run is streaming stops receiving it, and the run stops.
+    membership_watch = asyncio.create_task(
+        close_when_removed(websocket, token_user_id, token_payload["orgId"], on_gone=stop_runs))
+
     # Listen for incoming messages
     try:
         # Main message loop. Will run each time a message is received from the frontend (aka sent by the user)
@@ -964,8 +981,11 @@ async def handle_connection(websocket) -> None:
             logger.debug("Received message on socket %s", client_id)
             data = json.loads(message)
 
-            if not await asyncio.to_thread(account_ready, token_user_id, token_payload["orgId"]):
-                await websocket.close(code=1008, reason="Account setup required")
+            refusal = await asyncio.to_thread(account_refusal, token_user_id, token_payload["orgId"])
+            if refusal:
+                if refusal != ACCOUNT_NOT_READY:
+                    stop_runs()
+                await websocket.close(code=1008, reason=refusal)
                 return
 
             # Handle connection initialization for the websocket
@@ -1691,6 +1711,7 @@ async def handle_connection(websocket) -> None:
             logger.warning("Could not send error message - connection already closed")
     finally:
         logger.info(f"Cleaning up connection for client {client_id}")
+        membership_watch.cancel()
         
         # Note: Removed per-user workflow cleanup - users can now run multiple concurrent sessions
         

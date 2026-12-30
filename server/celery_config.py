@@ -459,6 +459,13 @@ if worker_init is not None:
         deny_same_uid_proc_access()
 
 
+    @worker_init.connect
+    def _mark_background_worker(**kwargs):
+        """Lets this process, and the pool it forks, finish work for a user removed meanwhile."""
+        from utils.auth import stateless_auth
+        stateless_auth._background_worker = True
+
+
 if worker_process_init is not None:
 
     @worker_process_init.connect

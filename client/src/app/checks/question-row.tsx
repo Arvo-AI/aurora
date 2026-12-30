@@ -21,6 +21,9 @@ export function questionHealth(q: Question): Health {
 /** What a row says when it was asked and no look started. */
 export const NOT_STARTED = 'Not started. It is already being looked into, or too many runs were started just now.';
 
+/** What a row says when every question was asked at once and this one's asker has left. */
+export const ASKER_LEFT = 'Not asked. The person who asked this left: ask it from its own row.';
+
 /** "every day", "every 15 minutes". */
 export function askedAgain(seconds: number): string {
   const unit = (size: number, name: string) => {
@@ -65,11 +68,15 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   else if (health === 'stale') statusTag = <Tag tone={HEALTH_TONES.stale} title="It has not been answered when it should have been, so the last answer may no longer be true">Stale</Tag>;
   else if (health === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last answer found no problem">OK</Tag>;
   else if (health === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="Aurora looked and could not tell. Its answer says what is missing.">Not sure</Tag>;
+  if (q.asker_left && !q.running) statusTag = <Tag tone={HEALTH_TONES.stale} title="The person who asked this is no longer in the organization, so it is not asked on schedule">Not scheduled</Tag>;
 
   let checked = ago || 'not asked yet';
   let checkedLook = health === 'stale' ? 'text-orange-400' : 'text-zinc-500';
   // Its own cycle icon, or the one in the header that asks every question.
-  const notAsked = runError || (q.running ? '' : askError);
+  // What the header's icon said about an asker who left is over once someone has taken the question over.
+  const stillTrue = askError === ASKER_LEFT && !q.asker_left ? '' : askError;
+  const notAsked = runError || (q.running ? '' : stillTrue);
+  const schedule = q.asker_left ? 'Not asked on schedule: the person who asked it left' : `Asked ${askedAgain(q.interval_seconds)}`;
   if (notAsked) [checked, checkedLook] = [notAsked, 'text-red-400'];
   else if (q.running) [checked, checkedLook] = ['asking now...', 'text-zinc-500'];
 
@@ -81,7 +88,8 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [q.id] }),
+        // Asked from its own row: one whose asker left becomes this person's.
+        body: JSON.stringify({ ids: [q.id], take_over: true }),
       });
       if (!res.ok) throw new Error(String(res.status));
       const queued: unknown = (await res.json().catch(() => null))?.queued;
@@ -144,7 +152,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             tabIndex={-1}
             onClick={() => setOpen(!open)}
             className={`min-w-0 cursor-pointer truncate text-xs tabular-nums ${checkedLook}`}
-            title={runError || `Asked ${askedAgain(q.interval_seconds)}`}
+            title={notAsked || schedule}
           >
             {checked}
           </button>
@@ -174,7 +182,13 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
 
       {open && (
         <div className="space-y-4 border-t border-zinc-800/60 px-2 pb-5 pt-4">
-          {health === 'stale' && (
+          {q.asker_left && (
+            <p className="text-xs text-orange-400">
+              The person who asked this is no longer in the organization, so it is not asked on schedule.{' '}
+              {canEdit ? 'Ask it now to restart it.' : 'Someone who can edit monitors can ask it again to restart it.'}
+            </p>
+          )}
+          {health === 'stale' && !q.asker_left && (
             <p className="text-xs text-orange-400">
               Stale. It should be asked {askedAgain(q.interval_seconds)} and was last answered {ago}. The answer may no longer be true.
             </p>
@@ -184,7 +198,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
             <Field label="Aurora's answer">{q.answer ?? 'Not answered yet'}</Field>
             {q.evidence !== null && <Field label="What it looked at">{q.evidence}</Field>}
             <Field label="Asked again">
-              {askedAgain(q.interval_seconds)} · {q.last_run_at ? `last answered ${ago}` : 'not answered yet'}
+              {q.asker_left ? 'not on schedule' : askedAgain(q.interval_seconds)} · {q.last_run_at ? `last answered ${ago}` : 'not answered yet'}
             </Field>
             <Field label="Priority">{q.priority ? PRIORITY_LABEL[q.priority] : 'Not set yet'}</Field>
             {q.status === 'problem' && q.problem_since && (
