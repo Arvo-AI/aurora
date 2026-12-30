@@ -91,6 +91,11 @@ def test_plain_text_keeps_stars_glued_to_words():
     assert rca_note.to_plain_text(text) == "p95*2 latency across 3*4 nodes; a*b is bold and .log is a glob"
 
 
+def test_a_link_in_backticks_does_not_stay_a_link():
+    """Some notes are rendered as markdown, and the text can come from an alert."""
+    assert rca_note.to_plain_text("See `[status](https://x.y/z)`.") == "See status (https://x.y/z)."
+
+
 def test_plain_text_keeps_paragraph_breaks_and_drops_heading_marks():
     assert rca_note.to_plain_text("## Summary\n\nA b\nc.\n\n\n* item\n") == "Summary\n\nA b c.\n\n- item"
 

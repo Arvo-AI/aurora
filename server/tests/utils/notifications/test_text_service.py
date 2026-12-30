@@ -245,13 +245,6 @@ def test_code_arrives_as_it_was_written(code):
     """A copied command has to work: "[0]" was taken for a citation and "__init__" for bold."""
     assert ts.reply_text("Look at `%s` **first** [1]." % code) == "Look at %s first." % code
     assert ts.reply_text("Run:\n```bash\n%s\n```\n**Then** look." % code) == "Run:\n%s\nThen look." % code
-    assert ts.short_plain("Look at `%s`" % code, 200) == "Look at %s" % code
-
-
-def test_code_in_a_root_cause_arrives_as_it_was_written():
-    summary = "## Root cause\n\nThe deploy changed `__init__.py` and dropped `containers[0].resources` from the **cart** manifest [1]."
-    assert "`" not in ts.short_cause(summary, 400)
-    assert "__init__.py and dropped containers[0].resources from the cart manifest" in ts.short_cause(summary, 400)
 
 
 def test_a_code_block_that_starts_on_its_fence_ends_where_it_is_closed():

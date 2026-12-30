@@ -20,7 +20,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -216,6 +216,8 @@ _BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
 _FENCE = re.compile(r"\s*```[\w+-]*\s*$")
 # One that opens a block with more behind it ("```kubectl get pods", closed on a later line).
 _OPENING = re.compile(r"\s*```(?=[^`]*$)")
+_CODE = re.compile(r"(?<!`)(`{1,3})([^`]+)\1")
+_CODE_PLACE = re.compile(r"\x00(\d+)\x00")
 _PLAIN_PUNCTUATION = str.maketrans({
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "…": "...", " ": " ",
@@ -231,11 +233,25 @@ def _plain(text: Any) -> str:
     a report written in English stays in the compact SMS character set when
     the provider falls back from iMessage.
     """
-    return _one_line(to_plain_text(str(text or ""), max_chars=None))
+    cleaned = to_plain_text(str(text or ""), max_chars=None).translate(_PLAIN_PUNCTUATION)
+    return " ".join(cleaned.split())
 
 
-def _one_line(text: str) -> str:
-    return " ".join(text.translate(_PLAIN_PUNCTUATION).split())
+def _plain_but_code(line: str) -> str:
+    """One line of an answer, with what stands in backticks as it was written.
+
+    Read as markdown, "containers[0]" lost a citation and "__init__.py" its bold,
+    and the command did not work. Only for texts, which show no markdown: where
+    it is rendered, code kept whole could hold a link.
+    """
+    code: List[str] = []
+
+    def set_aside(match: "re.Match") -> str:
+        code.append(match.group(2).strip())
+        return "\x00%d\x00" % (len(code) - 1)
+
+    cleaned = _plain(_CODE.sub(set_aside, line.replace("\x00", "")))
+    return _CODE_PLACE.sub(lambda match: code[int(match.group(1))], cleaned)
 
 
 def reply_text(answer: Any, session_id: Any = None) -> str:
@@ -251,7 +267,7 @@ def reply_text(answer: Any, session_id: Any = None) -> str:
             in_code = True
             lines.append(_OPENING.sub("", line).rstrip())
         else:
-            lines.append(line.rstrip() if in_code else _plain(line))  # code is sent as it stands
+            lines.append(line.rstrip() if in_code else _plain_but_code(line))  # code is sent as it stands
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if len(text) <= MAX_REPLY_CHARS:
         return text
@@ -300,8 +316,7 @@ def _summary_body(summary: Any) -> str:
     text = str(summary or "")
     cause, _impact = extract_note_body(text)
     # A report too short to have paragraphs is used whole.
-    # The paragraph is plain text already: read as markdown again, code in it would lose its "[0]".
-    return _one_line(cause) if cause else _plain(text)
+    return _plain(cause or text)
 
 
 def short_plain(text: Any, limit: int) -> str:
