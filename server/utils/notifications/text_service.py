@@ -214,6 +214,8 @@ def is_opt_in(text: Any) -> bool:
 _BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
 # A line that only opens or closes a code block: "```bash". One with the code on it stays.
 _FENCE = re.compile(r"\s*```[\w+-]*\s*$")
+# One that opens a block with more behind it ("```kubectl get pods", closed on a later line).
+_OPENING = re.compile(r"\s*```(?=[^`]*$)")
 _PLAIN_PUNCTUATION = str.maketrans({
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "…": "...", " ": " ",
@@ -229,8 +231,11 @@ def _plain(text: Any) -> str:
     a report written in English stays in the compact SMS character set when
     the provider falls back from iMessage.
     """
-    cleaned = to_plain_text(str(text or ""), max_chars=None).translate(_PLAIN_PUNCTUATION)
-    return " ".join(cleaned.split())
+    return _one_line(to_plain_text(str(text or ""), max_chars=None))
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.translate(_PLAIN_PUNCTUATION).split())
 
 
 def reply_text(answer: Any, session_id: Any = None) -> str:
@@ -242,6 +247,9 @@ def reply_text(answer: Any, session_id: Any = None) -> str:
     for line in str(answer or "").splitlines():
         if _FENCE.match(line):
             in_code = not in_code
+        elif not in_code and _OPENING.match(line):
+            in_code = True
+            lines.append(_OPENING.sub("", line).rstrip())
         else:
             lines.append(line.rstrip() if in_code else _plain(line))  # code is sent as it stands
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
@@ -292,7 +300,8 @@ def _summary_body(summary: Any) -> str:
     text = str(summary or "")
     cause, _impact = extract_note_body(text)
     # A report too short to have paragraphs is used whole.
-    return _plain(cause or text)
+    # The paragraph is plain text already: read as markdown again, code in it would lose its "[0]".
+    return _one_line(cause) if cause else _plain(text)
 
 
 def short_plain(text: Any, limit: int) -> str:

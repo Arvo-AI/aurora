@@ -248,6 +248,17 @@ def test_code_arrives_as_it_was_written(code):
     assert ts.short_plain("Look at `%s`" % code, 200) == "Look at %s" % code
 
 
+def test_code_in_a_root_cause_arrives_as_it_was_written():
+    summary = "## Root cause\n\nThe deploy changed `__init__.py` and dropped `containers[0].resources` from the **cart** manifest [1]."
+    assert "`" not in ts.short_cause(summary, 400)
+    assert "__init__.py and dropped containers[0].resources from the cart manifest" in ts.short_cause(summary, 400)
+
+
+def test_a_code_block_that_starts_on_its_fence_ends_where_it_is_closed():
+    answer = "```kubectl get pods\nkubectl get nodes\n```\n**Cause:** see `api` [1].\n## Next"
+    assert ts.reply_text(answer) == "kubectl get pods\nkubectl get nodes\nCause: see api.\nNext"
+
+
 def test_a_code_block_keeps_its_indentation():
     assert ts.reply_text("```yaml\nspec:\n  replicas: 3\n```") == "spec:\n  replicas: 3"
 
