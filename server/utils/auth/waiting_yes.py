@@ -48,6 +48,7 @@ _REMOTE = re.compile(
     r"|psql|mysql|mongosh|redis-cli|ansible\S*|eval|xargs)(?![\w.-])|\bgit\b.*\bpush\b|\bwget\b.*--(post|method)"
     r"|\bcurl\b.*\s(-[a-zA-WYZ]*[dFTK]|-[a-zA-Z]*X(?!\s*[\"']?(GET|HEAD))|--(da|js|fo|post|up|conf)|--req\w*(?!\w*\W*(GET|HEAD)))",
     re.DOTALL)
+_REDIRECTS = re.compile(r"(?:&|(?<!\S)\d)?>>?[|&]?\s*[^\s;&|]+")  # "2>&1", "> out.log": never the name of what goes
 _TO_NOWHERE = re.compile(r"[ \t]*(\d?>&\d|[&\d]?>\s*/dev/null)(?=$|[\s|;&)])")
 # Reads the Ask mode classifier has no verb for.
 _ALSO_READS = re.compile(r"(gh (run|pr|issue|repo|release|workflow) (list|view|checks|status|diff)|helm (list|ls|history|status|search)"
@@ -156,7 +157,7 @@ def _type_back(summary: str) -> str:
     if re.match(r"[A-Z][a-z]+ ", summary):  # Aurora's own sentence about a tool, not a command
         named = re.search(r"'([^']+)'", summary)
         return (named.group(1) if named else "delete") if _OWN_DELETES.match(summary) else ""
-    found = _DELETES.search(re.sub(r"['\"\\]", "", summary))
+    found = _DELETES.search(_REDIRECTS.sub(" ", re.sub(r"['\"\\]", "", summary)))
     if not found:
         return ""
     name = (found.group(2).split() or [found.group(1)])[-1]

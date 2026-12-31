@@ -129,9 +129,28 @@ def test_a_token_reaches_a_route_that_names_its_permission_and_no_other():
     ("PATCH", "/api/mcp/tokens/org/<int:token_id>"), ("POST", "/api/orgs/sso/scim/token"), ("PUT", "/api/orgs/sso"),
     ("POST", "/api/admin/users"), ("POST", "/api/laptops"), ("POST", "/api/kubectl/tokens"),
     ("POST", "/api/rca-phones/add"), ("POST", "/api/rca-phones/<int:phone_id>/code"),
+    ("POST", "/api/orgs/invitations"),
 ])
 def test_no_token_can_make_another_way_in(method, rule):
     assert mcp_access.route_refusal(_view("org", "manage"), method, rule, FULL_HTTP)
+
+
+@pytest.mark.parametrize("client", ["mcp", "api", "text"])
+def test_who_is_an_admin_and_what_aurora_may_run_are_set_in_the_web_app_only(client):
+    headers = {mcp_access.MCP_CLIENT_HEADER: client}
+    for method, rule, page in (
+            ("POST", "/api/orgs/invitations", "Organization, Members"),
+            ("POST", "/api/admin/users/<target_user_id>/roles", "Organization, Members"),
+            ("DELETE", "/api/admin/users/<target_user_id>/roles/<role>", "Organization, Members"),
+            ("POST", "/api/org/command-policies", "Security"), ("PUT", "/api/org/command-policies/<int:rule_id>", "Security"),
+            ("DELETE", "/api/org/command-policies/<int:rule_id>", "Security"), ("PUT", "/api/org/command-policy-toggle", "Security"),
+            ("POST", "/api/org/command-policy-templates/apply", "Security"),
+            ("DELETE", "/api/org/command-policy-templates/active", "Security"),
+            ("PUT", "/api/org/tool-permissions/<tool_key>", "Security"), ("POST", "/api/org/tool-permissions/seed", "Security")):
+        assert mcp_access.route_refusal(_view("admin", "access"), method, rule, headers).endswith("Settings, %s." % page), rule
+    for method, rule in (("GET", "/api/orgs/invitations"), ("GET", "/api/admin/users/<target_user_id>/roles"),
+                         ("GET", "/api/org/command-policies"), ("POST", "/api/org/command-policies/test")):
+        assert mcp_access.route_refusal(_view("admin", "access"), method, rule, headers) is None, rule
 
 
 @pytest.mark.parametrize("rule", ["/api/orgs/members/<target_user_id>", "/api/admin/users/<target_user_id>"])
@@ -139,7 +158,6 @@ def test_a_person_is_removed_in_the_web_app_only(rule):
     for client in ("mcp", "api", "text"):
         headers = {**FULL_MCP, mcp_access.MCP_CLIENT_HEADER: client}
         assert mcp_access.route_refusal(_view("users", "manage"), "DELETE", rule, headers)
-        assert mcp_access.route_refusal(_view("users", "manage"), "POST", rule + "/roles", headers) is None
 
 
 def test_a_token_can_still_be_revoked_with_a_token():

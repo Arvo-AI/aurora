@@ -142,7 +142,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                            i.alert_metadata, i.pagerduty_note_id,
                            i.incidentio_update_id, i.source_alert_id, i.servicenow_note_id,
                            i.rca_unfinished_reason, i.rca_continuations,
-                           i.slack_incident_channel
+                           i.slack_incident_channel, i.alert_fired_at
                     FROM incidents i
                     LEFT JOIN incidents anchor ON anchor.id = i.recurrence_of_incident_id
                     JOIN grp ON grp.id = i.id
@@ -188,6 +188,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                         'unfinished_reason': result[25],
                         'continuations': result[26] or 0,
                         'slack_incident_channel': result[27],
+                        'alert_fired_at': result[28],
                         'monitor': monitor,
                     }
         return None

@@ -42,8 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only. The same token works over HTTP at `/v1`, and in the new `aurora ask` and
   `aurora api` commands. A change asked for by text is not made at once: Aurora
   texts back exactly what it will run and runs it once on a YES within 10
-  minutes, or on the exact name for something that deletes. Removing members,
-  making tokens and single sign-on stay in the web app, and a step that carries a
+  minutes, or on the exact name for something that deletes. Inviting and
+  removing members, roles, the command policy and its tool permissions, making
+  tokens and single sign-on stay in the web app, and a step that carries a
   secret is refused over MCP and text.
 
 ### Fixed

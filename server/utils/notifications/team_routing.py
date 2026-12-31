@@ -574,7 +574,7 @@ def trigger_team_routing_agent(user_id: str, incident_data: Dict[str, Any], text
         )
 
         try:
-            run_background_chat.delay(
+            run = dict(
                 user_id=user_id,
                 session_id=session_id,
                 initial_message=prompt,
@@ -589,6 +589,10 @@ def trigger_team_routing_agent(user_id: str, incident_data: Dict[str, Any], text
                 mode="ask" if opening else "agent",
                 rail_text=rail_text,
             )
+            if opening:  # Someone waits to hear: ahead of the investigations in the default queue.
+                run_background_chat.apply_async(kwargs=run, queue="high")
+            else:
+                run_background_chat.delay(**run)
         except Exception:
             # Session was created 'in_progress'; if Celery dispatch fails it would
             # sit stuck until the 20-min stale-session cleanup. Mark it failed now.

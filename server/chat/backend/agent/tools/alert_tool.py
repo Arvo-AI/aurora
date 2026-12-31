@@ -262,7 +262,8 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
             if not monitor or not (monitor["trigger_config"] or {}).get("monitor") or op in ("ack", "close"):
                 raise IntrospectionError("Aurora has no such alert, or cannot do that to it. Use op='list'.")
     if op == "create":
-        record_audit_event(org_id, user_id, "alert_create", "aurora", done["alert_id"], {"watch": watch})
+        if done["status"] == "created":
+            record_audit_event(org_id, user_id, "alert_create", "aurora", done["alert_id"], {"watch": watch})
         return done
     if op == "scan":
         if waiting_yes.on():

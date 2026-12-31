@@ -9,11 +9,13 @@ They are told at once when production is down, customers are affected or there i
 serious security hole, unless their own ``Alerts`` note in personal memory says
 otherwise: by text, or by Slack direct message without a confirmed number. One
 reminder follows when a text gets no answer, and the cause goes to the same people
-(``concluded``). ``send_due``, run at once and then every minute, sends what is due.
+(``concluded``). The same alert again waits its turn, whatever its level (``_AGAIN_HOURS``).
+``send_due``, run at once and then every minute, sends what is due.
 
 ``is_on`` is the organization's switch. With it off, nothing here runs.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -41,8 +43,10 @@ _SEARCH_SECONDS = 5 * 60               # a search that takes longer has failed: 
 _CAUSE_SECONDS = 2 * 3600              # an investigation that takes longer has failed
 _ANSWER_SECONDS = 6 * 3600             # how long an alert can be passed on by an answer
 _SEEN_SECONDS = 24 * 3600              # a text sent later than this is no answer to it
+_AGAIN_HOURS = (1, 2, 4)               # the wait before one person hears of the same alert again: once, twice, every time after
 _IGNORED = 3                           # this many alerts of a kind in a row without an answer
 _SERIOUS = ("DOWN", "SERIOUS")
+_RANK = {"DOWN": 2, "SERIOUS": 1}
 _OPEN = ("investigating", "analyzed")
 _SLACK_ID = re.compile(r"[UW][A-Z0-9]+")
 _LISTED = 200                          # people named in the prompt; the tool knows the rest too
@@ -105,7 +109,9 @@ def split_level(text: str) -> tuple[str, str, str]:
 
 
 def opened(user_id: str, incident_id: str, level: str = "UNSURE", what: str = "") -> None:
-    """A new incident: have the routing agent find the most likely person. Once per incident. Never raises."""
+    """An alert fired: have the routing agent find the most likely person. Once per firing. Never raises.
+
+    Grafana and others keep one incident per alert and send it again when it fires again."""
     try:
         org_id = get_org_id_for_user(user_id)
         if not is_on(org_id):
@@ -114,7 +120,7 @@ def opened(user_id: str, incident_id: str, level: str = "UNSURE", what: str = ""
         from utils.notifications.team_routing import trigger_team_routing_agent
 
         incident = _get_incident_data(incident_id, user_id)
-        if not incident or incident["status"] == "resolved" or incident["aurora_status"] == "complete":
+        if not incident or incident["status"] == "resolved":
             return
         if incident["source_type"] == "chat" and not incident["alert_metadata"].get("by_aurora"):
             return  # A person asked Aurora to look into it: the answer goes where they asked.
@@ -130,17 +136,30 @@ def opened(user_id: str, incident_id: str, level: str = "UNSURE", what: str = ""
             level = answer if answer in (*_SERIOUS, "NORMAL") else level
         kind = monitor["action_id"] if monitor else "%s:%s" % (
             incident["source_type"], service if service != "unknown" else incident["alert_title"])
+        fired = incident["alert_fired_at"].timestamp() if incident.get("alert_fired_at") else 0
         with _alert(user_id, incident_id) as (cur, alert):
-            if alert:
+            if fired <= alert.get("fired", fired) if alert else incident["aurora_status"] == "complete":
                 return
-            alert.update(level=level, kind=kind, at=now, check_at=now + _SEARCH_SECONDS, done=False,
-                         people={}, chosen=[], found=None, not_theirs=[], unreached=[], cause="I'm finding the cause now.",
-                         service=_clean(service if service != "unknown" else incident["alert_title"], 80).replace(":", ""),
-                         what=_whole(what or incident["alert_title"], 200))
+            what, before = _whole(what or incident["alert_title"], 200), {**alert}
+            turn = max((_again_at(org_id, person_id, {**alert, "level": level, "by": ""}) for person_id, sent in alert.get("people", {}).items()
+                        if sent["tries"]), default=0)
+            if turn > now:  # Fired again, and it is not their turn: the last message, its cause and its answer stay as they are.
+                alert["refired"] = {**alert.get("refired", {}), "due": turn, "level": level, "what": what}
+                return
+            since = before.get("refired") or {}  # Its investigation can have ended while they waited.
+            done = bool(since) and incident["aurora_status"] == "complete"
+            alert.clear()
+            alert.update(level=level, kind=kind, at=now, fired=fired, check_at=now + _SEARCH_SECONDS, done=done,
+                         # A monitor's incidents are titled with what it saw. "web-1 is down" is not "web-2 is down".
+                         same=kind if monitor else "%s:%s" % (kind, re.sub(
+                             r"\bRe-(?=Triggered)|\d+(\.\d+)?(?=\s*%)", "", incident["alert_title"])),
+                         people={}, chosen=[], found=None, not_theirs=[], unreached=[],
+                         cause=since.get("cause", before["cause"]) if done else "I'm finding the cause now.", what=what,
+                         service=_clean(service if service != "unknown" else incident["alert_title"], 80).replace(":", ""))
             cur.execute("""SELECT person_alert FROM incidents WHERE org_id = %s AND person_alert->>'kind' = %s
                            AND person_alert->>'found' IS NOT NULL AND created_at > NOW() - INTERVAL '1 hour'
                            ORDER BY created_at DESC LIMIT 1""", (org_id, kind))
-            last = cur.fetchone()
+            last = cur.fetchone() or (before.get("found") and now - before["at"] < _ANSWER_SECONDS and (before,))
         if incident["aurora_status"] in ("error", "hook_blocked"):
             concluded(user_id, incident, failed=True)  # It failed before this record was there.
         # The same thing broke within the hour: whoever has that one has this one.
@@ -422,6 +441,7 @@ def _tell_admins(user_id: str, incident_id: str) -> None:
 
 def _switched_off(alert: Dict[str, Any]) -> None:
     """On again later: this incident is one nobody was reached about here, so the usual text at the end goes out."""
+    alert.pop("refired", None)
     alert.update(check_at=None, people={}, unreached=[*alert["unreached"], *alert["people"]] or ["off"])
 
 
@@ -456,6 +476,9 @@ def concluded(user_id: str, incident: Dict[str, Any], failed: bool = False) -> N
             _cause(root_cause(report)), " Next: %s" % _whole(steps[0], 110) if steps else "")
         with _alert(user_id, incident_id) as (_cur, alert):
             if unfinished and alert["done"]:
+                return
+            if alert["done"] and alert.get("refired"):  # They have a cause. This one goes with the next alert.
+                alert["refired"]["cause"] = cause
                 return
             # Someone not told yet gets the cause in their first message.
             alert.update(cause=cause, done=True, check_at=alert["check_at"] if not alert["chosen"] else None)
@@ -586,7 +609,7 @@ def send_due(user_id: str) -> Dict[str, str]:
     from services.detection.attention import daytime_in
     from utils.notifications.dispatcher import _get_incident_data
 
-    now, org_id, batch, late, gone = time.time(), get_org_id_for_user(user_id), {}, [], []
+    now, org_id, batch, late, gone, refired = time.time(), get_org_id_for_user(user_id), {}, [], [], []
     # In PagerDuty: a person who acknowledged it there has it, so nobody needs a second text.
     select = """SELECT id, status, person_alert, aurora_status, alert_metadata->>'acknowledged' = 'true' FROM incidents
                 WHERE org_id = %s AND person_alert_due <= NOW() ORDER BY created_at"""
@@ -604,6 +627,13 @@ def send_due(user_id: str) -> Dict[str, str]:
         rows = cur.fetchall()
         handled = _handled(cur, org_id, {row[2]["kind"] for row in rows})
         for incident_id, status, alert, investigation, acknowledged in rows:
+            alert.setdefault("same", alert["kind"])
+            if alert.get("refired", {}).get("due", now + 1) <= now:
+                if on and status in _OPEN:
+                    refired.append((str(incident_id), alert["refired"]))
+                    alert["refired"] = {**alert["refired"], "due": now + 60}  # opened() clears it
+                else:
+                    del alert["refired"]
             if not on:
                 _switched_off(alert)
             elif alert["check_at"] and alert["check_at"] <= now:
@@ -626,11 +656,13 @@ def send_due(user_id: str) -> Dict[str, str]:
                             gone.append((str(incident_id), person_id))
                     elif field == "due" and (
                             status not in _OPEN
-                            or sent["tries"] and (sent.get("answered") or acknowledged or alert["kind"] in handled
+                            or (sent["tries"] or _heard(org_id, person_id, alert)[1][0]) and (sent.get("answered") or acknowledged or alert["kind"] in handled
                                                   or _taken(alert, person_id))):
                         sent[field] = None
                         if status in _OPEN and _taken(alert, person_id):
                             sent["spared"] = True
+                    elif field == "due" and not sent["tries"] and (wait := _again_at(org_id, person_id, alert)) > now:
+                        sent["due"] = wait  # Still broken then: they hear it then.
                     elif alert["level"] in _SERIOUS or daytime_in(people[person_id].get("timezone") or "UTC") is not False:
                         # What broke may work again by now: "Checkout is down" alone would not be true.
                         said = {**alert, "cause": "It is over now. " + alert["cause"]} if status not in _OPEN else alert
@@ -650,6 +682,12 @@ def send_due(user_id: str) -> Dict[str, str]:
                 going[person_id, field] = items
         batch = going
         for (person_id, field), items in batch.items():
+            if field == "due":  # The same words about the same alert are said once: the newest stands for those before it.
+                newest = {_says(alert): sent for _id, alert, sent in items if not sent["tries"]}
+                for _id, alert, sent in items:
+                    if not sent["tries"] and newest[_says(alert)] is not sent:
+                        sent["due"] = None
+                items[:] = [item for item in items if item[2]["due"]]
             items.sort(key=lambda item: (item[1]["level"] != "DOWN", item[2]["tries"]))
             for number, (_incident_id, alert, sent) in enumerate(items, 1):
                 sent[field] = None
@@ -657,6 +695,9 @@ def send_due(user_id: str) -> Dict[str, str]:
                     sent.update(said=now, number=number)
                     continue
                 sent.update(last=now, number=number, tries=sent["tries"] + 1)
+                if sent["tries"] == 1:
+                    times = _heard(org_id, person_id, alert)[1][0]
+                    sent["again"] = _wait_hours(times + 1) if times else 0
                 if sent["tries"] == 1 and alert["level"] in _SERIOUS and people[person_id]["phones"]:
                     sent["due"] = now + _REMIND_SECONDS
                 if alert["done"] and len(items) == 1:
@@ -667,8 +708,19 @@ def send_due(user_id: str) -> Dict[str, str]:
             _save(cur, incident_id, alert)
         # On record before the first send: a crash loses a message rather than repeating it.
         conn.commit()
-    went = {person_id: _send(user_id, people[person_id], *_message(people[person_id], field, items))
+    # What a text says when only Slack can bring it: nobody reads an answer there.
+    went = {person_id: _send(user_id, people[person_id], *_message(people[person_id], field, items),
+                             in_slack=_message({**people[person_id], "phones": []}, field, items)[0])
             for (person_id, field), items in batch.items()}
+    for (person_id, field), items in batch.items():
+        # The worst last: of the same alert in one message, that is what they heard.
+        heard = {_heard(org_id, person_id, alert)[0]: alert for _id, alert, sent in reversed(items)
+                 if field == "due" and sent["tries"] == 1 and went[person_id]}
+        for alert in heard.values():
+            key, (times, level, _when) = _heard(org_id, person_id, alert)
+            store.remember(key, json.dumps([times + 1, max(level, _RANK.get(alert["level"], 0)), now]), 24 * 3600)
+    for incident_id, again in refired:
+        opened(user_id, incident_id, again["level"], again["what"])
     unreached = gone + [(incident_id, person_id) for (person_id, field), items in batch.items() if not went[person_id]
                  for incident_id, _record, sent in items if field == "due" and not sent.get("answered")]
     for incident_id, person_id in unreached:
@@ -689,6 +741,28 @@ def send_due(user_id: str) -> Dict[str, str]:
     if unreached or late:  # all of them in one message
         went = {**send_due(user_id), **went}
     return went
+
+
+def _heard(org_id: str, person_id: str, alert: Dict[str, Any]) -> tuple[str, list]:
+    """(its key, [times, level, when]) of the last alert about the same thing to this person in the last day."""
+    key = "person-alert:%s:%s:same:%s" % (org_id, person_id, hashlib.sha256(alert["same"].encode()).hexdigest()[:16])
+    return key, json.loads(store.recall(key) or "[0, 0, 0]")
+
+
+def _again_at(org_id: str, person_id: str, alert: Dict[str, Any]) -> float:
+    """When this person may hear of the same alert again. At once when it got worse, or when someone passed it on to them."""
+    times, level, when = _heard(org_id, person_id, alert)[1]
+    if not times or _RANK.get(alert["level"], 0) > level or (alert.get("by") and person_id == alert["found"]):
+        return 0
+    return when + _wait_hours(times) * 3600
+
+
+def _says(alert: Dict[str, Any]) -> tuple:
+    return alert["same"], alert["level"], alert["what"]
+
+
+def _wait_hours(times: int) -> int:
+    return _AGAIN_HOURS[min(times, len(_AGAIN_HOURS)) - 1]
 
 
 def _handled(cur, org_id: str, kinds: Any) -> set:
@@ -722,7 +796,9 @@ def _message(person: Dict[str, Any], field: str, items: List[tuple]) -> tuple[st
     if asks and person["phones"]:  # Only an answer by text is counted.
         what += " If not, reply with whose it is." if why else " Reply so I know you saw this."
     if asks and all(sent["tries"] > 1 for _id, _record, sent in items):
-        what = "Second text: " + what
+        what = "Second %s: %s" % ("text" if person["phones"] else "message", what)
+    elif asks and sent["again"] and len({alert["same"] for _id, alert, _sent in items}) == 1:
+        what += " This alert keeps coming back, so I'll wait at least %d hours before the next one." % sent["again"]
     return ("%s %s" % (what, cause)).strip(), incident_id
 
 
@@ -779,7 +855,7 @@ def _people(user_id: str, org_id: str, ids: Any = ()) -> Dict[str, Dict[str, Any
     return people
 
 
-def _send(user_id: str, person: Dict[str, Any], said: str, incident_id: Optional[str] = None) -> str:
+def _send(user_id: str, person: Dict[str, Any], said: str, incident_id: Optional[str] = None, in_slack: str = "") -> str:
     """One message to one person: "text", or "slack" for a direct message when no text can reach them. '' when neither went."""
     from connectors.slack_connector.client import get_slack_client_for_user
     from services.detection.access import message_slack_user
@@ -787,12 +863,12 @@ def _send(user_id: str, person: Dict[str, Any], said: str, incident_id: Optional
     from utils.notifications.slack_threading import escape_mrkdwn
     from utils.notifications.text_routing import _slack_id
 
-    body = alert_text(said, incident_id)
     try:
-        if send_text_to_numbers(person["phones"], body):
+        if send_text_to_numbers(person["phones"], alert_text(said, incident_id)):
             return "text"
         client = get_slack_client_for_user(user_id)
-        sent = client and message_slack_user(user_id, _slack_id(client, person), escape_mrkdwn(body)) is not None
+        sent = client and message_slack_user(user_id, _slack_id(client, person), escape_mrkdwn(
+            alert_text(in_slack or said, incident_id))) is not None
         return "slack" if sent else ""
     except Exception:
         logger.exception("%s Could not reach a person", _LOG)
@@ -836,12 +912,14 @@ def _ask(user_id: str, question: str) -> str:
         return ""
 
 
-# incidents.person_alert: level; what (is broken); service; cause; kind (which incidents are alike); at (opened);
+# incidents.person_alert: level; what (is broken); service; cause; kind (which incidents are alike); same (which are
+# one alert coming back); at (opened); fired (when it says it did, 0 when it does not);
+# refired (it fired again before their turn to hear of that: due, level, what and, once known, cause);
 # check_at (when the search, then the investigation, counts as failed); done (the cause went out);
 # chosen (everyone it went to); found (the person the search or an answer named); not_theirs;
 # unreached (no message got through); and people, by id: due and cause_due (when to message them),
-# tries (alerts sent), last (the last of them), said (the last cause), number (its number
-# in the last of all those), answered, why (the sentence that asks them). For who was found, why (the bare reason,
+# tries (alerts sent), again (for a repeat, the hours until the next), last (the last of them), said (the last cause),
+# number (its number in the last of all those), answered, why (the sentence that asks them). For who was found, why (the bare reason,
 # null when Aurora was sure) and by (who passed it on). Times are epoch seconds.
 @contextmanager
 def _alert(user_id: str, incident_id: str):
@@ -858,7 +936,7 @@ def _alert(user_id: str, incident_id: str):
 
 
 def _save(cur, incident_id: str, alert: Dict[str, Any]) -> None:
-    due = [when for when in (alert["check_at"], *(sent[field] for sent in alert["people"].values()
+    due = [when for when in (alert["check_at"], alert.get("refired", {}).get("due"), *(sent[field] for sent in alert["people"].values()
                                                   for field in _GAPS)) if when]
     cur.execute("UPDATE incidents SET person_alert = %s, person_alert_due = to_timestamp(%s) WHERE id = %s",
                 (json.dumps(alert), min(due) if due else None, incident_id))

@@ -30,7 +30,7 @@ function createClient({ env, fetchImpl = globalThis.fetch }) {
 export async function api([method = '', route = ''], options, { env, deps = {} }) {
   const verb = method.toUpperCase();
   if (!/^(GET|POST|PUT|PATCH|DELETE)$/.test(verb) || !route.startsWith('/')) {
-    throw new Error('Usage: aurora api METHOD /path [-d JSON]. Find a path: aurora api GET "/api/routes?q=invite+member"');
+    throw new Error('Usage: aurora api METHOD /path [-d JSON]. Find a path: aurora api GET "/api/routes?q=create+team"');
   }
   return createClient({ env, fetchImpl: deps.fetch })(verb, route, options.d === undefined ? undefined : JSON.parse(options.d));
 }

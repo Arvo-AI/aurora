@@ -278,4 +278,8 @@ def test_the_report_is_written_ahead_of_a_backlog():
     routes = next(node.value for node in ast.walk(ast.parse(source))
                   if isinstance(node, ast.keyword) and node.arg == "task_routes")
 
-    assert ast.literal_eval(routes)["chat.background.generate_incident_summary_from_chat"] == {"queue": "high"}
+    routes = ast.literal_eval(routes)
+    assert routes["chat.background.generate_incident_summary_from_chat"] == {"queue": "high"}
+    # Nor may a person wait behind it to hear that something broke.
+    assert routes["chat.background.generate_incident_summary"] == {"queue": "high"}
+    assert routes["tasks.slack_source_reply.retry_due"] == {"queue": "high"}

@@ -296,6 +296,9 @@ def process_grafana_alert(
 
                                 # Attach resolved alert to the original incident
                                 if original_incident_id:
+                                    # It fired again and is over before anyone's turn to hear of that (person_alerts.py).
+                                    cursor.execute("UPDATE incidents SET person_alert = person_alert - 'refired' WHERE id = %s "
+                                                   "AND alert_metadata::jsonb ->> 'fingerprint' = %s", (original_incident_id, fingerprint))
                                     cursor.execute(
                                         """INSERT INTO incident_alerts
                                            (user_id, org_id, incident_id, source_type, source_alert_id, alert_title, alert_service,
@@ -425,6 +428,13 @@ def process_grafana_alert(
                                    SET updated_at = CURRENT_TIMESTAMP,
                                        started_at = CASE WHEN incidents.status != 'analyzed'
                                            THEN EXCLUDED.started_at ELSE incidents.started_at END,
+                                       -- Closed by a person, and firing again: it is not over.
+                                       status = CASE WHEN incidents.status = 'resolved'
+                                           AND EXCLUDED.alert_fired_at > COALESCE(incidents.alert_fired_at, incidents.resolved_at)
+                                           THEN 'investigating' ELSE incidents.status END,
+                                       resolved_at = CASE WHEN incidents.status = 'resolved'
+                                           AND EXCLUDED.alert_fired_at > COALESCE(incidents.alert_fired_at, incidents.resolved_at)
+                                           THEN NULL ELSE incidents.resolved_at END,
                                        alert_metadata = EXCLUDED.alert_metadata,
                                        alert_fired_at = COALESCE(EXCLUDED.alert_fired_at, incidents.alert_fired_at)
                                    RETURNING id, (xmax = 0) AS inserted""",

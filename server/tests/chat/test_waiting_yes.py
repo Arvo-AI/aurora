@@ -278,6 +278,10 @@ def test_a_viewer_changes_no_infrastructure_even_if_the_role_was_lost_after_the_
 
 @pytest.mark.parametrize("command,name", [
     ("kubectl delete pod api-8a -n prod", "api-8a"), ("gcloud compute instances delete vm-1 --zone z", "vm-1"),
+    ("kubectl delete pod api-8a 2>&1", "api-8a"), ("kubectl delete ns shop > out.log 2>&1", "shop"),
+    ("helm uninstall api &>/dev/null", "api"), ("rm web-2>log", "web-2"), ("kubectl delete pod api-8a 2>&- | cat", "api-8a"),
+    ("kubectl delete pod api-8a >& all.log", "api-8a"), ("kubectl delete pod api-8a >| out.log", "api-8a"),
+    ("psql app <<< 'DROP TABLE users'", "users"), ("ssh web-1 <<< 'rm -rf /srv/app'", "rm"),
     ("aws rds delete-db-instance --db-instance-identifier prod", "delete"), ("kubectl scale deploy/api --replicas 3", "YES"),
     ("Terraform will apply 1 to add and 9 to destroy", "destroy"),
     ("Delete branch 'fix-1' in acme/api", "fix-1"),
@@ -373,14 +377,14 @@ def test_aurora_itself_changes_on_a_yes_through_the_web_apps_route(monkeypatch):
     monkeypatch.setattr(aurora_tool, "_send", lambda user, method, path, *rest, **may_i: (
         (allowed["status"], {"does": path.split("/")[-1].capitalize(), "to_one": "a1" in path or "a2" in path}) if may_i else sent.append((method, path)) or (200, lists.get(path, {}))))
     monkeypatch.setattr(waiting_yes, "hold", lambda summary, **how: held.append((summary, how["type_back"], how["says"])) or "waits")
-    assert aurora_tool.call_aurora("post", "/api/orgs/invitations", body={"email": "a@b.co"}) == "waits" and sent == []
+    assert aurora_tool.call_aurora("post", "/api/orgs/teams", body={"name": "Ops"}) == "waits" and sent == []
     assert aurora_tool.call_aurora("DELETE", "/api/actions/a1") == "waits"
     aurora_tool.call_aurora("POST", "/api/actions/a1/trigger")
     aurora_tool.call_aurora("POST", "/api/actions/a1/retire")
     aurora_tool.call_aurora("POST", "/datadog/disconnect")
     assert (aurora_tool._name_of("ed", "/slack/"), aurora_tool._name_of("ed", "/api/actions/a1/runs/export")) == (
         ("slack", ""), ("Nightly report", ""))
-    assert held == [("POST /api/orgs/invitations", "", "Invitations"),
+    assert held == [("POST /api/orgs/teams", "", "Teams"),
                     ("DELETE /api/actions/a1", "Nightly report", "A1: Nightly report"),
                     ("POST /api/actions/a1/trigger", "", "Trigger: Nightly report"),
                     ("POST /api/actions/a1/retire", "Nightly report", "Retire: Nightly report"),

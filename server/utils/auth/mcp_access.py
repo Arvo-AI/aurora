@@ -49,15 +49,18 @@ _PATH_CONNECTORS.update({
     "api/gcp": "gcp", "auth": "gcp", "login": "gcp", "billing": "gcp", "get-credentials": "aws", "api/kubectl": "kubectl", "api/kubeconfig": "kubectl",
 })
 
-# Removing a person, a way in which outlives the token, how everyone signs in.
+# Who is in the organization and as what, a way in which outlives the token, how everyone signs in,
+# and what Aurora may run unasked.
 _WEB_ONLY = re.compile(r"DELETE /api/(orgs/members|admin/users)/<[^/]+>$|POST /api/(orgs/members|admin/users|laptops)$"
                        r"|POST /api/(rca-phones/(add|<[^/]+>/code)|kubectl/tokens)$"
-                       r"|(POST|PATCH) /api/mcp/tokens|(POST|PUT|DELETE) /api/orgs/sso")
+                       r"|(POST|PATCH) /api/mcp/tokens|(POST|PUT|DELETE) /api/orgs/sso"
+                       r"|POST /api/orgs/invitations|(POST|DELETE) /api/admin/users/<[^/]+>/roles"
+                       r"|(POST|PUT|DELETE) /api/org/(command-polic(?!ies/test$)|tool-permissions)")
 # Steps that take or answer with a secret. Over MCP it would pass through a model and its logs.
 _HOLDS_A_SECRET = re.compile(
-    r"POST .*/(connect|connect-platform|connect/bulk|login|auth|kubeconfig/upload|controllers|tokens|access-token|oauth2/refresh)$"
+    r"POST \S*/(connect|connect-platform|connect/bulk|login|auth|kubeconfig/upload|controllers|tokens|access-token|oauth2/refresh)$"
     r"|(POST|PATCH) /(pagerduty|mcp/servers|slack/|teams/|google-chat/|get-credentials)$"
-    r"|(GET|POST|PUT) .*/(webhook-url|webhook-secret|ssh-keys|auth-keys|change-gating)\b"
+    r"|(GET|POST|PUT) \S*/(webhook-url|webhook-secret|ssh-keys|auth-keys|change-gating)\b"
     r"|POST (/mcp/servers/(entra/|oauth/complete)|/notion/oauth/callback|/github/app/(claim-pending|link-pending)|/api/rca-emails/verify)"
     r"|GET /api/rca-phones$"
 )
@@ -72,8 +75,8 @@ def only_in_web(method: str, rule: str) -> str | None:
     """Where a person does what no token and no text may do, or None when it is not such a step."""
     if not _WEB_ONLY.match(f"{method} {rule}"):
         return None
-    return "Done only in Aurora's web app" + (
-        ", by an admin: Settings, Organization, Members." if "members" in rule or "users" in rule else ", signed in.")
+    page = "Organization, Members" if re.search("members|users|invitations", rule) else "Security" if rule.startswith("/api/org/") else ""
+    return "Done only in Aurora's web app" + (", by an admin: Settings, %s." % page if page else ", signed in.")
 
 
 def is_mcp_call(headers) -> bool:

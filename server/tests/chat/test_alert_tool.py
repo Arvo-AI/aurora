@@ -142,6 +142,13 @@ def test_a_mute_ends_on_the_persons_own_clock(rig, monkeypatch):
         assert tool._where_they_are(end, "u1") == said
 
 
+@pytest.mark.parametrize("status, logged", [("created", ["alert_create"]), ("exists", [])])
+def test_only_an_alert_that_was_made_is_in_the_audit_log(rig, monkeypatch, status, logged):
+    monkeypatch.setattr(tool, "_create", lambda *_: {"status": status, "alert_id": MONITOR})
+    assert rig.call("create", asset="checkout", watch="People can pay.")["status"] == status
+    assert [entry[2] for entry in rig.audit] == logged
+
+
 @contextmanager
 def _one_row(row):
     yield MagicMock(fetchone=lambda: row), "org-1"

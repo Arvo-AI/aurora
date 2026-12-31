@@ -53,7 +53,8 @@ def app(monkeypatch):
 def test_an_admin_finds_the_operation_and_the_fields_it_takes(app):
     found = operations.find_operations(app, "admin", "invite a member", 10)
     assert found[0] == {"name": "POST /api/orgs/invitations", "what": "create invitation. Invite someone by email.",
-                      "query": [], "body": ["email", "role"]}
+                      "query": [], "body": ["email", "role"],
+                      "not_here": "Done only in Aurora's web app, by an admin: Settings, Organization, Members."}
 
 
 def test_an_editor_is_not_shown_it_and_nobody_is_shown_a_route_with_no_permission(app):

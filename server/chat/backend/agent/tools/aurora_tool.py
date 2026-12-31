@@ -12,7 +12,7 @@ from utils.auth import waiting_yes
 
 
 class FindInAuroraArgs(BaseModel):
-    query: str = Field(description="What they want to do, e.g. 'invite a member' or 'turn off an action'")
+    query: str = Field(description="What they want to do, e.g. 'create a team' or 'turn off an action'")
 
 
 class CallAuroraArgs(BaseModel):

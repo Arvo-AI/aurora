@@ -29,7 +29,7 @@ class World:
         self.people = [_person("ada", "Ada", ["+1"]), _person("grace", "Grace", ["+2"], "admin"), _person("linus", "Linus")]
         self.records, self.due, self.status, self.investigation, self.notes = {}, {}, {}, {}, {}
         self.claims, self.sent, self.dead, self.rows = {}, [], set(), []
-        self.monitors, self.acknowledged, self.who = {}, set(), ""
+        self.monitors, self.acknowledged, self.who, self.kept = {}, set(), "", {}
 
     @contextmanager
     def get_admin_connection(self):
@@ -79,7 +79,7 @@ class World:
 
     def open(self, key="i1", level="DOWN", what=DOWN, named="ada", sure=True, why="", **more):
         """A new incident, and the opening run naming someone (None: it ends without)."""
-        self.data = {"incident_id": key, "alert_title": "High CPU", "service": "db", "source_type": "datadog",
+        self.data = {"incident_id": key, "alert_title": what, "service": "db", "source_type": "datadog",
                      "alert_metadata": {}, "status": "investigating", "aurora_status": "running", **more}
         alerts.opened("u1", key, level, what)
         if named and self.routing.called:
@@ -101,7 +101,7 @@ def world(monkeypatch):
     w = World()
     w.routing = MagicMock(return_value=True)
 
-    def send(user_id, person, said, incident_id=None):
+    def send(user_id, person, said, incident_id=None, in_slack=""):
         if person["user_id"] in w.dead:
             return ""
         w.sent.append((person["user_id"], said))
@@ -111,6 +111,10 @@ def world(monkeypatch):
         fresh = w.claims.get(key, 0) <= w.now
         w.claims[key] = w.now + seconds if fresh else w.claims[key]
         return fresh
+
+    def recall(key):
+        value, until = w.kept.get(key, (None, 0))
+        return value if until > w.now else None
 
     def append(category, title, line, *a, **k):
         w.who += line + "\n"
@@ -136,6 +140,8 @@ def world(monkeypatch):
     monkeypatch.setattr(alerts, "_send", send)
     monkeypatch.setattr(alerts.store, "org_people", lambda org_id, everyone=False: w.people)
     monkeypatch.setattr(alerts.store, "claim_once", claim)
+    monkeypatch.setattr(alerts.store, "recall", recall)
+    monkeypatch.setattr(alerts.store, "remember", lambda key, value, seconds: w.kept.update({key: (value, w.now + seconds)}))
     monkeypatch.setattr(alerts.personal, "get_entry", lambda *a, **k: None)
     monkeypatch.setattr(alerts.personal, "create_entry", note)
     monkeypatch.setattr(attention, "daytime_in", lambda zone: True)
@@ -261,7 +267,7 @@ def test_three_ignored_of_a_kind_stay_on_slack_but_down_still_comes(world):
         world.open("i%d" % n, level="SERIOUS")
         alerts.concluded("u1", {"incident_id": "i%d" % n, **REPORT})
         world.later(15)
-        world.now += 3600
+        world.now += 4 * 3600
     world.told()
     world.open("i4", level="SERIOUS")
     assert "keep them on Slack" in world.told()[0][1] and "Learned" in world.notes["ada"][0]
@@ -457,7 +463,7 @@ def test_theirs_after_all(world):
 
 def test_the_admins_hear_all_that_is_left_in_one_message(world):
     for n in range(3):
-        world.data = {**getattr(world, "data", {}), "incident_id": "i%d" % n, "alert_title": "High CPU", "service": "db", "source_type": "datadog",
+        world.data = {**getattr(world, "data", {}), "incident_id": "i%d" % n, "alert_title": "Thing %d" % n, "service": "db", "source_type": "datadog",
                       "alert_metadata": {}, "status": "investigating", "aurora_status": "running"}
         alerts.opened("u1", "i%d" % n, "DOWN", "Thing %d is down." % n)
     world.later(6)
@@ -801,3 +807,174 @@ def test_an_alert_of_auroras_own_is_kept_under_what_it_watches_and_told_at_once_
     assert world.told()
     world.open("i2", level="UNSURE", what="Payments are slow.", severity="medium", **{**own, "monitor": {"action_id": "m2", "name": "payments-api"}})
     assert not world.told()
+
+
+def _flaps(world, hours, new_incident, **more):
+    """An alert that fires every 15 minutes, its cause found 10 minutes later: who was messaged, and when, in minutes."""
+    from datetime import datetime, timezone
+
+    start, heard = world.now, []
+    for minute in range(hours * 60):
+        key = "i%d" % (minute // 15 if new_incident else 0)
+        if minute % 15 == 0:
+            world.open(key, alert_fired_at=datetime.fromtimestamp(world.now, timezone.utc), **more)
+        if minute % 15 == 10:
+            alerts.concluded("u1", {"incident_id": key, **REPORT})
+            world.data["aurora_status"] = "complete"
+        heard += [((world.now - start) / 60, who, said) for who, said in world.told()]
+        world.later(1)
+    return heard
+
+
+@pytest.mark.parametrize("new_incident", [True, False])  # Datadog opens one each time, Grafana keeps one
+@pytest.mark.parametrize("person, slack", [("ada", True), ("linus", True), ("linus", False)])
+def test_eight_hours_of_flapping_is_a_handful_of_messages_even_when_it_is_down(world, new_incident, person, slack):
+    world.slack = slack
+    heard = _flaps(world, 8, new_incident, named=person)
+    alerts_at = [heard[0][0], *(at for at, _who, said in heard if "keeps coming back" in said)]
+    assert [round(at / 60) for at in alerts_at] == [0, 1, 3, 7]  # 1 hour later, then 2, then every 4
+    assert len(heard) <= 12 and {who for _at, who, _said in heard} == {person}
+    assert "I'll wait at least 2 hours" in next(said for _at, _who, said in heard if "keeps coming back" in said)
+
+
+def test_one_that_came_back_and_is_still_broken_is_told_when_its_turn_comes(world):
+    world.open()
+    world.status["i1"] = "resolved"
+    world.later(10)
+    world.open("i2")
+    world.open("i3", level="SERIOUS", what="Some checkouts fail.", alert_title=DOWN)
+    world.told()
+    world.later(49)
+    assert world.told() == []
+    world.later(2)
+    [(who, said)] = world.told()
+    assert who == "ada" and "1) Checkout is down for everyone. 2) Some checkouts fail." in said  # neither is lost
+    world.later(16)
+    assert [said.startswith("Second text") for _who, said in world.told()] == [True]
+    world.later(40)
+    assert world.told() == []
+
+
+@pytest.mark.parametrize("quieted", ["muted", "acknowledged", "resolved"])
+def test_a_repeat_that_someone_dealt_with_is_not_told(world, quieted):
+    monitor = "7b0f7a52-3a2e-4c5e-9d0f-0d8f5a7c1b11"
+    world.monitors[monitor] = {"monitor": True}
+    world.open(monitor={"action_id": monitor, "name": "db"})
+    world.status["i1"] = "resolved"
+    world.later(10)
+    world.open("i2", monitor={"action_id": monitor, "name": "db"})
+    world.told()
+    if quieted == "muted":
+        del world.monitors[monitor]
+    elif quieted == "acknowledged":
+        world.acknowledged.add("i2")
+    else:
+        world.status["i2"] = "resolved"
+    world.later(100)
+    assert world.told() == []
+
+
+@pytest.mark.parametrize("title, level, told", [
+    ("High CPU on web-2", "SERIOUS", True), ("High CPU on web-1", "DOWN", True), ("High CPU on web-1", "SERIOUS", False)])
+def test_another_alert_or_a_worse_one_does_not_wait(world, title, level, told):
+    world.open(level="SERIOUS", alert_title="High CPU on web-1")
+    world.later(16)
+    world.now += 1000
+    world.told()
+    world.open("i2", level=level, alert_title=title)
+    assert bool(world.told()) is told
+
+
+def test_who_was_never_reached_did_not_hear_of_it(world):
+    world.dead = {"ada"}
+    world.open()
+    world.told()
+    world.dead = set()
+    world.now += 1000
+    world.open("i2")
+    assert "ada" in [who for who, _said in world.told()]
+
+
+def test_someone_it_is_passed_on_to_does_not_wait(world):
+    for n, named in enumerate(("linus", "linus", "ada")):
+        world.open("i%d" % n, named=named)
+        world.now += 3700
+    world.now -= 3600
+    world.told()
+    alerts.name_person("u1", ["i2"], "linus", True, "", texter="ada")
+    assert "linus" in [who for who, _said in world.told()]
+
+
+def _at(world):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(world.now, timezone.utc)
+
+
+@pytest.mark.parametrize("hours, searched", [(2, False), (72, True)])
+def test_an_incident_that_fires_again_is_told_again(world, hours, searched):
+    first = _at(world)
+    world.open(alert_fired_at=first)
+    alerts.concluded("u1", {"incident_id": "i1", **REPORT})
+    world.now += hours * 3600
+    world.told()
+    world.open(alert_fired_at=first, aurora_status="complete")  # delivered again: the same firing
+    assert world.told() == []
+    runs = []
+    world.routing.side_effect = lambda *a, **k: runs.append(1) or True
+    world.open(alert_fired_at=_at(world), aurora_status="complete", what="Checkout is down again.", alert_title=DOWN)
+    [(who, said)] = world.told()
+    assert who == "ada" and "Checkout is down again." in said and "finding the cause" in said and bool(runs) is searched
+    alerts.concluded("u1", {"incident_id": "i1", **REPORT})
+    assert "The cause: Disk was full." in world.told()[0][1]
+
+
+def test_firing_again_soon_leaves_the_last_message_as_it_is_until_their_turn(world):
+    world.open(alert_fired_at=_at(world))
+    world.now += 480
+    world.told()
+    world.open(alert_fired_at=_at(world), what="Checkout is down again.")
+    assert world.told() == [] and [incident for incident, _what in alerts.incidents_of(ADA)] == ["i1"]
+    alerts.concluded("u1", {"incident_id": "i1", **REPORT})
+    assert "The cause: Disk was full." in world.told()[0][1]
+    world.later(8)
+    assert world.told()[0][1].startswith("Second text: ")
+    world.data["aurora_status"] = "complete"
+    world.later(45)
+    [(who, said)] = world.told()
+    assert who == "ada" and said.startswith("Checkout is down again.") and said.endswith("The cause: Disk was full.")
+
+
+@pytest.mark.parametrize("change", ["over", "off", "note", "level"])
+def test_firing_again_is_not_told_when_it_is_over_or_they_do_not_want_it(world, change):
+    world.open(alert_fired_at=_at(world))
+    world.later(16)
+    world.told()
+    world.open(alert_fired_at=_at(world), level="NORMAL" if change == "level" else "DOWN")
+    if change == "over":
+        world.status["i1"] = "resolved"
+    elif change == "off":
+        world.on = False
+    elif change == "note":
+        world.answer, world.notes["ada"] = "SLACK", ("Do not text me about checkout.", None)
+    world.later(50)
+    assert world.told() == []
+    assert "refired" not in json.loads(world.records["i1"])
+
+
+@pytest.mark.parametrize("texted", [True, False])
+def test_only_a_text_asks_for_an_answer_by_text(monkeypatch, texted):
+    from connectors.slack_connector import client
+    from services.detection import access
+    from utils.notifications import text_routing
+
+    sent = []
+    monkeypatch.setattr(dispatcher, "send_text_to_numbers", lambda phones, body: texted and not sent.append(body))
+    monkeypatch.setattr(client, "get_slack_client_for_user", lambda user_id: MagicMock())
+    monkeypatch.setattr(text_routing, "_slack_id", lambda slack, person: "U1")
+    monkeypatch.setattr(access, "message_slack_user", lambda user_id, to, body: sent.append(body) or "ts")
+    monkeypatch.setattr(alerts.store, "recall", lambda key: None)
+    ada, items = _person("ada", "Ada", ["+1"]), [("i1", {"what": DOWN, "cause": "x."}, {"why": "I think this is yours", "tries": 1, "again": 0})]
+    said, incident = alerts._message(ada, "due", items)
+    assert alerts._send("u1", ada, said, incident, in_slack=alerts._message({**ada, "phones": []}, "due", items)[0]) == (
+        "text" if texted else "slack")
+    assert ("reply with whose it is" in sent[0]) is texted and "I think this is yours" in sent[0]
