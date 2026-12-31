@@ -278,3 +278,18 @@ def test_a_call_is_stored_even_if_its_token_was_revoked_while_it_ran(db):
     write_call(db, caller, "trigger_rca", OK, 900)
 
     assert [r[3] for r in _rows(db)] == ["trigger_rca"]
+
+
+def test_an_operation_is_recorded_by_its_route_and_never_by_what_was_typed():
+    from types import SimpleNamespace
+
+    from aurora_mcp.activity import REFUSED, note_operation, run_recorded
+
+    rows = []
+
+    async def call(_name, _args):
+        note_operation(SimpleNamespace(status_code=403, headers={"X-Aurora-Operation": "DELETE /api/actions/<action_id>"}))
+        return {"error": "Forbidden"}
+
+    asyncio.run(run_recorded(call, "call_tool", {"name": "DELETE /api/actions/secret-id"}, lambda *row: rows.append(row)))
+    assert rows[0][:2] == ("DELETE /api/actions/<action_id>", REFUSED)

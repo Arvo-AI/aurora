@@ -281,3 +281,18 @@ class SlackProgressReporter:
         self._stopped = True
         if self._stop_event is not None:
             self._stop_event.set()
+
+
+class TextProgressReporter(SlackProgressReporter):
+    """The same timer for a question by text: one note that Aurora is on it, then
+    the typing dots. ``channel`` is the phone, ``message_ts`` its Linq chat."""
+
+    def _push(self, _progress: str) -> None:
+        from utils.notifications import text_service, text_turns
+
+        # They may have said STOP, or the number may be someone else's by now.
+        if not text_turns._still_theirs({"phone": self.channel, "user_id": self.user_id}):
+            return
+        if not self.updates_sent:
+            text_service.send_text(self.channel, text_service.STILL_LOOKING_TEXT)
+        text_service.show_typing(self.message_ts)

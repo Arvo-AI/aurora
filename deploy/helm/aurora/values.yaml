@@ -1039,7 +1039,7 @@ ingress:
   # hosts, annotations or additional ingress rules. Use false when your own ingress
   # rules or host layout cannot take the path list.
   restrictApiPaths: true
-  # The MCP server is reachable from outside (at /mcp on the API host, and on hosts.mcp
+  # The MCP server is reachable from outside (at /mcp and /v1 on the API host, and on hosts.mcp
   # when set), as in earlier releases: clients such as Claude Desktop and Cursor connect
   # there, and every request needs an MCP token. Set to false to stop routing it when no
   # MCP client connects from outside the cluster. Ignored when restrictApiPaths is false.

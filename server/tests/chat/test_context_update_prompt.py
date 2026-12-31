@@ -86,3 +86,16 @@ def test_the_cards_reach_the_workflow_that_saves_the_runs_messages(monkeypatch):
 
     assert [card["tool_call_id"] for card in workflow._rca_ui_updates] == ["earlier", "rca_context_update_a1"]
     assert [card["tool_call_id"] for card in state.rca_ui_updates] == ["rca_context_update_a1"]
+
+
+def test_a_text_question_is_not_reported_as_an_investigation_that_lost_its_context(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(context_updates.logger, "warning", lambda message, *args: warnings.append(message))
+    state = SimpleNamespace(is_background=True, rca_context=None, user_id="u", session_id="s", trigger_source="text")
+
+    assert context_updates.apply_rca_context_updates(state) is None
+    assert warnings == []
+
+    state.trigger_source = "datadog"
+    assert context_updates.apply_rca_context_updates(state) is None
+    assert len(warnings) == 1

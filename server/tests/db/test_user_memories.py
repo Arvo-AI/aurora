@@ -265,10 +265,11 @@ def test_an_edit_takes_what_it_removed_out_of_the_stored_description(db, tools):
     pytest.param({"incident_id": str(uuid.uuid4())}, False, id="an-incidents"),
     pytest.param({"started_by_aurora": True}, False, id="one-aurora-started"),
     pytest.param({"ui_state": '{"isBackground": true}'}, False, id="a-background-run"),
+    pytest.param({"ui_state": '{"isBackground": true, "triggerMetadata": {"source": "text"}}'}, True, id="her-texts"),
     pytest.param({"ui_state": '{"triggerMetadata": {"source": "slack"}}'}, False, id="a-slack-thread"),
     pytest.param({"ui_state": '{"triggerMetadata": {"source": "google_chat"}}'}, False, id="a-google-chat-thread"),
 ])
-def test_only_a_chat_begun_in_the_web_chat_is_a_persons_own(db, tools, chat, hers):
+def test_only_a_chat_begun_in_the_web_chat_or_by_text_is_a_persons_own(db, tools, chat, hers):
     row = {"id": "chat-1", "user_id": ALICE, "org_id": ORG, "ui_state": "{}", "incident_id": None,
            "started_by_aurora": False, **chat}
     with db.cursor() as cur:

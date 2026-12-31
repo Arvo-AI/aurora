@@ -711,6 +711,7 @@ def process_pagerduty_event(
                     "incidentUrl": incident.get("html_url"),
                     "source_post_at": pd_created_at,
                     "urgency": incident_urgency,
+                    "acknowledged": incident_status == "acknowledged",
                 }
                 if incident_key := incident.get("incident_key"):
                     alert_metadata["incidentKey"] = incident_key

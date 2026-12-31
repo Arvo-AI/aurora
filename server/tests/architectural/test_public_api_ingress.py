@@ -43,7 +43,7 @@ def test_api_host_routes_and_mcp_are_bounded(publish):
         assert api.get(item)=="server"
     for path in ["/health/readiness","/api/auth/login","/chat_api/sessions","/api/credentials","/cli/v1","/datadog/webhook-url"]:
         assert not any(path==p or (kind=="Prefix" and path.startswith(p.rstrip("/")+"/")) for p,kind in api)
-    expected={("/mcp","Exact"),("/mcp/","Exact")} if publish else set()
+    expected={("/mcp","Exact"),("/mcp/","Exact"),("/v1","Prefix")} if publish else set()
     assert {k for k,v in api.items() if v=="mcp"}==mcp==expected
 
 

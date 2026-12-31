@@ -441,7 +441,7 @@ When `className` is `nginx` and `ingress.nginx.enabled` is not `false`, these ar
 
 ### API host paths {#api-host-paths}
 
-By default the chart routes only a fixed list of paths on the API host (`ingress.hosts.api`): health checks, the AWS and Azure setup script downloads, sign-in callbacks and webhooks. The list is in `deploy/helm/aurora/files/public-api-routes.yaml`. Everything else is reached through the frontend host, so the backend API is not open on the API host.
+By default the chart routes only a fixed list of paths on the API host (`ingress.hosts.api`): health checks, the AWS and Azure setup script downloads, sign-in callbacks and webhooks. The list is in `deploy/helm/aurora/files/public-api-routes.yaml`. Everything else is reached through the frontend host, so on the API host the backend API is open only at `/v1`, to a token, through the MCP server.
 
 With the list on, the chart also refuses to render when:
 
@@ -456,11 +456,11 @@ ingress:
   restrictApiPaths: false
 ```
 
-The chart then renders the ingress it rendered before the list existed: every path on the API host goes to the backend, `/mcp` goes to the MCP server, and none of the checks above run. Only do this when the API host is not reachable from the internet, or when something in front of it already limits the paths.
+The chart then renders the ingress it rendered before the list existed: every path on the API host goes to the backend, `/mcp` and `/v1` go to the MCP server, and none of the checks above run. Only do this when the API host is not reachable from the internet, or when something in front of it already limits the paths.
 
 ### MCP Ingress {#mcp-ingress}
 
-The MCP server runs on port 8811. It is served at `https://api.<domain>/mcp`, and on `ingress.hosts.mcp` when that is set. Every request needs an MCP token. If no MCP client connects from outside the cluster, stop routing it:
+The MCP server runs on port 8811. It is served at `https://api.<domain>/mcp`, with the [HTTP API](../integrations/mcp#http-api) at `/v1`, and on `ingress.hosts.mcp` when that is set. Every request needs an MCP token. If no MCP client, script or CLI connects from outside the cluster, stop routing it:
 
 ```yaml
 ingress:

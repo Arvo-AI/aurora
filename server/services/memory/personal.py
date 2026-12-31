@@ -10,7 +10,8 @@ hand any call with that category to the functions here.
 
 Who gets it (``personal_owner``): a person in their own chat. Not a Slack guest,
 who runs under the id of whoever connected Slack; not a run Aurora started by
-itself; not a background run (an RCA, an action), whose output the org reads;
+itself; not a background run (an RCA, an action), whose output the org reads
+(a question by text is one, but only the asker gets its answer, and says there what to text them about);
 not an incident's chat, which everyone with the incident reads and continues.
 What Aurora writes in a chat stays part of that chat: whoever may read the chat
 (the org's chat auditors, someone given its share link) reads what was quoted.
@@ -79,6 +80,11 @@ def task_personal_memory(enabled: bool):
         _TASK.reset(token)
 
 
+def asked_in_person(state) -> bool:
+    """A web chat, or a text: a background run, but only its asker gets the answer."""
+    return not getattr(state, "is_background", False) or getattr(state, "trigger_source", None) == "text"
+
+
 def personal_owner(user_id: Optional[str]) -> Optional[str]:
     """The person whose personal memory this run may use, or None for nobody."""
     task = _TASK.get()
@@ -93,7 +99,7 @@ def personal_owner(user_id: Optional[str]) -> Optional[str]:
         return None
     if task:
         return user_id
-    if getattr(get_state_context(), "is_background", False):
+    if not asked_in_person(get_state_context()):
         return None
     session_id = get_user_context().get("session_id")
     if session_id and not own_private_chat(user_id, session_id):
@@ -117,8 +123,9 @@ def own_private_chat(user_id: str, session_id: str) -> bool:
                 return False
             cursor.execute(
                 f"""SELECT cs.user_id, {CHAT_SCOPE_SQL},
-                           (cs.started_by_aurora OR cs.ui_state->>'isBackground' = 'true'
-                            OR COALESCE(cs.ui_state->'triggerMetadata'->>'source', '') <> '') IS TRUE
+                           (cs.started_by_aurora OR (cs.ui_state->>'isBackground' = 'true'
+                            OR COALESCE(cs.ui_state->'triggerMetadata'->>'source', '') <> '')
+                            AND COALESCE(cs.ui_state->'triggerMetadata'->>'source', '') <> 'text') IS TRUE
                     FROM chat_sessions cs WHERE cs.id = %s""",
                 (session_id,),
             )

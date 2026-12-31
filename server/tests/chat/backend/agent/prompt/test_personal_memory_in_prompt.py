@@ -18,11 +18,11 @@ def prompt_for(monkeypatch):
     monkeypatch.setattr(personal, "own_private_chat", lambda _uid, session: session == "own-chat")
     monkeypatch.setattr("utils.auth.connector_access.describe_caller", lambda _uid: "")
 
-    def build(session_id, is_background=False):
+    def build(session_id, is_background=False, source=None):
         from utils.cloud import cloud_utils
 
         state = SimpleNamespace(user_id="alice", session_id=session_id, is_background=is_background,
-                                rca_context=None, model="anthropic/claude")
+                                trigger_source=source, rca_context=None, model="anthropic/claude")
         tokens = (cloud_utils._state_var.set(state), cloud_utils._session_id_var.set(session_id))
         try:
             return composer.build_prompt_segments(None, "ask", False, state=state).knowledge_base_memory
@@ -43,6 +43,11 @@ def test_a_persons_own_chat_gets_their_notes_beside_the_org_index(prompt_for):
 ])
 def test_no_other_run_gets_them(prompt_for, session_id, is_background):
     assert prompt_for(session_id, is_background) == "ORG INDEX"
+
+
+def test_a_question_by_text_gets_them_too(prompt_for):
+    assert prompt_for("own-chat", True, "text") == f"ORG INDEX\n\n{NOTE}"
+    assert prompt_for("own-chat", True, "slack") == "ORG INDEX"
 
 
 def test_a_failure_reading_the_notes_keeps_the_org_index(prompt_for, monkeypatch):

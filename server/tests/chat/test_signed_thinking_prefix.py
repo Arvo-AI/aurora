@@ -224,3 +224,8 @@ def test_a_continued_chat_goes_out_without_signed_thinking(monkeypatch):
     assert [type(m).__name__ for m in sent["messages"]] == ["HumanMessage", "AIMessage", "ToolMessage", "HumanMessage"]
     assert _signed(sent["messages"]) == []
     assert _signed(history) == ["ai1"]      # the saved chat keeps it
+    assert "is the disk full?" in str(sent["messages"][-1].content)
+
+    state.trigger_source = "text"           # an old text is not what they are still about
+    asyncio.run(agent.agentic_tool_flow(state))
+    assert "is the disk full?" not in str(sent["messages"][-1].content)

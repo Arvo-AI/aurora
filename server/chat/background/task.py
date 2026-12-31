@@ -9,15 +9,17 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from celery_config import celery_app
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from utils.cache.redis_client import get_redis_client
 from utils.log_sanitizer import sanitize
+from utils.auth import waiting_yes
 from utils.text.text_utils import fit_title
 from utils.auth.stateless_auth import set_rls_context, get_org_id_for_user
 from connectors.google_chat_connector.client import get_chat_app_client
@@ -121,6 +123,11 @@ def _get_worker_agent():
 def _build_slack_progress_reporter(user_id: str, trigger_metadata: Optional[Dict[str, Any]], wf):
     """Reporter for the Slack placeholder, or None when this turn has no placeholder to edit."""
     meta = trigger_metadata or {}
+    if meta.get("source") == "text" and meta.get("phone"):
+        from chat.background.slack_progress import TextProgressReporter
+        # Every 45 seconds: Linq's typing dots last about 85.
+        return TextProgressReporter(user_id=user_id, channel=meta["phone"], message_ts=meta.get("chat_id") or "",
+                                    workflow=wf, interval_seconds=45)
     # slack_button's placeholder says what is executing; a generic note would replace it
     if meta.get("source") != "slack":
         return None
@@ -332,8 +339,9 @@ def _ensure_llm_context_history(
         return None
 
 
-# RCA sources that use rca_context in system prompt
-_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action', 'text',
+# RCA sources that use rca_context in system prompt. Not "text": a person's
+# question by text is answered as in the web chat, not investigated as an alert.
+_RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk', 'elastic', 'slack', 'teams', 'google_chat', 'pagerduty', 'dynatrace', 'jenkins', 'cloudbees', 'spinnaker', 'newrelic', 'chat', 'opsgenie', 'incidentio', 'jira', 'servicenow', 'gcpmonitoring', 'ocimonitoring', 'vercel', 'action',
                 # A monitor asked for on the Monitoring page: it investigates with
                 # everything an RCA has (services/detection/requests.py).
                 'monitor_request',
@@ -647,6 +655,17 @@ def run_background_chat(
     from celery_config import _prewarm_ready
     _prewarm_ready.wait(timeout=30)
 
+    if (trigger_metadata or {}).get("source") == "text":
+        # One thought often comes as several texts: they are one question.
+        try:
+            from utils.notifications import text_service, text_turns
+            text_service.show_typing(trigger_metadata.get("chat_id"))
+            initial_message = "\n".join([initial_message, *text_turns.gather(session_id, trigger_metadata.get("turn"))])
+            # Saved even if its answer reads like the last one: ContextManager skips a save that ends on the same words.
+            text_turns.store.remember(f"aurora:save_hash:{session_id}", "", 1)
+        except Exception:
+            logger.exception("[BackgroundChat] Could not read the texts waiting for session %s", session_id)
+
     logger.info(f"[BackgroundChat] Starting for user {user_id}, session {session_id}")
     logger.info(f"[BackgroundChat] Trigger: {_loggable_trigger(trigger_metadata)}")
     _remember_reply_target(session_id, user_id, trigger_metadata)
@@ -893,6 +912,8 @@ def run_background_chat(
                         logger.info(f"[BackgroundChat] Set incident {incident_id} aurora_status to 'hook_blocked'")
                 except Exception as hb_err:
                     logger.error(f"[BackgroundChat] Failed to set hook_blocked status for incident {incident_id}: {hb_err}")
+                from utils.notifications import person_alerts
+                person_alerts.concluded(user_id, {"incident_id": incident_id}, failed=True)
             return {"session_id": session_id, "status": "hook_blocked", "error": hook_message}
 
         # Send action started notification after hook gate passes
@@ -1107,9 +1128,11 @@ def run_background_chat(
                 said_outright = None
                 if result.get("guardrail_blocked"):
                     said_outright = _GUARDRAIL_USER_MSG
-                elif result.get("workflow_succeeded") is False:
+                elif result.get("workflow_succeeded") is False or result.get("answer_saved") is False:
                     said_outright = _CHAT_ERROR_FALLBACK
-                _chat_reply_sent = bool(_send_response_to_text(
+                _forced_reply = said_outright
+                # Tried early when an answer was saved: if that failed, the finally block tries once more.
+                _chat_reply_sent = bool(result.get('slack_sent_early') if result.get('answer_saved') else _send_response_to_text(
                     user_id, session_id, trigger_metadata, force_text=said_outright,
                 ))
             except Exception:
@@ -1297,6 +1320,9 @@ def run_background_chat(
                     user_id, session_id, trigger_metadata,
                     **_fallback_kwargs,
                 )
+            elif src == "team_routing" and trigger_metadata.get("opening"):
+                from utils.notifications import person_alerts
+                person_alerts.finish(user_id, trigger_metadata)
             elif src == "team_routing":
                 # A text held for this run that it sent to nobody, and did not
                 # decide to send to nobody, goes to everyone.
@@ -1986,10 +2012,10 @@ async def _execute_background_chat(
             workflow=wf,  # Pass workflow so RCA context updates can be injected
         )
         logger.info(f"[BackgroundChat] Set user context with mode={mode}, incident_id={incident_id}")
-        
+
         # Set UI state (preserve triggerMetadata so it persists when workflow saves)
         wf._ui_state = {
-            "selectedMode": mode,
+            "selectedMode": "ask" if mode == waiting_yes.MODE else mode,
             "selectedProviders": provider_preference or [],
             "isBackground": True,
         }
@@ -2003,6 +2029,11 @@ async def _execute_background_chat(
         # Run the workflow - this is the same function used by regular chats
         progress_task = asyncio.create_task(progress_reporter.run()) if progress_reporter else None
         try:
+            if mode == waiting_yes.MODE:
+                # Beside their message, never in it: the chat finds their saved message by its words.
+                ran = await asyncio.to_thread(waiting_yes.run, user_id, session_id, initial_message)
+                if ran:
+                    state.messages.insert(0, SystemMessage(content=ran))
             succeeded = await process_workflow_async(
                 wf, state, background_ws, user_id, incident_id=None if is_action_source else incident_id,
             )
@@ -2049,11 +2080,18 @@ async def _execute_background_chat(
         _slack_early_sent = False
         from_slack = bool(trigger_metadata) and trigger_metadata.get('source') in ['slack', 'slack_button']
         answer_saved = None
-        if from_slack and succeeded and not guardrail_blocked:
-            answer_saved = _answer_saved_this_turn(user_id, session_id)
+        from_text = bool(trigger_metadata) and trigger_metadata.get('source') == 'text'
+        if (from_slack or from_text) and succeeded and not guardrail_blocked:
+            # The model's own error is saved as the reply: no text to a person.
+            # Otherwise a text's sender looks for this turn's answer itself, and is tried twice.
+            answer_saved = not _agent_error if from_text else _answer_saved_this_turn(user_id, session_id)
         if answer_saved:
             try:
-                _slack_early_sent = _send_response_to_slack(user_id, session_id, trigger_metadata)
+                send = _send_response_to_text if from_text else _send_response_to_slack
+                _slack_early_sent = send(user_id, session_id, trigger_metadata)
+                if from_text and _slack_early_sent:
+                    from utils.notifications import text_turns
+                    text_turns.answered(session_id, trigger_metadata.get("turn"))
             except Exception:
                 logger.exception("[BackgroundChat] Failed early Slack send")
 
@@ -2889,6 +2927,16 @@ def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str,
             return _newest_answer(messages, this_turn) if isinstance(messages, list) else None
 
 
+def _last_text_of_theirs(user_id: str, session_id: str) -> str:
+    """What the person wrote last in this chat, or ''."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:TextResponse]")
+        cursor.execute("""SELECT m->>'text' FROM chat_sessions, jsonb_array_elements(messages) WITH ORDINALITY AS a(m, n)
+                          WHERE id = %s AND m->>'sender' = 'user' ORDER BY n DESC LIMIT 1""", (session_id,))
+        row = cursor.fetchone()
+    return (row and row[0]) or ""
+
+
 def _is_alert_card(msg: dict) -> bool:
     """A correlated alert saved to the chat: a bot message with no text of its own."""
     calls = msg.get("toolCalls")
@@ -3152,6 +3200,33 @@ def _record_teams_reply_delivered(user_id: str) -> None:
         logger.warning("Failed to record Teams bot reply timestamp", exc_info=True)
 
 
+def _with_whole_links(user_id: str, answer: str) -> str:
+    """*answer* with each incident link a model shortened made whole again, or left out when it fits no one incident."""
+    def whole(link: "re.Match") -> str:
+        from utils.validation import is_valid_uuid
+        start, incident_id, rest = link.groups()
+        if is_valid_uuid(incident_id) or not (incident_id or rest.strip(".!?*_")):  # the list of them all
+            return link.group(0)
+        found = []
+        try:
+            if len(incident_id) >= 6:
+                with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+                    org_id = set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:TextResponse]")
+                    cursor.execute("SELECT id::text FROM incidents WHERE org_id = %s AND id::text LIKE %s LIMIT 2",
+                                   (org_id, incident_id.lower() + "%"))
+                    found = cursor.fetchall()
+        except Exception:
+            logger.warning("[BackgroundChat:TextResponse] Could not complete a link", exc_info=True)
+        ends = re.search(r"[.!?*_]*$", rest).group() if not re.search(r"\.\.|\u2026", rest) else ""
+        return start + found[0][0] + ends if len(found) == 1 else "(in Aurora)" + ends
+    aurora = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")  # never PagerDuty's or incident.io's own links
+    if not aurora:
+        return answer
+    host = re.escape(aurora.split("://", 1)[-1])
+    answer = re.sub(r"(?<![\w.@/-])((?:https?://)?%s/incidents/)([0-9a-f-]*)([^\s)\],]*)" % host, whole, answer, flags=re.IGNORECASE)
+    return re.sub(r"\[([^\]]*)\]\(\(in Aurora\)\)", r"\1 (in Aurora)", answer)
+
+
 def _send_response_to_text(
     user_id: str,
     session_id: str,
@@ -3167,12 +3242,23 @@ def _send_response_to_text(
             return False
 
         # A killed worker may have saved a partial draft. That is not the answer.
+        # Nor is what an earlier turn of the conversation saved.
         if force_text:
-            answer = force_text
-        else:
+            from utils.notifications import text_turns
+            if text_turns.is_answered(trigger_metadata.get("turn")):
+                return True  # what failed came after the answer
+            # They are told to try again: a YES that had not started is over too.
+            waiting_yes.heard(user_id, session_id, phone, "no")
+        answer = waits = None
+        if not force_text:
             answer = _last_saved_assistant_text(
-                user_id, session_id, "[BackgroundChat:TextResponse]",
-            ) or fallback_text
+                user_id, session_id, "[BackgroundChat:TextResponse]", this_turn=True,
+            )
+            waits = waiting_yes.question(user_id, session_id, trigger_metadata)
+        if not answer and not waits:
+            # "Please try again" would be wrong for a change that has run.
+            answer = (waiting_yes.unsure(user_id, session_id) or force_text
+                      or fallback_text and (waiting_yes.nothing_waited(_last_text_of_theirs(user_id, session_id)) or fallback_text))
             if not answer:
                 return False
 
@@ -3185,8 +3271,15 @@ def _send_response_to_text(
         owner = find_sender(phone)
         if not owner or not owner["is_enabled"] or owner["user_id"] != user_id:
             return False
-        body = reply_text(answer)
-        return bool(body) and send_text(phone, body)
+        body = reply_text(waiting_yes.without_yes(_with_whole_links(user_id, answer), waits), session_id) if answer else ""
+        if waits:
+            body = ("%s\n\n%s" % (body, waits["text"])).strip()  # after the cut: the change is always whole
+        sent = bool(body) and send_text(phone, body)
+        if sent and waits:
+            waiting_yes.asked(user_id, session_id, waits["ask_id"])
+        elif sent:
+            waiting_yes.unsure(user_id, session_id)  # told: a later failure must not tell it again
+        return sent
     except Exception:
         logger.exception("[BackgroundChat] Error sending response by text")
         return False
@@ -3685,6 +3778,9 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
+        elif src == "team_routing" and meta.get("opening"):
+            from utils.notifications import person_alerts
+            person_alerts.finish(user_id, meta)
         elif src == "team_routing":
             from utils.notifications import text_routing
             text_routing.finish(meta.get("incident_id"))

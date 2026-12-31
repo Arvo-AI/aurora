@@ -20,23 +20,29 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import requests
 
-from utils.notifications.rca_note import extract_note_body
+from utils.notifications.rca_note import extract_note_body, to_plain_text
 
 logger = logging.getLogger(__name__)
 
 _API_BASE = "https://api.linqapp.com/api/partner/v3"
 _SEND_TIMEOUT_SECONDS = 10
+_TYPING_TIMEOUT_SECONDS = 3
 # Linq's webhooks follow the Standard Webhooks scheme: reject anything older.
 _SIGNATURE_TOLERANCE_SECONDS = 300
 _E164 = re.compile(r"^\+[1-9]\d{7,14}$")
 
-# The whole text, link included. Long enough for the cause in a sentence or
-# two; the report itself is behind the link.
+# A notice, link included. Long enough for the cause in a sentence or two; the
+# report itself is behind the link.
 MAX_TEXT_CHARS = 480
+# An answer to a question. Aurora is asked for less (background_source_text.md);
+# this is where one that runs long is cut. Linq takes 10,000 characters, a phone
+# that falls back to SMS about 1,600.
+MAX_REPLY_CHARS = 1600
 
 
 def is_text_configured() -> bool:
@@ -106,6 +112,20 @@ def send_text(to: str, body: str) -> bool:
         logger.warning("[Text] Send to %s refused: HTTP %s", mask_phone(to), response.status_code)
         return False
     return True
+
+
+def show_typing(chat_id: str) -> None:
+    """The dots on the person's phone, for about 85 seconds. iMessage only, and a courtesy: never raises."""
+    token = os.getenv("LINQ_API_TOKEN")
+    if not token or not chat_id:
+        return
+    try:
+        requests.post(
+            "%s/chats/%s/typing" % (_API_BASE, quote(chat_id, safe="")),
+            headers={"Authorization": "Bearer " + token}, timeout=_TYPING_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as error:
+        logger.debug("[Text] Typing sign failed: %s", type(error).__name__)
 
 
 def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -> bool:
@@ -205,7 +225,15 @@ def is_opt_in(text: Any) -> bool:
 # What a text says
 # ---------------------------------------------------------------------------
 
-_MARKDOWN_NOISE = re.compile(r"[*_`#>]+|\[\d+\]")
+# The end of a sentence or of a line. The period of a list number ("2.") ends
+# nothing: a text cut there arrived as "... restarted twice. 2."
+_BREAK = re.compile(r"(?<![\s(]\d)(?<![\s(]\d\d)(?<!^\d)[.!?](?=\s)|(?=\n)")
+# A line that only opens or closes a code block: "```bash". One with the code on it stays.
+_FENCE = re.compile(r"\s*```[\w+-]*\s*$")
+# One that opens a block with more behind it ("```kubectl get pods", closed on a later line).
+_OPENING = re.compile(r"\s*```(?=[^`]*$)")
+_CODE = re.compile(r"(?<!`)(`{1,3})([^`]+)\1")
+_CODE_PLACE = re.compile(r"\x00(\d+)\x00")
 _PLAIN_PUNCTUATION = str.maketrans({
     "‘": "'", "’": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "…": "...", " ": " ",
@@ -216,29 +244,64 @@ def _plain(text: Any) -> str:
     """Markdown markers out, typographic punctuation made plain, whitespace collapsed.
 
     A text shows its characters as they are: asterisks and backticks would
-    arrive as noise. Curly quotes and long dashes become their plain forms so
+    arrive as noise. Those inside a name or a comparison are not markers
+    (orders_db, p95 > 200). Curly quotes and long dashes become their plain forms so
     a report written in English stays in the compact SMS character set when
     the provider falls back from iMessage.
     """
-    cleaned = _MARKDOWN_NOISE.sub("", str(text or "")).translate(_PLAIN_PUNCTUATION)
+    cleaned = to_plain_text(str(text or ""), max_chars=None).translate(_PLAIN_PUNCTUATION)
     return " ".join(cleaned.split())
 
 
-def reply_text(answer: Any) -> str:
-    """Aurora's chat answer as one text: plain, and cut to fit."""
-    return _cut(_plain(answer), MAX_TEXT_CHARS)
+def _plain_but_code(line: str) -> str:
+    """One line of an answer, with what stands in backticks as it was written.
+
+    Read as markdown, "containers[0]" lost a citation and "__init__.py" its bold,
+    and the command did not work. Only for texts, which show no markdown: where
+    it is rendered, code kept whole could hold a link.
+    """
+    code: List[str] = []
+
+    def set_aside(match: "re.Match") -> str:
+        code.append(match.group(2).strip())
+        return "\x00%d\x00" % (len(code) - 1)
+
+    cleaned = _plain(_CODE.sub(set_aside, line.replace("\x00", "")))
+    return _CODE_PLACE.sub(lambda match: code[int(match.group(1))], cleaned)
+
+
+def reply_text(answer: Any, session_id: Any = None) -> str:
+    """Aurora's chat answer as one text: plain, its lines kept, and cut to fit.
+
+    An answer that had to be cut says where the rest is: its chat, *session_id*.
+    """
+    lines, in_code = [], False
+    for line in str(answer or "").splitlines():
+        if _FENCE.match(line):
+            in_code = not in_code
+        elif not in_code and _OPENING.match(line):
+            in_code = True
+            lines.append(_OPENING.sub("", line).rstrip())
+        else:
+            lines.append(line.rstrip() if in_code else _plain_but_code(line))  # code is sent as it stands
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if len(text) <= MAX_REPLY_CHARS:
+        return text
+    link = _link("/chat?sessionId=%s" % session_id) if session_id else ""
+    tail = "\n\nThe rest is in Aurora%s" % (":" + link if link else ".")
+    return _cut(text, MAX_REPLY_CHARS - len(tail)) + tail
 
 
 def _cut(text: str, limit: int) -> str:
-    """*text* within *limit* characters, ending on a sentence when one fits."""
+    """*text* within *limit* characters, ending on a sentence or a line when one fits."""
     if limit <= 0:
         return ""
     if len(text) <= limit:
         return text
     head = text[:limit]
-    stop = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
-    if stop >= limit // 2:
-        return head[:stop + 1]
+    stop = max((match.end() for match in _BREAK.finditer(head)), default=0)
+    if stop > limit // 2:
+        return head[:stop].rstrip()
     if limit <= 3:
         # No room for an ellipsis: the limit is the limit.
         return head
@@ -277,6 +340,40 @@ def short_plain(text: Any, limit: int) -> str:
     return _cut(_plain(text), limit)
 
 
+# Where a sentence can stop early and still be true, and the small words it must not stop on.
+_CLAUSE = re.compile(r"[,;](?= )| (?:so|but|because|since|which|where|while|after|when)(?= )| - ")
+_DANGLING = re.compile(r"(?: (?:an?|the|this|its|of|to|in|on|at|by|for|from|with|and|or|is|are|was|were|has|have|that|who))+$", re.IGNORECASE)
+
+
+def short_whole(text: Any, limit: int) -> str:
+    """*text* as plain words within *limit* characters that end as a sentence, so another can follow.
+
+    What stands in brackets goes first. Then it is cut after a sentence, else after a clause. Where neither fits, after a word,
+    and "..." shows it.
+    """
+    text = _plain(text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if not text or len(text + end) <= limit:
+        return text and text + end
+    text = re.sub(r" \([^()]*\)", "", text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if len(text + end) <= limit:
+        return text + end
+    head = text[:limit - 1]
+    stop = max((match.end() for match in _BREAK.finditer(text[:limit + 1]) if match.end() <= limit), default=0)
+    if stop > limit // 2:
+        return head[:stop].rstrip() if stop < limit else text[:stop]
+    stop = max((match.start() for match in _CLAUSE.finditer(head)), default=0)
+    if stop >= limit * 2 // 5:
+        return head[:stop].rstrip(" ,;:-") + "."
+    return _DANGLING.sub("", text[:limit - 3].rpartition(" ")[0] or text[:limit - 3]).rstrip(" ,;:-(") + "..."
+
+
+def root_cause(summary: Any) -> str:
+    """The report's root-cause paragraph, plain and whole."""
+    return _summary_body(summary)
+
+
 def short_cause(summary: Any, limit: int) -> str:
     """The report's root-cause paragraph, plain, within *limit* characters."""
     return _cut(_summary_body(summary), limit)
@@ -297,6 +394,11 @@ def investigation_completed_text(incident: Dict[str, Any]) -> str:
         _headline(incident).rstrip(".") + ".", _summary_body(incident.get("aurora_summary")),
         incident.get("incident_id"),
     )
+
+
+def alert_text(said: str, incident_id: Any = None) -> str:
+    """What Aurora tells one person about an incident (or several, with no id), with the link to it."""
+    return _assemble("Aurora: " + _plain(said), "", incident_id or "")
 
 
 def confirm_instruction(code: str) -> str:
@@ -320,6 +422,8 @@ UNKNOWN_SENDER_TEXT = (
 # the number until the phone texts again.
 TEXTS_OFF_TEXT = "Aurora: texts to this number are off. Text START to turn them back on."
 TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
+STILL_WORKING_TEXT = "Still working on your last text. I'll answer this one right after."
+STILL_LOOKING_TEXT = "Still looking into it."
 # The same words Slack uses when a viewer's role may not start a chat.
 ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."
 

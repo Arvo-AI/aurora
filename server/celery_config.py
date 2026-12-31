@@ -125,6 +125,11 @@ celery_app.conf.update(
         "tasks.slack_source_reply.update": {"queue": "detection"},
         "tasks.slack_source_reply.started": {"queue": "detection"},
         "tasks.slack_source_reply.joined": {"queue": "detection"},
+        # Someone waits to hear that something broke, and after 5 minutes every admin is told
+        # instead: the opening summary and the sweep that sends (person_alerts.py) go ahead of
+        # investigations that wait. So does the run that picks the person (team_routing.py).
+        "chat.background.generate_incident_summary": {"queue": "high"},
+        "tasks.slack_source_reply.retry_due": {"queue": "high"},
         "bitbucket.enable_change_gating_bulk": {"queue": "high"},
         # Same reason: a user clicking "Activate" on the Slack manage page must not
         # queue behind the description backfill, which can hold hundreds of

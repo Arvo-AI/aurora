@@ -354,7 +354,7 @@ def get_current_org(user_id):
 @org_bp.route("", methods=["PATCH"])
 @require_permission("org", "manage")
 def update_org(user_id):
-    """Update organization name or slug (admin only)."""
+    """Rename the company: update the organization's name or slug (admin only)."""
 
     org_id = get_org_id_from_request()
     if not org_id:
@@ -520,7 +520,7 @@ def add_member(user_id):
 @org_bp.route("/members/<target_user_id>", methods=["DELETE"])
 @require_permission("users", "manage")
 def remove_member(user_id, target_user_id):
-    """Remove a user from this org (admin only)."""
+    """Take a person off the team: remove a member or user from this org (admin only)."""
     org_id = get_org_id_from_request()
     if not org_id:
         return jsonify({"error": "No organization found"}), 404

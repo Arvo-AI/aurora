@@ -1162,13 +1162,27 @@ A phone number belongs to one person, like a contact method on a profile.
 - An admin sees every number in the organization, can switch one off or remove
   it, and can add a number for another member. The code is then shown only to
   that member, under their own Settings → Account.
-- A question texted from a number is answered read-only, as the person the
-  number belongs to and with their role. A viewer can ask by text only while
-  the organization's **Viewers can run chats** switch is on, as in Slack.
+- A question texted from a number is answered as the person the number belongs
+  to and with their role. A viewer can ask by text only while the
+  organization's **Viewers can run chats** switch is on, as in Slack.
+- A change asked for by text is not made at once. Aurora texts back exactly what
+  it will run, and runs it once if you reply YES within 10 minutes. For something
+  that deletes, you type its name instead. What only an admin
+  may change, like members, teams and the command policy, is changed in Aurora itself.
 - A number can ask up to 100 questions a day.
-- Questions are answered one at a time, in the order they were sent. A text
-  sent while Aurora is still answering the one before it waits for that
-  answer, so a follow-up is answered with the earlier answer in mind.
+- Aurora waits a few seconds for you to finish typing, so a thought sent as
+  several texts gets one answer. A text sent while Aurora is still working on
+  an earlier one waits for that answer; the first to wait is told so, and
+  everything that waited is answered together.
+- Texts continue the same conversation until two hours pass without one.
+- While Aurora works, iMessage shows typing dots. A question that takes longer
+  than 45 seconds gets one "Still looking into it.".
+- The first question after a text about an incident is taken to be about that
+  incident, for a day.
+- Aurora uses your personal memory (Memory tab) when you text, and saves to it
+  when you ask ("from now on, one line").
+- An answer is one text, up to 1,600 characters. A longer one is cut at the
+  end of a sentence or a list item, with a link to the chat in Aurora.
 - Texting `STOP` switches texts to that number off, and texting `START` turns
   them back on. The switch next to the number does the same from Aurora, with
   one exception: after a `STOP`, Linq itself refuses texts to that number

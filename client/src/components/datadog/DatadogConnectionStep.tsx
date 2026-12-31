@@ -95,6 +95,7 @@ export function DatadogConnectionStep({
             <div className="mt-4 p-3 bg-purple-50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800 rounded">
               <p className="text-xs font-semibold text-purple-900 dark:text-purple-300">Minimum permissions</p>
               <p className="text-xs text-purple-800 dark:text-purple-400 mt-1">logs_read · metrics_read · monitors_read · events_read</p>
+              <p className="text-xs text-purple-800 dark:text-purple-400 mt-1">To let Aurora mute and change alerts: monitors_downtime · monitors_write</p>
             </div>
           </div>
         </div>

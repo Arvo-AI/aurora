@@ -84,6 +84,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   let statusTag = <Tag tone="zinc" title="Not run yet">Pending</Tag>;
   if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
   else if (!q.enabled) statusTag = <Tag tone={HEALTH_TONES.paused} title="Not running on its schedule. Its last result is kept.">{HEALTH_LABEL.paused}</Tag>;
+  else if (q.muted_until) statusTag = <Tag tone={HEALTH_TONES.paused} title={`Opens no incident until ${new Date(q.muted_until).toLocaleString()}.`}>Muted</Tag>;
   else if (q.status === 'problem') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last run found a problem">Problem</Tag>;
   else if (q.status === 'ok') statusTag = <Tag tone={HEALTH_TONES.ok} title="The last run found no problem">OK</Tag>;
   else if (q.status === 'error') statusTag = <Tag tone={HEALTH_TONES.error} title="The last run could not finish">{HEALTH_LABEL.error}</Tag>;

@@ -19,8 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuthHooks";
-import { canWrite } from "@/lib/roles";
-import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2 } from "lucide-react";
+import { canWrite, isAdmin } from "@/lib/roles";
+import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2, Zap } from "lucide-react";
 import { NotificationToggle } from "@/components/NotificationToggle";
 import {
   addRCAPhone,
@@ -49,6 +49,12 @@ const SWITCHES = [
     title: "Dynamic alerting",
     description: "Text when Aurora decides on its own that something is worth a look",
     icon: <Sparkles className="h-4 w-4" />,
+  },
+  {
+    key: "alert_most_likely_person",
+    title: "Tell someone right away",
+    description: "When something serious breaks, tell the most likely person at once, by text or by Slack message without a number, instead of texting when the investigation finishes. Only an admin can change this",
+    icon: <Zap className="h-4 w-4" />,
   },
 ] as const;
 
@@ -540,7 +546,7 @@ export function MyTextNumbers() {
       <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm text-muted-foreground">
-            Aurora texts your numbers when an investigation that concerns you finishes, and answers questions you text back. Read-only: a text can ask, never change anything.
+            Aurora texts your numbers when an investigation that concerns you finishes, and answers what you text back. A change waits for your YES.
           </p>
           <AuroraNumberLine numbers={numbers} />
         </div>
@@ -567,6 +573,7 @@ export function TextRecipients() {
   const [switches, setSwitches] = useState<Record<SwitchKey, boolean>>({
     rca_text_notifications: true,
     rca_text_dynamic_alerting: true,
+    alert_most_likely_person: false,
   });
   const [switchesLoading, setSwitchesLoading] = useState(true);
   const [saving, setSaving] = useState<Partial<Record<SwitchKey, boolean>>>({});
@@ -655,7 +662,7 @@ export function TextRecipients() {
             Text Messages
           </CardTitle>
           <CardDescription>
-            Aurora texts the people an investigation concerns when it finishes, and answers questions texted back with their owner&apos;s access. Read-only: a text can ask, never change anything.
+            Aurora texts the people an investigation concerns when it finishes, and answers what is texted back with its owner&apos;s access. A change waits for a YES.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -705,7 +712,8 @@ export function TextRecipients() {
                 checked={switches[key]}
                 onChange={checked => saveSwitch(key, checked)}
                 isLoading={switchesLoading || !!saving[key]}
-                disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
+                disabled={key === "alert_most_likely_person" ? !isAdmin(role)
+                  : !canEdit || (key !== "rca_text_notifications" && !textsOn)}
               />
             ))}
           </div>

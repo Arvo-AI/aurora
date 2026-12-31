@@ -4,7 +4,7 @@ import logging
 import os
 from typing import Any, Optional, Tuple
 
-from .background import build_background_mode_segment
+from .background import TEXT_SOURCE, build_background_mode_segment
 from .context_fetchers import build_manual_vm_access_segment
 from services.memory.index_builder import build_memory_index
 from .provider_rules import (
@@ -48,8 +48,13 @@ def _build_rca_system_prompt() -> str:
     return "\n\n".join(parts)
 
 
-def build_system_invariant(is_background: bool = False) -> str:
-    """Build the system prompt for interactive or background RCA mode."""
+# The interactive prompt's segments a text goes without: a minimum of 10 to 15 tool
+# calls, and a report format that points at output panels a phone does not have.
+_NOT_BY_TEXT = frozenset({"investigation", "behavioral_rules"})
+
+
+def build_system_invariant(is_background: bool = False, is_text: bool = False) -> str:
+    """Build the system prompt for interactive chat, a question by text, or background RCA mode."""
     from chat.backend.agent.skills.loader import load_core_prompt
 
     if is_background:
@@ -58,7 +63,7 @@ def build_system_invariant(is_background: bool = False) -> str:
     core_dir = os.path.normpath(
         os.path.join(os.path.dirname(__file__), os.pardir, "skills", "core")
     )
-    return load_core_prompt(core_dir, segments=[
+    segments = [
         "identity",
         "security",
         "memory",
@@ -68,7 +73,8 @@ def build_system_invariant(is_background: bool = False) -> str:
         "error_handling",
         "investigation",
         "behavioral_rules",
-    ])
+    ]
+    return load_core_prompt(core_dir, segments=[s for s in segments if not (is_text and s in _NOT_BY_TEXT)])
 
 
 # Segments a background investigation's prompt leaves out.
@@ -141,9 +147,13 @@ def build_prompt_segments(
     rca_context = getattr(state, 'rca_context', None) or {}
     from chat.backend.agent.utils.state import JOB_SOURCES
     is_action = rca_context.get('source') in JOB_SOURCES
+    # A question by text runs in the background, but a person asked it: the
+    # interactive prompt, as in the web chat.
+    is_text = is_background and getattr(state, 'trigger_source', None) == TEXT_SOURCE
+    is_rca = is_background and not is_action and not is_text
 
     # Actions need tool_selection, cloud_access, ssh_access — use full invariant
-    system_invariant = build_system_invariant(is_background=is_background and not is_action)
+    system_invariant = build_system_invariant(is_background=is_rca, is_text=is_text)
 
     provider_context = build_provider_context_segment(
         provider_preference=provider_preference,
@@ -175,7 +185,7 @@ def build_prompt_segments(
 
     # Build skills index for interactive chat — agent calls load_skill on demand
     integration_index = ""
-    if state and hasattr(state, 'user_id') and not is_background:
+    if state and hasattr(state, 'user_id') and (is_text or not is_background):
         try:
             from chat.backend.agent.skills.registry import SkillRegistry
             registry = SkillRegistry.get_instance()
@@ -207,7 +217,7 @@ def build_prompt_segments(
         # The asker's own notes: only in a chat they started themselves.
         try:
             from services.memory.personal import build_personal_memory, personal_owner
-            if not is_background and personal_owner(user_id):
+            if (not is_background or is_text) and personal_owner(user_id):
                 personal_memory = build_personal_memory(user_id)
                 memory_context = "\n\n".join(p for p in (memory_context, personal_memory) if p)
         except Exception:
@@ -246,7 +256,7 @@ def build_prompt_segments(
         integration_index=integration_index,
         security_policy=security_policy,
         caller=caller,
-        is_rca_background=is_background and not is_action,
+        is_rca_background=is_rca,
     )
 
 

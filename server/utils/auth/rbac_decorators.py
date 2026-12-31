@@ -93,6 +93,7 @@ def require_permission(resource: str, action: str):
             except Exception as exc:
                 logger.error("Unhandled error in %s: %s", fn.__name__, exc, exc_info=True)
                 return jsonify({"error": _INTERNAL_SERVER_ERROR}), 500
+        wrapper.aurora_permission = (resource, action)  # what a token call is checked against (mcp_access)
         return wrapper
     return decorator
 
@@ -126,4 +127,5 @@ def require_auth_only(fn):
         except Exception as exc:
             logger.error("Unhandled error in %s: %s", fn.__name__, exc, exc_info=True)
             return jsonify({"error": _INTERNAL_SERVER_ERROR}), 500
+    wrapper.aurora_permission = ("", "")
     return wrapper

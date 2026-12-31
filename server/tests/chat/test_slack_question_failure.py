@@ -187,3 +187,25 @@ def test_a_run_ended_by_the_last_resort_cleanup_saves_its_queued_alerts(failing_
     failing_run(RuntimeError("refused"), {"source": "grafana"}, send_notifications=True)
 
     assert saved == ([("u1", "s1")] if still_in_progress else [])
+
+
+@pytest.mark.parametrize("result, said", [
+    ({"answer_saved": True, "slack_sent_early": True}, []),
+    ({"answer_saved": False, "slack_sent_early": False}, ["hit an error"]),
+])
+def test_a_text_gets_its_answer_once_or_is_told_it_failed(failing_run, monkeypatch, result, said):
+    task = importlib.import_module("chat.background.task")
+    sent, kept = [], []
+    monkeypatch.setattr("utils.notifications.text_turns.gather", lambda *_a: [])
+    monkeypatch.setattr("utils.notifications.text_recipients.remember", lambda key, *_a: kept.append(key))
+
+    async def ran(*_a, **_k):
+        return {"workflow_succeeded": True, **result}
+
+    monkeypatch.setattr(task, "_execute_background_chat", ran)
+    monkeypatch.setattr(task, "_send_response_to_text", lambda *a, force_text=None, **k: sent.append(force_text) or True)
+    task_function(task, "run_background_chat")(
+        MagicMock(), user_id="u1", session_id="s1", initial_message="status?",
+        trigger_metadata={"source": "text", "phone": "+1", "turn": "t1"}, send_notifications=False)
+    assert len(sent) == len(said) and all(words in text for words, text in zip(said, sent))
+    assert "aurora:save_hash:s1" in kept    # an answer in the last one's words is remembered too

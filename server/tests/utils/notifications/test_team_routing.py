@@ -223,3 +223,11 @@ def test_platform_registries_stay_in_step():
     assert platforms == set(PLATFORM_MEMORY_IDENTITIES)
     assert platforms == set(PLATFORM_MEMORY_SPECS)
     assert platforms == set(channel_registry.PROVIDERS)
+
+
+def test_only_the_run_that_picks_whom_to_tell_goes_ahead_of_investigations():
+    _result, run_mock, _sess = _dispatch(lambda user, incident: tr.trigger_team_routing_agent(user, incident, opening="- id ada"))
+    assert run_mock.apply_async.call_args.kwargs["queue"] == "high" and not run_mock.delay.called
+    assert run_mock.apply_async.call_args.kwargs["kwargs"]["trigger_metadata"]["opening"] is True
+    _result, run_mock, _sess = _dispatch(tr.trigger_team_routing_agent)
+    assert run_mock.delay.called and not run_mock.apply_async.called

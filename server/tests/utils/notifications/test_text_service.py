@@ -4,6 +4,7 @@ and what a text says."""
 import base64
 import hashlib
 import hmac
+import re
 
 import pytest
 
@@ -221,8 +222,62 @@ def test_a_text_never_exceeds_its_length_however_long_the_headline(monkeypatch):
 def test_a_chat_answer_becomes_one_plain_text():
     answer = "**All 12 pods** are `Running` — nothing is restarting. " + "More detail follows. " * 60
     text = ts.reply_text(answer)
-    assert len(text) <= ts.MAX_TEXT_CHARS
     assert text.startswith("All 12 pods are Running - nothing is restarting.")
+    # Longer than a notice may be, and still whole.
+    assert len(text) > ts.MAX_TEXT_CHARS and text.endswith("More detail follows.")
+
+
+def test_a_list_keeps_its_lines():
+    answer = "## Two pods restart\n\n* `cart-7f9` ran out of memory\n* `mail-2b1` fails its probe\n\n\n1. First\n2. Second"
+    assert ts.reply_text(answer) == (
+        "Two pods restart\n\n- cart-7f9 ran out of memory\n- mail-2b1 fails its probe\n\n1. First\n2. Second"
+    )
+
+
+def test_a_code_block_loses_its_fence_only():
+    assert ts.reply_text("Run this:\n```bash\nkubectl get pods\n```") == "Run this:\nkubectl get pods"
+    # Written on one line, the command is not taken for a fence.
+    assert ts.reply_text("Run this:\n```kubectl get pods```\nThen look.") == "Run this:\nkubectl get pods\nThen look."
+
+
+@pytest.mark.parametrize("code", ["containers[0]", "__init__.py", "{.status.containerStatuses[0].restartCount}", "*.log and *.txt", "ls -a ."])
+def test_code_arrives_as_it_was_written(code):
+    """A copied command has to work: "[0]" was taken for a citation and "__init__" for bold."""
+    assert ts.reply_text("Look at `%s` **first** [1]." % code) == "Look at %s first." % code
+    assert ts.reply_text("Run:\n```bash\n%s\n```\n**Then** look." % code) == "Run:\n%s\nThen look." % code
+
+
+def test_a_code_block_that_starts_on_its_fence_ends_where_it_is_closed():
+    answer = "```kubectl get pods\nkubectl get nodes\n```\n**Cause:** see `api` [1].\n## Next"
+    assert ts.reply_text(answer) == "kubectl get pods\nkubectl get nodes\nCause: see api.\nNext"
+
+
+def test_a_code_block_keeps_its_indentation():
+    assert ts.reply_text("```yaml\nspec:\n  replicas: 3\n```") == "spec:\n  replicas: 3"
+
+
+@pytest.mark.parametrize("said", ["orders_db_main is at 81%", "p95 > 200 ms on /cart", "issue #42 is open", "3*4 nodes"])
+def test_names_and_comparisons_are_not_taken_for_markdown(said):
+    """"orders_db_main" arrived as "ordersdbmain", and "p95 > 200" as "p95 200"."""
+    assert ts.reply_text(said) == said
+    assert ts.short_plain(said, 200) == said
+
+
+def test_an_answer_that_is_too_long_ends_on_a_whole_item_and_says_where_the_rest_is(monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://aurora.example.com")
+    items = ["%d. Service number %d was restarted twice during the last hour." % (n, n) for n in range(1, 60)]
+    text = ts.reply_text("\n".join(items), "s1")
+    assert len(text) <= ts.MAX_REPLY_CHARS
+    body, _, rest = text.rpartition("\n\n")
+    assert rest == "The rest is in Aurora: https://aurora.example.com/chat?sessionId=s1"
+    assert body.splitlines() == items[:len(body.splitlines())]
+
+
+@pytest.mark.parametrize("limit", range(60, 120))
+def test_a_cut_never_ends_on_the_number_of_the_next_item(limit):
+    """One line of a report with a numbered list in it: "2." is not a sentence."""
+    text = "Three things are wrong. 1. The queue is full. 2. The worker is out of memory. 3. The cache is cold today."
+    assert not re.search(r"(^|\s)\d\.$", ts._cut(text, limit))
 
 
 def test_the_worth_a_look_text_names_the_check_and_links_to_monitoring(monkeypatch):
@@ -399,3 +454,34 @@ def test_a_counter_that_expired_between_the_two_commands_gets_its_expiry_back(mo
     monkeypatch.setattr(text_recipients, "_redis", lambda: client)
     assert text_recipients.count_within("text_ask:x", 3600) == 1
     assert client.ttls["text_ask:x"] == 3600
+
+
+def test_typing_dots_are_a_courtesy_that_never_fails_a_question(monkeypatch):
+    calls = []
+
+    def post(url, headers, timeout):
+        calls.append((url, headers["Authorization"], timeout))
+        raise ts.requests.ConnectionError("linq is down")
+
+    monkeypatch.setattr(ts.requests, "post", post)
+    monkeypatch.delenv("LINQ_API_TOKEN", raising=False)
+    ts.show_typing("chat-1")
+    monkeypatch.setenv("LINQ_API_TOKEN", "token")
+    ts.show_typing("")
+    assert calls == []
+    ts.show_typing("chat/1")
+    assert calls == [("https://api.linqapp.com/api/partner/v3/chats/chat%2F1/typing", "Bearer token", 3)]
+
+
+@pytest.mark.parametrize("text, limit, said", [
+    ("Search is down", 40, "Search is down."),
+    ("Is search down?", 40, "Is search down?"),
+    ("", 40, ""),
+    ("No order was processed for 20 minutes, so customers may be unable to buy", 60, "No order was processed for 20 minutes."),
+    ("Latency is above 4 s (threshold: 2 s) for customers in the EU", 50, "Latency is above 4 s for customers in the EU."),
+    ("Search is down for everyone. The index was deleted by a job at noon.", 50, "Search is down for everyone."),
+    ("The storefront returns errors on most of the checkout requests", 44, "The storefront returns errors on most..."),
+    ("x" * 50, 20, "x" * 17 + "..."),
+])
+def test_a_sentence_that_another_follows_is_whole(text, limit, said):
+    assert ts.short_whole(text, limit) == said and len(said) <= limit

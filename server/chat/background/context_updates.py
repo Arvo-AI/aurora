@@ -600,6 +600,8 @@ def apply_rca_context_updates(state: Any) -> Optional[HumanMessage]:
         if "::sa_" in sid:
             # Sub-agent session — rca_context is intentionally not propagated.
             return None
+        if getattr(state, "trigger_source", None) == "text":
+            return None  # a text is a question, not an investigation
         logger.warning("[RCA-UPDATE] State has is_background=True but rca_context is None, skipping context update injection")
         return None
 

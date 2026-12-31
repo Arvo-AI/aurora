@@ -90,6 +90,8 @@ def _seed(org_id: str, user_id: str) -> None:
         seed_org_tool_permissions(org_id, user_id)
     except Exception:
         logger.warning("[Laptop] could not seed tool permissions for org %s", org_id, exc_info=True)
+    from services.actions.system_actions import seed_system_actions
+    seed_system_actions(org_id, user_id)  # logs its own failure
 
 
 # How long a claim link works. It is the only proof that the person opening it

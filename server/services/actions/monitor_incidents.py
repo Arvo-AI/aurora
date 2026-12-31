@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 from services.actions.monitor_study import study_title
-from services.actions.monitor_verdict import final_assistant_text, is_monitor, notify_maker, parse_verdict
+from services.actions.monitor_verdict import final_assistant_text, is_monitor, is_muted, notify_maker, parse_verdict
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -359,6 +359,8 @@ def after_run(user_id: str, action_id: str, run_id: str,
         said = final_assistant_text(_json(row[3]))
         verdict, summary = parse_verdict(said)
         if verdict == "problem":
+            if is_muted(config):
+                return None
             return _raise(user_id, action, run_id, session_id, summary, said)
         if verdict == "ok":
             closed = _close(user_id, action_id, run_id)

@@ -308,6 +308,7 @@ def _load_terminal_exec_with_spies(transform_spy, metachar_spy):
     cloud_utils_module.get_provider_preference = provider_pref_stub
     # None is Agent mode: the ask-mode ssh check must not run in these tests.
     cloud_utils_module.get_mode_from_context = MagicMock(return_value=None)
+    cloud_utils_module.get_state_context = lambda: None
     sys.modules["utils.cloud.cloud_utils"] = cloud_utils_module
 
     func = _load_function(

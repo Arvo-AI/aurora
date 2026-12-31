@@ -231,6 +231,15 @@ def test_two_runs_of_one_monitor_cannot_both_find_nothing_open(db):
     assert db.cur.execute.call_args_list[lock].args[1] == ("monitor-incident:a1",)
 
 
+@pytest.mark.parametrize("hours, opens", [(1, False), (-1, True)])
+def test_a_muted_monitor_opens_no_incident(db, hours, opens):
+    from datetime import datetime, timedelta, timezone
+
+    until = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+    assert bool(_finish(db, "VERDICT: PROBLEM customers cannot pay.", config={**CONFIG, "muted_until": until})) is opens
+    assert db.rca.called is opens
+
+
 def test_ok_closes_the_open_incident_without_a_person(db):
     assert _finish(db, "VERDICT: OK orders are flowing.", open_incident=("i-open", "investigating")) == ("closed", "i-open")
     db.rca.assert_not_called()
