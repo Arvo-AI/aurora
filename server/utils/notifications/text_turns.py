@@ -306,8 +306,11 @@ def _run(session_id: str, turn_id: Optional[str], question: Dict[str, Any], wait
 
 
 def _still_theirs(question: Dict[str, Any]) -> bool:
-    """Whether the number still belongs to the asker and is on: a question that waited may have outlived either."""
-    owner = store.find_sender(question["phone"])
+    """Whether the number still belongs to the asker and is on: a question that waited may have outlived either.
+
+    Raises when that cannot be looked up: the question then stays on the queue, and is not dropped.
+    """
+    owner = store.find_sender(question["phone"], strict=True)
     return bool(owner and owner["is_enabled"] and owner["user_id"] == question["user_id"])
 
 

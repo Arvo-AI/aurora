@@ -11,6 +11,7 @@ from utils.notifications import text_recipients, text_turns
 
 SESSION = "sess-1"
 PHONE = "+14155550001"
+_FIND_SENDER = text_recipients.find_sender  # the real one: the fixtures replace it
 
 
 class FakeRedis:
@@ -119,7 +120,7 @@ def turns(monkeypatch):
         return True
 
     monkeypatch.setattr(text_recipients, "_redis", lambda: state["redis"])
-    monkeypatch.setattr(text_recipients, "find_sender", lambda phone: state["owner"])
+    monkeypatch.setattr(text_recipients, "find_sender", lambda phone, strict=False: state["owner"])
     monkeypatch.setattr(text_turns, "_run", start)
     monkeypatch.setattr(text_turns, "_turn_seconds", lambda: 3900)
     state["asked"] = lambda: [run["text"] for run in state["runs"]]
@@ -261,7 +262,7 @@ def test_the_run_carries_its_turn(monkeypatch):
     started, reopened = [], []
     monkeypatch.setattr(task.run_background_chat, "delay", lambda **kwargs: started.append(kwargs))
     monkeypatch.setattr(task, "reopen_session", lambda session_id, user_id, meta: reopened.append((session_id, user_id)))
-    monkeypatch.setattr(text_recipients, "find_sender", lambda phone: {"user_id": "u1", "is_enabled": True})
+    monkeypatch.setattr(text_recipients, "find_sender", lambda phone, strict=False: {"user_id": "u1", "is_enabled": True})
     question = {"user_id": "u1", "phone": PHONE, "text": "why is checkout slow?", "chat_id": "chat-1"}
 
     assert text_turns._run(SESSION, "turn-7", question) is True
@@ -335,7 +336,7 @@ def test_without_redis_a_slack_question_starts_at_once_and_carries_no_turn(slack
 
 def test_a_waiting_text_whose_number_was_turned_off_is_dropped_by_the_real_start(slack_runs, monkeypatch):
     owner = {"user_id": "u1", "is_enabled": True}
-    monkeypatch.setattr(text_recipients, "find_sender", lambda phone: owner)
+    monkeypatch.setattr(text_recipients, "find_sender", lambda phone, strict=False: owner)
     _ask("first")
     _ask("second")
     owner["is_enabled"] = False
@@ -661,6 +662,29 @@ def test_a_text_whose_number_is_no_longer_the_askers_is_not_gathered(turns, paus
     turns["owner"] = {"user_id": "u1", "is_enabled": True}
     text_turns.done(SESSION, _turn(turns))
     assert turns["asked"]() == ["first"]  # dropped, not left for the next run
+
+
+def test_a_database_that_fails_while_a_number_is_checked_loses_no_text(turns, pauses, monkeypatch):
+    """The lookup answers "nobody" to everyone else, which here would drop what they texted."""
+    for text in ("first", "second", "third"):
+        _ask(text)
+
+    def down():
+        raise ConnectionError("database down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(text_recipients, "find_sender", _FIND_SENDER)
+        broken.setattr(text_recipients.db_pool, "get_admin_connection", down)
+        assert text_recipients.find_sender(PHONE) is None
+        with pytest.raises(ConnectionError):  # while the run of the first gathers
+            text_turns.gather(SESSION, _turn(turns))
+        with pytest.raises(ConnectionError):  # and when it ends, and the second would start
+            text_turns.done(SESSION, _turn(turns))
+    assert turns["asked"]() == ["first"]
+
+    text_turns.restart(SESSION, 0)  # the sweep for chats with questions waiting
+    assert turns["asked"]() == ["first", "second"]
+    assert text_turns.gather(SESSION, _turn(turns)) == ["third"]
 
 
 def test_a_dead_run_nobody_reported_leaves_its_texts_to_the_next_question(turns, pauses):

@@ -34,8 +34,11 @@ ADDED, ALREADY_CONFIRMED, USER_LIMIT, ORG_LIMIT = "added", "already_confirmed", 
 # ---------------------------------------------------------------------------
 
 
-def find_sender(phone: str) -> Optional[Dict]:
-    """The confirmed owner of *phone*, still a member of their organization, or None."""
+def find_sender(phone: str, strict: bool = False) -> Optional[Dict]:
+    """The confirmed owner of *phone*, still a member of their organization, or None.
+
+    *strict*: a lookup that fails is raised, and not answered with "nobody".
+    """
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
             cursor.execute(
@@ -47,6 +50,8 @@ def find_sender(phone: str) -> Optional[Dict]:
             row = cursor.fetchone()
     except Exception:
         logger.exception("[Text] Could not look up a sender")
+        if strict:
+            raise
         return None
     if not row:
         return None
