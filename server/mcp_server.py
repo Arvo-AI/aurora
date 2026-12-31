@@ -15,6 +15,7 @@ import asyncio
 import atexit
 import contextvars
 import functools
+import json
 import logging
 import os
 import time
@@ -28,9 +29,11 @@ import httpx
 import psycopg2
 import psycopg2.pool
 from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from utils.auth.internal_key import require_internal_secret
 
@@ -206,14 +209,10 @@ def _get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
-async def _api(
-    method: str,
-    path: str,
-    *,
-    params: Optional[Dict[str, Any]] = None,
-    body: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Proxy a request to the Aurora Flask API with identity from the MCP token.
+async def _send(
+    method: str, path: str, *, params: Any = None, body: Any = None, client: str = "mcp", upload: Optional[tuple] = None,
+) -> httpx.Response:
+    """Send a request to the Aurora Flask API with identity from the MCP token.
 
     Default request timeout is 30s (configured on the shared httpx client).
     Callers that need a different deadline wrap with `async with asyncio.timeout(N)`.
@@ -234,16 +233,34 @@ async def _api(
     user_id, org_id, access = _resolve_token_access(token)
     # X-Aurora-Client lets the API apply the owner's connector limits (role
     # and team), the way chat and Slack already do.
-    headers = {"X-User-ID": user_id, "X-Org-ID": org_id, "X-Aurora-Client": "mcp"}
+    headers = {"X-User-ID": user_id, "X-Org-ID": org_id, "X-Aurora-Client": client}
     if access != "full":
         # Anything but an explicit 'full' is treated as read-only.
         headers["X-Aurora-Access-Cap"] = "read_only"
     if _INTERNAL_SECRET:
         headers["X-Internal-Secret"] = _INTERNAL_SECRET
-    client = _get_http_client()
-    resp = await client.request(
-        method, path, params=params, json=body, headers=headers,
+    if upload:  # (bytes, content type), passed on as they came
+        headers["Content-Type"] = upload[1]
+    return await _get_http_client().request(
+        method, path, params=params, json=body, content=upload and upload[0], headers=headers,
     )
+
+
+async def _api(
+    method: str,
+    path: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    body: Optional[Dict[str, Any]] = None,
+    operation: bool = False,
+) -> Dict[str, Any]:
+    """The JSON a route answers. ``operation``: a refusal comes back as the web app would show it."""
+    resp = await _send(method, path, params=params, body=body)
+    if operation:
+        note_operation(resp)
+        if resp.status_code >= 400:
+            detail = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None
+            return {"error": detail or "failed", "status_code": resp.status_code}
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -347,6 +364,8 @@ def _current_access_level() -> str:
 set_access_level_resolver(_current_access_level)
 
 _GATED_NAMES = {spec.name: spec for spec in TIER2_TOOLS}
+_DESTROYS = {"call_tool", "chat_with_aurora"}
+_CHANGES = _DESTROYS | {"trigger_rca"}
 _original_list_tools = mcp.list_tools  # bound method captured before re-register
 
 
@@ -367,6 +386,9 @@ async def _refresh_connector_cache(user_id: str) -> None:
 @mcp._mcp_server.list_tools()
 async def _filtered_list_tools():  # type: ignore[no-redef]
     all_tools = await _original_list_tools()
+    # What Claude's own permission prompt goes by: only these can change anything.
+    for t in all_tools:
+        t.annotations = ToolAnnotations(readOnlyHint=t.name not in _CHANGES, destructiveHint=t.name in _DESTROYS)
     # If the token isn't set yet (e.g. a probe before identifier injection),
     # default to showing only always-on tools to keep the upfront surface lean.
     try:
@@ -401,7 +423,8 @@ async def _filtered_list_tools():  # type: ignore[no-redef]
 # ---------------------------------------------------------------------------
 
 from aurora_mcp.activity import (  # noqa: E402
-    LIMITED, Caller, CallLimiter, RateLimited, TokenCheckFailed, identify, run_recorded, tool_label, write_call,
+    LIMITED, Caller, CallLimiter, RateLimited, TokenCheckFailed, identify, note_operation, run_recorded, tool_label,
+    write_call,
 )
 
 _FAILED = object()  # what _in_pool returns when its step raised
@@ -538,6 +561,32 @@ async def _recorded_read_resource(uri):  # type: ignore[no-redef]
     return await _limited_and_recorded(known, f"{_RESOURCE_PREFIX}{uri}", {}, read)
 
 
+async def _http_api(request: Request) -> Response:
+    """The web app's own routes over plain HTTP, at /v1/<path>: same token, limits and record as MCP."""
+    path = request.scope["raw_path"].decode("ascii").removeprefix("/v1")
+
+    async def call(_name: str, _arguments: Dict[str, Any]) -> httpx.Response:
+        kind = request.headers.get("content-type", "")
+        upload = (await request.body(), kind) if kind.startswith("multipart/form-data") else None
+        body = await request.json() if not upload and await request.body() else None
+        resp = await _send(
+            request.method, path, params=request.query_params.multi_items(), body=body, client="api", upload=upload)
+        note_operation(resp)
+        return resp
+
+    try:
+        resp = await _limited_and_recorded(True, "api", {}, call)
+    except RateLimited as exc:
+        return JSONResponse({"error": str(exc)}, status_code=429)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "The body must be JSON."}, status_code=400)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401 if "token" in str(exc) else 400)
+    except (TokenCheckFailed, httpx.HTTPError):
+        return JSONResponse({"error": "Aurora is busy. Try again in a few seconds."}, status_code=503)
+    return Response(resp.content, resp.status_code, media_type=resp.headers.get("content-type"))
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -549,7 +598,6 @@ if __name__ == "__main__":
     _original_app_factory = mcp.streamable_http_app
 
     def _patched_app_factory():
-        from starlette.responses import JSONResponse
         from starlette.routing import Route
 
         app = _original_app_factory()
@@ -578,6 +626,7 @@ if __name__ == "__main__":
                 return JSONResponse({"status": "error"}, status_code=503)
 
         app.routes.append(Route("/healthz", _healthz, methods=["GET"]))
+        app.routes.append(Route("/v1/{path:path}", _http_api, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]))
         return app
 
     mcp.streamable_http_app = _patched_app_factory

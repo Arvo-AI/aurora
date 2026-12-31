@@ -338,6 +338,13 @@ def build_ephemeral_rules(mode: Optional[str]) -> str:
             "- Use the project returned by that command, NOT any project from conversation history.\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
         )
+    if mode == "confirm":
+        return (
+            "MODE: READ, AND CHANGE ONLY ON THEIR YES\n\n"
+            "Read freely. When they ask for a change, look first, then call the tool that makes it, once, with the exact "
+            "resource, account and values. It does not run: Aurora shows them the call and asks for a YES. One change per "
+            "answer. Never say that a change was made unless a result here shows it.\n\n"
+        )
     return (
         "━━━ CRITICAL: CURRENT MODE ━━━\n"
         "MODE: AGENT (FULL ACCESS TO CONNECTED PROVIDERS)\n\n"

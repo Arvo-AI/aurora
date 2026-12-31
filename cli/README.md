@@ -48,7 +48,20 @@ How you hear about a finding depends on what the agent can do:
 
 A finding is shown once, by whichever agent can show it first.
 
+## Use Aurora from your terminal
+
+```
+export AURORA_API_KEY=aurora_mcp_...  AURORA_API_URL=https://api.aurora.example.com
+aurora ask "why did checkout slow down this morning?"
+aurora api GET "/api/routes?q=invite+member"
+aurora api POST /api/orgs/invitations -d '{"email":"sam@example.com","role":"viewer"}'
+```
+
+These two act as you, in Aurora: they can do what your role can do in the web app. An admin makes the key for you in Aurora, under Organization, MCP; the laptop's own token cannot do this. Any program you start with that key in its environment can use it, a coding agent included. Give those a read-only key.
+
 ## What it will not do
+
+This is about what Aurora can make your laptop do.
 
 - **Change anything.** The CLI has its own list of read-only commands (`src/readonly.js`) and refuses everything else, whatever the server asks. There is no shell: a command is one program and its arguments.
 - **Read outside its scope.** Setup records which AWS profiles, Kubernetes contexts, GitHub owners, Google Cloud projects and Azure subscriptions are in scope (`src/scope.js`). By default that is what is current when you run setup, not everything the machine is signed in to. A command that names anything else is refused.

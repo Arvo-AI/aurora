@@ -546,7 +546,7 @@ export function MyTextNumbers() {
       <div className="flex items-center justify-between gap-4">
         <div>
           <p className="text-sm text-muted-foreground">
-            Aurora texts your numbers when an investigation that concerns you finishes, and answers questions you text back. Read-only: a text can ask, never change anything.
+            Aurora texts your numbers when an investigation that concerns you finishes, and answers what you text back. A change waits for your YES.
           </p>
           <AuroraNumberLine numbers={numbers} />
         </div>
@@ -662,7 +662,7 @@ export function TextRecipients() {
             Text Messages
           </CardTitle>
           <CardDescription>
-            Aurora texts the people an investigation concerns when it finishes, and answers questions texted back with their owner&apos;s access. Read-only: a text can ask, never change anything.
+            Aurora texts the people an investigation concerns when it finishes, and answers what is texted back with its owner&apos;s access. A change waits for a YES.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

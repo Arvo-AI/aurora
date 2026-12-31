@@ -39,6 +39,7 @@ from connectors.mcp_connector.store import (
     update_auth,
 )
 from utils.auth.connector_access import may_use
+from utils.auth import waiting_yes
 from utils.auth.command_gate import gate_action
 from utils.cloud.cloud_utils import get_state_context, get_user_context
 from utils.log_sanitizer import sanitize
@@ -421,7 +422,7 @@ def _call_tool(
         srv,
         tool,
         qualified_tool_name(srv["label"], tool),
-        needs_gate=tool_mode(srv, tool_def) == "confirm",
+        needs_gate=tool_mode(srv, tool_def) == "confirm" or (waiting_yes.on() and not is_read_tool(tool_def)),
         user_id=user_id,
         send_tool_start=send_tool_start,
         send_tool_completion=send_tool_completion,

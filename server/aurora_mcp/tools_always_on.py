@@ -226,15 +226,25 @@ def register_tier1_tools(mcp, api_call: ApiCall) -> None:
 
     @mcp.tool()
     async def chat_with_aurora(
-        message: str = "",
-        session_id: Optional[str] = None,
-        mode: str = "chat",
-        poll_only: bool = False,
+        message: str = "", session_id: Optional[str] = None, mode: str = "ask", after: int = 0,
     ) -> Dict[str, Any]:
-        """Deprecated. Use trigger_rca or direct read tools instead."""
-        return {"error": "deprecated", "message": _DEPRECATION +
-                "Use trigger_rca to start investigations, or direct tools "
-                "(list_incidents, get_incident, incident_findings) for reads."}
+        """Give Aurora's own agent a message, e.g. to investigate or change
+        infrastructure. It takes minutes: for a fact, use a direct tool.
+
+        Args:
+          message: what to say. Leave empty to read the reply so far.
+          session_id: continue this conversation (returned by the first call).
+          mode: "ask" (reads only) or "agent" (may change infrastructure, within
+            the organization's command policy and the owner's role).
+          after: read the messages after this `seq`.
+        """
+        if not message:
+            return await api_call("GET", f"/chat_api/sessions/{quote(session_id or '', safe='')}/messages",
+                                  params={"after": after})
+        if not session_id:
+            session_id = (await api_call("POST", "/chat_api/sessions", body={"title": message[:60]}))["id"]
+        return await api_call("POST", f"/chat_api/sessions/{quote(session_id, safe='')}/messages",
+                              body={"message": message, "mode": mode})
 
     @mcp.tool()
     async def ask_incident(incident_id: str = "", question: str = "") -> Dict[str, Any]:

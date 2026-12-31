@@ -11,6 +11,7 @@ from utils.auth.stateless_auth import (
     set_rls_context,
 )
 from utils.notifications.slack_alert_match import SOURCE_REPLY_PREFERENCES
+from utils.auth.mcp_access import is_mcp_call
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.enforcer import enforce_with_reload
 import json
@@ -54,6 +55,9 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     ALERT_PREFERENCE,
 })
 
+# A person's own that a text or a token may change too.
+OWN_PREFERENCE_KEYS = frozenset({'automated_rca_enabled', 'prediscovery_enabled', 'prediscovery_interval_hours'})
+
 # Enabling grants Aurora write access to the org's paging system, so it must go
 # through POST /pagerduty/notes/enable (live capability check); disabling is free.
 ENABLE_VIA_DEDICATED_ENDPOINT = {
@@ -64,6 +68,19 @@ EDITOR_ONLY_PREFERENCE_KEYS = ORG_SCOPED_PREFERENCE_KEYS
 # Letting people with no Aurora account mention Slack is an admin decision. So is
 # messaging people who did not ask for it.
 ADMIN_ONLY_PREFERENCE_KEYS = frozenset({'slack_allow_unregistered', ALERT_PREFERENCE})
+
+
+def _unknown(preferences):
+    """Error response when a text or a token sends what would be saved and change nothing: a key that is no setting,
+    or a word like "off", which counts as on."""
+    known = ORG_SCOPED_PREFERENCE_KEYS | OWN_PREFERENCE_KEYS
+    if not is_mcp_call(request.headers):
+        return None
+    if not known.issuperset(preferences):
+        return jsonify({"error": "There is no such setting. Nothing was changed.", "settings": sorted(known)}), 400
+    if any(key != 'prediscovery_interval_hours' and not isinstance(value, bool) for key, value in preferences.items()):
+        return jsonify({"error": "The value must be true or false. Nothing was changed."}), 400
+    return None
 
 
 def _org_pref_write_denied(user_id, keys):
@@ -112,7 +129,7 @@ def get_user_preferences(user_id):
 @user_preferences_bp.route('/api/user-preferences', methods=['POST'])
 @require_permission("user_preferences", "write")
 def set_user_preferences(user_id):
-    """Handle user preferences storage."""
+    """Turn a setting on or off, for everyone: alert_most_likely_person (tell or text someone right away about an alert; admins only), rca_text_notifications (text notifications), rca_text_dynamic_alerting (dynamic alerting by text)."""
     data = request.get_json()
     key = data.get('key')
     value = data.get('value')
@@ -120,6 +137,8 @@ def set_user_preferences(user_id):
     if not key:
         logger.warning(f"Missing preference key for user {user_id}")
         return jsonify({"error": "Missing preference key"}), 400
+    if _unknown({key: value}):
+        return _unknown({key: value})
 
     if key in BOOLEAN_KEYS and not isinstance(value, bool):
         return jsonify({"error": f"{key} must be true or false"}), 400
@@ -247,6 +266,8 @@ def set_batch_preferences(user_id):
 
     if not isinstance(preferences, dict):
         return jsonify({"error": "preferences must be a dictionary"}), 400
+    if _unknown(preferences):
+        return _unknown(preferences)
 
     for key, value in preferences.items():
         if key in BOOLEAN_KEYS and not isinstance(value, bool):

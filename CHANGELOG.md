@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a team.
 - AWS read-only role: `elasticache:Describe*`/`List*` and
   `memorydb:Describe*`/`List*`, so Aurora can find an instance's endpoint.
+- Use all of Aurora from a text message, an MCP client, plain HTTP or the CLI,
+  with the role you have in the web app. MCP's `search_tools` also finds the web
+  app's routes and `call_tool` runs them; `read_tool` does the same for reads
+  only. The same token works over HTTP at `/v1`, and in the new `aurora ask` and
+  `aurora api` commands. A change asked for by text is not made at once: Aurora
+  texts back exactly what it will run and runs it once on a YES within 10
+  minutes, or on the exact name for something that deletes. Removing members,
+  making tokens and single sign-on stay in the web app, and a step that carries a
+  secret is refused over MCP and text.
 
 ### Fixed
 - Texting Aurora: a question by text is answered as in the web chat. It used to

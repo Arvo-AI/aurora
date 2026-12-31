@@ -313,7 +313,7 @@ def _run(session_id: str, turn_id: Optional[str], question: Dict[str, Any], wait
             "initial_message": question["text"],
             "trigger_metadata": {"source": "text", "phone": question["phone"], "chat_id": question["chat_id"]},
             "send_notifications": False,
-            "mode": "ask",
+            "mode": "confirm",  # reads; a change waits for a YES (utils.auth.waiting_yes)
         }
     if turn_id:
         run["trigger_metadata"] = dict(run["trigger_metadata"], turn=turn_id)

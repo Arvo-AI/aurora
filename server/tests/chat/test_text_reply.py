@@ -25,6 +25,7 @@ def texting(monkeypatch):
     monkeypatch.setattr(text_recipients, "find_sender", lambda phone: state["owner"])
     monkeypatch.setattr(text_service, "send_text", lambda phone, body: state["sent"].append((phone, body)) or True)
     monkeypatch.setattr(task, "_last_saved_assistant_text", lambda user_id, session_id, prefix, this_turn=False: state["saved"])
+    monkeypatch.setattr(task, "_last_text_of_theirs", lambda user_id, session_id: state.get("asked", ""))
     return state
 
 
@@ -152,3 +153,9 @@ def test_an_incident_link_the_model_cut_is_made_whole_or_left_out(texting, monke
     said = texting["sent"][1][1]
     assert "aurora.example/incidents/%s," % whole in said and said.count(whole) == 2 and "the report (in Aurora)," in said
     assert "https://eu.aurora.example/incidents/42, https://aurora.example/incidents/." in said
+
+
+def test_a_yes_that_met_nothing_and_got_no_answer_is_not_called_an_error(texting):
+    texting.update(saved=None, asked="YES")
+    assert task._send_response_to_text("asker", "s1", META, fallback_text=task._CHAT_ERROR_FALLBACK) is True
+    assert "Nothing is waiting for a YES" in texting["sent"][0][1]

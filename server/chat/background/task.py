@@ -16,9 +16,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from celery_config import celery_app
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from utils.cache.redis_client import get_redis_client
 from utils.log_sanitizer import sanitize
+from utils.auth import waiting_yes
 from utils.text.text_utils import fit_title
 from utils.auth.stateless_auth import set_rls_context, get_org_id_for_user
 from connectors.google_chat_connector.client import get_chat_app_client
@@ -2011,10 +2012,10 @@ async def _execute_background_chat(
             workflow=wf,  # Pass workflow so RCA context updates can be injected
         )
         logger.info(f"[BackgroundChat] Set user context with mode={mode}, incident_id={incident_id}")
-        
+
         # Set UI state (preserve triggerMetadata so it persists when workflow saves)
         wf._ui_state = {
-            "selectedMode": mode,
+            "selectedMode": "ask" if mode == waiting_yes.MODE else mode,
             "selectedProviders": provider_preference or [],
             "isBackground": True,
         }
@@ -2028,6 +2029,11 @@ async def _execute_background_chat(
         # Run the workflow - this is the same function used by regular chats
         progress_task = asyncio.create_task(progress_reporter.run()) if progress_reporter else None
         try:
+            if mode == waiting_yes.MODE:
+                # Beside their message, never in it: the chat finds their saved message by its words.
+                ran = await asyncio.to_thread(waiting_yes.run, user_id, session_id, initial_message)
+                if ran:
+                    state.messages.insert(0, SystemMessage(content=ran))
             succeeded = await process_workflow_async(
                 wf, state, background_ws, user_id, incident_id=None if is_action_source else incident_id,
             )
@@ -2921,6 +2927,16 @@ def _last_saved_assistant_text(user_id: str, session_id: str, log_prefix: str,
             return _newest_answer(messages, this_turn) if isinstance(messages, list) else None
 
 
+def _last_text_of_theirs(user_id: str, session_id: str) -> str:
+    """What the person wrote last in this chat, or ''."""
+    with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+        set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:TextResponse]")
+        cursor.execute("""SELECT m->>'text' FROM chat_sessions, jsonb_array_elements(messages) WITH ORDINALITY AS a(m, n)
+                          WHERE id = %s AND m->>'sender' = 'user' ORDER BY n DESC LIMIT 1""", (session_id,))
+        row = cursor.fetchone()
+    return (row and row[0]) or ""
+
+
 def _is_alert_card(msg: dict) -> bool:
     """A correlated alert saved to the chat: a bot message with no text of its own."""
     calls = msg.get("toolCalls")
@@ -3231,11 +3247,18 @@ def _send_response_to_text(
             from utils.notifications import text_turns
             if text_turns.is_answered(trigger_metadata.get("turn")):
                 return True  # what failed came after the answer
-            answer = force_text
-        else:
+            # They are told to try again: a YES that had not started is over too.
+            waiting_yes.heard(user_id, session_id, phone, "no")
+        answer = waits = None
+        if not force_text:
             answer = _last_saved_assistant_text(
                 user_id, session_id, "[BackgroundChat:TextResponse]", this_turn=True,
-            ) or fallback_text
+            )
+            waits = waiting_yes.question(user_id, session_id, trigger_metadata)
+        if not answer and not waits:
+            # "Please try again" would be wrong for a change that has run.
+            answer = (waiting_yes.unsure(user_id, session_id) or force_text
+                      or fallback_text and (waiting_yes.nothing_waited(_last_text_of_theirs(user_id, session_id)) or fallback_text))
             if not answer:
                 return False
 
@@ -3248,8 +3271,15 @@ def _send_response_to_text(
         owner = find_sender(phone)
         if not owner or not owner["is_enabled"] or owner["user_id"] != user_id:
             return False
-        body = reply_text(_with_whole_links(user_id, answer), session_id)
-        return bool(body) and send_text(phone, body)
+        body = reply_text(waiting_yes.without_yes(_with_whole_links(user_id, answer), waits), session_id) if answer else ""
+        if waits:
+            body = ("%s\n\n%s" % (body, waits["text"])).strip()  # after the cut: the change is always whole
+        sent = bool(body) and send_text(phone, body)
+        if sent and waits:
+            waiting_yes.asked(user_id, session_id, waits["ask_id"])
+        elif sent:
+            waiting_yes.unsure(user_id, session_id)  # told: a later failure must not tell it again
+        return sent
     except Exception:
         logger.exception("[BackgroundChat] Error sending response by text")
         return False

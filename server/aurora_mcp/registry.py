@@ -6,10 +6,9 @@ Three tiers:
             (gated via SkillRegistry.check_connection)
   - Tier 3: not advertised; reachable through search_tools + call_tool
 
-The DISPATCH_ALLOWLIST is the security boundary for Tier 3 — any agent tool
-not listed here is unreachable from MCP. Infra-write tool families
-(Terraform apply, kubectl mutations, shell-equivalents, Cloudflare WAF/DNS)
-are intentionally excluded.
+The DISPATCH_ALLOWLIST names the reads worth finding first. Everything else an
+owner may do is found through /api/routes, and Flask decides on each call what
+a token may reach (utils/auth/mcp_access.route_refusal).
 """
 
 from __future__ import annotations

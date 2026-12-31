@@ -8,6 +8,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from langchain_core.tools import StructuredTool  # type: ignore
 
+from utils.auth import waiting_yes
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -120,7 +122,8 @@ class ModeAccessController:
             return True, ""
 
         normalized = (action or "").strip().lower()
-        if normalized in cls._POLICY.iac_safe_actions:
+        # apply and destroy ask for a YES by themselves, with their plan.
+        if normalized in cls._POLICY.iac_safe_actions or waiting_yes.on():
             return True, ""
 
         message = (
@@ -133,6 +136,9 @@ class ModeAccessController:
                                      command: str, reason: str = "") -> Tuple[bool, str]:
         if not cls.is_read_only_mode(mode) or is_read_only_command:
             return True, ""
+
+        if waiting_yes.on():
+            return False, waiting_yes.hold(command)
 
         # *reason* names the offending token so the agent can repair the command
         # rather than retry it verbatim. Falls back to the generic wording when a

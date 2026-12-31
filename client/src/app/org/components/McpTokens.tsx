@@ -148,10 +148,16 @@ function LifetimePicker({ days, day, onDays, onDay }: Readonly<{
   );
 }
 
+// Where the HTTP API and the CLI find Aurora: the MCP server's port where the backend is reached by its own.
+function apiUrl() {
+  const backendUrl = (getEnv('NEXT_PUBLIC_BACKEND_URL') || 'http://localhost:5080').replace(/\/$/, '');
+  return backendUrl.replace(/:\d+$/, ':8811');
+}
+
 function mcpConfigJson(token: string) {
   const backendUrl = (getEnv('NEXT_PUBLIC_BACKEND_URL') || 'http://localhost:5080').replace(/\/$/, '');
   const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(backendUrl);
-  const mcpUrl = isLocal ? backendUrl.replace(/:\d+/, ':8811') : `${backendUrl}/mcp`;
+  const mcpUrl = isLocal ? apiUrl() : `${backendUrl}/mcp`;
   return JSON.stringify({
     mcpServers: {
       aurora: {
@@ -200,6 +206,7 @@ function SecretPanel({ token }: Readonly<{ token: string }>) {
       </div>
       <p className="text-xs text-muted-foreground">
         Paste into <code className="text-[11px] bg-muted px-1 py-0.5 rounded">.cursor/mcp.json</code> (Cursor) or <code className="text-[11px] bg-muted px-1 py-0.5 rounded">claude_desktop_config.json</code> (Claude Desktop). Works with any MCP client.
+        For the CLI and the HTTP API: <code className="text-[11px] bg-muted px-1 py-0.5 rounded break-all">export AURORA_API_KEY={token} AURORA_API_URL={apiUrl()}</code>
       </p>
     </div>
   );

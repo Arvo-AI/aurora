@@ -318,6 +318,12 @@ def _maybe_refresh_permitted_tools(state) -> None:
         state.permitted_tools = None
 
 
+def _told_by_token(mode: str) -> bool:
+    from utils.cloud.cloud_utils import get_state_context
+    state = get_state_context()
+    return getattr(state, "trigger_source", None) == "chat_messages_route" and state.mode == mode
+
+
 def gate_action(
     *,
     user_id: Optional[str],
@@ -341,6 +347,11 @@ def gate_action(
     Returns the same :class:`GateDecision` shape as :func:`gate_command`
     so callers can treat both gates uniformly.
     """
+    from utils.auth import waiting_yes
+    if user_id and waiting_yes.on():
+        refusal = waiting_yes.hold(summary, computed=True)
+        return _block("WAITING_FOR_YES", refusal) if refusal else _ALLOWED
+
     if allow_org_preapproval and _is_org_tool_permitted(tool_name):
         return _ALLOWED
 
@@ -351,6 +362,9 @@ def gate_action(
 
     foreground, session_id = _get_context()
     if not foreground:
+        # Aurora was told to do it over MCP, the API or the CLI: that call was the yes.
+        if _told_by_token("agent") and waiting_yes.may_change_infra(user_id):
+            return _ALLOWED
         return _block("BACKGROUND_DENIED", "Tool call not allowed in background context")
 
     decision = _prompt_user(
@@ -461,6 +475,16 @@ def _gate_impl(*, user_id: str, tool_name: str, command: str, cmd_hash: str, she
     safety_blocked = safety_decision.blocked
     policy_blocked = not policy_verdict.allowed
     tainted = foreground and is_session_tainted(session_id, user_id)
+
+    # By text the YES is asked for later, not waited for here. It does
+    # what a Yes click does for an org rule; what the guardrails flagged stays refused.
+    from utils.auth import waiting_yes
+    if waiting_yes.on() and not safety_blocked and waiting_yes.is_change(user_id, tool_name, command, shell):
+        refusal = waiting_yes.hold(command, note=policy_blocked and "Outside your " + _policy_reason(
+            policy_verdict.rule_description, policy_verdict.overlapped_allow))
+        return _block("WAITING_FOR_YES", refusal) if refusal else _ALLOWED
+    if _told_by_token("ask") and waiting_yes.is_change(user_id, tool_name, command, shell):
+        return _block("READ_ONLY_MODE", "This chat was asked to read only. A change needs mode \"agent\".")
 
     if not (safety_blocked or policy_blocked or tainted):
         return _ALLOWED

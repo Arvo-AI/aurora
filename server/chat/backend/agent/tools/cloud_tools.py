@@ -260,6 +260,7 @@ from utils.cloud.cloud_utils import (
     _is_background_rca,
 )
 from chat.backend.agent.access import ModeAccessController
+from utils.auth import waiting_yes
 
 # Thread-local storage for user context and WebSocket sender
 _context = threading.local()
@@ -3256,7 +3257,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         if is_notion_connected(user_id) and _open("notion"):
             is_background = getattr(state_context, 'is_background', False) if state_context else False
             specs = NOTION_TOOL_SPECS
-            if is_background:
+            if is_background and mode != waiting_yes.MODE:
                 specs = [s for s in specs if s[1] in _NOTION_RCA_TOOLS]
             for _func, _name, _schema, _desc in specs:
                 _ctx = with_user_context(_func)
@@ -3808,7 +3809,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
 
         tools.extend(get_custom_mcp_tools(
             user_id,
-            is_background=is_background,
+            # A person is there to ask: their write tools are offered.
+            is_background=is_background and mode != waiting_yes.MODE,
             is_pr_review=is_pr_review,
             mode=mode,
             tool_capture=tool_capture,
@@ -3842,7 +3844,15 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
         args_schema=WebSearchArgs,
     ))
     
+    if mode == waiting_yes.MODE:
+        from . import aurora_tool
+        for _name, _schema, _about in aurora_tool.TOOLS:
+            tools.append(StructuredTool.from_function(
+                func=wrap_func_with_capture(with_completion_notification(with_user_context(getattr(aurora_tool, _name))), _name),
+                name=_name, description=_about, args_schema=_schema))
     tools = ModeAccessController.filter_tools(mode, tools)
+    if mode == waiting_yes.MODE:
+        tools = waiting_yes.ask_first(tools, record=wrap_func_with_capture)
     
     # Deduplicate tools by name to prevent "Tool names must be unique" errors with Claude
     seen_tool_names = set()

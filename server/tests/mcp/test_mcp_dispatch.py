@@ -155,3 +155,58 @@ def test_no_terraform_or_kubectl_entries():
         for frag in ("terraform_apply", "kubectl_delete", "terminal_exec"):
             assert frag not in entry.name
             assert frag not in entry.path
+
+
+def _wire_operations(monkeypatch, answer):
+    sent = []
+
+    async def api_call(method, path, **kwargs):
+        sent.append((method, path, kwargs))
+        return answer
+
+    return _wire(monkeypatch, api_call, connected=["jira"]), sent
+
+
+def test_search_adds_the_operations_flask_lists(monkeypatch):
+    operation = {"name": "POST /api/orgs/invitations", "what": "create invitation.", "query": [], "body": ["email", "role"]}
+    tools, sent = _wire_operations(monkeypatch, {"operations": [operation]})
+    result = asyncio.run(tools["search_tools"](query="invite a member"))
+    assert result["operations"] == [operation]
+    assert sent[-1] == ("GET", "/api/routes", {"params": {"q": "invite a member"}})
+
+
+def test_an_operation_is_called_by_its_route(monkeypatch):
+    tools, sent = _wire_operations(monkeypatch, {"ok": True})
+    asyncio.run(tools["call_tool"]("PUT /api/org/connector-access/<path:connector>",
+                                   {"connector": "mcp:a b/c", "body": {"rules": []}, "query": {"dry": 1}}))
+    assert sent[-1] == ("PUT", "/api/org/connector-access/mcp%3Aa%20b/c",
+                        {"params": {"dry": 1}, "body": {"rules": []}, "operation": True})
+
+
+def test_fields_beside_the_path_arguments_are_still_sent(monkeypatch):
+    tools, sent = _wire_operations(monkeypatch, {"ok": True})
+    asyncio.run(tools["call_tool"]("PATCH /api/incidents/<incident_id>", {"incident_id": "7", "status": "resolved"}))
+    assert sent[-1][2]["body"] == {"status": "resolved"}
+
+
+def test_an_operation_with_a_path_part_missing_is_not_sent(monkeypatch):
+    tools, sent = _wire_operations(monkeypatch, {})
+    result = asyncio.run(tools["call_tool"]("DELETE /api/actions/<action_id>", {}))
+    assert result["error"] == "missing_path_arg"
+    assert not [s for s in sent if s[0] == "DELETE"]
+
+
+@pytest.mark.parametrize("name, args, runs", [
+    ("GET /api/actions", {}, True), ("POST /datadog/logs/search", {}, True), ("action_delete", {"action_id": "a"}, False), ("DELETE /api/actions/a", {}, False),
+    ("POST /api/actions?q=/search", {}, False), ("DELETE /api/actions/a#/search", {}, False), ("PUT /api/x/search", {}, False)])
+def test_the_reading_tool_only_reads(monkeypatch, name, args, runs):
+    tools, _ = _wire_operations(monkeypatch, {"ok": True})
+    assert (asyncio.run(tools["read_tool"](name, args)).get("error") == "not_a_read") is not runs
+
+
+def test_a_field_named_body_or_query_is_a_field_when_it_is_text(monkeypatch):
+    tools, sent = _wire_operations(monkeypatch, {"ok": True})
+    asyncio.run(tools["call_tool"]("POST /jira/issue/<issue_key>/comment", {"issue_key": "A-1", "body": "Fixed."}))
+    assert sent[-1][2]["body"] == {"body": "Fixed."}
+    asyncio.run(tools["call_tool"]("GET /sentry/issues", {"query": "is:unresolved", "limit": 5}))
+    assert sent[-1][2]["params"] == {"query": "is:unresolved", "limit": 5}

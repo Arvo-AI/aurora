@@ -5,10 +5,11 @@ exact body checks out. What a text can do is small on purpose:
 
 - confirm a number that was added in Settings (the code shown to its owner),
 - switch its own number off (STOP) and back on (START),
-- ask Aurora a question, answered in read-only (Ask) mode as the member who
-  owns the number, with that member's role.
+- ask Aurora a question, answered as the member who owns the number, with that
+  member's role,
+- say YES to the one change Aurora just asked about (utils.auth.waiting_yes).
 
-Nothing here changes infrastructure. A number nobody added gets at most one
+A number nobody added gets at most one
 pointer to Settings a day, and nothing else.
 """
 import json
@@ -19,6 +20,7 @@ from typing import Optional
 
 from flask import Blueprint, jsonify, request
 
+from utils.auth import waiting_yes
 from utils.notifications import person_alerts, text_recipients as recipients
 from utils.notifications.text_service import (
     CONFIRMED_TEXT,
@@ -150,9 +152,17 @@ def _switch_off(sender: dict, phone: str) -> None:
     was_on = sender["is_enabled"]
     recipients.set_enabled(sender["id"], False)
     logger.info("[Text] Phone number %s switched off by text", mask_phone(phone))
+    session_id = recipients.recall(_session_key(sender, phone))
+    if session_id:
+        waiting_yes.heard(sender["user_id"], session_id, phone, "no")  # a change that waits is dropped too
     # One confirmation. Linq refuses it when it has already blocked the number itself.
     if was_on:
         send_text(phone, TEXTS_OFF_TEXT)
+
+
+def _session_key(sender: dict, phone: str) -> str:
+    """Per member as well as per phone: a number that changes hands starts a new conversation."""
+    return "text_session:%s:%s" % (sender["user_id"], phone)
 
 
 def _answer(sender: dict, phone: str, text: str, chat_id: str) -> None:
@@ -164,13 +174,22 @@ def _answer(sender: dict, phone: str, text: str, chat_id: str) -> None:
         if recipients.claim_once("text_refused:" + phone, _HOUR_SECONDS):
             send_text(phone, refusal)
         return
+    session_id = recipients.recall(_session_key(sender, phone))
+    # An alert that came after Aurora's question asks for a reply too: that "yes" may be meant for it.
+    if session_id and recipients.recall(recipients.notice_key(sender, phone)):
+        again = waiting_yes.ask_again(sender["user_id"], session_id, phone, text)
+        if again:
+            send_text(phone, again)
+            return
+    # A YES is for the next turn to run, and is not a question that counts.
+    approved = session_id and waiting_yes.heard(sender["user_id"], session_id, phone, text)
     asked = recipients.count_within("text_ask:" + phone, _DAY_SECONDS)
-    if asked is None or asked > MAX_QUESTIONS_PER_DAY:
+    if not approved and (asked is None or asked > MAX_QUESTIONS_PER_DAY):
         # Said once, on the first text past the limit.
         if asked == MAX_QUESTIONS_PER_DAY + 1:
             send_text(phone, LIMIT_TEXT)
         return
-    _ask_aurora(sender, phone, text, chat_id)
+    _ask_aurora(sender, phone, text, chat_id, about_notice=not approved)
 
 
 def _refusal(sender: dict) -> Optional[str]:
@@ -186,8 +205,8 @@ def _refusal(sender: dict) -> Optional[str]:
     return ROLE_REFUSED_TEXT
 
 
-def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
-    """Hand a question to Aurora's chat, read-only, as the member who owns the number.
+def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str, about_notice: bool = True) -> None:
+    """Hand a question to Aurora's chat as the member who owns the number; a change waits for their YES.
 
     One question at a time per conversation: a text that arrives while the one
     before it is being answered waits for that answer (text_turns), and the
@@ -198,8 +217,7 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
 
     user_id = sender["user_id"]
     trigger_metadata = {"source": "text", "phone": phone, "chat_id": chat_id}
-    # Per member as well as per phone: a number that changes hands starts a new conversation.
-    session_key = "text_session:%s:%s" % (user_id, phone)
+    session_key = _session_key(sender, phone)
     session_id = recipients.recall(session_key)
     if not session_id:
         title = "Text: " + (text[:_TITLE_MAX_LENGTH] + "..." if len(text) > _TITLE_MAX_LENGTH else text)
@@ -210,8 +228,9 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
 
     # What "this" is about: the notice this phone last got, said once. Under the heading
     # of Slack's thread context, which the memory rules know to be other people's words.
+    # Not with a YES to a change: it stays for the question after it.
     notice_key = recipients.notice_key(sender, phone)
-    notice = recipients.recall(notice_key)
+    notice = about_notice and recipients.recall(notice_key)
     if notice:
         recipients.remember(notice_key, "", 1)
         text = "\n".join(["--- Recent conversation context: the notice Aurora last texted this person ---",

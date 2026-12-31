@@ -478,6 +478,7 @@ def _get_action_response(action_id):
 @actions_bp.route("/<action_id>", methods=["PUT"])
 @require_permission("actions", "write")
 def update_action(user_id, action_id):
+    """Rename or change an action or a monitor (a monitor is an action), or turn it on or off."""
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}
@@ -577,6 +578,7 @@ def restore_default(user_id, action_id):
 @actions_bp.route("/<action_id>/trigger", methods=["POST"])
 @require_permission("actions", "write")
 def trigger_action(user_id, action_id):
+    """Run an action now."""
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}

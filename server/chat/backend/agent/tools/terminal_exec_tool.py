@@ -380,6 +380,15 @@ def terminal_exec(
     has_shell_syntax = _has_shell_metacharacters(command)
     allow_routing = not force_shell and not has_shell_syntax
 
+    from utils.auth import waiting_yes
+    if waiting_yes.on() and re.search(r"(^|[;&|(]\s*)(\w+=\S*\s+)*(terraform|tofu)\s[^|;&]*\b(apply|destroy)\b", cmd_lower):
+        # iac_tool asks with its plan: asked here too, the YES would be for less than that plan.
+        if allow_routing and re.fullmatch(r"terraform\s+(apply|destroy)(\s+--?(auto-approve|input=false))*", cmd_lower):
+            return run_iac_tool(action=cmd_lower.split()[1], directory=working_dir or "", user_id=user_id, session_id=session_id)
+        # iac_tool would drop -target or -var, and any other way there is no plan to show.
+        return json.dumps({"success": False, "code": "USE_IAC_TOOL", "error": "Not run: use iac_tool with the directory, so that "
+                           "they see the plan first. It plans everything in it; with other options it has to be done in Aurora."})
+
     # Unified gate: signature + org policy + LLM judge + HITL (foreground).
     from utils.auth.command_gate import gate_command
     gate = gate_command(user_id=user_id, tool_name="terminal_exec", command=command)

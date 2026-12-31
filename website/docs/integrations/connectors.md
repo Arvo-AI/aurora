@@ -1162,9 +1162,12 @@ A phone number belongs to one person, like a contact method on a profile.
 - An admin sees every number in the organization, can switch one off or remove
   it, and can add a number for another member. The code is then shown only to
   that member, under their own Settings → Account.
-- A question texted from a number is answered read-only, as the person the
-  number belongs to and with their role. A viewer can ask by text only while
-  the organization's **Viewers can run chats** switch is on, as in Slack.
+- A question texted from a number is answered as the person the number belongs
+  to and with their role. A viewer can ask by text only while the
+  organization's **Viewers can run chats** switch is on, as in Slack.
+- A change asked for by text is not made at once. Aurora texts back exactly what
+  it will run, and runs it once if you reply YES within 10 minutes. For something
+  that deletes, you type its name instead. Removing a member is done in Aurora.
 - A number can ask up to 100 questions a day.
 - Aurora waits a few seconds for you to finish typing, so a thought sent as
   several texts gets one answer. A text sent while Aurora is still working on

@@ -187,6 +187,10 @@ def is_read_only_tool(name: str) -> bool:
     return _TOOL_METADATA.get(name, {}).get("read_only") is True
 
 
+def tool_mutates(name: str) -> bool:
+    return _TOOL_METADATA.get(name, {}).get("mutates") is True
+
+
 def _get_tool_meta(tool) -> dict:
     name = getattr(tool, "name", "")
     base = {"capability_tags": [], "mutates": False, "cacheable": False}

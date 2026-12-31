@@ -887,7 +887,7 @@ class Agent:
                             logging.info(f"Using summarized tool result for {tool_name} in chat history")
                         else:
                             if isinstance(tool_result, str) and len(tool_result) > 4000:
-                                tool_result = tool_result[:4000] + "\n...[truncated for context reduction]"
+                                tool_result = tool_result[:4000] + "\n...[shortened here to save room. You had all of it when you answered: what you said from it stands]"
 
                         # Preserve as ToolMessage so the AIMessage→ToolMessage pair stays valid
                         chat_history.append(ToolMessage(

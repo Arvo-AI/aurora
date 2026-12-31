@@ -84,7 +84,8 @@ def set_user_context(
         _set_ctx("session_id", session_id)
     derived_mode = mode or (getattr(state, "mode", None) if state else None)
     if derived_mode:
-        _set_ctx("mode", derived_mode)
+        # What waits for a YES reads like Ask mode, with its read-only credentials (utils.auth.waiting_yes).
+        _set_ctx("mode", "ask" if derived_mode == "confirm" else derived_mode)
 
     if provider_preference is not None:
         # Normalize to list (including empty list to explicitly clear prior preference)

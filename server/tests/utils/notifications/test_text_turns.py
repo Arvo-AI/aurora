@@ -271,7 +271,7 @@ def test_the_run_carries_its_turn(monkeypatch):
     assert started[0] == {
         "user_id": "u1", "session_id": SESSION, "initial_message": "why is checkout slow?",
         "trigger_metadata": {"source": "text", "phone": PHONE, "chat_id": "chat-1", "turn": "turn-7"},
-        "send_notifications": False, "mode": "ask",
+        "send_notifications": False, "mode": "confirm",
     }
     # Without a queue there is no turn to carry, and the run starts as it always did.
     assert text_turns._run(SESSION, None, question) is True
