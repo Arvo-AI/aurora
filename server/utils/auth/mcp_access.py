@@ -55,9 +55,9 @@ _WEB_ONLY = re.compile(r"DELETE /api/(orgs/members|admin/users)/<[^/]+>$|POST /a
                        r"|(POST|PATCH) /api/mcp/tokens|(POST|PUT|DELETE) /api/orgs/sso")
 # Steps that take or answer with a secret. Over MCP it would pass through a model and its logs.
 _HOLDS_A_SECRET = re.compile(
-    r"POST .*/(connect|connect-platform|connect/bulk|login|auth|kubeconfig/upload|controllers|tokens|access-token|oauth2/refresh)$"
+    r"POST \S*/(connect|connect-platform|connect/bulk|login|auth|kubeconfig/upload|controllers|tokens|access-token|oauth2/refresh)$"
     r"|(POST|PATCH) /(pagerduty|mcp/servers|slack/|teams/|google-chat/|get-credentials)$"
-    r"|(GET|POST|PUT) .*/(webhook-url|webhook-secret|ssh-keys|auth-keys|change-gating)\b"
+    r"|(GET|POST|PUT) \S*/(webhook-url|webhook-secret|ssh-keys|auth-keys|change-gating)\b"
     r"|POST (/mcp/servers/(entra/|oauth/complete)|/notion/oauth/callback|/github/app/(claim-pending|link-pending)|/api/rca-emails/verify)"
     r"|GET /api/rca-phones$"
 )

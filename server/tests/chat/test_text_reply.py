@@ -125,7 +125,7 @@ def test_no_error_follows_an_answer_that_went_out(texting, monkeypatch):
     from utils.notifications import text_turns
 
     kept = {}
-    monkeypatch.setattr(text_recipients, "_redis", lambda: MagicMock())
+    monkeypatch.setattr(text_recipients, "_redis", MagicMock)
     monkeypatch.setattr(text_recipients, "remember", lambda key, value, seconds: kept.update({key: value}))
     monkeypatch.setattr(text_recipients, "recall", kept.get)
     text_turns.answered("s1", "t1")
