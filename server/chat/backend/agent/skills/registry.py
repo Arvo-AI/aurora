@@ -435,9 +435,13 @@ class SkillRegistry:
         providers: List[str],
         integrations: Dict[str, bool],
         alert_details: Optional[Dict[str, Any]] = None,
+        loaded_out: Optional[set] = None,
     ) -> str:
         """
         Auto-load relevant skills for RCA mode.
+
+        ``loaded_out``, when given, receives the ids of the integration skills
+        whose full text is in the result.
 
         Loads integration skills that are connected + RCA provider skills
         for connected cloud providers. Respects a token budget.
@@ -486,6 +490,9 @@ class SkillRegistry:
                 parts.append(result.content)
                 tokens_used += result.token_estimate
                 loaded_ids.add(meta.id)
+
+        if loaded_out is not None:
+            loaded_out.update(loaded_ids)
 
         # 2. Load RCA provider investigation skills for connected cloud providers
         providers_lower = [p.lower() for p in providers] if providers else []

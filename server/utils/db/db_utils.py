@@ -1677,6 +1677,31 @@ def initialize_tables():
 
                     CREATE INDEX IF NOT EXISTS idx_saml_requests_expires ON saml_requests(expires_at);
                 """,
+                # SCIM provisioning: one bearer token per org, stored as a digest.
+                # Looked up by the token before any org is known, so not
+                # RLS-protected. A row here is what "SCIM is on" means.
+                "org_scim_tokens": """
+                    CREATE TABLE IF NOT EXISTS org_scim_tokens (
+                        org_id VARCHAR(255) PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+                        token_digest VARCHAR(80) NOT NULL UNIQUE,
+                        created_by VARCHAR(255) REFERENCES users(id) ON DELETE SET NULL,
+                        created_at TIMESTAMP DEFAULT NOW(),
+                        last_used_at TIMESTAMP
+                    );
+                """,
+                # An alert webhook's address carries the id of whoever set it
+                # up. When that member is removed, this says which admin now
+                # holds what they connected, so the address keeps working.
+                # Read before any org is known, so not RLS-protected.
+                "removed_member_heirs": """
+                    CREATE TABLE IF NOT EXISTS removed_member_heirs (
+                        user_id VARCHAR(255) PRIMARY KEY,
+                        org_id VARCHAR(255) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                        heir_user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        removed_at TIMESTAMP DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_removed_member_heirs_heir ON removed_member_heirs(heir_user_id);
+                """,
                 "knowledge_base_memory": """
                     CREATE TABLE IF NOT EXISTS knowledge_base_memory (
                         id SERIAL PRIMARY KEY,
@@ -1768,6 +1793,26 @@ def initialize_tables():
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_artifact_versions_artifact
                         ON artifact_versions(artifact_id, version_number DESC);
                     CREATE INDEX IF NOT EXISTS idx_artifact_versions_org ON artifact_versions(org_id);
+                """,
+                # Personal memory (services/memory/personal.py): notes that belong
+                # to one person. Not in ``artifacts`` on purpose: every query there
+                # is by org, and one that forgot an owner filter would show a
+                # person's notes to the whole org.
+                "user_memories": """
+                    CREATE TABLE IF NOT EXISTS user_memories (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        org_id VARCHAR(255) NOT NULL,
+                        -- The notes go with the person, and a write that lands
+                        -- after the person was removed is refused.
+                        user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        title VARCHAR(500) NOT NULL,
+                        description TEXT,
+                        content TEXT,
+                        last_edited_by VARCHAR(20) NOT NULL DEFAULT 'agent',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE (org_id, user_id, title)
+                    );
                 """,
                 "incident_lifecycle_events": """
                     CREATE TABLE IF NOT EXISTS incident_lifecycle_events (
@@ -2400,6 +2445,7 @@ def initialize_tables():
             rls_tables.append("postmortem_versions")
             rls_tables.append("artifacts")
             rls_tables.append("artifact_versions")
+            rls_tables.append("user_memories")
             rls_tables.append("hpa_vpa_recommendations")
             rls_tables.append("recurrence_verdicts")
             rls_tables.append("detection_checks")
@@ -4350,6 +4396,22 @@ def initialize_tables():
             except Exception as e:
                 logging.warning(f"Error adding SSO columns: {e}")
                 cursor.execute("ROLLBACK TO SAVEPOINT sp_sso_cols")
+
+            # Migration: SCIM identity. What the IdP calls the user (userName,
+            # externalId), kept as sent so its lookups and comparisons match.
+            try:
+                cursor.execute("SAVEPOINT sp_scim_cols")
+                cursor.execute("""
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_user_name TEXT;
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_external_id TEXT;
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS scim_email_sent BOOLEAN;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_org_scim_user_name
+                        ON users (org_id, LOWER(scim_user_name)) WHERE scim_user_name IS NOT NULL;
+                """)
+                cursor.execute("RELEASE SAVEPOINT sp_scim_cols")
+            except Exception as e:
+                logging.warning(f"Error adding SCIM columns: {e}")
+                cursor.execute("ROLLBACK TO SAVEPOINT sp_scim_cols")
 
             conn.commit()
 

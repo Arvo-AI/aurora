@@ -123,6 +123,29 @@ def test_earlier_rca_someone_unpinned_does_not_stop_the_update(followed_up, slac
     left = _update(followed_up)
     assert slack.pins == [(CHANNEL, "2000.000001")]
     assert left["delay"] is None
+    assert "still_pinned" not in left["state"]  # asking Slack again would change nothing
+
+
+def test_pin_slack_could_not_take_off_goes_with_the_next_update(followed_up, slack):
+    slack.unpin_error = "internal_error"
+    left = _update(followed_up)
+    assert slack.pins == [(CHANNEL, FIRST_POST), (CHANNEL, "2000.000001")]
+    assert left["state"]["still_pinned"] == [FIRST_POST]
+    assert left["delay"] is None  # the update is posted and pinned: not an attempt to repeat
+
+    slack.unpin_error = None
+    followed_up.data["aurora_summary"] = REWRITTEN + " Restart the gateway after."
+    left = _update(followed_up, state=left["state"], posted=REWRITTEN)
+    assert slack.pins == [(CHANNEL, "2000.000002")]
+    assert left["state"] == {"count": 2, "ts": "2000.000002", "pinned": "2000.000002"}
+
+
+def test_pins_that_keep_failing_are_remembered_only_so_far(followed_up, slack):
+    slack.unpin_error = "internal_error"
+    earlier = [f"19{n}0.000001" for n in range(worker._MAX_STALE_PINS + 2)]
+    left = _update(followed_up, state={"count": 9, "ts": "1999.000001", "pinned": "1999.000001",
+                                       "still_pinned": earlier})
+    assert left["state"]["still_pinned"] == [*earlier, "1999.000001"][-worker._MAX_STALE_PINS:]
 
 
 # --- staying quiet --------------------------------------------------------------------
@@ -196,6 +219,28 @@ def test_model_that_gives_no_verdict_is_asked_again_and_nothing_is_posted_meanwh
     left = _update(followed_up, state=left["state"])
     assert len(slack.posts) == 1
     assert left["state"] == {"count": 1, "ts": "2000.000001", "pinned": "2000.000001"}
+
+
+def test_comparison_the_org_may_not_make_now_keeps_the_update_due(followed_up, slack, judged):
+    """A usage limit is not a verdict: taken for "no change", the update was dropped."""
+    judged.side_effect = rca_change.Refused()
+    left = _update(followed_up)
+    assert slack.posts == []
+    assert left["delay"] == worker._REFUSED_WAIT
+    assert left["state"] == {"pending": {"refused": 1}}
+    assert left["recorded"] is None
+
+    judged.side_effect = None
+    left = _update(followed_up, state=left["state"])
+    assert len(slack.posts) == 1
+    assert left["state"] == {"count": 1, "ts": "2000.000001", "pinned": "2000.000001"}
+
+
+def test_refused_comparison_is_not_asked_about_for_ever(followed_up, slack, judged):
+    judged.side_effect = rca_change.Refused()
+    left = _update(followed_up, state={"pending": {"refused": worker._MAX_REFUSALS - 1}})
+    assert slack.posts == []
+    assert left == {"state": None, "recorded": None, "delay": None, "read": REWRITTEN}
 
 
 def test_update_gives_up_after_its_errors_and_keeps_what_was_posted_before(followed_up, slack, judged):
@@ -411,7 +456,8 @@ def test_reports_that_differ_only_in_spacing_are_not_sent_to_the_model(monkeypat
     assert rca_change.describe("user", "org", "Same  report.\n", "Same report.") is None
 
 
-def test_org_that_may_not_call_the_model_gets_no_update(monkeypatch):
+def test_org_that_may_not_call_the_model_is_refused_not_told_nothing_changed(monkeypatch):
     import utils.hooks
     monkeypatch.setattr(utils.hooks, "get_hook", lambda name: lambda org, user: (False, "limit reached"))
-    assert rca_change.describe("user", "org", "One cause.", "Another cause.") is None
+    with pytest.raises(rca_change.Refused):
+        rca_change.describe("user", "org", "One cause.", "Another cause.")

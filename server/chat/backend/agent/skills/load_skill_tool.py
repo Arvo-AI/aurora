@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 # Per-session tracking of already-loaded skills to avoid duplicate context
 _loaded_skills: dict[str, set[str]] = {}
+# Skills that are in the system prompt of the session's current run
+_preloaded_skills: dict[str, set[str]] = {}
 _loaded_skills_lock = threading.Lock()
 
 
@@ -26,6 +28,26 @@ def clear_session_skills(user_id: str, session_id: str | None = None) -> None:
     key = _session_key(user_id, session_id)
     with _loaded_skills_lock:
         _loaded_skills.pop(key, None)
+        _preloaded_skills.pop(key, None)
+
+
+def set_preloaded_skills(user_id: str, session_id: str | None, skill_ids=()) -> None:
+    """Record which skills are in the system prompt of the run that is starting.
+
+    An investigation's prompt is built with its connected integrations' skills in
+    it. Without this, ``load_skill`` returns one of them a second time in full.
+    Each run replaces the record of the run before: a follow-up in the same
+    session gets a new prompt, which may hold none of them.
+    """
+    if not user_id:
+        return
+    key = _session_key(user_id, session_id)
+    ids = {s for s in (skill_ids or ()) if s}
+    with _loaded_skills_lock:
+        if ids:
+            _preloaded_skills[key] = ids
+        else:
+            _preloaded_skills.pop(key, None)
 
 
 class LoadSkillArgs(BaseModel):
@@ -73,9 +95,11 @@ def load_skill(skill_id: str, **kwargs) -> str:
 
         # Dedup after canonicalization so aliases don't bypass cache
         with _loaded_skills_lock:
-            already_loaded = _loaded_skills.get(key, set())
-            if skill_id in already_loaded:
-                return f"Skill '{skill_id}' is already loaded in this conversation — no need to reload."
+            if skill_id in _loaded_skills.get(key, ()) or skill_id in _preloaded_skills.get(key, ()):
+                return (
+                    f"Skill '{skill_id}' is already loaded in this conversation (it may be in your "
+                    "instructions) — no need to reload."
+                )
 
         result = registry.load_skill(skill_id, user_id)
 

@@ -75,6 +75,8 @@ export interface Question {
   session_id: string | null;
   run_count: number;
   created_at: string;
+  /** Whoever asked it is no longer in the organization: not asked on schedule until someone asks it again. */
+  asker_left?: boolean;
 }
 
 export interface ChecksResponse {

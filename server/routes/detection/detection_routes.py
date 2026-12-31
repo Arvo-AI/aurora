@@ -265,7 +265,11 @@ def run_questions(user_id):
         return jsonify({"error": _ERR_NO_ORG}), 403
     wanted = list(dict.fromkeys(ids))
     try:
-        queued = [qid for qid in wanted if monitor_questions.start_run(org_id, qid, user_id, by_hand=True)]
+        # Asked from its own row, a question whose asker has left becomes this
+        # person's. Not with the header's icon, which asks what is listed unread.
+        alone = len(wanted) == 1 and body.get("take_over") is True
+        queued = [qid for qid in wanted
+                  if monitor_questions.start_run(org_id, qid, user_id, by_hand=True, takes_over=alone)]
     except Exception:
         logger.exception("[Detection] Failed to start looks into questions")
         return jsonify({"error": _ERR_INTERNAL}), 500

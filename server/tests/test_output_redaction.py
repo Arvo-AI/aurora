@@ -298,3 +298,46 @@ def test_fast_path_does_not_short_circuit_for_short_rule_captures():
     assert any(f.rule_id == "sumologic-access-id" for f in findings), (
         "fast-path must not short-circuit 14-char captures"
     )
+
+
+class TestRedactEnd:
+    """``redact_end`` scans the end of a text that ``redact`` does not reach."""
+
+    KEY = "AWS_ACCESS_KEY_ID=AKIA6ODU7H4ZLXKDNQ3X"
+
+    def test_it_is_the_end_of_what_redact_returns_wherever_the_key_lies(self):
+        import random
+
+        from utils.security.output_redaction import redact_end
+
+        rng = random.Random(972)
+        for _ in range(300):
+            words = [rng.choice(["ok", "pod-7", "retry", "\n", "x" * rng.randint(1, 40)]) for _ in range(rng.randint(0, 200))]
+            for _ in range(rng.randint(0, 3)):
+                words.insert(rng.randint(0, len(words)), self.KEY)
+            text = " ".join(words)
+            keep = rng.randint(1, len(text) + 20)
+            end = redact_end(text, keep)
+            assert "AKIA6ODU7H4ZLXKDNQ3X" not in end
+            assert redact(text)[0].endswith(end)
+            # It is the last ``keep`` characters, and the rest of a key lying across the cut
+            restored = end.replace("[REDACTED:aws-access-token]", "AKIA6ODU7H4ZLXKDNQ3X")
+            assert text.endswith(restored)
+            assert 0 <= len(restored) - min(keep, len(text)) < len("AKIA6ODU7H4ZLXKDNQ3X")
+
+    def test_a_text_past_the_scan_limit_has_its_end_scanned(self):
+        from utils.security.output_redaction import MAX_SCAN_CHARS, redact_end
+
+        text = "a" * (MAX_SCAN_CHARS + 5_000) + " " + self.KEY + " tail"
+        assert "AKIA6ODU7H4ZLXKDNQ3X" in redact(text)[0]            # what redact leaves
+        kept_before_the_key = 100 - len(" " + self.KEY + " tail")
+        assert redact_end(text, 100) == "a" * kept_before_the_key + " AWS_ACCESS_KEY_ID=[REDACTED:aws-access-token] tail"
+
+    def test_nothing_and_too_much(self):
+        from utils.security.output_redaction import MAX_SCAN_CHARS, redact_end
+
+        assert redact_end("", 10) == ""
+        assert redact_end("abc", 0) == ""
+        assert redact_end("abc", 10) == "abc"
+        with pytest.raises(ValueError):
+            redact_end("abc", MAX_SCAN_CHARS + 1)

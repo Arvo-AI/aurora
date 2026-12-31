@@ -2,7 +2,7 @@
 
 import pytest
 
-from routes.slack import slack_events
+from routes.slack import slack_events, slack_events_helpers
 from routes.slack.slack_events import is_direct_message_to_aurora
 
 TEAM = "T012TEAM01"
@@ -223,7 +223,7 @@ def guest(wired, monkeypatch):
         "member": {"display_name": "Guest"},
         "org_id": "org-1",
     })
-    monkeypatch.setattr(slack_events, "org_allows_unregistered_slack", lambda org_id: True)
+    monkeypatch.setattr(slack_events_helpers, "org_allows_unregistered_slack", lambda org_id: True)
     return wired
 
 

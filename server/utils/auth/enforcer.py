@@ -12,6 +12,7 @@ to all orgs.
 import logging
 import os
 import threading
+from contextlib import contextmanager
 
 import casbin
 from casbin_sqlalchemy_adapter import Adapter
@@ -23,6 +24,7 @@ from utils.log_sanitizer import sanitize
 logger = logging.getLogger(__name__)
 
 _enforcer: casbin.Enforcer | None = None
+_engine = None
 _lock = threading.RLock()
 
 POLICY_VERSION_KEY = "casbin:policy_version"
@@ -167,7 +169,7 @@ def _seed_default_policies(enforcer: casbin.Enforcer) -> None:
 
 def get_enforcer() -> casbin.Enforcer:
     """Return the module-level Casbin enforcer, creating it on first call."""
-    global _enforcer
+    global _enforcer, _engine
     if _enforcer is not None:
         return _enforcer
 
@@ -184,7 +186,13 @@ def get_enforcer() -> casbin.Enforcer:
             pool_pre_ping=True,
             pool_recycle=300,
         )
+        # The server builds the enforcer before it forks its workers, and a
+        # connection opened by then would be shared by all of them: the first
+        # requests after a restart read each other's answers and failed or
+        # hung. Each worker starts with none of the parent's connections.
+        os.register_at_fork(after_in_child=lambda: engine.dispose(close=False))
         adapter = Adapter(engine)
+        _engine = engine
         _enforcer = casbin.Enforcer(model_path, adapter)
 
         def _domain_match(key1: str, key2: str) -> bool:
@@ -255,40 +263,109 @@ def request_capped_to_viewer() -> bool:
     )
 
 
-def increment_policy_version() -> None:
-    """Bump the Redis policy version counter so other workers know to reload."""
+def increment_policy_version(mark_current: bool = True) -> None:
+    """Bump the Redis policy version counter so other workers know to reload.
+
+    ``mark_current=False`` leaves this worker's own copy to be reloaded too,
+    for a caller that cannot know it holds every change up to the new version.
+    """
     global _cached_version
     with _lock:
         redis_client = get_redis_client()
         if redis_client:
             new_version = str(redis_client.incr(POLICY_VERSION_KEY))
-            _cached_version = new_version
+            if mark_current:
+                _cached_version = new_version
+
+
+@contextmanager
+def _role_change(user_id: str, org_id: str):
+    """One member's role change at a time, across workers, on the stored policy.
+
+    Yields the enforcer, freshly loaded. Two workers replacing the same
+    member's role would each remove the role they had read and add their own,
+    leaving both; the lock makes the second one read what the first wrote.
+    Other members' changes are not held up.
+
+    Each change is written as its own row when it is made (Casbin's
+    auto-save). Never ``save_policy()`` here: that rewrites the whole table
+    from this worker's copy and erases a role another worker has just written.
+
+    Afterwards this worker's copy counts as stale, whatever happened: a write
+    that failed has already changed the copy in memory, and another member's
+    change may have landed between the load here and the version bump.
+    """
+    global _cached_version
+    try:
+        with _lock:
+            enforcer = get_enforcer()
+            with _role_write_lock(user_id, org_id):
+                enforcer.load_policy()
+                try:
+                    yield enforcer
+                finally:
+                    _cached_version = None
+    finally:
+        increment_policy_version(mark_current=False)
+
+
+# A member's role stored more than once. Rewriting the whole table from two
+# workers at once (how roles were saved before, and how the default policies
+# are still seeded) can leave every row twice. Casbin then removes one copy
+# in memory, still sees the other, and deletes nothing from the table: the
+# member keeps the role and the caller is told it is gone.
+_DROP_DUPLICATE_ROLES = """
+    DELETE FROM casbin_rule extra USING casbin_rule kept
+     WHERE extra.ptype = 'g' AND extra.v0 = %s AND extra.v2 = %s
+       AND kept.ptype = extra.ptype AND kept.v0 = extra.v0 AND kept.v1 = extra.v1 AND kept.v2 = extra.v2
+       AND kept.id < extra.id
+"""
+
+
+@contextmanager
+def _role_write_lock(user_id: str, org_id: str):
+    """The lock between workers, on one of the enforcer's own connections.
+
+    Not on a connection from the request pool: most callers already hold one,
+    with the member's row locked in it, and wait here. A second one each
+    emptied the pool as soon as half as many requests as it has connections
+    changed roles at once, and every one of them then failed waiting for the
+    others. The enforcer's connections are only used under ``_lock``, one
+    thread at a time, so this one is always there.
+
+    With the lock held, and before the caller loads the policy, the member's
+    duplicated role rows are removed, so the change that follows works on one
+    row per role. On a connection of its own: the lock's transaction is rolled
+    back when the change is done.
+    """
+    with _engine.connect() as conn:
+        conn.exec_driver_sql(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"aurora.role:{org_id}:{user_id}",)
+        )
+        try:
+            with _engine.begin() as cleanup:
+                cleanup.exec_driver_sql(_DROP_DUPLICATE_ROLES, (user_id, org_id))
+            yield
+        finally:
+            conn.rollback()
 
 
 def assign_role_to_user(user_id: str, role: str, org_id: str) -> None:
     """Replace all roles for a user in an org with a single new role."""
-    with _lock:
-        reload_if_stale()
-        enforcer = get_enforcer()
+    with _role_change(user_id, org_id) as enforcer:
         current_roles = enforcer.get_roles_for_user_in_domain(user_id, org_id)
         for old_role in current_roles:
             if old_role != role:
                 enforcer.remove_grouping_policy(user_id, old_role, org_id)
         if role not in current_roles:
             enforcer.add_grouping_policy(user_id, role, org_id)
-        enforcer.save_policy()
-    increment_policy_version()
     logger.info("Assigned role %s to user %s in org %s (replaced: %s)", sanitize(role), sanitize(user_id), sanitize(org_id), current_roles)
 
 
 def remove_role_from_user(user_id: str, role: str, org_id: str) -> None:
     """Remove a role from a user within an org (domain)."""
-    with _lock:
-        reload_if_stale()
-        enforcer = get_enforcer()
+    with _role_change(user_id, org_id) as enforcer:
         enforcer.remove_grouping_policy(user_id, role, org_id)
-        enforcer.save_policy()
-    increment_policy_version()
     logger.info("Removed role %s from user %s in org %s", sanitize(role), sanitize(user_id), sanitize(org_id))
 
 
@@ -305,9 +382,7 @@ def revoke_role_from_user(user_id: str, role: str, org_id: str, fallback: str = 
 
     Returns the user's effective role after the revocation.
     """
-    with _lock:
-        reload_if_stale()
-        enforcer = get_enforcer()
+    with _role_change(user_id, org_id) as enforcer:
         enforcer.remove_grouping_policy(user_id, role, org_id)
         remaining = enforcer.get_roles_for_user_in_domain(user_id, org_id)
         if not remaining:
@@ -315,8 +390,6 @@ def revoke_role_from_user(user_id: str, role: str, org_id: str, fallback: str = 
             effective_role = fallback
         else:
             effective_role = remaining[0]
-        enforcer.save_policy()
-    increment_policy_version()
     logger.info("Revoked role %s from user %s in org %s (now: %s)",
                 sanitize(role), sanitize(user_id), sanitize(org_id), sanitize(effective_role))
     return effective_role

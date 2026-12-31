@@ -88,9 +88,10 @@ def db(monkeypatch):
     return state
 
 
-def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION, access_as=None):
+def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION, access_as=None,
+         owner_is_a_member=True):
     return (OWNER, session, aurora_status, status, reason, used, "Root cause not determined. Not Checked: db.",
-            "High 5xx rate on checkout", access_as)
+            "High 5xx rate on checkout", access_as, owner_is_a_member)
 
 
 def _sql(state):
@@ -106,6 +107,8 @@ def test_an_unfinished_rca_is_continued_in_its_own_session(db):
     assert result == {"continuationsLeft": MAX_CONTINUATIONS - 2}
     assert len(db.enqueued) == 1
     job = db.enqueued[0]
+    # Whether the owner is still a member is read with the incident, under its lock.
+    assert any("u.id = incidents.user_id AND u.org_id = incidents.org_id" in sql for sql in _sql(db))
     # Runs as the owner, in the RCA session, without a second "started" card.
     assert job["user_id"] == OWNER
     assert job["session_id"] == SESSION
@@ -154,6 +157,7 @@ def test_an_rca_limited_to_a_general_viewer_stays_limited_when_continued(db, mon
     (_row(reason=None), "already finished", 409),
     (_row(session=None), "already finished", 409),
     (_row(used=MAX_CONTINUATIONS), "already continued", 409),
+    (_row(owner_is_a_member=False), "no longer in the organization", 409),
 ])
 def test_what_cannot_be_continued(db, row, words, status):
     db.pool(row)
@@ -280,6 +284,37 @@ def test_a_question_from_slack_is_known_to_the_chat_task_by_its_source():
     from routes.slack.slack_events_helpers import _slack_run_metadata
 
     assert _slack_run_metadata("C1", "1.2")["source"] == task_mod.SLACK_QUESTION_SOURCE
+
+
+@pytest.mark.parametrize("is_continued, ended, given_back", [(True, "reported", [INCIDENT]), (False, "unsummarized", [])])
+def test_a_run_refused_for_a_removed_owner_closes_its_incident(monkeypatch, is_continued, ended, given_back):
+    # Refused before it claimed the RCA: the partial-report path would take it
+    # for finished and leave the incident running.
+    import inspect
+
+    import chat.background.task as task_mod
+
+    returned = []
+    monkeypatch.setattr(task_mod, "give_back_continuation", lambda incident_id, user_id: returned.append(incident_id))
+    # A Slack click left the card saying it is continuing.
+    closed = []
+    monkeypatch.setattr(slack_service, "finish_continue_notice",
+                        lambda user_id, data, blocked=False: closed.append((data["incident_id"], blocked)))
+    assert task_mod._end_refused_run(INCIDENT, OWNER, is_continued) == ended
+    assert returned == given_back
+    assert closed == [(incident, True) for incident in given_back]
+    # A follow-up chat that was refused leaves the incident and its findings alone.
+    del returned[:], closed[:]
+    assert task_mod._end_refused_run(INCIDENT, OWNER, is_continued, owns_rca=False) == task_mod.REPORTED
+    assert not returned
+    assert not closed
+
+    handler = inspect.getsource(task_mod).split("except Exception as e:")
+    refused = next(part for part in handler if "isinstance(e, OwnerRemoved)" in part)
+    assert refused.index("isinstance(e, OwnerRemoved)") < refused.index("_summarize_unfinished_investigation(")
+    assert "_end_refused_run(incident_id, user_id, is_continued, owns_rca)" in refused
+    assert refused.index("if not isinstance(e, OwnerRemoved):") < refused.index("_mark_inflight_findings_failed(")
+    assert issubclass(task_mod.OwnerRemoved, RuntimeError)
 
 
 @pytest.fixture

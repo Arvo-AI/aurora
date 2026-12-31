@@ -387,9 +387,11 @@ def test_removing_a_member_removes_their_phone_numbers():
     from pathlib import Path
 
     routes_dir = Path(routes.__file__).resolve().parent
-    for name in ("org_routes.py", "admin_routes.py"):
+    # The members screen and SCIM remove through services/member_removal.py.
+    for name in ("../services/member_removal.py", "admin_routes.py"):
         source = (routes_dir / name).read_text()
-        assert '"rca_notification_emails", "rca_notification_phones",' in source, name
+        deleted = source[source.index("for tbl in ("):]
+        assert '"rca_notification_phones"' in deleted[:deleted.index("DELETE FROM {tbl}")], name
 
 
 # ---------------------------------------------------------------------------

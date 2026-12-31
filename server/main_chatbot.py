@@ -54,7 +54,7 @@ from chat.backend.agent.tools.cloud_tools import register_websocket_connection, 
 from chat.backend.agent.access import ModeAccessController
 from utils.text.text_utils import clean_markdown
 from utils.internal.api_handler import handle_http_request
-from utils.auth.internal_service import account_ready
+from utils.auth.internal_service import ACCOUNT_NOT_READY, ACCOUNT_REMOVED, account_refusal, close_when_removed
 from utils.auth.stateless_auth import validate_user_exists, get_org_id_for_user, set_rls_context
 
 
@@ -114,8 +114,11 @@ def _validate_ws_token(websocket) -> dict | None:
         uid, org = payload.get("userId"), payload.get("orgId")
         if not isinstance(uid, str) or not isinstance(org, str) or not org:
             return None
-        if not account_ready(uid, org):
-            return None
+        refusal = account_refusal(uid, org)
+        if refusal:
+            # A removed account is told so: its browser signs out, where any
+            # other refusal is a connection it may try again.
+            return {"refused": refusal} if refusal == ACCOUNT_REMOVED else None
 
         jti = payload.get("jti")
         if not jti:
@@ -598,8 +601,8 @@ async def process_workflow_async(wf, state, websocket, user_id, incident_id=None
                         try:
                             msg_chunk, _ = event_data
                             logger.debug(f"[STREAM DEBUG] Successfully unpacked message chunk: type={type(msg_chunk).__name__}, content_length={len(str(getattr(msg_chunk, 'content', '')))}, is AIMessageChunk={isinstance(msg_chunk, AIMessageChunk)}")
-                        except (ValueError, TypeError) as unpack_error:
-                            logger.error(f"[STREAM ERROR] Failed to unpack message event_data: {unpack_error}, event_data type: {type(event_data)}, event_data: {event_data}")
+                        except (ValueError, TypeError):
+                            logger.exception("[STREAM ERROR] Failed to unpack message event_data of type %s", type(event_data))
                             continue
                         
                         logger.info(f"[STREAM DEBUG] Message chunk type: {type(msg_chunk).__name__}, is AIMessageChunk: {isinstance(msg_chunk, AIMessageChunk)}, is AIMessage: {isinstance(msg_chunk, AIMessage)}, websocket_connected: {websocket_connected}, has_content: {bool(getattr(msg_chunk, 'content', None))}")
@@ -894,6 +897,9 @@ async def handle_connection(websocket) -> None:
     # Validate JWT token from handshake query string
     token_payload = await asyncio.to_thread(_validate_ws_token, websocket)
     token_user_id = None
+    if token_payload and token_payload.get("refused"):
+        await websocket.close(code=1008, reason=token_payload["refused"])
+        return
     if token_payload:
         token_user_id = token_payload.get("userId")
         logger.info(f"WebSocket authenticated via token: user={token_user_id}")
@@ -948,6 +954,17 @@ async def handle_connection(websocket) -> None:
         },
     }))
 
+    def stop_runs():
+        """The account no longer belongs here: what it started on this connection stops."""
+        from utils.cloud.infrastructure_confirmation import cancel_pending_confirmations_for_session
+        for running_session, (running_task, _wf) in session_tasks.items():
+            cancel_pending_confirmations_for_session(running_session, user_id=token_user_id)
+            running_task.cancel()
+
+    # A member removed while a run is streaming stops receiving it, and the run stops.
+    membership_watch = asyncio.create_task(
+        close_when_removed(websocket, token_user_id, token_payload["orgId"], on_gone=stop_runs))
+
     # Listen for incoming messages
     try:
         # Main message loop. Will run each time a message is received from the frontend (aka sent by the user)
@@ -964,8 +981,11 @@ async def handle_connection(websocket) -> None:
             logger.debug("Received message on socket %s", client_id)
             data = json.loads(message)
 
-            if not await asyncio.to_thread(account_ready, token_user_id, token_payload["orgId"]):
-                await websocket.close(code=1008, reason="Account setup required")
+            refusal = await asyncio.to_thread(account_refusal, token_user_id, token_payload["orgId"])
+            if refusal:
+                if refusal != ACCOUNT_NOT_READY:
+                    stop_runs()
+                await websocket.close(code=1008, reason=refusal)
                 return
 
             # Handle connection initialization for the websocket
@@ -1117,7 +1137,7 @@ async def handle_connection(websocket) -> None:
             # Extract the question from the incoming data
             question = data.get('query')
             
-            logger.info(f"Processing question: {question}")
+            logger.info("Processing question: %d characters", len(question or ""))
             
             user_id = data.get('user_id')  # Extract user_id from the incoming data
             session_id = data.get('session_id')  # Extract session_id from the incoming data
@@ -1132,6 +1152,7 @@ async def handle_connection(websocket) -> None:
                     )
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {"text": "Authentication failed: user identity mismatch."}
                     }))
                     continue
@@ -1141,6 +1162,7 @@ async def handle_connection(websocket) -> None:
                     logger.warning(f"Message rejected: unverified user_id {user_id!r}")
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {"text": "Authentication failed: invalid user identity."}
                     }))
                     continue
@@ -1160,6 +1182,7 @@ async def handle_connection(websocket) -> None:
                     logger.exception("Viewer chat check failed")
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {"text": "Couldn't check whether chat is enabled. Try again."},
                     }))
                     continue
@@ -1167,6 +1190,7 @@ async def handle_connection(websocket) -> None:
                 if not viewer_allowed:
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {"text": "Chat isn't enabled for viewers in this organization."},
                     }))
                     continue
@@ -1203,6 +1227,7 @@ async def handle_connection(websocket) -> None:
                         )
                         await websocket.send(json.dumps({
                             "type": "error",
+                            "session_id": session_id,
                             "data": {"text": CHAT_ACCESS_DENIED}
                         }))
                         continue
@@ -1216,6 +1241,7 @@ async def handle_connection(websocket) -> None:
                             )
                             await websocket.send(json.dumps({
                                 "type": "error",
+                                "session_id": session_id,
                                 "data": {"text": "You do not have permission to interact with incident investigations."}
                             }))
                             continue
@@ -1271,10 +1297,11 @@ async def handle_connection(websocket) -> None:
             if not user_id:
                 await websocket.send(json.dumps({
                     "type": "error",
+                    "session_id": session_id,
                     "data": {"text": "Missing user_id in the message."}
                 }))
                 continue
-            logger.info(f"Processing question from user {user_id}: {question}")
+            logger.info("Processing question from user %s: %d characters", user_id, len(question or ""))
             logger.info(f"Using chat session: {session_id} and provider_preference: {provider_preference}")
             
             # Check if this is a direct tool call that should bypass the AI
@@ -1290,6 +1317,7 @@ async def handle_connection(websocket) -> None:
                         warning_msg = "github_commit is not available in Ask mode. Switch to Agent mode to push changes."
                         await websocket.send(json.dumps({
                             "type": "error",
+                            "session_id": session_id,
                             "data": {
                                 "text": warning_msg,
                                 "session_id": session_id,
@@ -1302,6 +1330,7 @@ async def handle_connection(websocket) -> None:
                     if not may_use(user_id, "github"):
                         await websocket.send(json.dumps({
                             "type": "error",
+                            "session_id": session_id,
                             "data": {
                                 "text": denial_text(user_id, "github"),
                                 "session_id": session_id,
@@ -1350,6 +1379,7 @@ async def handle_connection(websocket) -> None:
                         logger.error(f"Error executing direct tool call {tool_name}: {e}")
                         await websocket.send(json.dumps({
                             "type": "error",
+                            "session_id": session_id,
                             "data": {
                                 "text": f"Failed to execute {tool_name}: {str(e)}",
                                 "session_id": session_id
@@ -1379,6 +1409,7 @@ async def handle_connection(websocket) -> None:
                         if not is_allowed_action:
                             await websocket.send(json.dumps({
                                 "type": "error",
+                                "session_id": session_id,
                                 "data": {
                                     "text": denial_message,
                                     "session_id": session_id,
@@ -1399,6 +1430,7 @@ async def handle_connection(websocket) -> None:
                             target = providers[0] if providers else "cloud"
                             await websocket.send(json.dumps({
                                 "type": "error",
+                                "session_id": session_id,
                                 "data": {
                                     "text": denial_text(user_id, target),
                                     "session_id": session_id,
@@ -1449,6 +1481,7 @@ async def handle_connection(websocket) -> None:
                         logger.error(f"Error executing direct tool call {tool_name}: {e}")
                         await websocket.send(json.dumps({
                             "type": "error",
+                            "session_id": session_id,
                             "data": {
                                 "text": f"Failed to execute {tool_name}: {str(e)}",
                                 "session_id": session_id
@@ -1478,6 +1511,7 @@ async def handle_connection(websocket) -> None:
                 logger.error("Failed to set user context: %s", e, exc_info=True)
                 await websocket.send(json.dumps({
                     "type": "error",
+                    "session_id": session_id,
                     "data": {"text": "Internal error setting user context.", "session_id": session_id}
                 }))
                 continue
@@ -1493,6 +1527,7 @@ async def handle_connection(websocket) -> None:
                     logger.warning(f"User input exceeds 20k token limit: {input_token_count} tokens")
                     await websocket.send(json.dumps({
                         "type": "error",
+                        "session_id": session_id,
                         "data": {
                             "text": f"Your message is too long ({input_token_count} tokens). Please limit your message to 20,000 tokens (approximately 80,000 characters).",
                             "severity": "error",
@@ -1506,6 +1541,7 @@ async def handle_connection(websocket) -> None:
                 # Block processing if token counting fails for safety
                 await websocket.send(json.dumps({
                     "type": "error",
+                    "session_id": session_id,
                     "data": {
                         "text": "Unable to process message due to token counting error. Please try again or contact support if this persists.",
                         "severity": "error",
@@ -1691,6 +1727,7 @@ async def handle_connection(websocket) -> None:
             logger.warning("Could not send error message - connection already closed")
     finally:
         logger.info(f"Cleaning up connection for client {client_id}")
+        membership_watch.cancel()
         
         # Note: Removed per-user workflow cleanup - users can now run multiple concurrent sessions
         

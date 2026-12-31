@@ -179,20 +179,21 @@ def under_investigation(cursor, org_id: str, question_id: str, session_id: str) 
 def list_for_page(cursor, org_id: str) -> List[Dict[str, Any]]:
     """The org's live questions as the Monitoring page shows them, problems first."""
     cursor.execute(
-        """SELECT id, question, title, priority, interval_seconds, state, last_status, last_answer,
+        f"""SELECT id, question, title, priority, interval_seconds, state, last_status, last_answer,
                   last_evidence, last_run_at, running_since IS NOT NULL,
                   running_since IS NULL
                       AND COALESCE(last_run_at, created_at)
                           < NOW() - (2 * interval_seconds + 600) * INTERVAL '1 second',
-                  problem_since, incident_id, last_session_id, run_count, created_at
-           FROM detection_questions
+                  problem_since, incident_id, last_session_id, run_count, created_at,
+                  NOT {_ASKER_IS_A_MEMBER}
+           FROM detection_questions q
            WHERE org_id = %s AND state = %s
            ORDER BY (problem_since IS NOT NULL) DESC, created_at DESC""",
         (org_id, STATE_LIVE),
     )
     keys = ("id", "question", "title", "priority", "interval_seconds", "state", "status", "answer",
             "evidence", "last_run_at", "running", "stale", "problem_since", "incident_id",
-            "session_id", "run_count", "created_at")
+            "session_id", "run_count", "created_at", "asker_left")
     listed = []
     for record in cursor.fetchall():
         item = dict(zip(keys, record))
@@ -249,13 +250,40 @@ def release(cursor, question_id: str) -> None:
     )
 
 
-def due(cursor, org_id: str, limit: int) -> List[str]:
-    """Live questions whose time to be asked again has come, oldest answer first."""
+_ASKER_IS_A_MEMBER = "EXISTS (SELECT 1 FROM users asker WHERE asker.id = q.created_by AND asker.org_id = q.org_id)"
+
+
+def take_over(cursor, org_id: str, question_id: str, user_id: str) -> bool:
+    """Whoever asks a question whose asker has left the organization becomes its asker.
+
+    A look runs as whoever asked (``created_by``, no foreign key), so with the
+    asker gone none can start. The question is not handed to anyone on its
+    own: its words are the asker's, and under another member's connections
+    they could reach what the asker never could. It stays on the page, is no
+    longer asked on schedule (``due``), and runs again, with their access,
+    once someone who has read it asks it. A check waits the same way
+    (ownership.py).
+    """
     cursor.execute(
-        """SELECT id FROM detection_questions
-           WHERE org_id = %s AND state = %s AND running_since IS NULL
-             AND (last_run_at IS NULL OR last_run_at <= NOW() - interval_seconds * INTERVAL '1 second')
-           ORDER BY last_run_at NULLS FIRST LIMIT %s""",
+        f"""UPDATE detection_questions q SET created_by = %s, updated_at = NOW()
+             WHERE q.org_id = %s AND q.id = %s AND q.state = %s AND NOT {_ASKER_IS_A_MEMBER}""",
+        (user_id, org_id, question_id, STATE_LIVE),
+    )
+    return cursor.rowcount > 0
+
+
+def due(cursor, org_id: str, limit: int) -> List[str]:
+    """Live questions whose time to be asked again has come, oldest answer first.
+
+    Not one whose asker has left: it could not start, and would come up here
+    on every tick ahead of the ones that can (``take_over``).
+    """
+    cursor.execute(
+        f"""SELECT q.id FROM detection_questions q
+           WHERE q.org_id = %s AND q.state = %s AND q.running_since IS NULL
+             AND (q.last_run_at IS NULL OR q.last_run_at <= NOW() - q.interval_seconds * INTERVAL '1 second')
+             AND {_ASKER_IS_A_MEMBER}
+           ORDER BY q.last_run_at NULLS FIRST LIMIT %s""",
         (org_id, STATE_LIVE, limit),
     )
     return [str(record[0]) for record in cursor.fetchall()]
@@ -464,13 +492,15 @@ def prompt(question: Dict[str, Any]) -> str:
     }
 
 
-def start_run(org_id: str, question_id: str, asked_by: str, by_hand: bool = False) -> str:
+def start_run(org_id: str, question_id: str, asked_by: str, by_hand: bool = False, takes_over: bool = False) -> str:
     """Start one look into the question. Returns its session id, or '' when none started
     (retired, already being looked into, or too many background runs just now).
 
     *asked_by* only opens the database context; the look runs as the person
     who asked for the question, like a check runs as its creator. *by_hand* is
     a person asking now, not the schedule: that run is theirs, not Aurora's.
+    *takes_over* is a person asking this one question: they become its asker
+    when the one it had has left (``take_over``).
     """
     from chat.background.task import (
         create_background_chat_session,
@@ -482,6 +512,8 @@ def start_run(org_id: str, question_id: str, asked_by: str, by_hand: bool = Fals
     with _org_cursor(asked_by, org_id) as (cur, conn):
         if cur is None:
             return ""
+        if takes_over:
+            take_over(cur, org_id, question_id, asked_by)
         question = claim(cur, org_id, question_id)
         conn.commit()
     if question is None:

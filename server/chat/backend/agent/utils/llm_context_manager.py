@@ -92,7 +92,7 @@ class LLMContextManager:
                         "type": "tool_call"
                     }
                     serialized["tool_calls"].append(tool_call_data)
-            logger.info(f"Serialized tool calls: {serialized['tool_calls']}")
+            logger.info("Serialized tool calls: %s", [call.get("name") for call in serialized["tool_calls"]])
         
         # Capture tool call ID for tool messages
         if hasattr(message, 'tool_call_id'):
@@ -142,7 +142,8 @@ class LLMContextManager:
             return msg
         elif role == "tool":
             tool_call_id = message_dict.get("tool_call_id", "")
-            msg = ToolMessage(content=content, tool_call_id=tool_call_id)
+            # The tool's name says whose output this is when the chat is saved again.
+            msg = ToolMessage(content=content, tool_call_id=tool_call_id, name=message_dict.get("name"))
             if message_id:
                 msg.id = message_id
             # Note: tool_call_id restoration happens in workflow.py

@@ -97,6 +97,11 @@ MAX_SCAN_CHARS = 512 * 1024
 # straddles the cut is still caught. 512 comfortably exceeds the longest
 # shipped rule capture (AWS session tokens, JWTs, long PEM lines).
 _SCAN_OVERLAP_CHARS = 512
+# ``redact_end`` scans this much before the end it keeps. Wider than the
+# overlap above because that end is sent on: a private key block (3,300
+# characters for RSA 4096, about 12,700 for RSA 16384) that starts before the
+# cut must be seen from its first line to be recognised.
+_END_OVERLAP_CHARS = 16 * 1024
 
 
 @dataclass(frozen=True)
@@ -260,18 +265,41 @@ def redact(text: str) -> tuple[str, list[Finding]]:
         if not findings:
             return text, []
         kept = _drop_overlaps(findings)
-        parts: list[str] = []
-        cursor = 0
-        for f in kept:
-            parts.append(head[cursor:f.start])
-            parts.append(_REDACTION_FMT.format(rule_id=f.rule_id))
-            cursor = f.end
-        parts.append(head[cursor:])
-        parts.append(tail)
-        return "".join(parts), kept
+        return _substitute(head, kept) + tail, kept
     except Exception:
         logger.warning("output_redaction.redact failed; passing through", exc_info=True)
         return text, []
+
+
+def _substitute(text: str, findings: list[Finding], start: int = 0) -> str:
+    """``text[start:]`` with each finding replaced; one lying across ``start`` is replaced whole."""
+    parts: list[str] = []
+    cursor = start
+    for f in findings:
+        if f.end <= start:
+            continue
+        parts.append(text[cursor:f.start])
+        parts.append(_REDACTION_FMT.format(rule_id=f.rule_id))
+        cursor = f.end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def redact_end(text: str, keep: int) -> str:
+    """The last ``keep`` characters of ``text``, redacted.
+
+    ``redact`` leaves everything past ``MAX_SCAN_CHARS`` as it is, so a caller
+    that keeps the end of a longer text scans that end here. The 16,384
+    characters before it are scanned with it, so a credential lying across
+    the cut, a private key block included, is recognised and replaced whole. Raises instead of returning text it
+    could not scan: the caller decides what to send then.
+    """
+    if keep <= 0 or not text:
+        return ""
+    if keep > MAX_SCAN_CHARS:
+        raise ValueError("redact_end keeps at most MAX_SCAN_CHARS characters")
+    window = text[-(keep + _END_OVERLAP_CHARS):]
+    return _substitute(window, _drop_overlaps(_scan_unsafe(window)), max(0, len(window) - keep))
 
 
 def already_redacted(text: str) -> bool:

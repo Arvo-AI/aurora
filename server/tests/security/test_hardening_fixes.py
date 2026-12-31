@@ -744,6 +744,27 @@ def test_an_approved_topic_is_not_refused_because_of_an_old_cached_copy(monkeypa
     assert mod._bind_delivery(VICTIM, "arn:real", "m", "")["approved_topic_arn"] == "arn:real"
 
 
+def test_a_removed_members_setup_code_approves_no_topic(monkeypatch, cloudwatch):
+    # Their address now reaches the admin who took over. Topics approved before still deliver;
+    # the code that approves a first one was theirs, and stops with them.
+    from routes.aws import cloudwatch_routes as mod
+    from services import member_handover
+    monkeypatch.setattr(member_handover, "webhook_owner", lambda user_id: {VICTIM: "the-admin"}.get(user_id, user_id))
+    app = Flask(__name__)
+    app.url_value_preprocessor(member_handover.webhook_address_follows_owner)
+    app.register_blueprint(mod.cloudwatch_bp)
+
+    def post(path):
+        return app.test_client().post(path, json={
+            "Type": "Notification", "MessageId": "m", "Message": "alarm", "TopicArn": "arn:first"}).status_code
+
+    assert post(cloudwatch.issued) == 403
+    assert cloudwatch.row.get("approved_topic_arn") is None
+    # The admin's own address, as Aurora now shows it, sets up as usual.
+    assert post(f"/aws/cloudwatch/webhook/the-admin?code={mod._setup_code('the-admin')}") == 200
+    assert cloudwatch.row["approved_topic_arn"] == "arn:first"
+
+
 def test_a_missing_server_key_is_reported_when_the_url_is_asked_for(monkeypatch, cloudwatch):
     from routes.aws import cloudwatch_routes as mod
     monkeypatch.delenv("FLASK_SECRET_KEY")

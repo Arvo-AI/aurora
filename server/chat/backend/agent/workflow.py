@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 from utils.auth.stateless_auth import set_rls_context
+from services.memory.saved_text import MEMORY_TOOLS, saved_input, saved_output, withheld_output
 from utils.progress_watch import note_progress
 from utils.security.audit_events import emit_block_event
 from utils.security.audit_events import emit_redaction_event as _emit_redaction
@@ -577,7 +578,7 @@ class Workflow:
                 if is_suspicious:
                     # This looks like tool OUTPUT or internal metadata, not valid tool call args
                     # Extract just the JSON object if it exists, otherwise use empty dict
-                    logger.warning(f"Detected malformed tool_call args with internal data, attempting to clean: {args_stripped[:150]}...")
+                    logger.warning("Detected malformed tool_call args with internal data (%d characters), attempting to clean", len(args_stripped))
                     
                     # Try to extract the first valid JSON object before the suspicious data
                     try:
@@ -612,7 +613,7 @@ class Workflow:
                     except json.JSONDecodeError:
                         # If JSON parsing fails and it's not suspicious, treat as raw content
                         # This handles cases where args contains non-JSON content (e.g., terraform HCL for iac_tool write actions)
-                        logger.warning(f"Failed to parse tool_call args as JSON for non-suspicious content: {args_stripped[:100]}...")
+                        logger.warning("Failed to parse tool_call args as JSON for non-suspicious content (%d characters)", len(args_stripped))
                         args = {"content": args_stripped}
                 else:
                     # Non-JSON string, wrap it appropriately based on context
@@ -714,7 +715,7 @@ class Workflow:
                 elif has_content and not has_tool_calls:
                     content_signature = str(has_content).strip()
                     if content_signature in seen_ai_content:
-                        logger.debug(f"CONSOLIDATION: Skipping duplicate AI response content: '{content_signature[:50]}...'")
+                        logger.debug("CONSOLIDATION: Skipping duplicate AI response content (%d characters)", len(content_signature))
                         continue
                     seen_ai_content.add(content_signature)
                 
@@ -1178,7 +1179,7 @@ class Workflow:
                             _model_turn_tokens += 1
                             yield ("token", content)
                             if _token_count <= 5:
-                                logger.debug(f"[WORKFLOW STREAM] Token #{_token_count}: '{content[:30]}'")
+                                logger.debug("[WORKFLOW STREAM] Token #%d: %d characters", _token_count, len(content))
 
                             # Yield usage_update on first chunk and then periodically
                             if _model_turn_tokens == 1 or _model_turn_tokens % _USAGE_UPDATE_INTERVAL == 0:
@@ -1370,11 +1371,18 @@ class Workflow:
                 # The collector is a new task, so a Slack guest pin does not follow it.
                 try:
                     from services.memory.collector import extract_memories_from_session
+                    from services.memory.personal import personal_owner
                     access_as = (getattr(self, "_trigger_metadata", None) or {}).get("access_as")
                     extract_memories_from_session.delay(
                         session_id=session_id,
                         user_id=user_id,
                         access_as=access_as,
+                        # Personal memory is for a person's own chat. Only this
+                        # process knows whether that is what this run was.
+                        personal=(
+                            not getattr(input_state, "is_background", False)
+                            and personal_owner(user_id) is not None
+                        ),
                     )
                 except Exception:
                     logger.debug("[WORKFLOW FINAL] Memory save enqueue failed")
@@ -1696,13 +1704,15 @@ class Workflow:
                         try:
                             tool_args = json.loads(args_str) if isinstance(args_str, str) else args_str
                         except json.JSONDecodeError:
-                            tool_args = {'raw': args_str}
+                            # Judged as the text it is: wrapped, a personal
+                            # call cut short would no longer read as one.
+                            tool_args = args_str if tool_name in MEMORY_TOOLS else {'raw': args_str}
 
                         ui_tool_calls.append({
                             'id': tool_call_id,
                             'run_id': run_id,
                             'tool_name': tool_name,
-                            'input': json.dumps(tool_args),
+                            'input': json.dumps(saved_input(tool_name, tool_args)),
                             'output': None,
                             'status': 'running',
                             'timestamp': datetime.now().isoformat()
@@ -1788,6 +1798,8 @@ class Workflow:
                             "update_count": update.get("update_count", 1),
                             "source": update.get("source", "pagerduty"),
                             "injected_at": injected_at,
+                            # What tells a later save that these are in the chat already.
+                            "update_ids": update.get("update_ids") or [],
                         }),
                         "output": redacted_content,
                         "status": "completed",
@@ -1903,7 +1915,10 @@ class Workflow:
                     if not (isinstance(m, dict) and m.get('_streaming'))
                 ]
 
-                to_append = list(turn_ui_messages)
+                # An alert this run read may be in the chat already: another run's
+                # end saves what was read and not yet saved.
+                from chat.background.context_updates import cards_not_in_chat
+                to_append = cards_not_in_chat(existing, list(turn_ui_messages))
                 if (
                     to_append
                     and existing
@@ -2067,10 +2082,10 @@ class Workflow:
                                     continue
                             
                             # Update the tool call with output (ID match is sufficient)
-                            tool_call['output'] = self._redact_for_ui(
+                            tool_call['output'] = saved_output(tool_call.get('tool_name'), tool_call.get('input'), self._redact_for_ui(
                                 getattr(msg, 'content', ''),
                                 tool_name=tool_call.get('tool_name') or '',
-                            )
+                            ), getattr(msg, 'name', None))
                             tool_call['status'] = 'completed'
                             tool_call['timestamp'] = datetime.now().isoformat()  # Update timestamp to completion time
                             updated = True
@@ -2101,10 +2116,15 @@ class Workflow:
                     f"extras will be dropped"
                 )
             for msg, tc in zip(unmatched_tool_messages, running_tool_calls):
-                tc['output'] = self._redact_for_ui(
-                    getattr(msg, 'content', ''),
-                    tool_name=tc.get('tool_name') or '',
-                )
+                # The pairing is a guess, so a memory tool's result may not be
+                # this call's: it is saved only when neither can be personal.
+                if getattr(msg, 'name', None) in MEMORY_TOOLS:
+                    tc['output'] = withheld_output()
+                else:
+                    tc['output'] = saved_output(tc.get('tool_name'), tc.get('input'), self._redact_for_ui(
+                        getattr(msg, 'content', ''),
+                        tool_name=tc.get('tool_name') or '',
+                    ), getattr(msg, 'name', None))
                 tc['status'] = 'completed'
                 tc['timestamp'] = datetime.now().isoformat()
 

@@ -77,6 +77,63 @@ def build_system_invariant(is_background: bool = False, is_text: bool = False) -
     return load_core_prompt(core_dir, segments=[s for s in segments if not (is_text and s in _NOT_BY_TEXT)])
 
 
+# Segments a background investigation's prompt leaves out.
+RCA_OMITTED_SEGMENTS = ("terraform_validation", "failure_recovery")
+
+# The service map and Postgres are asked at the start of a run. If they are slow, the run does not wait.
+_GRAPH_CONTEXT_TIMEOUT_SECONDS = 5.0
+
+
+def _alert_message(messages) -> str:
+    """The message of this run that carries the alert, or "".
+
+    It is not always the first: a queued alert's run opens with a summary, and
+    a continued one with what the earlier run left. Their words (a heading, a
+    tool's output) are not what the alert is on.
+    """
+    from chat.background.rca_prompt_builder import alert_title_and_payload
+    from chat.backend.agent.routing.signals import message_text
+
+    for message in messages:
+        as_dict = message if isinstance(message, dict) else {}
+        if (getattr(message, "type", None) or as_dict.get("type") or as_dict.get("role")) not in ("human", "user"):
+            continue
+        text = message_text(as_dict.get("content") if as_dict else getattr(message, "content", ""))
+        if alert_title_and_payload(text) is not None:
+            return text
+    return ""
+
+
+def _graph_context(state: Optional[Any], user_id: str) -> str:
+    """The service-graph pack for this run, or "" to use the memory index as before."""
+    try:
+        from chat.backend.agent.rca_switches import GRAPH_CONTEXT, investigation_switch
+        if not investigation_switch(GRAPH_CONTEXT, state):
+            return ""
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        from services.graph.rca_context import build_graph_context
+
+        alert = _alert_message(getattr(state, "messages", None) or [])
+        if not alert:
+            return ""
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="graph-context")
+        try:
+            # In a copy of this context: the access a run is pinned to (a Slack guest's) goes with it
+            future = pool.submit(
+                contextvars.copy_context().run, build_graph_context, user_id, alert,
+                session_id=getattr(state, "session_id", None),
+                current_incident_id=getattr(state, "incident_id", None),
+            )
+            return future.result(timeout=_GRAPH_CONTEXT_TIMEOUT_SECONDS) or ""
+        finally:
+            # Do not wait for a query that is still running
+            pool.shutdown(wait=False)
+    except Exception:
+        logging.warning("Service graph context unavailable; using the memory index", exc_info=True)
+        return ""
+
+
 def build_prompt_segments(
     provider_preference: Optional[Any],
     mode: Optional[str],
@@ -148,11 +205,23 @@ def build_prompt_segments(
         except Exception:
             logging.exception("Failed to describe the caller for the prompt")
     if user_id:
+        # An alert investigation gets what the service graph knows about the alert's
+        # services in place of the whole index, when the graph can supply it.
+        memory_context = _graph_context(state, user_id)
+        if not memory_context:
+            try:
+                memory_context = build_memory_index(user_id) or ""
+            except Exception:
+                logging.exception("Failed to build memory index for prompt")
+                memory_context = ""
+        # The asker's own notes: only in a chat they started themselves.
         try:
-            memory_context = build_memory_index(user_id) or ""
+            from services.memory.personal import build_personal_memory, personal_owner
+            if not is_background and personal_owner(user_id):
+                personal_memory = build_personal_memory(user_id)
+                memory_context = "\n\n".join(p for p in (memory_context, personal_memory) if p)
         except Exception:
-            logging.exception("Failed to build memory index for prompt")
-            memory_context = ""
+            logging.exception("Failed to build personal memory for prompt")
 
     # Build org-level command policy segment
     security_policy = ""
@@ -229,8 +298,7 @@ def assemble_system_prompt_parts(segments: PromptSegments) -> Tuple[str, str]:
             segments.integration_index,
             segments.prerequisite_checks,
             segments.long_documents_note,
-            segments.terraform_validation if not is_rca_background else "",
-            segments.failure_recovery if not is_rca_background else "",
+            *("" if is_rca_background else getattr(segments, name) for name in RCA_OMITTED_SEGMENTS),
             _POLICY_REMINDER if segments.security_policy else "",
         )
         if part

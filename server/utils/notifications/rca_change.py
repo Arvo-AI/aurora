@@ -82,13 +82,17 @@ def _undetermined(value: str) -> bool:
     return value.strip().lower().rstrip(".") in ("", "undetermined", "none", "unknown")
 
 
+class Refused(Exception):
+    """The org may not make the model call now (its usage limit): nothing was compared."""
+
+
 def describe(user_id: str, org_id: str, posted: str, current: str) -> Optional[Dict[str, str]]:
     """What `current` changes in the root cause or the fix of `posted`, or None when
-    it changes neither (or the org may not make the call): {"line": one sentence on
+    it changes neither: {"line": one sentence on
     the change, "root_cause": the root cause as the report now has it ("" when
     undetermined), "fix": its fix ("" when it names none)}. Raises when the model
-    could not be asked or gave no usable answer, so that it is asked again and
-    never guessed at.
+    could not be asked (Refused when the org may not ask it now) or gave no usable
+    answer, so that it is asked again and never guessed at.
 
     The model extracts each report's root cause and fix, and says whether they
     differ; the verdict is taken here. Two reports that both leave the root cause
@@ -100,7 +104,7 @@ def describe(user_id: str, org_id: str, posted: str, current: str) -> Optional[D
     allowed, message = get_hook("before_llm_call")(org_id, user_id)
     if not allowed:
         logger.info("%s Not compared for user %s: %s", _LOG, user_id, message)
-        return None
+        raise Refused()
 
     from chat.backend.agent.llm import ModelConfig
     from chat.backend.agent.providers import create_chat_model

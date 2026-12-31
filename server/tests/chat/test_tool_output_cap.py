@@ -368,3 +368,96 @@ class TestThresholdInvariants:
             f"MAX_SUMMARIZATION_INPUT_CHARS - PASS_THROUGH_CHARS = {band:,}, "
             "expected >= 100_000"
         )
+
+
+# ---------------------------------------------------------------------------
+# Under the price step
+# ---------------------------------------------------------------------------
+
+
+class TestUnderThePriceStep:
+    """An investigation's summary input fits under its model's price step, under the switch."""
+
+    HAIKU = "anthropic/claude-haiku-5.5"
+
+    def _switch(self, monkeypatch, on):
+        from chat.backend.agent import rca_switches
+
+        monkeypatch.setattr(rca_switches, "investigation_switch", lambda name, state=None: on and name == "RCA_UNDER_PRICE_STEP")
+
+    def test_the_input_is_cut_to_fit_only_for_a_stepped_model_under_the_switch(self, monkeypatch):
+        self._switch(monkeypatch, True)
+        assert tool_output_cap._summarization_input_chars(self.HAIKU) == 144_000     # 90,000 tokens of dense text
+        assert tool_output_cap._summarization_input_chars("anthropic/claude-sonnet-5") == MAX_SUMMARIZATION_INPUT_CHARS
+        self._switch(monkeypatch, False)
+        assert tool_output_cap._summarization_input_chars(self.HAIKU) == MAX_SUMMARIZATION_INPUT_CHARS
+
+    def test_the_summarizer_is_given_the_cut_output(self, fake_llm, monkeypatch):
+        monkeypatch.setattr(tool_output_cap, "_summarization_input_chars", lambda model: 50_000)
+        summarize_tool_output_once("q" * 60_000, user_id="u-1", session_id="s-1")
+        sent = fake_llm.summarize.call_args.args[0]
+        # Under a smaller limit both ends are kept: a log's newest lines are last
+        assert sent.startswith("q" * 25_000 + "\n\n[10,000 characters left out here")
+        assert sent.endswith("q" * 25_000)
+        assert len(sent) < 50_100
+
+    # Synthetic AWS-style key, in two parts so this file holds no literal for the secret scanner
+    _SECRET = "AKIA" + "6ODU7H4ZLXKDNQ3X"
+    _LIMIT = 144_000
+
+    def _sent(self, fake_llm, monkeypatch, secret_ends_before_the_end, guardrails=True):
+        """What the summarizer is given for 700,000 characters with a key that far from the end."""
+        monkeypatch.setattr("utils.security.config.config", types.SimpleNamespace(enabled=guardrails))
+        monkeypatch.setattr(tool_output_cap, "_summarization_input_chars", lambda model: self._LIMIT)
+        line = "\nAWS_ACCESS_KEY_ID=" + self._SECRET + "\n"
+        filler = "".join(f"line {i}\n" for i in range(80_000))[:700_000 - len(line)]
+        cut = len(filler) - secret_ends_before_the_end
+        output = filler[:cut] + line + filler[cut:]
+        assert len(output) == 700_000
+        summarize_tool_output_once(output, user_id="u-1", session_id="s-1")
+        return fake_llm.summarize.call_args.args[0]
+
+    @pytest.mark.parametrize("before_the_end", [
+        pytest.param(1_000, id="inside the kept end"),
+        pytest.param(_LIMIT // 2 - 10, id="across the cut"),
+        pytest.param(_LIMIT // 2 - 32, id="its name before the cut, its value after"),
+        pytest.param(0, id="the last characters"),
+    ])
+    def test_a_key_in_the_kept_end_of_a_very_long_output_is_not_sent(self, fake_llm, monkeypatch, before_the_end):
+        """The output redaction stops at 524,800 characters; the end kept from beyond it is scanned too."""
+        sent = self._sent(fake_llm, monkeypatch, before_the_end)
+        assert self._SECRET[-8:] not in sent
+        assert "[REDACTED:" in sent[self._LIMIT // 2:]
+        assert sent.startswith("line 0\nline 1\n")
+        assert len(sent) < self._LIMIT + 200
+
+    def test_a_private_key_that_starts_well_before_the_kept_end_is_not_sent_in_part(self, fake_llm, monkeypatch):
+        """A key block is thousands of characters: it is recognised only when seen from its first line."""
+        import base64
+        import random
+
+        monkeypatch.setattr("utils.security.config.config", types.SimpleNamespace(enabled=True))
+        monkeypatch.setattr(tool_output_cap, "_summarization_input_chars", lambda model: self._LIMIT)
+        body = base64.b64encode(random.Random(972).randbytes(2400)).decode()
+        lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+        label = "-----{} RSA PRIVATE KEY-----"                    # no literal key header in this file
+        key = "\n".join([label.format("BEGIN"), *lines, label.format("END")]) + "\n"
+        filler = ("x" * 99 + "\n") * 7000
+        # The key ends 1,500 characters into the kept end, so it starts 1,800 before the cut
+        output = filler[:600_000] + key + filler[:self._LIMIT // 2 - 1500]
+        summarize_tool_output_once(output, user_id="u-1", session_id="s-1")
+        sent = fake_llm.summarize.call_args.args[0]
+        assert not [line for line in lines if line in sent]
+        assert "[REDACTED:" in sent[self._LIMIT // 2:]
+
+    def test_with_guardrails_off_the_end_is_kept_as_it_is(self, fake_llm, monkeypatch):
+        assert self._SECRET in self._sent(fake_llm, monkeypatch, 1_000, guardrails=False)
+
+    def test_an_end_that_cannot_be_scanned_is_left_out(self, fake_llm, monkeypatch):
+        def _boom(text, keep):
+            raise RuntimeError("redaction engine down")
+
+        monkeypatch.setattr("utils.security.output_redaction.redact_end", _boom)
+        sent = self._sent(fake_llm, monkeypatch, 1_000)
+        assert self._SECRET not in sent
+        assert sent.endswith("[628,000 characters left out here before summarization]")

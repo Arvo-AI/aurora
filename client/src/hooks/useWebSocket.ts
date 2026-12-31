@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { signOut } from 'next-auth/react';
 import { useUser } from '@/hooks/useAuthHooks';
 
 // Types for WebSocket messages
@@ -67,6 +68,8 @@ export const useWebSocket = (config: WebSocketConfig) => {
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const shouldReconnectRef = useRef(true);
   const mountedRef = useRef(true);
+  // Set once the chat server says the account is gone: nothing connects after that.
+  const accountRemovedRef = useRef(false);
 
   // Store config in ref to avoid stale closures
   const configRef = useRef(config);
@@ -175,8 +178,20 @@ export const useWebSocket = (config: WebSocketConfig) => {
     }, baseDelay + jitter);
   }, [state.reconnectAttempts]);
 
-  const handleClose = useCallback(() => {
+  const handleClose = useCallback((event: CloseEvent) => {
     if (!mountedRef.current) return;
+
+    // The chat server closes with this reason when the account was removed.
+    // Reconnecting cannot succeed, and the browser's session would only notice
+    // at its next check: end it now.
+    if (event.code === 1008 && event.reason === 'Account removed') {
+      accountRemovedRef.current = true;
+      shouldReconnectRef.current = false;
+      setState(prev => ({ ...prev, isConnected: false, isConnecting: false }));
+      configRef.current.onDisconnect?.();
+      void signOut({ callbackUrl: '/sign-in?error=account_removed' });
+      return;
+    }
 
     setState(prev => ({
       ...prev,
@@ -190,7 +205,7 @@ export const useWebSocket = (config: WebSocketConfig) => {
   }, [scheduleReconnect]);
 
   const connect = useCallback(async () => {
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || accountRemovedRef.current) return;
     
     
     // Prevent multiple simultaneous connections

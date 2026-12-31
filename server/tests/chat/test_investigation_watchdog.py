@@ -313,9 +313,11 @@ class _ScriptedCursor:
         return False
 
 
-def _run_sweep(monkeypatch, task, script):
+def _run_sweep(monkeypatch, task, script, on_commit=None):
     cursor = _ScriptedCursor({"SELECT LOCALTIMESTAMP": [(DB_NOW,)], "FROM users": [("u1",)], **script})
     conn = MagicMock()
+    if on_commit:  # told the statements run so far, at each commit
+        conn.commit.side_effect = lambda: on_commit(cursor.executed)
     conn.cursor.return_value = cursor
     pool = MagicMock()
     pool.get_admin_connection.return_value.__enter__.return_value = conn
@@ -324,13 +326,15 @@ def _run_sweep(monkeypatch, task, script):
     monkeypatch.setattr(task, "_propagate_suggestion_status", lambda *a, **k: None)
     monkeypatch.setattr(task, "_record_rca_error", lambda *a, **k: None)
     monkeypatch.setattr(task, "_notify_orphaned_chat_reply", lambda *a, **k: None)
+    monkeypatch.setattr(task, "announced", [], raising=False)
+    monkeypatch.setattr(task, "_announce_unwritten_report", lambda *told: task.announced.append(told))
     revoked = []
     monkeypatch.setattr(task.celery_app, "control", SimpleNamespace(
         revoke=lambda task_id, terminate=False: revoked.append((task_id, terminate)),
     ))
     import utils.notifications.dispatcher as dispatcher
     monkeypatch.setattr(dispatcher, "notify_investigation_failed", lambda *a, **k: None)
-    task._sweep_stale_background_chats()
+    cursor.swept = task._sweep_stale_background_chats()
     return cursor, revoked
 
 
@@ -399,3 +403,124 @@ def test_a_task_that_beats_after_the_dead_check_is_left_alone(monkeypatch, task)
     assert lock_params == (DB_NOW - timedelta(minutes=3), SESSION)
     assert revoked == []
     assert not any(e[0].startswith("UPDATE incidents SET aurora_status = 'error'") for e in cursor.executed)
+
+
+def test_a_report_nobody_is_writing_any_more_is_ended_by_the_sweep(monkeypatch, task):
+    """A dead summary worker left the incident 'summarizing' for good: its RCA was
+    then neither posted nor asked about. (The statement itself: test_stale_sweep_sql.py.)"""
+    committed = []
+    cursor, _ = _run_sweep(monkeypatch, task, {"s.aurora_status = 'summarizing'": [("inc-7", True), ("inc-8", False)]},
+                           on_commit=lambda executed: committed.append(executed[-1][0]))
+
+    sql, params = next(e for e in cursor.executed if "s.aurora_status = 'summarizing'" in e[0])
+    assert params == (task._STALLED_REPORT_TEXT, "u1", DB_NOW - timedelta(minutes=30))
+    assert cursor.swept["stalled_reports"] == 2
+    assert sql in committed
+    assert task.announced == [("u1", "inc-7", True), ("u1", "inc-8", False)]
+
+
+def test_a_chat_whose_turn_was_never_handed_on_gets_its_next_question(monkeypatch, task):
+    """The worker died after marking the chat finished: no sweep looked at it again."""
+    from utils.notifications import text_turns
+
+    handed_on = []
+    monkeypatch.setattr(text_turns, "waiting_sessions", lambda: ["s-stuck", "s-busy"])
+    monkeypatch.setattr(text_turns, "restart", lambda session, quiet: handed_on.append((session, quiet)))
+    cursor, _ = _run_sweep(monkeypatch, task, {"id = ANY(%s)": [("s-stuck",)]})
+
+    _, params = next(e for e in cursor.executed if "id = ANY(%s)" in e[0])
+    assert params == ("u1", ["s-stuck", "s-busy"], DB_NOW - timedelta(minutes=5))
+    # As long as a run that never started gets: a question still waiting for a
+    # worker renews nothing, and its turn is not the dead worker's.
+    assert handed_on == [("s-stuck", task._NEVER_STARTED_MINUTES * 60)]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_sweep_saves_alerts_left_queued_and_goes_on_if_it_cannot(monkeypatch, task, fails):
+    from chat.background import context_updates
+    from utils.notifications import text_turns
+
+    calls = []
+
+    def save():
+        calls.append(1)
+        if fails:
+            raise ConnectionError("redis down")
+        return 0
+
+    monkeypatch.setattr(context_updates, "save_updates_left_queued", save)
+    monkeypatch.setattr(text_turns, "waiting_sessions", lambda: [])
+    cursor, _ = _run_sweep(monkeypatch, task, {})
+
+    assert calls == [1]
+    assert "error" not in cursor.swept
+    assert any("chat_sessions" in e[0] for e in cursor.executed)  # the rest of the sweep ran
+
+
+def test_a_chat_that_cannot_be_restarted_does_not_end_the_sweep(monkeypatch, task):
+    from utils.notifications import text_turns
+
+    tried = []
+
+    def _restart(session, quiet):
+        tried.append(session)
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(text_turns, "waiting_sessions", lambda: ["s-1", "s-2"])
+    monkeypatch.setattr(text_turns, "restart", _restart)
+    cursor, _ = _run_sweep(monkeypatch, task, {"id = ANY(%s)": [("s-1",), ("s-2",)]})
+
+    assert tried == ["s-1", "s-2"]
+    assert "error" not in cursor.swept  # the rest of the sweep ran
+    assert any("FROM action_runs" in sql or "rca_findings" in sql for sql, _ in cursor.executed)
+
+
+def test_no_chat_is_looked_up_when_no_question_waits(monkeypatch, task):
+    from utils.notifications import text_turns
+
+    monkeypatch.setattr(text_turns, "waiting_sessions", lambda: [])
+    cursor, _ = _run_sweep(monkeypatch, task, {})
+    assert not any("id = ANY(%s)" in sql for sql, _ in cursor.executed)
+
+
+def test_a_question_whose_worker_died_does_not_fail_the_finished_investigation(monkeypatch, task):
+    """The sweep's own row: the session is failed and answered for, the incident is not touched."""
+    cursor, revoked = _run_sweep(monkeypatch, task, {
+        "cs.heartbeat_at IS NOT NULL": [(SESSION, None, None, None)],  # no incident joined: it is complete
+        "UPDATE chat_sessions": [(SESSION, {"triggerMetadata": {"source": "slack"}})],
+    })
+    select = next(sql for sql, _ in cursor.executed if "cs.heartbeat_at IS NOT NULL" in sql)
+    # Which incidents the statement leaves out: test_stale_sweep_sql.py, on a real database.
+    assert select == " ".join(task._STALE_SESSIONS_SQL.split())
+    assert not any(sql.startswith("UPDATE incidents SET aurora_status = 'error'") for sql, _ in cursor.executed)
+    assert revoked == []
+
+
+@pytest.mark.parametrize("notifier_down", [False, True])
+def test_whoever_waits_for_an_unwritten_report_is_told(monkeypatch, task, notifier_down):
+    import utils.notifications.dispatcher as dispatcher
+    import utils.notifications.slack_notification_service as slack_service
+
+    told = []
+
+    def _notify(user_id, incident_id, error_message=None):
+        told.append(("failed", user_id, incident_id, error_message))
+        if notifier_down:
+            raise ConnectionError("down")
+
+    def _close(user_id, incident, failed=False, blocked=False):
+        told.append(("notice closed", user_id, incident, failed))
+        if notifier_down:
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(dispatcher, "notify_investigation_failed", _notify)
+    monkeypatch.setattr(slack_service, "finish_continue_notice", _close)
+
+    # Never reported: the failure. A notifier that is down does not stop the sweep.
+    task._announce_unwritten_report("u1", "inc-8", False)
+    # An earlier report is kept: only a continuation's "Continuing…" notice is closed
+    # (there is none after a follow-up's rewrite, and then this does nothing).
+    task._announce_unwritten_report("u1", "inc-7", True)
+
+    assert told == [("failed", "u1", "inc-8", task._STALLED_REPORT_TEXT),
+                    ("notice closed", "u1", {"incident_id": "inc-7"}, True)]

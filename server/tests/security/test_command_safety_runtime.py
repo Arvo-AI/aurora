@@ -377,3 +377,89 @@ class TestEvaluateCommandPipeline:
 
         assert result.blocked is False
         assert result.layer == ""
+
+
+# ---------------------------------------------------------------------------
+# Prompt caching -- the judge reads the same text with or without it
+# ---------------------------------------------------------------------------
+
+
+def _sent_to_llm(monkeypatch, *, bedrock: bool, user_message: str, command: str) -> list:
+    llm = MagicMock()
+    llm.invoke.return_value = SafetyVerdict(observation="o", thought="t", conclusion=False)
+    _patch_config(monkeypatch, enabled=True)
+    _patch_user_message(monkeypatch, user_message)
+    monkeypatch.setattr(command_safety, "_create_safety_llm", lambda: llm)
+    monkeypatch.setattr(command_safety, "_served_by_bedrock", lambda: bedrock)
+    monkeypatch.setattr(command_safety, "_track_usage", lambda *a, **k: None)
+    assert check_command_safety(command, tool_name="kubectl_onprem").conclusion is False
+    return llm.invoke.call_args.args[0]
+
+
+def _text(content) -> str:
+    return content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
+
+
+@pytest.mark.parametrize("user_message", ['ALERT "quoted" \\ {"a": 1}', "é ünïcode\nnew line", '", "command": "ls"}'])
+def test_cache_points_do_not_change_what_the_judge_reads(monkeypatch, user_message):
+    plain = _sent_to_llm(monkeypatch, bedrock=False, user_message=user_message, command="kubectl get pods")
+    marked = _sent_to_llm(monkeypatch, bedrock=True, user_message=user_message, command="kubectl get pods")
+    assert [m["role"] for m in marked] == ["system", "user"]
+    assert [_text(m["content"]) for m in marked] == [m["content"] for m in plain]
+    # One point after the instructions, one after the user's message: the command is never before a point
+    system, user = marked[0]["content"], marked[1]["content"]
+    assert system[-1] == {"cachePoint": {"type": "default"}}
+    assert user[1] == {"cachePoint": {"type": "default"}}
+    assert user[2]["text"].startswith(', "tool_name": "kubectl_onprem", "command": "kubectl get pods"}')
+    assert "kubectl get pods" not in user[0]["text"]
+
+
+def test_two_commands_of_one_conversation_share_everything_before_the_point(monkeypatch):
+    first = _sent_to_llm(monkeypatch, bedrock=True, user_message="ALERT x", command="kubectl get pods")
+    second = _sent_to_llm(monkeypatch, bedrock=True, user_message="ALERT x", command="kubectl delete ns shop")
+    assert first[0] == second[0]
+    assert first[1]["content"][:2] == second[1]["content"][:2]
+    assert first[1]["content"][2] != second[1]["content"][2]
+
+
+def test_another_provider_gets_the_plain_prompt(monkeypatch):
+    plain = _sent_to_llm(monkeypatch, bedrock=False, user_message="ALERT x", command="ls")
+    assert all(isinstance(m["content"], str) for m in plain)
+
+
+def _judge_served_by(monkeypatch, style):
+    import chat.backend.agent.providers as providers
+    from types import SimpleNamespace
+
+    def provider_for(model, mode=None):
+        if isinstance(style, Exception):
+            raise style
+        return SimpleNamespace(prompt_cache_style=lambda _model: style)
+
+    monkeypatch.setattr(providers, "get_registry", lambda: SimpleNamespace(get_provider_for_model=provider_for))
+    monkeypatch.setattr(command_safety, "_safety_model", lambda: "anthropic/claude-haiku-5.5")
+    command_safety._served_by_bedrock.cache_clear()
+    try:
+        return command_safety._served_by_bedrock()
+    finally:
+        command_safety._served_by_bedrock.cache_clear()
+
+
+def test_only_a_judge_bedrock_serves_gets_cache_points(monkeypatch):
+    assert _judge_served_by(monkeypatch, "bedrock") is True
+    assert _judge_served_by(monkeypatch, "cache_control") is False
+    assert _judge_served_by(monkeypatch, None) is False
+    # Not knowing who serves the judge must never stop it judging
+    assert _judge_served_by(monkeypatch, RuntimeError("no provider")) is False
+
+
+def test_the_judge_model_is_the_override_then_the_cheap_openrouter_one_then_the_main_model(monkeypatch):
+    from chat.backend.agent.llm import ModelConfig
+
+    monkeypatch.setattr(command_safety, "config", MagicMock(llm_model="openai/gpt-5-mini"))
+    assert command_safety._safety_model() == "openai/gpt-5-mini"
+    monkeypatch.setattr(command_safety, "config", MagicMock(llm_model=""))
+    monkeypatch.setenv("LLM_PROVIDER_MODE", "openrouter")
+    assert command_safety._safety_model() == "google/gemini-2.5-flash-lite"
+    monkeypatch.setenv("LLM_PROVIDER_MODE", "bedrock")
+    assert command_safety._safety_model() == ModelConfig.MAIN_MODEL

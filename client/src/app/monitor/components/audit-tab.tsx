@@ -13,6 +13,8 @@ interface AuditEvent {
   id: number;
   org_id: string;
   user_id: string;
+  /** Who acted, named by the server: a user id, "Aurora" or "SCIM". */
+  actor?: string;
   action: string;
   resource_type: string;
   resource_id: string | null;
@@ -128,7 +130,10 @@ export default function AuditTab({ period, onPeriod }: Readonly<{ period: Period
                     <tr key={evt.id ?? `${evt.action}-${evt.created_at}-${i}`} className={TR}>
                       <td className={`${TD} whitespace-nowrap text-xs tabular-nums text-zinc-500`}>{formatTimestamp(evt.created_at)}</td>
                       <td className={`${TD} max-w-[160px] truncate text-xs font-medium text-zinc-300`}>
-                        {evt.user_id === 'aurora' ? 'Aurora' : evt.user_id}
+                        {evt.actor ?? evt.user_id}
+                        {evt.detail?.via === 'scim' && typeof evt.detail?.email === 'string' && (
+                          <span className="block whitespace-normal break-all font-normal text-zinc-500">{evt.detail.email}</span>
+                        )}
                         {evt.user_id === 'aurora' && typeof evt.detail?.account === 'string' && (
                           <span className="block whitespace-normal break-all font-normal text-zinc-500">with the access of {evt.detail.account}</span>
                         )}

@@ -349,3 +349,49 @@ def test_the_incident_is_opened_after_the_answer_is_committed_and_a_failure_to_o
     # Both are said: how often it is asked, and that the incident is still to come.
     assert "asks this again every day" in said["note"]
     assert "could not be opened" in said["incident_note"]
+
+
+@pytest.mark.parametrize("by_hand, takes_over, steps", [
+    (True, True, ["take_over", "claim"]), (True, False, ["claim"]), (False, False, ["claim"])])
+def test_only_a_person_asking_one_question_takes_it_over(monkeypatch, by_hand, takes_over, steps):
+    # Not the schedule, and not the icon that asks every question: the question
+    # would then run with someone's access unread.
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+
+    from services.detection import runner
+
+    order = []
+
+    @contextmanager
+    def org_cursor(_user, _org):
+        yield MagicMock(), MagicMock()
+
+    monkeypatch.setattr(runner, "_org_cursor", org_cursor)
+    monkeypatch.setattr(questions, "take_over", lambda _cur, org, qid, user: order.append(("take_over", org, qid, user)))
+    monkeypatch.setattr(questions, "claim", lambda _cur, _org, _qid: order.append(("claim",)))
+
+    assert questions.start_run("org-1", "q-1", "ann", by_hand=by_hand, takes_over=takes_over) == ""
+    assert [step[0] for step in order] == steps
+    if takes_over:
+        assert order[0] == ("take_over", "org-1", "q-1", "ann")
+
+
+@pytest.mark.parametrize("ids, from_its_row, alone", [
+    (["q-1"], True, True), (["q-1", "q-1"], True, True), (["q-1", "q-2"], True, False),
+    # The header's icon with one question listed.
+    (["q-1"], False, False), (["q-1"], "yes", False)])
+def test_the_page_takes_a_question_over_only_when_it_is_asked_from_its_row(monkeypatch, ids, from_its_row, alone):
+    from routes.detection import detection_routes
+
+    asked = []
+    monkeypatch.setattr(detection_routes, "checks_enabled", lambda: True)
+    monkeypatch.setattr(detection_routes, "is_valid_uuid", lambda _id: True)
+    monkeypatch.setattr(detection_routes, "get_org_id_from_request", lambda: "org-1")
+    monkeypatch.setattr(detection_routes.monitor_questions, "start_run",
+                        lambda org, qid, user, by_hand, takes_over: asked.append((qid, by_hand, takes_over)) or "s")
+    from flask import Flask
+
+    with Flask(__name__).test_request_context(json={"ids": ids, "take_over": from_its_row}):
+        detection_routes.run_questions.__wrapped__("ann")
+    assert asked == [(qid, True, alone) for qid in dict.fromkeys(ids)]

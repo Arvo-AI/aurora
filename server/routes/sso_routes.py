@@ -16,6 +16,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import VALID_ROLES
 from utils.auth import saml_sso as sso
+from utils.auth import scim_tokens
 from utils.auth.handoff import mint_handoff
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request
@@ -252,6 +253,7 @@ def _settings_response(org_id: str):
             )
             row = cur.fetchone()
             domains = _load_domains(cur, org_id)
+            scim = _scim_status(cur, org_id)
     except Exception:
         logger.exception("[SSO] failed to load settings")
         return jsonify({"error": "Failed to load SSO settings"}), 500
@@ -271,7 +273,15 @@ def _settings_response(org_id: str):
         "domains": domains,
         "serviceProvider": sso.sp_urls(org_id),
         "domainVerificationRequired": sso.enforce_domain_verification(),
+        "scim": scim,
     })
+
+
+def _scim_status(cur, org_id: str) -> dict:
+    return {
+        **scim_tokens.token_status(cur, org_id),
+        "baseUrl": sso.public_backend_url().rstrip("/") + "/scim/v2",
+    }
 
 
 def _idp_from_metadata(xml: str) -> tuple[dict | None, list, str | None]:
@@ -505,3 +515,45 @@ def delete_domain(user_id, domain_id):
 
     _audit(org_id, user_id, "sso_domain_removed", "organization", {"domain": row[0]}, resource_id=org_id)
     return jsonify({"domains": domains})
+
+
+# ---------------------------------------------------------------------------
+# SCIM provisioning token
+# ---------------------------------------------------------------------------
+
+@org_sso_bp.route("/scim/token", methods=["POST"])
+@require_permission("org", "manage")
+def create_scim_token(user_id):
+    """Turn SCIM on, or replace the token. The token is returned only here."""
+    org_id = get_org_id_from_request()
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            replaced = scim_tokens.scim_enabled(cur, org_id)
+            token = scim_tokens.issue_token(cur, org_id, user_id)
+            status = _scim_status(cur, org_id)
+            conn.commit()
+    except Exception:
+        logger.exception("[SCIM] failed to create token")
+        return jsonify({"error": "Failed to create the SCIM token"}), 500
+
+    _audit(org_id, user_id, "scim_token_created", "organization", {"replaced": replaced}, resource_id=org_id)
+    return jsonify({"token": token, "scim": status}), 201
+
+
+@org_sso_bp.route("/scim/token", methods=["DELETE"])
+@require_permission("org", "manage")
+def revoke_scim_token(user_id):
+    """Turn SCIM off: the IdP can no longer call, and SSO creates accounts again."""
+    org_id = get_org_id_from_request()
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            revoked = scim_tokens.revoke_token(cur, org_id)
+            status = _scim_status(cur, org_id)
+            conn.commit()
+    except Exception:
+        logger.exception("[SCIM] failed to revoke token")
+        return jsonify({"error": "Failed to revoke the SCIM token"}), 500
+
+    if revoked:
+        _audit(org_id, user_id, "scim_token_revoked", "organization", {}, resource_id=org_id)
+    return jsonify({"scim": status})

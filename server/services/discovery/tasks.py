@@ -541,8 +541,10 @@ def _process_org(org_id, org_info, get_owner, run_discovery):
         logger.info("[Discovery Task] No valid providers for org=%s, skipping", org_id)
         return None
 
-    summary = run_discovery(user_id, providers)
+    summary = run_discovery(user_id, providers, org_id)
     summary["org_id"] = org_id
+    if summary.get("skipped"):
+        return summary
     logger.info(
         "[Discovery Task] Org %s (rep=%s): %d nodes discovered",
         org_id, user_id, summary.get("phase1_nodes", 0),
@@ -701,7 +703,7 @@ def run_user_discovery(self, user_id):
             elif root_project:
                 providers["gcp"] = {"project_ids": [root_project]}
 
-        summary = run_discovery_for_user(user_id, providers)
+        summary = run_discovery_for_user(user_id, providers, org_id)
         return summary
 
     except SoftTimeLimitExceeded:
@@ -721,38 +723,23 @@ def mark_stale_services(self):
     Runs daily at 3 AM. The 30-day deletion acts as a safety net for nodes
     that were never cleaned up by a disconnect event.
     """
-    from utils.db.db_utils import connect_to_db_as_admin
     from services.graph.memgraph_client import get_memgraph_client
 
     logger.info("[Discovery Task] Starting stale service detection")
 
     try:
-        with connect_to_db_as_admin() as conn:
-            with conn.cursor() as cur:
-                rows = _query_connected_providers(cur)
-        # Deduplicate by org: one representative user per org is sufficient
-        # since graph data is written per org credential owner.
-        user_ids = list({org_id: user_id for user_id, org_id, _provider in rows}.values())
-
+        # The whole map at once, not per connected user: services discovered by
+        # someone who has since left their org belong to no user this task could list.
         client = get_memgraph_client()
-        total_marked = 0
-        total_deleted = 0
-        for user_id in user_ids:
-            try:
-                marked = client.mark_stale_services(user_id, stale_days=7)
-                total_marked += marked
-                if marked > 0:
-                    logger.info(f"[Discovery Task] Marked {marked} stale services for user {user_id}")
-            except Exception as e:
-                logger.error(f"[Discovery Task] Stale detection failed for user {user_id}: {e}")
-            try:
-                deleted = client.delete_stale_services(user_id, stale_days=30)
-                total_deleted += deleted
-                if deleted > 0:
-                    logger.info(f"[Discovery Task] Deleted {deleted} stale services (>30d) for user {user_id}")
-            except Exception as e:
-                logger.exception(f"[Discovery Task] Stale deletion failed for user {user_id}: {e}")
+        total_marked = client.mark_stale_services(stale_days=7)
+        # Deleted: only the services of someone who is no longer in the org they found them for.
+        # users is not under row-level security.
+        from utils.db.connection_pool import db_pool
 
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+            cursor.execute("SELECT id, org_id FROM users WHERE org_id IS NOT NULL")
+            members = [(str(user), str(org)) for user, org in cursor.fetchall()]
+        total_deleted = client.delete_stale_services(members, stale_days=30)
         logger.info(f"[Discovery Task] Stale detection complete: {total_marked} marked, {total_deleted} deleted")
         return {"status": "completed", "total_marked": total_marked, "total_deleted": total_deleted}
 

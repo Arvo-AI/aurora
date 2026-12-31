@@ -9,7 +9,7 @@ import logging
 import threading
 from collections import Counter
 
-from neo4j import GraphDatabase
+from neo4j import GraphDatabase, Query
 
 from utils.log_sanitizer import sanitize
 
@@ -17,6 +17,28 @@ logger = logging.getLogger(__name__)
 
 _client_instance = None
 _client_lock = threading.Lock()
+
+
+# The provider of a service added by hand, when the request names none
+HAND_ADDED_PROVIDER = "external"
+# Discovery's guesses from a shared network are 0.5; what it saw (a connection, a mount, a selector) is higher.
+MIN_LINK_CONFIDENCE = 0.6
+# An investigation's start waits five seconds for its context (prompt/composer.py). A read still
+# running by then is of no use to it, and would hold a pooled connection until Memgraph gave up.
+ORG_READ_TIMEOUT_SECONDS = 4.0
+
+
+def _plain_name(node: str) -> str:
+    """Cypher for a node's name without the ``svc/`` a Kubernetes Service is stored under."""
+    return f"CASE WHEN {node}.name STARTS WITH 'svc/' THEN substring({node}.name, 4) ELSE {node}.name END"
+
+
+# The provider POST /api/graph/services gave by default before it set ``added_by_hand``
+_NOT_BY_HAND = "coalesce(s.provider, '') <> $by_hand AND NOT coalesce(s.added_by_hand, false)"
+
+
+def _not_a_cluster(node: str) -> str:
+    return f"coalesce({node}.resource_type, '') <> 'kubernetes_cluster'"
 
 
 def get_memgraph_client():
@@ -33,6 +55,21 @@ def get_memgraph_client():
                     scheme=os.environ.get("MEMGRAPH_SCHEME", "bolt"),
                 )
     return _client_instance
+
+
+def _org_of(user_id):
+    """The org a user's services are written under, read now and not from a cache.
+
+    Service ids are keyed by user, and a user can change org. What is read for
+    an org (``org_services``) is chosen by this property, so services found
+    before a move stay with the org they were found in.
+    """
+    from utils.auth.stateless_auth import get_org_id_for_user
+    org_id = get_org_id_for_user(user_id, fresh=True)
+    if not org_id:
+        # Written without one, a service would lose the org it has and drop out of every read
+        raise LookupError("no organization found for the user; services not written")
+    return org_id
 
 
 class MemgraphClient:
@@ -70,12 +107,16 @@ class MemgraphClient:
             self._schema_initialized = False
             logger.info("Memgraph driver closed")
 
-    def _execute(self, query, params=None):
-        """Execute a Cypher query and return results as list of dicts."""
+    def _execute(self, query, params=None, timeout=None):
+        """Execute a Cypher query and return results as list of dicts.
+
+        ``timeout`` (seconds) makes Memgraph end the query and free its
+        connection; without it a query runs until the server's own limit.
+        """
         driver = self._get_driver()
         try:
             with driver.session() as session:
-                result = session.run(query, params or {})
+                result = session.run(Query(query, timeout=timeout) if timeout else query, params or {})
                 return [dict(record) for record in result]
         except Exception as e:
             logger.error(f"Memgraph query error: {sanitize(e)}\nQuery: {sanitize(query)}\nParams: {sanitize(params)}")
@@ -102,6 +143,7 @@ class MemgraphClient:
             "CREATE CONSTRAINT ON (i:Incident) ASSERT i.id IS UNIQUE;",
             "CREATE CONSTRAINT ON (c:Change) ASSERT c.id IS UNIQUE;",
             "CREATE INDEX ON :Service(user_id);",
+            "CREATE INDEX ON :Service(org_id);",
             "CREATE INDEX ON :Service(name);",
             "CREATE INDEX ON :Service(user_id, name);",
             "CREATE INDEX ON :Service(resource_type);",
@@ -124,12 +166,17 @@ class MemgraphClient:
     # Service CRUD
     # =========================================================================
 
-    def upsert_service(self, user_id, name, resource_type, provider, **props):
-        """Create or update a Service node."""
+    def upsert_service(self, user_id, name, resource_type, provider, *, org_id=None, added_by_hand=False, **props):
+        """Create or update a Service node, under ``org_id`` or else the user's org now.
+
+        ``added_by_hand`` marks a service a person entered: discovery will not
+        find it again, so the stale clean-up leaves it alone.
+        """
         query = """
         MERGE (s:Service {id: $id})
         ON CREATE SET
             s.user_id = $user_id,
+            s.org_id = $org_id,
             s.name = $name,
             s.display_name = $display_name,
             s.resource_type = $resource_type,
@@ -146,9 +193,13 @@ class MemgraphClient:
             s.team_owner = $team_owner,
             s.aws_account_id = $aws_account_id,
             s.metadata = $metadata,
+            s.added_by_hand = $added_by_hand,
             s.created_at = localDateTime(),
             s.updated_at = localDateTime()
         ON MATCH SET
+            s.org_id = $org_id,
+            s.stale = false,
+            s.added_by_hand = coalesce(s.added_by_hand, false) OR $added_by_hand,
             s.display_name = $display_name,
             s.resource_type = $resource_type,
             s.sub_type = $sub_type,
@@ -169,12 +220,37 @@ class MemgraphClient:
         svc_data = {**props, "resource_type": resource_type}
         params = self._build_service_row(user_id, name, provider, svc_data)
         params["user_id"] = user_id
+        params["org_id"] = org_id or _org_of(user_id)
+        params["added_by_hand"] = bool(added_by_hand)
+        self._drop_links_from_another_org([params["id"]], params["org_id"])
         results = self._execute(query, params)
         return self._node_to_dict(results[0]["s"]) if results else None
 
-    def batch_upsert_services(self, user_id, services):
-        """Upsert multiple services in a single UNWIND query. Returns count."""
+    def _drop_links_from_another_org(self, service_ids, org_id):
+        """Remove the links of services about to be written for an org they were not in.
+
+        A service is kept under the user who found it. When that user has
+        moved and finds it again, it becomes the new org's; its links were
+        found in the old one and say nothing about the new.
+        """
+        self._execute(
+            "MATCH (s:Service)-[r:DEPENDS_ON]-() "
+            "WHERE s.id IN $ids AND s.org_id IS NOT NULL AND s.org_id <> $org_id DELETE r;",
+            {"ids": list(service_ids), "org_id": org_id},
+        )
+
+    def batch_upsert_services(self, user_id, services, org_id=None):
+        """Upsert multiple services in a single UNWIND query. Returns count.
+
+        ``org_id`` is the org the services were discovered for; without it,
+        the user's org at this moment.
+        """
         if not services:
+            return 0
+        try:
+            org_id = org_id or _org_of(user_id)
+        except LookupError:
+            logger.exception("Batch upsert services skipped")
             return 0
 
         rows = []
@@ -192,6 +268,7 @@ class MemgraphClient:
         MERGE (s:Service {id: svc.id})
         ON CREATE SET
             s.user_id = $user_id,
+            s.org_id = $org_id,
             s.name = svc.name,
             s.display_name = svc.display_name,
             s.resource_type = svc.resource_type,
@@ -211,6 +288,8 @@ class MemgraphClient:
             s.created_at = localDateTime(),
             s.updated_at = localDateTime()
         ON MATCH SET
+            s.org_id = $org_id,
+            s.stale = false,
             s.display_name = svc.display_name,
             s.resource_type = svc.resource_type,
             s.sub_type = svc.sub_type,
@@ -229,7 +308,8 @@ class MemgraphClient:
         RETURN count(s) AS total;
         """
         try:
-            results = self._execute(query, {"user_id": user_id, "services": rows})
+            self._drop_links_from_another_org([row["id"] for row in rows], org_id)
+            results = self._execute(query, {"user_id": user_id, "org_id": org_id, "services": rows})
             return results[0]["total"] if results else 0
         except Exception as e:
             logger.error(f"Batch upsert services failed: {e}, falling back to individual inserts")
@@ -241,24 +321,30 @@ class MemgraphClient:
                         name=svc["name"],
                         resource_type=svc["resource_type"],
                         provider=svc["provider"],
-                        **{k: v for k, v in svc.items() if k not in ("name", "resource_type", "provider")},
+                        org_id=org_id,
+                        **{k: v for k, v in svc.items() if k not in ("name", "resource_type", "provider", "org_id")},
                     )
                     count += 1
                 except Exception as e2:
                     logger.warning(f"Failed to upsert service {svc.get('name')}: {e2}")
             return count
 
-    def get_service(self, user_id, name):
-        """Get a single service by name with its direct dependencies."""
+    def get_service(self, user_id, name, service_id=None):
+        """Get a single service by name with its direct dependencies.
+
+        Two services can share a name (one in AWS, one in a cluster);
+        ``service_id`` says which.
+        """
         query = """
         MATCH (s:Service {user_id: $user_id, name: $name})
+        WHERE $service_id IS NULL OR s.id = $service_id
         OPTIONAL MATCH (s)-[r:DEPENDS_ON]->(upstream:Service)
         OPTIONAL MATCH (downstream:Service)-[r2:DEPENDS_ON]->(s)
         RETURN s,
             collect(DISTINCT {name: upstream.name, type: r.dependency_type, confidence: r.confidence}) AS upstream,
             collect(DISTINCT {name: downstream.name, type: r2.dependency_type, confidence: r2.confidence}) AS downstream;
         """
-        results = self._execute(query, {"user_id": user_id, "name": name})
+        results = self._execute(query, {"user_id": user_id, "name": name, "service_id": service_id})
         if not results:
             return None
         row = results[0]
@@ -701,7 +787,7 @@ class MemgraphClient:
             return []
         query = """
         MATCH (c:Change)-[:DEPLOYED_TO]->(s:Service {id: $service_id})
-        WHERE c.created_at > localDateTime() - duration({hours: $hours})
+        WHERE c.created_at > localDateTime() - duration({hour: $hours})
         RETURN c.id AS change_id, c.change_type AS change_type,
                c.commit_sha AS commit_sha, c.deployed_by AS deployed_by,
                c.details AS details, c.created_at AS created_at
@@ -770,6 +856,60 @@ class MemgraphClient:
         }
 
     # =========================================================================
+    # An org's services (the investigation context reads these)
+    # =========================================================================
+
+    def org_services(self, org_id):
+        """``id``, ``name`` and ``provider`` of every service discovered for an org and seen lately.
+
+        A service the daily clean-up has marked stale is left out: nothing has
+        found it for a week (its resource is gone, or whoever discovered it has
+        left the org). A cluster is left out too: it is where services run, and
+        every alert from it carries its name. A Kubernetes Service is stored as
+        ``svc/<name>``; the name is given without that.
+        """
+        return self._execute(
+            "MATCH (s:Service {org_id: $org_id}) "
+            f"WHERE NOT coalesce(s.stale, false) AND {_not_a_cluster('s')} "
+            f"RETURN s.id AS id, {_plain_name('s')} AS name, s.provider AS provider;",
+            {"org_id": org_id}, timeout=ORG_READ_TIMEOUT_SECONDS,
+        )
+
+    def org_neighbours(self, org_id, service_ids, limit, among=None):
+        """What the given services depend on (``upstream``) and what depends on them.
+
+        A link between two of the given services is kept: it is part of the answer.
+        Each row says which of the given services it is a link ``of``. ``limit``
+        is per service and side, first by name, so one service with many links
+        never takes the place of another's. ``among``, when given, is the ids a
+        neighbour may have: the limit then counts only those. Stale services,
+        clusters and the ``svc/`` prefix are treated as in ``org_services``, and
+        a link less sure than ``MIN_LINK_CONFIDENCE`` (two services that only
+        share a network) is not a dependency.
+        """
+        params = {
+            "org_id": org_id, "ids": list(service_ids), "limit": limit,
+            "among": None if among is None else list(among), "sure": MIN_LINK_CONFIDENCE,
+        }
+        returning = (
+            "WHERE s.id IN $ids AND NOT coalesce(s.stale, false) AND NOT coalesce(n.stale, false) "
+            f"AND {_not_a_cluster('n')} AND coalesce(r.confidence, 1.0) >= $sure "
+            "AND ($among IS NULL OR n.id IN $among) "
+            f"WITH DISTINCT s, n, {_plain_name('n')} AS name ORDER BY name, n.id "
+            "WITH s, collect({id: n.id, name: name, provider: n.provider})[..$limit] AS linked "
+            "UNWIND linked AS l "
+            "RETURN s.id AS of, l.id AS id, l.name AS name, l.provider AS provider ORDER BY of, name, id;"
+        )
+        return {
+            "upstream": self._execute(
+                "MATCH (s:Service {org_id: $org_id})-[r:DEPENDS_ON]->(n:Service {org_id: $org_id}) "
+                + returning, params, timeout=ORG_READ_TIMEOUT_SECONDS),
+            "downstream": self._execute(
+                "MATCH (n:Service {org_id: $org_id})-[r:DEPENDS_ON]->(s:Service {org_id: $org_id}) "
+                + returning, params, timeout=ORG_READ_TIMEOUT_SECONDS),
+        }
+
+    # =========================================================================
     # Stale Service Management
     # =========================================================================
 
@@ -830,36 +970,47 @@ class MemgraphClient:
         )
         return deleted
 
-    def mark_stale_services(self, user_id, stale_days=7):
-        """Mark services not updated in N days as stale."""
-        query = """
-        MATCH (s:Service {user_id: $user_id})
-        WHERE s.updated_at < localDateTime() - duration({days: $days})
+    def mark_stale_services(self, stale_days=7):
+        """Mark every service not updated in N days as stale, whoever discovered it.
+
+        Not per user: a service is kept under the user whose discovery found
+        it, and that user can have left the org or stopped being the one
+        discovery runs as. Their services are then never found again, and are
+        marked here like any other. A service a person added by hand is never
+        found by discovery, so it is left alone here and in
+        ``delete_stale_services``.
+        """
+        query = f"""
+        MATCH (s:Service)
+        WHERE s.updated_at < localDateTime() - duration({{day: $days}}) AND {_NOT_BY_HAND}
         SET s.stale = true
         RETURN count(s) AS marked;
         """
-        results = self._execute(query, {"user_id": user_id, "days": stale_days})
+        results = self._execute(query, {"days": stale_days, "by_hand": HAND_ADDED_PROVIDER})
         return results[0]["marked"] if results else 0
 
-    def delete_stale_services(self, user_id, stale_days=30):
-        """Delete Service nodes already marked stale and not updated in stale_days.
+    def delete_stale_services(self, members, stale_days=30):
+        """Delete stale services, not updated in ``stale_days``, of someone no longer in their org.
 
-        Only deletes nodes where stale=true to avoid removing nodes that are
-        actively updated but happen to be old (e.g. long-lived services). Acts
-        as a safety net for nodes never cleaned up by a disconnect event.
+        ``members`` is every ``(user id, org id)`` there is now. A member's own
+        services stay however old: the tools and pages that read the map by
+        user show them. What is deleted is what no one can reach any more: the
+        services of a user who was removed or has moved to another org.
         """
-        query = """
-        MATCH (s:Service {user_id: $user_id, stale: true})
-        WHERE s.updated_at < localDateTime() - duration({days: $days})
+        query = f"""
+        MATCH (s:Service {{stale: true}})
+        WHERE s.updated_at < localDateTime() - duration({{day: $days}}) AND {_NOT_BY_HAND}
+          AND NOT (s.user_id + '|' + coalesce(s.org_id, '')) IN $members
         DETACH DELETE s
         RETURN count(s) AS deleted;
         """
-        results = self._execute(query, {"user_id": user_id, "days": stale_days})
+        owners = sorted({f"{user}|{org}" for user, org in members} | {f"{user}|" for user, _ in members})
+        if not owners:
+            # Nobody listed is a failed read, not an empty install: with no one to keep, all would go
+            return 0
+        results = self._execute(query, {"days": stale_days, "by_hand": HAND_ADDED_PROVIDER, "members": owners})
         deleted = results[0]["deleted"] if results else 0
-        logger.info(
-            "[MemgraphClient] Deleted %d stale Service nodes (>%dd) for user=%s",
-            deleted, stale_days, sanitize(user_id),
-        )
+        logger.info("[MemgraphClient] Deleted %d stale Service nodes (>%dd)", deleted, stale_days)
         return deleted
 
     # =========================================================================

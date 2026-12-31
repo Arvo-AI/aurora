@@ -7,6 +7,8 @@ org can't leak across tenants).
 
 from unittest.mock import MagicMock
 
+import contextlib
+
 import pytest
 
 from utils.auth import enforcer as enforcer_module
@@ -25,6 +27,7 @@ def fake_enforcer(monkeypatch):
     fake.get_roles_for_user_in_domain.return_value = []
     monkeypatch.setattr(enforcer_module, "get_enforcer", lambda: fake)
     monkeypatch.setattr(enforcer_module, "get_redis_client", lambda: None)
+    monkeypatch.setattr(enforcer_module, "_role_write_lock", lambda *_: contextlib.nullcontext())
     return fake
 
 
@@ -134,24 +137,100 @@ class TestRoleReplacement:
 
 
 class TestPolicyPersistence:
-    """``save_policy`` + ``load_policy`` run on every assign call."""
+    """Each change is written as it is made; the whole table is never rewritten.
 
-    def test_save_and_load_invoked_after_role_replacement(self, fake_enforcer):
+    ``save_policy`` deletes every rule and writes this worker's copy back, so
+    two workers assigning roles at once would erase one of them.
+    """
+
+    def test_a_role_change_reloads_but_does_not_rewrite_the_policy(self, fake_enforcer):
         fake_enforcer.get_roles_for_user_in_domain.return_value = ["editor"]
 
         assign_role_to_user("u-1", "viewer", "org-7")
 
-        fake_enforcer.save_policy.assert_called_once()
+        fake_enforcer.save_policy.assert_not_called()
         fake_enforcer.load_policy.assert_called_once()
 
-    def test_save_and_load_invoked_even_when_assignment_is_noop(self, fake_enforcer):
-        """Idempotent re-assigns still flush: another worker may have written."""
-        fake_enforcer.get_roles_for_user_in_domain.return_value = ["viewer"]
+    def test_removing_and_revoking_do_not_rewrite_the_policy(self, fake_enforcer):
+        fake_enforcer.get_roles_for_user_in_domain.return_value = []
+
+        enforcer_module.remove_role_from_user("u-1", "viewer", "org-7")
+        assert enforcer_module.revoke_role_from_user("u-1", "admin", "org-7") == "viewer"
+
+        fake_enforcer.save_policy.assert_not_called()
+        fake_enforcer.add_grouping_policy.assert_called_once_with("u-1", "viewer", "org-7")
+
+    def test_a_change_starts_from_the_stored_policy_and_leaves_the_copy_stale(self, fake_enforcer, monkeypatch):
+        """Another worker's change may be missing from this copy before and after."""
+        monkeypatch.setattr(enforcer_module, "_cached_version", "7")
 
         assign_role_to_user("u-1", "viewer", "org-7")
 
-        fake_enforcer.save_policy.assert_called_once()
         fake_enforcer.load_policy.assert_called_once()
+        assert enforcer_module._cached_version is None
+
+    def test_a_write_that_fails_does_not_leave_its_change_in_the_copy(self, fake_enforcer, monkeypatch):
+        """Casbin changes its copy before the row is written; a retry must not trust it."""
+        monkeypatch.setattr(enforcer_module, "_cached_version", "7")
+        fake_enforcer.add_grouping_policy.side_effect = RuntimeError("database down")
+
+        with pytest.raises(RuntimeError):
+            assign_role_to_user("u-1", "viewer", "org-7")
+
+        assert enforcer_module._cached_version is None
+
+    def test_one_members_change_at_a_time(self, fake_enforcer, monkeypatch):
+        held = []
+
+        @contextlib.contextmanager
+        def lock(user_id, org_id):
+            held.append((user_id, org_id))
+            yield
+
+        monkeypatch.setattr(enforcer_module, "_role_write_lock", lock)
+        assign_role_to_user("u-1", "viewer", "org-7")
+        enforcer_module.remove_role_from_user("u-2", "viewer", "org-7")
+        assert held == [("u-1", "org-7"), ("u-2", "org-7")]
+
+    def test_the_lock_between_workers_takes_no_connection_from_the_request_pool(self, monkeypatch):
+        # Callers hold a pooled connection already; a second one each emptied the pool.
+        engine = MagicMock(name="engine")
+        monkeypatch.setattr(enforcer_module, "_engine", engine)
+        pool = MagicMock(name="db_pool")
+        monkeypatch.setattr("utils.db.connection_pool.db_pool", pool)
+        with enforcer_module._role_write_lock("u-1", "org-7"):
+            locked = engine.connect.return_value.__enter__.return_value
+            sql, params = locked.exec_driver_sql.call_args.args
+            assert "pg_advisory_xact_lock" in sql
+            assert params == ("aurora.role:org-7:u-1",)
+            locked.rollback.assert_not_called()
+            # By now, and committed on a connection of its own, the member's
+            # duplicated role rows are gone: the caller loads the policy next.
+            cleanup = engine.begin.return_value.__enter__.return_value
+            cleanup.exec_driver_sql.assert_called_once_with(
+                enforcer_module._DROP_DUPLICATE_ROLES, ("u-1", "org-7"))
+            engine.begin.return_value.__exit__.assert_called_once()
+        locked.rollback.assert_called_once()
+        pool.get_admin_connection.assert_not_called()
+
+    def test_a_forked_worker_starts_without_the_parents_connections(self, monkeypatch):
+        # Built before the server forks: a connection opened by then would be one socket in every worker.
+        monkeypatch.setattr(enforcer_module, "_enforcer", None)
+        monkeypatch.setattr(enforcer_module, "_engine", None)
+        fake = MagicMock(name="casbin_enforcer")
+        fake.get_policy.return_value = []
+        monkeypatch.setattr(enforcer_module.casbin, "Enforcer", MagicMock(return_value=fake))
+        monkeypatch.setattr(enforcer_module, "Adapter", MagicMock())
+        engine = MagicMock(name="engine")
+        monkeypatch.setattr(enforcer_module, "create_engine", MagicMock(return_value=engine))
+        hooks = []
+        monkeypatch.setattr(enforcer_module.os, "register_at_fork", lambda **hook: hooks.append(hook))
+
+        enforcer_module.get_enforcer()
+
+        (hook,) = hooks
+        hook["after_in_child"]()
+        engine.dispose.assert_called_once_with(close=False)
 
 
 # ---------------------------------------------------------------------------

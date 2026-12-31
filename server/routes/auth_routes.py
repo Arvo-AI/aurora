@@ -16,6 +16,7 @@ from utils.db.connection_pool import db_pool
 from utils.auth.rbac_decorators import require_auth_only
 from utils.auth import normalize_email
 from utils.auth.saml_sso import org_requires_sso
+from utils.auth.scim_tokens import FORGET_NAMES
 from utils.log_sanitizer import sanitize
 from utils.auth import login_attempts
 from utils.web.limiter_ext import (get_login_address, get_login_ip_key, get_public_auth_rate_limit_key, limiter,
@@ -227,7 +228,10 @@ def send_password_reset_email(user_id: str, email: str) -> bool:
             "WHERE id = %s AND ("
             "  password_reset_code_expires_at IS NULL "
             "  OR password_reset_code_expires_at <= %s"
-            ")",
+            ")"
+            # Still at the address the code is mailed to: an identity
+            # provider can change it between the lookup and this.
+            " AND email = %s",
             (
                 code_hash,
                 expires,
@@ -235,6 +239,7 @@ def send_password_reset_email(user_id: str, email: str) -> bool:
                 budget_lapsed_before,
                 user_id,
                 claimable_if_expires_by,
+                email,
             ),
         )
         # Lost the race, or still inside the cooldown — don't mail a code we
@@ -492,8 +497,9 @@ def setup_org(user_id):
                 org_row = cursor.fetchone()
                 org_id, org_display_name = org_row[0], org_row[1]
 
+                # The names an identity provider used belong to the organization left behind.
                 cursor.execute(
-                    "UPDATE users SET org_id = %s, role = 'admin' WHERE id = %s",
+                    f"UPDATE users SET org_id = %s, role = 'admin', {FORGET_NAMES} WHERE id = %s",
                     (org_id, user_id)
                 )
 
@@ -510,6 +516,9 @@ def setup_org(user_id):
                     backfill_user_org_data(cursor, user_id, org_id)
 
                 conn.commit()
+                # After the commit: a lookup made before it would remember the old organization again.
+                from utils.auth.stateless_auth import forget_org
+                forget_org(user_id)
 
                 try:
                     from utils.auth.enforcer import assign_role_to_user

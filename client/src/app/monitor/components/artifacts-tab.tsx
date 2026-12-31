@@ -13,6 +13,7 @@ import { FilterBar } from '@/components/page/PageShell';
 import { FilterPills, List, ListHeader, ListSearch, LIST_ROW, LIST_ROW_HOVER, RowText, SortHeader } from '@/components/ui/list';
 import { Tag, type Tone } from '@/components/ui/tag';
 import { sortRows, useTableSort } from '@/hooks/useTableSort';
+import { PersonalMemoryCard } from '@/components/PersonalMemoryCard';
 import { useCanEditMemory } from '@/hooks/useCanEditMemory';
 import { useMemoryUpload } from '@/hooks/useMemoryUpload';
 import { useUrlParam } from '@/hooks/useUrlParam';
@@ -161,7 +162,12 @@ export default function ArtifactsTab() {
   // No data + an error: show an explicit failure (and withhold the create flow,
   // whose overwrite guard would be unsafe without the real title list).
   if (loadFailed) {
-    return <EmptyState icon={BookOpen} message="Couldn't load memory" hint="Something went wrong fetching it. Refresh to try again." />;
+    return (
+      <div className="space-y-6">
+        <PersonalMemoryCard />
+        <EmptyState icon={BookOpen} message="Couldn't load memory" hint="Something went wrong fetching it. Refresh to try again." />
+      </div>
+    );
   }
 
   // One row per record, joined by id. A record only one of the two lists returns is still shown.
@@ -216,12 +222,17 @@ export default function ArtifactsTab() {
 
   return (
     <div>
+      {/* A person's own notes, above the organization's memory: the two are separate stores. */}
+      <div className="mb-6">
+        <PersonalMemoryCard />
+      </div>
+      <h2 className="mb-2 text-sm font-medium text-zinc-400">Organization memory</h2>
       <FilterBar
         filtered={filtered} onClear={clearFilters}
         end={
           <>
             {all.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search memory" />}
-            {/* The same upload as Settings → Memory, for the people that page lets edit memory. */}
+            {/* For the people who may edit the organization's memory. */}
             {canEdit && (
               <>
                 <input {...upload.inputProps} aria-label="Upload files to memory" />

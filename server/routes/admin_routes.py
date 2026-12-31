@@ -13,9 +13,9 @@ from flask import Blueprint, request, jsonify
 import uuid as _uuid
 from datetime import datetime, timedelta, timezone
 
-from services.actions.ownership import reassign_actions_to_admin
-from services.connectors.ownership import reassign_connectors_to_admin
 from services.laptop import store as laptop_store
+from services.member_removal import LAST_ADMIN, MemberRemovalRefused, remove_org_member
+from services.member_roles import LastAdmin, change_member_role
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.enforcer import (
     assign_role_to_user,
@@ -23,11 +23,9 @@ from utils.auth.enforcer import (
     get_user_roles_in_org,
     increment_policy_version,
     reload_if_stale,
-    remove_role_from_user,
     revoke_role_from_user,
 )
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
-from utils.auth.service_tokens import revoke_member_mcp_tokens
 from utils.db.db_utils import connect_to_db_as_user
 from utils.log_sanitizer import sanitize
 
@@ -265,6 +263,19 @@ def get_user_roles(user_id, target_user_id):
     return jsonify({"user_id": target_user_id, "roles": roles}), 200
 
 
+_NOT_IN_ORG = "Target user not found in this organization"
+_LAST_ADMIN = "An organization needs at least one admin. Make someone else an admin first."
+
+
+def _set_role_column(user_id: str, target_user_id: str, role: str) -> None:
+    """The role column of a user who is in no organization."""
+    with connect_to_db_as_user() as conn:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, log_prefix=_LOG_PREFIX)
+            cur.execute("UPDATE users SET role = %s WHERE id = %s AND org_id IS NULL", (role, target_user_id))
+        conn.commit()
+
+
 @admin_bp.route("/users/<target_user_id>/roles", methods=["POST"])
 @require_permission("users", "manage")
 def assign_role(user_id, target_user_id):
@@ -286,12 +297,21 @@ def assign_role(user_id, target_user_id):
             # No RLS needed — users not RLS-protected
             cur.execute("SELECT 1 FROM users WHERE id = %s AND org_id IS NOT DISTINCT FROM %s", (target_user_id, org_id))
             if not cur.fetchone():
-                return jsonify({"error": "Target user not found in this organization"}), 404
+                return jsonify({"error": _NOT_IN_ORG}), 404
     finally:
         conn.close()
 
     if org_id:
-        assign_role_to_user(target_user_id, role, org_id)
+        # Both stores change together, with the member's row locked.
+        try:
+            changed = change_member_role(
+                org_id, target_user_id,
+                lambda: assign_role_to_user(target_user_id, role, org_id) or role,
+                keeps_admin=role == "admin")
+        except LastAdmin:
+            return jsonify({"error": _LAST_ADMIN}), 409
+        if changed is None:
+            return jsonify({"error": _NOT_IN_ORG}), 404
     else:
         reload_if_stale()
         enforcer = get_enforcer()
@@ -301,16 +321,7 @@ def assign_role(user_id, target_user_id):
         enforcer.add_grouping_policy(target_user_id, role)
         enforcer.save_policy()
         increment_policy_version()
-
-    # Keep the convenience column in sync
-    conn = connect_to_db_as_user()
-    try:
-        with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, log_prefix=_LOG_PREFIX)
-            cur.execute("UPDATE users SET role = %s WHERE id = %s AND org_id IS NOT DISTINCT FROM %s", (role, target_user_id, org_id))
-        conn.commit()
-    finally:
-        conn.close()
+        _set_role_column(user_id, target_user_id, role)
 
     # A role that cannot connect a laptop keeps none.
     laptop_store.revoke_if_demoted(target_user_id, org_id)
@@ -336,12 +347,19 @@ def revoke_role(user_id, target_user_id, role):
             # No RLS needed — users not RLS-protected
             cur.execute("SELECT 1 FROM users WHERE id = %s AND org_id IS NOT DISTINCT FROM %s", (target_user_id, org_id))
             if not cur.fetchone():
-                return jsonify({"error": "Target user not found in this organization"}), 404
+                return jsonify({"error": _NOT_IN_ORG}), 404
     finally:
         conn.close()
 
     if org_id:
-        fallback_role = revoke_role_from_user(target_user_id, role, org_id)
+        try:
+            fallback_role = change_member_role(
+                org_id, target_user_id, lambda: revoke_role_from_user(target_user_id, role, org_id),
+                keeps_admin=role != "admin")
+        except LastAdmin:
+            return jsonify({"error": _LAST_ADMIN}), 409
+        if fallback_role is None:
+            return jsonify({"error": _NOT_IN_ORG}), 404
     else:
         reload_if_stale()
         enforcer = get_enforcer()
@@ -352,15 +370,7 @@ def revoke_role(user_id, target_user_id, role):
         enforcer.save_policy()
         increment_policy_version()
         fallback_role = (enforcer.get_roles_for_user(target_user_id) or ["viewer"])[0]
-
-    conn = connect_to_db_as_user()
-    try:
-        with conn.cursor() as cur:
-            set_rls_context(cur, conn, user_id, log_prefix=_LOG_PREFIX)
-            cur.execute("UPDATE users SET role = %s WHERE id = %s AND org_id IS NOT DISTINCT FROM %s", (fallback_role, target_user_id, org_id))
-        conn.commit()
-    finally:
-        conn.close()
+        _set_role_column(user_id, target_user_id, fallback_role)
 
     # A role that cannot connect a laptop keeps none.
     laptop_store.revoke_if_demoted(target_user_id, org_id)
@@ -371,6 +381,37 @@ def revoke_role(user_id, target_user_id, role):
     return jsonify({"user_id": target_user_id, "role": fallback_role}), 200
 
 
+def _delete_user_without_org(user_id: str, target_user_id: str):
+    """Delete an account that is in no organization. Returns its email, or None when there is none."""
+    conn = connect_to_db_as_user()
+    try:
+        with conn.cursor() as cur:
+            set_rls_context(cur, conn, user_id, log_prefix=_LOG_PREFIX)
+            cur.execute("SELECT email FROM users WHERE id = %s AND org_id IS NULL", (target_user_id,))
+            target = cur.fetchone()
+            if not target:
+                return None
+            cur.execute("DELETE FROM org_invitations WHERE invited_by = %s", (target_user_id,))
+            cur.execute("UPDATE organizations SET created_by = NULL WHERE created_by = %s", (target_user_id,))
+            for tbl in ("user_manual_vms", "user_preferences", "rca_notification_emails", "rca_notification_phones"):
+                cur.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
+            cur.execute("DELETE FROM users WHERE id = %s AND org_id IS NULL", (target_user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    try:
+        reload_if_stale()
+        enforcer = get_enforcer()
+        for r in enforcer.get_roles_for_user(target_user_id):
+            enforcer.remove_grouping_policy(target_user_id, r)
+        enforcer.save_policy()
+        increment_policy_version()
+    except Exception as casbin_err:
+        logger.warning("Failed to clean up Casbin policies for deleted user %s: %s",
+                       sanitize(target_user_id), casbin_err)
+    return target[0]
+
+
 @admin_bp.route("/users/<target_user_id>", methods=["DELETE"])
 @require_permission("users", "manage")
 def delete_user(user_id, target_user_id):
@@ -379,66 +420,18 @@ def delete_user(user_id, target_user_id):
         return jsonify({"error": "Cannot delete your own account"}), 400
 
     org_id = get_org_id_from_request()
-    conn = connect_to_db_as_user()
-    try:
-        with conn.cursor() as cur:
-            # Pin RLS to the request org. The header can differ from users.org_id,
-            # and reassignment filters on that same org_id.
-            set_rls_context(cur, conn, user_id, org_id=org_id, log_prefix=_LOG_PREFIX)
-
-            cur.execute(
-                "SELECT id, email FROM users WHERE id = %s AND org_id IS NOT DISTINCT FROM %s",
-                (target_user_id, org_id),
-            )
-            target = cur.fetchone()
-            if not target:
-                return jsonify({"error": "User not found in this organization"}), 404
-
-            target_email = target[1]
-
-            # Actions run as created_by; connectors are the org's credentials.
-            # Move both before the user row disappears.
-            if org_id:
-                reassign_actions_to_admin(cur, org_id, target_user_id)
-                reassign_connectors_to_admin(cur, org_id, target_user_id)
-                # Their laptops are their own logins: they do not pass to an admin.
-                laptop_store.revoke_user_installs(cur, org_id, target_user_id)
-                revoke_member_mcp_tokens(cur, target_user_id, org_id)
-
-            # Clear FK references and user-scoped data. Connector rows are
-            # reassigned above — deleting them would drop the org's credentials.
-            cur.execute("DELETE FROM org_invitations WHERE invited_by = %s", (target_user_id,))
-            cur.execute("UPDATE organizations SET created_by = NULL WHERE created_by = %s", (target_user_id,))
-            for tbl in (
-                "user_manual_vms",
-                "user_preferences", "rca_notification_emails", "rca_notification_phones",
-            ):
-                cur.execute(f"DELETE FROM {tbl} WHERE user_id = %s", (target_user_id,))
-
-            cur.execute(
-                "DELETE FROM users WHERE id = %s AND org_id IS NOT DISTINCT FROM %s",
-                (target_user_id, org_id),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-    try:
-        if org_id:
-            roles = get_user_roles_in_org(target_user_id, org_id)
-            for r in roles:
-                remove_role_from_user(target_user_id, r, org_id)
-        else:
-            reload_if_stale()
-            enforcer = get_enforcer()
-            roles = enforcer.get_roles_for_user(target_user_id)
-            for r in roles:
-                enforcer.remove_grouping_policy(target_user_id, r)
-            enforcer.save_policy()
-            increment_policy_version()
-    except Exception as casbin_err:
-        logger.warning("Failed to clean up Casbin policies for deleted user %s: %s",
-                        target_user_id, casbin_err)
+    if org_id:
+        # The one removal every caller shares: the members screen and SCIM too.
+        try:
+            target_email = remove_org_member(org_id, target_user_id)
+        except MemberRemovalRefused as refused:
+            if refused.code == LAST_ADMIN:
+                return jsonify({"error": _LAST_ADMIN}), 409
+            target_email = None
+    else:
+        target_email = _delete_user_without_org(user_id, target_user_id)
+    if target_email is None:
+        return jsonify({"error": "User not found in this organization"}), 404
 
     logger.info("Admin %s deleted user %s (%s)", sanitize(user_id), sanitize(target_user_id), sanitize(target_email))
     record_audit_event(org_id or "", user_id, "delete_user", "user", target_user_id, {"email": target_email}, request)
