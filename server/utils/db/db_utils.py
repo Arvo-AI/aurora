@@ -912,6 +912,11 @@ def initialize_tables():
                          ADD COLUMN IF NOT EXISTS slack_rca_update JSONB;
                      CREATE INDEX IF NOT EXISTS idx_incidents_slack_rca_update_due
                          ON incidents(org_id, slack_rca_update_due) WHERE slack_rca_update_due IS NOT NULL;
+                     -- Who was told right away, and when the next message is due (person_alerts.py).
+                     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS person_alert JSONB,
+                         ADD COLUMN IF NOT EXISTS person_alert_due TIMESTAMPTZ;
+                     CREATE INDEX IF NOT EXISTS idx_incidents_person_alert_due
+                         ON incidents(org_id, person_alert_due) WHERE person_alert_due IS NOT NULL;
                      CREATE INDEX IF NOT EXISTS idx_incidents_user_id ON incidents(user_id, started_at DESC);
                      CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                      CREATE INDEX IF NOT EXISTS idx_incidents_source ON incidents(source_type, source_alert_id);
@@ -3033,6 +3038,16 @@ def initialize_tables():
             except Exception as e:
                 conn.rollback()
                 logging.warning(f"Migration for organizations.plan_tier: {e}")
+
+            # Migration: the starting value of the alert_most_likely_person switch, off for
+            # the organizations that were here before it and on for every one after.
+            try:
+                cursor.execute("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS alerts_people BOOLEAN DEFAULT FALSE;")
+                cursor.execute("ALTER TABLE organizations ALTER COLUMN alerts_people SET DEFAULT TRUE;")
+                conn.commit()
+            except Exception as e:
+                conn.rollback()
+                logging.warning(f"Migration for organizations.alerts_people: {e}")
 
             # Migration: ensure incident_alerts.user_id exists and is backfilled
             try:

@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 PAGERDUTY_AUTH_URL = "https://app.pagerduty.com/oauth/authorize"
 PAGERDUTY_TOKEN_URL = "https://app.pagerduty.com/oauth/token"
 # Aurora reads incidents and services and writes incident notes (RCA results);
-# it does not create, acknowledge, or resolve incidents. incidents.write must be
+# it acknowledges, snoozes or resolves one only after a person says yes. incidents.write must be
 # registered on the PagerDuty OAuth app: an unregistered scope is silently
 # dropped and PagerDuty issues an openid-only token.
 DEFAULT_SCOPES = "openid users.read incidents.read incidents.write services.read"

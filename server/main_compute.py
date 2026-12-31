@@ -22,6 +22,7 @@ import secrets
 from flask import Flask, request, jsonify
 from utils.auth.internal_key import require_internal_secret
 from utils.auth.internal_service import bind_request_organization, check_internal_service_secret
+from utils.auth.rbac_decorators import require_auth_only
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 from utils.db.db_utils import ensure_database_exists, initialize_tables
@@ -347,11 +348,20 @@ def enforce_mcp_connector_access():
     user_id = request.headers.get("X-User-ID")
     if not user_id:
         return None
-    denial = mcp_access.denial_for(
+    denial = request.url_rule and mcp_access.route_refusal(
+        app.view_functions[request.endpoint], request.method, request.url_rule.rule, request.headers
+    ) or mcp_access.denial_for(
         user_id, request.path, mcp_access.is_read_only(request.headers)
     )
+    may_i = request.headers.get("X-Aurora-May-I")  # asked before a person is asked for a YES
+    if may_i and not denial and request.url_rule:
+        from utils.web.operations import in_words, may_run
+        denial = None if may_run(app.view_functions[request.endpoint], user_id) else "Their role does not allow this."
     if denial:
         return jsonify({"error": denial}), 403
+    if may_i and request.url_rule:
+        return jsonify({"does": in_words(app.view_functions[request.endpoint], request.url_rule.rule, request.method),
+                        "to_one": bool(request.view_args)})
     return None
 
 
@@ -799,17 +809,19 @@ def handle_internal_error(error):
 
 
 @app.route('/api/routes', methods=['GET'])
-def list_api_routes():
-    """Auto-generated catalog of all API endpoints (used by MCP server)."""
-    if not request.headers.get("X-User-ID"):
-        return jsonify({"error": "Unauthorized"}), 401
-    routes = []
-    for rule in app.url_map.iter_rules():
-        methods = sorted(rule.methods - {'HEAD', 'OPTIONS'})
-        if methods:
-            routes.append({'path': rule.rule, 'methods': methods})
-    routes.sort(key=lambda r: r['path'])
-    return jsonify(routes)
+@require_auth_only
+def list_api_routes(user_id):
+    """Find an Aurora operation by what it does, among those the caller may run."""
+    from utils.web.operations import find_operations
+    limit = min(request.args.get("limit", 10, type=int), 1000)
+    return jsonify({"operations": find_operations(app, user_id, request.args.get("q", ""), limit)})
+
+@app.after_request
+def name_the_operation(response):
+    """Tell the MCP server which route a token's call reached, for the token's activity list."""
+    if request.url_rule and request.headers.get("X-Aurora-Client"):
+        response.headers["X-Aurora-Operation"] = f"{request.method} {request.url_rule.rule}"
+    return response
 
 # ============================================================================
 # Main Application Runner

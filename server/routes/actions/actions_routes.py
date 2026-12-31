@@ -1,7 +1,7 @@
 """CRUD + trigger routes for Aurora Actions."""
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
 from utils.db.connection_pool import db_pool
@@ -9,8 +9,8 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
 from services.actions.monitor_verdict import (
-    MONITOR_MODE, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions, notify_maker,
-    verdict_from_messages,
+    MAX_MUTE_HOURS, MONITOR_MODE, MUTED_UNTIL, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions,
+    muted_until, notify_maker, verdict_from_messages,
 )
 from services.actions import monitor_checks
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
@@ -65,6 +65,9 @@ def _schedule_config(tc, interval):
         config["monitor"] = True
         if notify_maker(tc):
             config[NOTIFY_MAKER] = notify_maker(tc)
+        if muted_until(tc):
+            latest = datetime.now(timezone.utc) + timedelta(hours=MAX_MUTE_HOURS)
+            config[MUTED_UNTIL] = min(muted_until(tc), latest).isoformat()
     return config
 
 
@@ -96,7 +99,7 @@ def _keep_saved_mark(tc, saved):
     kept = {key: value for key, value in tc.items() if key != "monitor"}
     if mark:
         kept["monitor"] = True
-        for key in ("interval_seconds", NOTIFY_MAKER):
+        for key in ("interval_seconds", NOTIFY_MAKER, MUTED_UNTIL):
             if key not in kept and key in saved:
                 kept[key] = saved[key]
     return kept
@@ -360,6 +363,7 @@ def list_actions(user_id):
 @actions_bp.route("", methods=["POST"])
 @require_permission("actions", "write")
 def create_action(user_id):
+    """Make an action, or an alert on a service (a monitor: on_schedule, trigger_config.monitor true, instructions say what must work)."""
     body = request.get_json(silent=True) or {}
 
     name = (body.get("name") or "").strip()
@@ -478,11 +482,15 @@ def _get_action_response(action_id):
 @actions_bp.route("/<action_id>", methods=["PUT"])
 @require_permission("actions", "write")
 def update_action(user_id, action_id):
+    """Rename or change an action or a monitor (a monitor is an action), or turn one on or off."""
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}
 
     if "trigger_config" in body:
+        sent = body["trigger_config"]
+        if isinstance(sent, dict) and sent.get(MUTED_UNTIL) and not muted_until(sent):
+            return jsonify({"error": "muted_until must be a date and time, like 2027-01-31T17:00:00Z."}), 400
         saved = _saved_trigger_config(action_id)
         if saved is None:
             return jsonify({"error": _ERR_NOT_FOUND}), 404
@@ -577,6 +585,7 @@ def restore_default(user_id, action_id):
 @actions_bp.route("/<action_id>/trigger", methods=["POST"])
 @require_permission("actions", "write")
 def trigger_action(user_id, action_id):
+    """Run an action now."""
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Alerts Aurora manages (`MONITORING_VERSION=actions`). Ask for one in chat,
+  Slack, a text, the API or MCP, and Aurora makes a monitor for that service.
+  Editors and admins can also change, mute (7 days at most), acknowledge or
+  close alerts from web chat or by text, Aurora's own and those in Datadog and
+  PagerDuty; each change shows what it will do and waits for a yes. Changing
+  Datadog alerts needs two more permissions on its application key:
+  `monitors_downtime` and `monitors_write`. Where Aurora tells the most likely
+  person about an alert, a Datadog recovery also resolves its incident.
 - Redis connector, for Redis and Valkey wherever they run (Amazon ElastiCache
   and MemoryDB, Azure Cache for Redis, Azure Managed Redis, self-hosted). Add
   instances by host and port and sign in with a password (and optional user
@@ -21,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a team.
 - AWS read-only role: `elasticache:Describe*`/`List*` and
   `memorydb:Describe*`/`List*`, so Aurora can find an instance's endpoint.
+- Use all of Aurora from a text message, an MCP client, plain HTTP or the CLI,
+  with the role you have in the web app. MCP's `search_tools` also finds the web
+  app's routes and `call_tool` runs them; `read_tool` does the same for reads
+  only. The same token works over HTTP at `/v1`, and in the new `aurora ask` and
+  `aurora api` commands. A change asked for by text is not made at once: Aurora
+  texts back exactly what it will run and runs it once on a YES within 10
+  minutes, or on the exact name for something that deletes. What only
+  an admin may change (members, roles, teams, connector access, the command
+  policy, organization settings, single sign-on) and making tokens stay in the
+  web app, and a step that carries a secret is refused over MCP and text.
 
 ### Fixed
 - Texting Aurora: a question by text is answered as in the web chat. It used to
@@ -31,8 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked.
 - Texting Aurora: several texts in a row get one answer, and so does everything
   that waited while Aurora was working. The first text that has to wait is told
-  so. A conversation lasts until four hours pass without a text (was 30
-  minutes).
+  so. A conversation lasts until two hours pass without a text, as in a Slack
+  DM (was 30 minutes).
+- Texting Aurora: a text conversation works like one in Slack. The answer is
+  sent as soon as it is written, and a question that takes longer than 45
+  seconds gets one "Still looking into it." (with typing dots in iMessage).
+  Aurora knows who is texting, uses their personal memory and saves to it when
+  asked, and takes the question after an alert text to be about that alert.
 - Texting Aurora: answers keep their line breaks and are no longer cut at 480
   characters, or on the number of the next list item. The limit is 1,600, and
   an answer that is cut links to its chat. Names like `orders_db` and

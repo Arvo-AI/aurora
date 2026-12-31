@@ -78,9 +78,11 @@ spec:
           {{- range list "/mcp" "/mcp/" }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- end }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/v1" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- end }}
           {{- else }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" "/mcp" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/v1" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" "/" "kind" "Prefix" "service" "server" "port" 5080) | nindent 10 }}
           {{- end }}
     # WebSocket/Chatbot: ws.aurora.example.com
@@ -99,6 +101,7 @@ spec:
       http:
         paths:
           {{- if $restrict }}
+          {{- include "aurora.publicServicePath" (dict "root" $ "path" "/v1" "kind" "Prefix" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- range list "/mcp" "/mcp/" }}
           {{- include "aurora.publicServicePath" (dict "root" $ "path" . "kind" "Exact" "service" "mcp" "port" 8811) | nindent 10 }}
           {{- end }}

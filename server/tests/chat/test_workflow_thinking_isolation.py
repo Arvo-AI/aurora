@@ -8,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
 from chat.backend.agent.utils.message_content import extract_text_from_content
 
@@ -255,3 +255,10 @@ def test_a_personal_result_under_another_tools_call_is_withheld(workflow):
     assert "Short answers" not in str(outputs)
     assert ["withheld" in output for output in outputs] == [True, True, False]
     assert outputs[2] == "namespaces"
+
+
+def test_the_same_answer_to_a_new_question_by_text_is_kept(workflow):
+    workflow._trigger_metadata = {"source": "text"}
+    chat = [HumanMessage("still ok?", id="h1"), AIMessage("Yes.", id="a1"),
+            HumanMessage("still ok?", id="h2"), AIMessage("Yes.", id="a2")]
+    assert workflow._deduplicate_messages(chat) == chat

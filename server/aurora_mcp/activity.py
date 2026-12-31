@@ -25,7 +25,7 @@ logger = logging.getLogger("aurora.mcp.activity")
 # LIMITED: the token was over its call limit. At most one such row a minute per
 # token, however many calls were turned away, so a flood leaves few rows.
 OK, ERROR, REFUSED, LIMITED = "ok", "error", "refused", "limited"
-DISPATCH_TOOL = "call_tool"
+DISPATCH_TOOLS = ("call_tool", "read_tool")
 # A name no tool has is caller text and could be anything: never stored.
 _UNKNOWN_TOOL = "(unknown tool)"
 
@@ -42,16 +42,25 @@ def mark_refused() -> None:
         holder["outcome"] = REFUSED
 
 
+def note_operation(response: Any) -> None:
+    """Record a plain Aurora route by the pattern Flask matched, never by the address the caller typed."""
+    holder = _outcome.get()
+    if holder is not None:
+        holder["operation"] = response.headers.get("X-Aurora-Operation", _UNKNOWN_TOOL)
+        if response.status_code >= 400:
+            holder["outcome"] = REFUSED if response.status_code in (401, 403) else ERROR
+
+
 def tool_label(name: str, arguments: Optional[Dict[str, Any]]) -> str:
     """The dispatch tool is a door to many tools: name the one it opened.
 
     ``name`` is a registered tool (the server records nothing else). Of the
     names the dispatcher is asked for, only one on its allowlist is stored.
     """
-    if name == DISPATCH_TOOL and isinstance(arguments, dict) and arguments.get("name") is not None:
+    if name in DISPATCH_TOOLS and isinstance(arguments, dict) and arguments.get("name") is not None:
         inner = arguments["name"]
         known = isinstance(inner, str) and find_dispatch_entry(inner) is not None
-        return f"{DISPATCH_TOOL}:{inner if known else _UNKNOWN_TOOL}"
+        return f"{name}:{inner if known else _UNKNOWN_TOOL}"
     return name
 
 
@@ -101,7 +110,7 @@ async def run_recorded(
         _outcome.reset(reset)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         try:
-            record(tool_label(name, arguments), holder["outcome"], elapsed_ms)
+            record(holder.get("operation") or tool_label(name, arguments), holder["outcome"], elapsed_ms)
         except Exception:
             logger.exception("could not record an MCP tool call")
 

@@ -1220,7 +1220,7 @@ ALLOWED_ACTIVE_TAB = {"thoughts", "chat"}
 @incidents_bp.route("/api/incidents/<incident_id>", methods=["PATCH"])
 @require_permission("incidents", "write")
 def update_incident(user_id, incident_id: str):
-
+    """Resolve, close or reopen an incident, or change its summary."""
     # Validate incident_id is a valid UUID
     if not is_valid_uuid(incident_id):
         return jsonify({"error": "Invalid incident ID format"}), 400

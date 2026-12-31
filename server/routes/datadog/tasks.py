@@ -9,8 +9,11 @@ from typing import Any, Dict, Optional
 
 from celery_config import celery_app
 from chat.background.rca_prompt_builder import build_rca_prompt
+from services.alert_sources.change import DATADOG_STATE
+from services.alert_sources.ingest import _notify, _run_resolved_actions
 from services.correlation.alert_correlator import AlertCorrelator
 from services.correlation import apply_correlation_outcome
+from utils.notifications import person_alerts
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +109,39 @@ def _extract_service(payload: Dict[str, Any]) -> str:
     return str(service)[:255] if service else "unknown"
 
 
+def _close_recovered(cursor, user_id: str, org_id: str, title: str, alert_id: Any, at: Optional[datetime]) -> list:
+    """Resolve the open incidents this recovery is about: the same title but for its state. Returns their ids.
+
+    Not one of another monitor with that name, one that fired after the recovery, or one that also
+    holds another alert, which may still be firing.
+    """
+    cursor.execute(
+        """WITH target AS (
+               SELECT i.id, i.status FROM incidents i
+               WHERE i.org_id = %(org)s AND i.source_type = 'datadog' AND i.status IN ('investigating', 'analyzed')
+                 AND (regexp_replace(i.alert_title, %(state)s, '[') = regexp_replace(%(title)s, %(state)s, '[')
+                      OR EXISTS (SELECT 1 FROM incident_alerts o WHERE o.incident_id = i.id AND o.source_type = 'datadog'
+                                 AND regexp_replace(o.alert_title, %(state)s, '[') = regexp_replace(%(title)s, %(state)s, '[')))
+                 AND COALESCE(i.alert_metadata->>'alertId' = %(alert)s, TRUE)
+                 AND COALESCE(COALESCE(i.alert_fired_at, i.started_at) <= %(at)s, TRUE)
+                 AND NOT EXISTS (SELECT 1 FROM incident_alerts o WHERE o.incident_id = i.id
+                                 AND (o.source_type <> 'datadog' OR regexp_replace(o.alert_title, %(state)s, '[')
+                                      <> regexp_replace(%(title)s, %(state)s, '['))
+                                 -- Another group of it that has recovered too is over.
+                                 AND NOT EXISTS (SELECT 1 FROM datadog_events e WHERE e.org_id = i.org_id AND o.source_type = 'datadog'
+                                     AND e.received_at > o.received_at AND e.event_title LIKE '[Recovered%%'
+                                     AND regexp_replace(e.event_title, %(state)s, '[') = regexp_replace(o.alert_title, %(state)s, '[')))
+               FOR UPDATE OF i), done AS (
+               UPDATE incidents SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+               FROM target WHERE incidents.id = target.id RETURNING incidents.id, target.status)
+           INSERT INTO incident_lifecycle_events (incident_id, user_id, org_id, event_type, previous_value, new_value)
+           SELECT id, %(user)s, %(org)s, 'resolved', status, 'resolved' FROM done RETURNING incident_id""",
+        {"org": org_id, "user": user_id, "title": title, "state": DATADOG_STATE,
+         "alert": str(alert_id) if alert_id else None, "at": at and at.replace(tzinfo=None)},
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
 @celery_app.task(
     bind=True, max_retries=3, default_retry_delay=30, name="datadog.process_event"
 )
@@ -180,6 +216,16 @@ def process_datadog_event(
                     return
 
                 logger.info("[DATADOG][WEBHOOK] Stored event for user %s", user_id)
+
+                # Nobody gets a second text about what is over.
+                if (event_title or "").startswith("[Recovered") and person_alerts.is_on(org_id):
+                    closed = _close_recovered(cursor, user_id, org_id, event_title, payload.get("alert_id"), alert_fired_at)
+                    conn.commit()
+                    for incident_id in closed:
+                        _notify(user_id, org_id, incident_id, "datadog")
+                    if closed:
+                        _run_resolved_actions(user_id, org_id, closed, "[DATADOG][WEBHOOK]")
+                    return
 
                 # Create incident record
                 severity = _extract_severity(payload)

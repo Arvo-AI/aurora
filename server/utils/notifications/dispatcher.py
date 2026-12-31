@@ -141,7 +141,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                            i.alert_metadata, i.pagerduty_note_id,
                            i.incidentio_update_id, i.source_alert_id, i.servicenow_note_id,
                            i.rca_unfinished_reason, i.rca_continuations,
-                           i.slack_incident_channel
+                           i.slack_incident_channel, i.alert_fired_at
                     FROM incidents i
                     LEFT JOIN incidents anchor ON anchor.id = i.recurrence_of_incident_id
                     JOIN grp ON grp.id = i.id
@@ -187,6 +187,7 @@ def _get_incident_data(incident_id: str, user_id: str) -> Optional[Dict[str, Any
                         'unfinished_reason': result[25],
                         'continuations': result[26] or 0,
                         'slack_incident_channel': result[27],
+                        'alert_fired_at': result[28],
                         'monitor': monitor,
                     }
         return None
@@ -450,7 +451,7 @@ def send_text_to_numbers(phones: List[str], body: str) -> int:
         # allowance and everyone after them got nothing.
         pool = ThreadPoolExecutor(max_workers=min(len(phones), _TEXT_WORKERS), thread_name_prefix="text-send")
         try:
-            sends = [pool.submit(text_service.send_text, phone, body) for phone in phones]
+            sends = [pool.submit(_send_notice, phone, body) for phone in phones]
             done, late = wait(sends, timeout=_TEXT_BATCH_SECONDS)
         finally:
             # Does not wait: a send still in flight finishes by itself, one not yet started is dropped.
@@ -465,6 +466,17 @@ def send_text_to_numbers(phones: List[str], body: str) -> int:
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
         return 0
+
+
+def _send_notice(phone: str, body: str) -> bool:
+    """Text one notice, and keep it for the question it may lead to."""
+    from utils.notifications import text_recipients, text_service
+
+    sent = text_service.send_text(phone, body)
+    owner = sent and text_recipients.find_sender(phone)
+    if owner:
+        text_recipients.remember(text_recipients.notice_key(owner, phone), body, 86400)
+    return sent
 
 
 def _text_recipients(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> List[str]:
@@ -628,6 +640,7 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     # and whether the finding laptops are told about is (see _hold_laptop_finding).
     text_parked = False
     laptop_parked = False
+    from utils.notifications import person_alerts
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -654,8 +667,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         # --- Text messages --- (a partial report is not a conclusion: no text for it)
         # With several people to choose between, the routing run at the end of
         # this function sends it, to the people the incident concerns.
+        # Not when the most likely person was told that it broke: they hear the cause below.
         if concluded and not refresh_only:
-            text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
+            text_parked = not person_alerts.has_alert(user_id, incident_id) and _text_incident(
+                org_id, 'investigation_completed_text', incident_data, choose=True)
             laptop_parked = _hold_laptop_finding(user_id, org_id, incident_id)
             if incident_data.get('monitor'):
                 # The person who set up the monitor, when it asks for that (monitor_notice.py).
@@ -763,6 +778,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             if laptop_parked and not routing:
                 _release_laptop_finding(user_id, incident_id)
 
+        # Last: it can take a while, and nothing above may wait for it.
+        if not refresh_only:
+            person_alerts.concluded(user_id, incident_data)
+
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_completed")
         # Whatever stopped this function, a text held for the routing run must still go out.
@@ -816,6 +835,7 @@ def _finish_continue_notice(user_id: str, incident_data: Dict[str, Any], failed:
 
 def notify_investigation_failed(user_id: str, incident_id: str, error_message: Optional[str] = None) -> None:
     """Send notifications for investigation failed event across all enabled channels."""
+    from utils.notifications import person_alerts
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -838,6 +858,8 @@ def notify_investigation_failed(user_id: str, incident_id: str, error_message: O
                 send_teams_investigation_failed_notification(user_id, incident_data, error_message=error_message)
             except Exception:
                 logger.exception("[Dispatcher] Teams failed notification failed")
+
+        person_alerts.concluded(user_id, incident_data, failed=True)
 
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_failed")

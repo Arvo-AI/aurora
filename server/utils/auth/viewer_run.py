@@ -151,8 +151,10 @@ def may_audit_chats(user_id: str, org_id: str) -> bool:
         return False
     try:
         from utils.auth.connector_access import pinned_roles
-        from utils.auth.enforcer import get_user_roles_in_org
+        from utils.auth.enforcer import get_user_roles_in_org, request_capped_to_viewer
 
+        if request_capped_to_viewer():
+            return False
         # A Slack guest runs under the connector owner's id; never let the
         # owner's role leak to the guest.
         if pinned_roles() is not None:

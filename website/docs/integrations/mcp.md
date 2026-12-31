@@ -60,7 +60,7 @@ Connect a new integration in the Aurora UI and the corresponding tool appears in
 
 ### Tier 3 — Long tail via search
 
-Specific endpoints are not in the upfront list. Discover them with `search_tools("query")` and call them with `call_tool("name", { args })`. The full set is governed by a hard-coded **allowlist** in `server/aurora_mcp/registry.py`. Notable reads reachable here (once the connector is connected):
+Specific endpoints are not in the upfront list. Discover them with `search_tools("query")` and call them with `call_tool("name", { args })`. The named ones are listed in `server/aurora_mcp/registry.py`. Notable ones reachable here (once the connector is connected):
 
 - **DORA / SRE metrics** — `metrics_mttr`, `metrics_mttd`, `metrics_change_failure_rate`, `metrics_incident_frequency`, …
 - **Postmortems** — `postmortem_list`, `postmortem_get_for_incident`, plus exports to Confluence/Jira/Notion
@@ -70,7 +70,22 @@ Specific endpoints are not in the upfront list. Discover them with `search_tools
 - **Action writes** — `action_create`, `action_update`, `action_delete`, `action_restore_default`, `action_trigger` (the action *reads* are first-class Tier-1 tools above)
 - **Logs / metrics, Jira, GitHub, Bitbucket, Notion, Confluence/SharePoint runbooks** — and more
 
-**Out of scope for MCP** (deliberately not in the allowlist): Terraform apply/destroy, kubectl mutations, raw shell exec, Cloudflare WAF/DNS writes. These remain in the agent's internal surface only.
+**Everything else** — `search_tools` also returns `operations`: every route of the web app that the token's owner may use, such as creating an action or retiring a monitor. `call_tool` runs one by its route. Commands on your infrastructure go through `chat_with_aurora` with `mode: "agent"`, under the organization's command policy.
+
+**Only from the web app:** every change that only an admin may make (members, roles, teams, connector access, the command policy, organization settings, single sign-on and SCIM), adding a phone number or laptop, and creating, rotating or extending tokens. A step that takes or returns a secret, such as connecting a tool, is refused over MCP, because the secret would pass through an AI model. Use the HTTP API or the CLI for it.
+
+## HTTP API
+
+The same token works over plain HTTP, on the same routes, at `/v1` on the API host:
+
+```bash
+curl -H "Authorization: Bearer $AURORA_API_KEY" "$AURORA_API_URL/v1/api/routes?q=new+memory"
+curl -H "Authorization: Bearer $AURORA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"category":"runbook","title":"Payments","content":"Restart the worker first."}' \
+  "$AURORA_API_URL/v1/api/memory/entries"
+```
+
+Requests and answers are JSON (an upload is `multipart/form-data`), and the limits, the activity list and the owner's role are the same as over MCP.
 
 ## Resources
 
@@ -129,9 +144,9 @@ When you generate a token you choose its access:
 | Access | What it can do |
 |---|---|
 | Your role (default) | Whatever its owner can do in Aurora |
-| Read-only | Only what a Viewer can do, whatever its owner's role: read incidents, findings, metrics and connected sources, but not trigger an RCA, run or edit actions, write to Jira or change memory |
+| Read-only | Only what a Viewer can do, whatever its owner's role: read incidents, findings, metrics and connected sources, but not change anything: no chat, RCA, action, setting, phone number or memory |
 
-Read-only is enforced by the Aurora API on every permission check, not by hiding tools from the client.
+Read-only is enforced by the Aurora API on every call, not by hiding tools from the client.
 
 ### Connector limits
 
@@ -252,9 +267,9 @@ The MCP server grants full platform access (under each user's own RBAC and RLS s
 - If you must expose it, use TLS and restrict access by IP or VPN
 :::
 
-### Allowlist (Tier 3 dispatch)
+### What a token can reach
 
-The set of tools reachable through `call_tool` is hard-coded in `server/aurora_mcp/registry.py`. Infra-write surfaces (Terraform apply, kubectl mutations, shell exec, Cloudflare WAF/DNS) are excluded by design and additionally protected by a startup assertion against banned name fragments. To audit, read `DISPATCH_ALLOWLIST` in that file — it's the single source of truth.
+A token reaches the routes of the web app that name a permission its owner has. What stays in the web app, and what is refused over MCP because it carries a secret, is listed in `server/utils/auth/mcp_access.py`. No tool runs a shell command directly: that goes through `chat_with_aurora`, under the organization's command policy.
 
 ### When to Use Ingress vs Port-Forward
 

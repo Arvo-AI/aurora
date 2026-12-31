@@ -21,6 +21,7 @@ import os
 import re
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import requests
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _API_BASE = "https://api.linqapp.com/api/partner/v3"
 _SEND_TIMEOUT_SECONDS = 10
+_TYPING_TIMEOUT_SECONDS = 3
 # Linq's webhooks follow the Standard Webhooks scheme: reject anything older.
 _SIGNATURE_TOLERANCE_SECONDS = 300
 _E164 = re.compile(r"^\+[1-9]\d{7,14}$")
@@ -110,6 +112,20 @@ def send_text(to: str, body: str) -> bool:
         logger.warning("[Text] Send to %s refused: HTTP %s", mask_phone(to), response.status_code)
         return False
     return True
+
+
+def show_typing(chat_id: str) -> None:
+    """The dots on the person's phone, for about 85 seconds. iMessage only, and a courtesy: never raises."""
+    token = os.getenv("LINQ_API_TOKEN")
+    if not token or not chat_id:
+        return
+    try:
+        requests.post(
+            "%s/chats/%s/typing" % (_API_BASE, quote(chat_id, safe="")),
+            headers={"Authorization": "Bearer " + token}, timeout=_TYPING_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as error:
+        logger.debug("[Text] Typing sign failed: %s", type(error).__name__)
 
 
 def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -> bool:
@@ -324,6 +340,40 @@ def short_plain(text: Any, limit: int) -> str:
     return _cut(_plain(text), limit)
 
 
+# Where a sentence can stop early and still be true, and the small words it must not stop on.
+_CLAUSE = re.compile(r"[,;](?= )| (?:so|but|because|since|which|where|while|after|when)(?= )| - ")
+_DANGLING = re.compile(r"(?: (?:an?|the|this|its|of|to|in|on|at|by|for|from|with|and|or|is|are|was|were|has|have|that|who))+$", re.IGNORECASE)
+
+
+def short_whole(text: Any, limit: int) -> str:
+    """*text* as plain words within *limit* characters that end as a sentence, so another can follow.
+
+    What stands in brackets goes first. Then it is cut after a sentence, else after a clause. Where neither fits, after a word,
+    and "..." shows it.
+    """
+    text = _plain(text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if not text or len(text + end) <= limit:
+        return text and text + end
+    text = re.sub(r" \([^()]*\)", "", text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if len(text + end) <= limit:
+        return text + end
+    head = text[:limit - 1]
+    stop = max((match.end() for match in _BREAK.finditer(text[:limit + 1]) if match.end() <= limit), default=0)
+    if stop > limit // 2:
+        return head[:stop].rstrip() if stop < limit else text[:stop]
+    stop = max((match.start() for match in _CLAUSE.finditer(head)), default=0)
+    if stop >= limit * 2 // 5:
+        return head[:stop].rstrip(" ,;:-") + "."
+    return _DANGLING.sub("", text[:limit - 3].rpartition(" ")[0] or text[:limit - 3]).rstrip(" ,;:-(") + "..."
+
+
+def root_cause(summary: Any) -> str:
+    """The report's root-cause paragraph, plain and whole."""
+    return _summary_body(summary)
+
+
 def short_cause(summary: Any, limit: int) -> str:
     """The report's root-cause paragraph, plain, within *limit* characters."""
     return _cut(_summary_body(summary), limit)
@@ -344,6 +394,11 @@ def investigation_completed_text(incident: Dict[str, Any]) -> str:
         _headline(incident).rstrip(".") + ".", _summary_body(incident.get("aurora_summary")),
         incident.get("incident_id"),
     )
+
+
+def alert_text(said: str, incident_id: Any = None) -> str:
+    """What Aurora tells one person about an incident (or several, with no id), with the link to it."""
+    return _assemble("Aurora: " + _plain(said), "", incident_id or "")
 
 
 def confirm_instruction(code: str) -> str:
@@ -368,6 +423,7 @@ UNKNOWN_SENDER_TEXT = (
 TEXTS_OFF_TEXT = "Aurora: texts to this number are off. Text START to turn them back on."
 TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
 STILL_WORKING_TEXT = "Still working on your last text. I'll answer this one right after."
+STILL_LOOKING_TEXT = "Still looking into it."
 # The same words Slack uses when a viewer's role may not start a chat.
 ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."
 

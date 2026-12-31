@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import logging
 from typing import Any, Dict, List, Optional
@@ -126,6 +127,18 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         # investigation's mandates below.
         text_parts: List[str] = []
         _append_segment(text_parts, _SOURCE_SEGMENTS[TEXT_SOURCE])
+        from utils.auth.stateless_auth import get_user_display_name
+        name = " ".join((get_user_display_name(getattr(state, 'user_id', None)) or "").split())[:80]
+        if name:
+            text_parts.append(f"The person texting is {name}.")
+        aurora = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+        if aurora:
+            text_parts.append(f"An incident's link is {aurora}/incidents/ and its whole id: every character, or no link.")
+        from utils.notifications import person_alerts
+        if person_alerts.is_on_for(getattr(state, 'user_id', None)):
+            _append_segment(text_parts, "background_text_alerts", leading_blank=True)
+        # Last, because it changes: "mute it until tomorrow" is a date and time to the tool.
+        text_parts.append("\nIt is now %s for them. Tools take and give UTC." % person_alerts.local_time(getattr(state, 'user_id', None)))
         return "\n".join(text_parts)
 
     rca_context = getattr(state, 'rca_context', None)

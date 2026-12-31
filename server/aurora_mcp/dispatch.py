@@ -2,9 +2,9 @@
 
 `search_tools(query, category?, connector?)` returns a small list of
 matching entries (name, description, args). `call_tool(name, args)` invokes
-the entry, but only if it's in DISPATCH_ALLOWLIST. This is the hard
-security boundary for the long tail — infra-write surfaces are not in the
-allowlist and therefore unreachable from MCP.
+the entry when it's in DISPATCH_ALLOWLIST, or an Aurora route by its method
+and path. The security boundary is in Flask, not here: the route's own
+permission check and utils/auth/mcp_access.route_refusal.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from .registry import (
     parse_and_cache_connector_status,
     search_dispatch_entries,
 )
+from utils.auth.mcp_access import READING_POST
 from .activity import mark_refused
 from .response import truncate_payload
 
@@ -73,6 +74,29 @@ def _build_path(entry, args: Dict[str, Any]) -> Tuple[Optional[str], Optional[Di
     if leftover:
         return None, {"error": "unresolved_path_args", "args": leftover, "tool": entry.name}
     return path, None
+
+
+_OPERATION = re.compile(r"(GET|POST|PUT|PATCH|DELETE) (/[^\s?#]*)")
+_RULE_ARG = re.compile(r"<(?:(\w+):)?(\w+)>")
+
+
+async def _call_operation(api_call: ApiCall, method: str, path: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Run an operation search_tools listed by its route. Flask decides whether this token may."""
+    rule_args = _RULE_ARG.findall(path)
+    missing = [name for _, name in rule_args if args.get(name) is None]
+    if missing:
+        mark_refused()
+        return {"error": "missing_path_arg", "args": missing}
+    path = _RULE_ARG.sub(
+        lambda m: quote(str(args[m.group(2)]), safe="/" if m.group(1) == "path" else ""), path)
+    # Fields given beside the path arguments, not under "body" or "query", still count.
+    known = {name for _, name in rule_args} | {name for name in ("body", "query") if isinstance(args.get(name), dict)}
+    where, loose = "query" if method == "GET" else "body", {k: v for k, v in args.items() if k not in known}
+    if loose:
+        args[where] = {**loose, **(args[where] if where in known else {})}
+    sent = {name: args[name] for name in ("body", "query") if isinstance(args.get(name), dict)}
+    return truncate_payload(await api_call(
+        method, path, params=sent.get("query"), body=sent.get("body"), operation=True))
 
 
 def _split_body_query(
@@ -151,6 +175,9 @@ async def _do_call_tool(
     api_call: ApiCall, user_id: str, name: str, args: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     entry = find_dispatch_entry(name)
+    operation = _OPERATION.fullmatch(name)
+    if operation:
+        return await _call_operation(api_call, *operation.groups(), dict(args or {}))
     if entry is None:
         mark_refused()
         return {
@@ -229,12 +256,22 @@ def register_dispatch_tools(
             "sentry", "grafana", "spinnaker").
           limit: max results (default 10).
 
+        `operations` lists everything else this token's owner can do in Aurora,
+        changes included: members, roles, settings, monitors, actions, memory. Each
+        `name` is a route. Call it with call_tool(name, {<path args>, "body": {...},
+        "query": {...}}). Its `body` and `query` lists name fields it reads; there can be more.
+        One with `not_here` cannot be called: tell the user where it is done.
+
         Results that need a connector you haven't connected appear as "not
         connected" and won't be callable until you connect them in Aurora.
         """
         uid = _user_id()
         await _ensure_connector_cache(uid)
-        return _do_search_tools(uid, query, category, connector, limit)
+        found = _do_search_tools(uid, query, category, connector, limit)
+        if query:
+            routes = await api_call("GET", "/api/routes", params={"q": query})
+            found["operations"] = routes.get("operations", [])
+        return found
 
     @mcp.tool()
     async def call_tool(name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -245,10 +282,22 @@ def register_dispatch_tools(
           args: keyword arguments. See the tool's `args` field in search_tools
                 for the expected keys.
 
-        Refuses calls to anything not in the MCP allowlist. Infra-write tools
-        (Terraform apply, kubectl mutations, shell exec, Cloudflare WAF) are
-        deliberately excluded.
+        An operation from search_tools is called by its route, e.g.
+        call_tool("PATCH /api/incidents/<incident_id>", {"incident_id": "...",
+        "body": {"status": "resolved"}}). It runs with the owner's own role and
+        limits. Before one that changes something, tell the user what it will do.
         """
         uid = _user_id()
         await _ensure_connector_cache(uid)
         return await _do_call_tool(api_call, uid, name, args)
+
+    @mcp.tool()
+    async def read_tool(name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """call_tool for reads: the same names and args, and it refuses anything
+        that is not a read. Use it whenever you only look."""
+        entry = find_dispatch_entry(name)
+        method, _, path = (f"{entry.method} {entry.path}" if entry else name).partition(" ")
+        if not (entry or _OPERATION.fullmatch(name)) or method != "GET" and not (method == "POST" and READING_POST.search(path)):
+            mark_refused()
+            return {"error": "not_a_read", "name": name, "hint": "Use call_tool: this one can change something."}
+        return await call_tool(name, args)

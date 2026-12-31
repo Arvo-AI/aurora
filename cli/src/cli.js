@@ -10,6 +10,7 @@ import { decorate, describe } from './inventory.js';
 import { manualEntry, serverCommand } from './agents.js';
 import { SERVER_NAME, serve } from './mcp.js';
 import { answered } from './engine.js';
+import { api, ask } from './person.js';
 import { connect, render, renderUninstall, setup, uninstall } from './setup.js';
 import { watch } from './watch.js';
 
@@ -29,6 +30,10 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
   aurora claim             A fresh link that keeps a workspace made with no account.
   aurora uninstall         Disconnect, remove the plugin and delete ~/.aurora.
 
+  Use Aurora yourself, with your own key (AURORA_API_KEY, AURORA_API_URL):
+  aurora ask "..." [--mode agent] [--session ID]   Ask Aurora. In agent mode it may act on your infrastructure.
+  aurora api METHOD /path [-d JSON]                Anything the web app does. Your role applies.
+
   aurora mcp-config        The one entry that connects any other coding agent.
 
   Started by your coding agent, not by you:
@@ -37,7 +42,7 @@ const HELP = `aurora ${CLI_VERSION}: Aurora on your laptop
 `;
 
 const VALUE_FLAGS = new Set(['url', 'token', 'aws-profile', 'kube-context', 'gh-owner', 'gcloud-project',
-  'az-subscription', 'without', 'name', 'n', 'agent', 'follow']);
+  'az-subscription', 'd', 'mode', 'session', 'without', 'name', 'n', 'agent', 'follow']);
 
 export function parse(args) {
   const options = {};
@@ -229,6 +234,19 @@ export async function main(args, { env = process.env, out = process.stdout, deps
     if (!finding) { print(out, 'No such finding on this laptop.'); return 1; }
     print(out, options.json ? finding : fullFinding(finding));
     return 0;
+  }
+  if (command === 'ask' || command === 'api') {
+    try {
+      const unknown = Object.keys(options).find((name) => !['d', 'mode', 'session', 'json'].includes(name));
+      if (unknown) throw new Error(`Unknown option: ${unknown}`);
+      const run = command === 'ask' ? ask : api;
+      const { ok, data, answer, session } = await run(words.slice(1), options, { env, deps });
+      print(out, command === 'api' ? data : options.json ? { answer, session } : `${answer}\n\nTo go on: aurora ask --session ${session} "..."`);
+      return ok ? 0 : 1;
+    } catch (error) {
+      print(out, options.json ? { error: error.message } : error.message);
+      return 1;
+    }
   }
   if (command === 'claim') return claim(options, { env, out, deps });
   if (command === 'uninstall') {

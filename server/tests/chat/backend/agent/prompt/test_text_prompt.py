@@ -71,3 +71,37 @@ def test_the_web_chat_prompt_is_unchanged(prompt_for):
     prompt = prompt_for(None, is_background=False)
     assert "TOOL CALL MINIMUM" in prompt and "**Steps taken**" in prompt
     assert "TEXT MESSAGE CONVERSATION" not in prompt
+
+
+@pytest.mark.parametrize("name, line", [("Maya\n Ortiz", "The person texting is Maya Ortiz."), (None, None)])
+def test_a_text_knows_who_is_texting(prompt_for, monkeypatch, name, line):
+    monkeypatch.setattr("utils.auth.stateless_auth.get_user_display_name", lambda user_id: name)
+    assert (line in prompt_for("text")) if line else ("The person texting" not in prompt_for("text"))
+    assert "The person texting" not in prompt_for("slack", _alert("slack"))
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_text_is_told_how_to_answer_an_alert_only_where_people_get_them(prompt_for, monkeypatch, on):
+    from utils.notifications import person_alerts
+
+    monkeypatch.setattr(person_alerts, "is_on_for", lambda user_id: on and user_id == "u1")
+    assert ("alert_most_likely_person" in prompt_for("text")) is on
+
+
+def test_a_text_knows_what_time_it_is_where_they_are(prompt_for, monkeypatch):
+    from utils.notifications import person_alerts
+    monkeypatch.setattr(person_alerts, "local_time", lambda user_id: "Friday 2027-01-01 09:15 (EST)" if user_id == "u1" else "")
+    assert "It is now Friday 2027-01-01 09:15 (EST) for them." in prompt_for("text")
+
+
+def test_ask_mode_makes_an_alert_and_changes_nothing_else():
+    from chat.backend.agent.prompt.provider_rules import build_ephemeral_rules
+
+    rules = build_ephemeral_rules("ask")
+    assert "NEVER create, modify, or delete resources" in rules and "manage_alert" in rules
+    assert "manage_alert" not in build_ephemeral_rules("agent")
+
+
+def test_a_text_is_given_the_start_of_an_incidents_link(prompt_for, monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://aurora.example/")
+    assert "https://aurora.example/incidents/ and its whole id" in prompt_for("text")

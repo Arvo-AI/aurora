@@ -21,7 +21,7 @@ def _incident_row(source_type):
         uuid.UUID(INCIDENT), "u1", source_type, "investigating", "medium", "Aurora monitor: Orders: slow",
         None, "running", None, _T0, None, _T0, None, None,
         None, None, None, 1, 1, _T0,
-        {}, None, None, None, None, None, 0, None,
+        {}, None, None, None, None, None, 0, None, None,
     )
 
 

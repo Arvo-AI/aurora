@@ -271,7 +271,7 @@ def test_the_run_carries_its_turn(monkeypatch):
     assert started[0] == {
         "user_id": "u1", "session_id": SESSION, "initial_message": "why is checkout slow?",
         "trigger_metadata": {"source": "text", "phone": PHONE, "chat_id": "chat-1", "turn": "turn-7"},
-        "send_notifications": False, "mode": "ask",
+        "send_notifications": False, "mode": "confirm",
     }
     # Without a queue there is no turn to carry, and the run starts as it always did.
     assert text_turns._run(SESSION, None, question) is True
@@ -802,3 +802,20 @@ def test_the_first_text_to_wait_behind_a_working_run_is_told_so_once(turns, paus
     text_turns.gather(SESSION, _turn(turns))
     _ask("fifth")
     assert text_turns.kept_waiting(SESSION) is True  # another answer to wait for
+
+
+def test_a_run_that_dies_after_its_answer_has_nothing_answered_again(turns):
+    _ask("first")
+    turn = turns["runs"][0]["turn"]
+    _ask("second")
+    assert text_turns.gather(SESSION, turn) == ["second"]
+    text_turns.answered(SESSION, turn)
+    text_turns.done(SESSION, turn, lost=True)
+    assert [run["text"] for run in turns["runs"]] == ["first"]
+
+
+def test_a_run_that_ended_without_an_answer_does_not_count_as_answered(turns):
+    """The sweep still has to tell them: the run may have failed to say so itself."""
+    _ask("first")
+    text_turns.done(SESSION, turns["runs"][0]["turn"])
+    assert text_turns.is_answered(turns["runs"][0]["turn"]) is False

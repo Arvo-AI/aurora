@@ -36,6 +36,7 @@ function toRow(a: ActionItem): Question {
     interval_seconds: Number(a.trigger_config?.interval_seconds) || 3600,
     state: 'live',
     enabled: a.enabled !== false,
+    muted_until: new Date(a.trigger_config?.muted_until ?? 0) > new Date() ? a.trigger_config?.muted_until ?? null : null,
     status,
     answer: a.last_summary ?? null,
     last_run_at: a.last_run_at,

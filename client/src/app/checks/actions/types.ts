@@ -9,7 +9,7 @@ export interface ActionItem {
   name: string;
   instructions: string;
   trigger_type: string;
-  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: string } | null;
+  trigger_config: { interval_seconds?: number; monitor?: boolean; notify_maker?: string; muted_until?: string } | null;
   enabled: boolean;
   created_at: string | null;
   is_system: boolean;
@@ -59,6 +59,8 @@ export interface Question {
   state: 'live' | 'retired';
   /** False when the Action is disabled: it is not run on its schedule. */
   enabled: boolean;
+  /** When its mute ends, while it has one. */
+  muted_until: string | null;
   status: 'ok' | 'problem' | 'unknown' | 'error' | null;
   /** The latest result, in one sentence. */
   answer: string | null;

@@ -81,10 +81,10 @@ def store(monkeypatch):
 
 
 @contextmanager
-def _background_run():
+def _background_run(source=None):
     from utils.cloud import cloud_utils
 
-    token = cloud_utils._state_var.set(SimpleNamespace(is_background=True))
+    token = cloud_utils._state_var.set(SimpleNamespace(is_background=True, trigger_source=source))
     try:
         yield
     finally:
@@ -137,6 +137,15 @@ def test_a_background_run_has_no_personal_memory():
     with _background_run():
         assert personal.personal_owner("alice") is None
     assert personal.personal_owner("alice") == "alice"
+
+
+def test_a_question_by_text_is_the_member_asking(monkeypatch):
+    with _background_run("text"):
+        assert personal.personal_owner("alice") == "alice"
+        with _aurora_run(monkeypatch):
+            assert personal.personal_owner("owner") is None
+    with _background_run("slack"):
+        assert personal.personal_owner("alice") is None
 
 
 @contextmanager

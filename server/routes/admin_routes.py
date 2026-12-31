@@ -279,7 +279,7 @@ def _set_role_column(user_id: str, target_user_id: str, role: str) -> None:
 @admin_bp.route("/users/<target_user_id>/roles", methods=["POST"])
 @require_permission("users", "manage")
 def assign_role(user_id, target_user_id):
-    """Assign a role to a user.
+    """Change a member's role: make them an admin, editor or viewer.
 
     Body: ``{ "role": "editor" }``
     """

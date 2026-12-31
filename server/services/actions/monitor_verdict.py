@@ -1,4 +1,5 @@
 """Verdict parsing for monitor Actions (an Action whose trigger_config has "monitor": true)."""
+from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Tuple
 
 from services.detection import MONITORING_ACTIONS, monitoring_version
@@ -23,6 +24,27 @@ def notify_maker(trigger_config: Any) -> str:
     """The monitor's option: NOTIFY_CAUSE, NOTIFY_FOUND_AND_CAUSE, or '' for none."""
     value = trigger_config.get(NOTIFY_MAKER) if isinstance(trigger_config, dict) else None
     return value if value in NOTIFY_MAKER_VALUES else ""
+
+
+# When a mute ends, as ISO 8601 UTC. A muted monitor keeps running and opens no incident.
+MUTED_UNTIL = "muted_until"
+MAX_MUTE_HOURS = 7 * 24
+
+
+def muted_until(trigger_config: Any) -> Optional[datetime]:
+    """When this monitor's mute ends or ended, or None when it has none that can be read."""
+    value = trigger_config.get(MUTED_UNTIL) if isinstance(trigger_config, dict) else None
+    try:
+        end = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return end if end is None or end.tzinfo else end.replace(tzinfo=timezone.utc)
+
+
+def is_muted(trigger_config: Any) -> bool:
+    """An end further away than a mute may last holds nothing back, however it was saved."""
+    end, now = muted_until(trigger_config), datetime.now(timezone.utc)
+    return end is not None and now < end <= now + timedelta(hours=MAX_MUTE_HOURS)
 
 
 def monitors_are_actions() -> bool:

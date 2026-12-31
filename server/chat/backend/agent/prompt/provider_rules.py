@@ -327,7 +327,10 @@ def build_ephemeral_rules(mode: Optional[str]) -> str:
             "MODE: ASK (READ-ONLY)\n\n"
             "The user wants answers without making any infrastructure changes. "
             "Only perform READ-ONLY operations. It is acceptable to call tools that list, describe, or fetch data, "
-            "but NEVER create, modify, or delete resources. Avoid iac_tool, especially the apply action, or mutating cloud_exec commands.\n\n"
+            "but NEVER create, modify, or delete resources. Avoid iac_tool, especially the apply action, or mutating cloud_exec commands.\n"
+            "Aurora's own alerts are not infrastructure. When someone asks to be alerted, or to have something watched, "
+            "and you have manage_alert, make the alert with it in this mode too. Changing, muting or "
+            "deleting one is not for this mode, and it refuses that by itself.\n\n"
             "CRITICAL PROVIDER SELECTION:\n"
             "- Use provider='gcp' for real GCP projects and GKE clusters\n"
             "- Use provider='aws' for AWS resources\n"
@@ -337,6 +340,13 @@ def build_ephemeral_rules(mode: Optional[str]) -> str:
             "- Before running commands, get the CURRENT project: cloud_exec('gcp', 'config get-value project')\n"
             "- Use the project returned by that command, NOT any project from conversation history.\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        )
+    if mode == "confirm":
+        return (
+            "MODE: READ, AND CHANGE ONLY ON THEIR YES\n\n"
+            "Read freely. When they ask for a change, look first, then call the tool that makes it, once, with the exact "
+            "resource, account and values. It does not run: Aurora shows them the call and asks for a YES. One change per "
+            "answer. Never say that a change was made unless a result here shows it.\n\n"
         )
     return (
         "━━━ CRITICAL: CURRENT MODE ━━━\n"

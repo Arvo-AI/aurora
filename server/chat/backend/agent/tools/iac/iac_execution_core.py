@@ -276,6 +276,8 @@ def summarize_plan(plan_stdout: str) -> str:
         if "will be created" in l or "will be added" in l:
             res = l.lstrip("# ").split(" will ")[0].strip()
             add_list.append(res)
+        elif "must be replaced" in l:  # destroyed and made again
+            destroy_list.append(l.lstrip("# ").split(" must ")[0].strip() + " (made again)")
         elif "will be destroyed" in l:
             res = l.lstrip("# ").split(" will ")[0].strip()
             destroy_list.append(res)

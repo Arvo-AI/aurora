@@ -6,10 +6,9 @@ Three tiers:
             (gated via SkillRegistry.check_connection)
   - Tier 3: not advertised; reachable through search_tools + call_tool
 
-The DISPATCH_ALLOWLIST is the security boundary for Tier 3 — any agent tool
-not listed here is unreachable from MCP. Infra-write tool families
-(Terraform apply, kubectl mutations, shell-equivalents, Cloudflare WAF/DNS)
-are intentionally excluded.
+The DISPATCH_ALLOWLIST names the reads worth finding first. Everything else an
+owner may do is found through /api/routes, and Flask decides on each call what
+a token may reach (utils/auth/mcp_access.route_refusal).
 """
 
 from __future__ import annotations
@@ -19,6 +18,8 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
+
+from services.actions.monitor_verdict import monitors_are_actions
 
 logger = logging.getLogger(__name__)
 
@@ -840,6 +841,8 @@ DISPATCH_ALLOWLIST: Tuple[DispatchEntry, ...] = (
         description=(
             "Create a new action (write). trigger_type one of manual/on_schedule/"
             "on_incident; on_schedule needs trigger_config.interval_seconds from 300 to 31536000."
+            + (" An alert Aurora runs itself: on_schedule, instructions one plain sentence saying what must keep "
+               "working, trigger_config {\"monitor\": true, \"interval_seconds\": 86400}." if monitors_are_actions() else "")
         ),
         category="actions",
         method="POST",
@@ -849,7 +852,9 @@ DISPATCH_ALLOWLIST: Tuple[DispatchEntry, ...] = (
     ),
     DispatchEntry(
         name="action_update",
-        description="Update an action's fields (write). Send only the fields to change.",
+        description=("Update an action's fields (write). Send only the fields to change."
+                     + (" To mute a monitor, send trigger_config.muted_until: ISO 8601 UTC, at most 7 days ahead."
+                        if monitors_are_actions() else "")),
         category="actions",
         method="PUT",
         path="/api/actions/{action_id}",

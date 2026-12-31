@@ -127,8 +127,8 @@ def org_recipients_with_timezone(org_id: str) -> List[Tuple[str, Optional[str]]]
         return []
 
 
-def org_people(org_id: str) -> List[Dict[str, Any]]:
-    """The people of *org_id* who can be texted, each with their numbers.
+def org_people(org_id: str, everyone: bool = False) -> List[Dict[str, Any]]:
+    """The people of *org_id* who can be texted, each with their numbers; with *everyone*, the others too.
 
     One entry per person, in the order their first number was confirmed. What
     is known of them elsewhere (GitHub login, Slack identity) comes along: it is
@@ -137,24 +137,25 @@ def org_people(org_id: str) -> List[Dict[str, Any]]:
     try:
         with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
             cursor.execute(
-                "SELECT u.id, u.name, u.email, u.role, u.github_login, u.slack_team_id, u.slack_user_id, p.phone "
-                "FROM rca_notification_phones p " + _MEMBER_JOIN + " "
-                "WHERE p.org_id = %s AND p.is_verified = TRUE AND p.is_enabled = TRUE "
-                "ORDER BY p.verified_at ASC",
-                (org_id,),
+                "SELECT u.id, u.name, u.email, u.role, u.github_login, u.slack_team_id, u.slack_user_id, "
+                "u.timezone, p.phone FROM users u LEFT JOIN rca_notification_phones p ON p.user_id = u.id "
+                "AND p.org_id = u.org_id AND p.is_verified = TRUE AND p.is_enabled = TRUE "
+                "WHERE u.org_id = %s AND (%s OR p.id IS NOT NULL) ORDER BY p.verified_at ASC",
+                (org_id, everyone),
             )
             rows = cursor.fetchall()
     except Exception:
         logger.exception("[Text] Could not fetch the people who can be texted")
         return []
     people: Dict[str, Dict[str, Any]] = {}
-    for user_id, name, email, role, github_login, slack_team_id, slack_user_id, phone in rows:
+    for user_id, name, email, role, github_login, slack_team_id, slack_user_id, timezone, phone in rows:
         person = people.setdefault(str(user_id), {
             "user_id": str(user_id), "name": name or "", "email": email or "", "role": role or "",
             "github_login": github_login or "", "slack_team_id": slack_team_id or "",
-            "slack_user_id": slack_user_id or "", "phones": [],
+            "slack_user_id": slack_user_id or "", "timezone": timezone, "phones": [],
         })
-        person["phones"].append(phone)
+        if phone:
+            person["phones"].append(phone)
     return list(people.values())
 
 
@@ -404,6 +405,11 @@ def claim_once(key: str, seconds: int) -> bool:
     except Exception:
         logger.warning("[Text] Could not claim %s", key.split(":")[0], exc_info=True)
         return False
+
+
+def notice_key(owner: Dict, phone: str) -> str:
+    """Where the notice *phone* last got is kept: under its owner, so a number that changes hands takes none along."""
+    return "text_notice:%s:%s:%s" % (owner["org_id"], owner["user_id"], phone)
 
 
 def remember(key: str, value: str, seconds: int) -> None:

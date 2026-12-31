@@ -678,6 +678,7 @@ def post_chat_message(user_id, session_id):
     GET /sessions/<id>/messages?after=<seq> for the assistant reply.
     """
     org_id = get_org_id_from_request()
+    from utils.auth import waiting_yes
     from utils.auth.viewer_run import viewer_may_run
     if org_id and not viewer_may_run(user_id, org_id):
         return jsonify({"error": "Chat isn't enabled for viewers in this organization."}), 403
@@ -687,6 +688,8 @@ def post_chat_message(user_id, session_id):
     mode = data.get('mode', 'chat')
     if mode not in ('chat', 'rca', 'ask', 'agent'):
         return jsonify({'error': 'invalid mode'}), 400
+    if mode == 'agent' and not waiting_yes.may_change_infra(user_id):
+        return jsonify({'error': 'Your role can look at infrastructure and not change it.'}), 403
     if not message:
         return jsonify({'error': 'message is required'}), 400
     if len(message) > _MAX_MESSAGE_CHARS:

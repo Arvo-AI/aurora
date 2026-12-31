@@ -795,6 +795,7 @@ def generate_incident_summary(
         Dict with incident_id, status, and summary
     """
     from celery.exceptions import SoftTimeLimitExceeded
+    from utils.notifications import person_alerts
 
     logger.info(
         f"{_LOG_PREFIX} Generating summary for incident {incident_id} (user={user_id}, source={source_type})"
@@ -806,6 +807,7 @@ def generate_incident_summary(
     hook_allowed, hook_message = get_hook("before_llm_call")(get_org_id_for_user(user_id), user_id)
     if not hook_allowed:
         logger.warning(f"{_LOG_PREFIX} Hook blocked for user {user_id}: {hook_message}")
+        person_alerts.opened(user_id, incident_id)
         return {"incident_id": incident_id, "status": "hook_blocked", "error": hook_message}
 
     try:
@@ -818,6 +820,9 @@ def generate_incident_summary(
             raw_payload=raw_payload,
             alert_metadata=alert_metadata,
         )
+        alerts_on = person_alerts.is_on_for(user_id)
+        if alerts_on:
+            prompt += person_alerts.LEVEL_REQUEST
 
         # Use centralized model config for summarization
         llm = create_chat_model(
@@ -836,7 +841,10 @@ def generate_incident_summary(
             request_type="incident_initial_summary",
         )
 
-        summary = extract_text_from_content(response.content).strip() or "No summary generated"
+        summary, level, what = extract_text_from_content(response.content).strip(), "UNSURE", ""
+        if alerts_on:
+            summary, level, what = person_alerts.split_level(summary)
+        summary = summary or "No summary generated"
 
         logger.info(
             f"{_LOG_PREFIX} Generated summary for incident {incident_id} ({len(summary)} chars)"
@@ -846,6 +854,7 @@ def generate_incident_summary(
         # CRITICAL: Don't set aurora_status to 'complete' if RCA is running or pending
         # Only update the summary, preserve the current aurora_status
         _update_incident_summary(incident_id, summary, status=None, user_id=user_id)
+        person_alerts.opened(user_id, incident_id, level, what)
 
         return {
             "incident_id": incident_id,
@@ -866,6 +875,7 @@ def generate_incident_summary(
             status=None,
             user_id=user_id,
         )
+        person_alerts.opened(user_id, incident_id)
         return {
             "incident_id": incident_id,
             "status": "timeout",
@@ -891,6 +901,7 @@ def generate_incident_summary(
             status=None,
             user_id=user_id,
         )
+        person_alerts.opened(user_id, incident_id)
         return {
             "incident_id": incident_id,
             "status": "failed",
@@ -1436,6 +1447,8 @@ def _record_failed_summary(
         return
     _update_incident_summary(incident_id, message, status="error", user_id=user_id)
     _notify_unwritten_partial_report(user_id, incident_id, unfinished_reason)
+    from utils.notifications import person_alerts
+    person_alerts.concluded(user_id, {"incident_id": incident_id}, failed=True)
 
 
 def _has_completed_report(incident_id: str, user_id: str) -> bool:
