@@ -45,15 +45,19 @@ _ALSO_WRITES = re.compile(r"(bitbucket_\w+|gitlab) (apply_fix|create_(?!or_)|upd
 # What terminal_exec can reach or change beyond its own sandbox, judged one command of a line at a time.
 _REMOTE = re.compile(
     r"(?<![\w.-])(ssh|scp|sftp|kubectl|oc|helm|aws|gcloud|gsutil|bq|az|terraform|tofu|fly|flyctl|vercel|scw|ovhcloud|gh"
-    r"|psql|mysql|mongosh|redis-cli|ansible\S*|eval|xargs)(?![\w.-])|\bgit\b.*\bpush\b|\bwget\b.*--(post|method)"
+    r"|psql|mysql|mongosh|redis-cli|ansible\S*|eval|xargs)(?![\w.-])|\bgit\b.*\bpush\b|\bwget\b.*--(me|po|bo)"
     r"|\bcurl\b.*\s(-[a-zA-WYZ]*[dFTK]|-[a-zA-Z]*X(?!\s*[\"']?(GET|HEAD))|--(da|js|fo|post|up|conf)|--req\w*(?!\w*\W*(GET|HEAD)))",
     re.DOTALL)
 _TO_NOWHERE = re.compile(r"[ \t]*(\d?>&\d|[&\d]?>\s*/dev/null)(?=$|[\s|;&)])")
 # Reads the Ask mode classifier has no verb for.
 _ALSO_READS = re.compile(r"(gh (run|pr|issue|repo|release|workflow) (list|view|checks|status|diff)|helm (list|ls|history|status|search)"
-                         r"|curl(?=.*\s(-[a-zA-Z]*G|--get))(?!.*\s(-[a-zA-WYZ]*[FTKX]|--(js|fo|post|up|conf|req)))"
                          r"|(cat|head|tail|grep|wc|sort|uniq|cut|jq)"
                          r"|gh api(?!.*\s(-[a-zA-Z]*[XfF]|--method|--field|--raw-field|--input)))\b[^<>$`]*")
+# A curl option that only shapes a read: alone, then with a value. -d is one too, but only beside -G.
+_CURL_ALONE = re.compile(r"-[sSfLkviIgGN46]+|--(silent|show-error|fail|fail-with-body|location|insecure|verbose|head|include|globoff|compressed|get)")
+_CURL_WITH_VALUE = re.compile(r"-[sSfLkviIgGN46]*[dHuAebmow]|--(data|data-raw|data-binary|data-urlencode|header|user|user-agent|referer|cookie"
+                              r"|max-time|connect-timeout|retry|output|write-out|url)")
+_REDIRECTS = re.compile(r"\s*(\d|&)?>>?\s*(&\d|[^\s;&|]+)")
 _DELETES = re.compile(r"(?<![\w/])(delete|destroy|terminate|drop|uninstall|remove|trash|rm|rb)(?![a-z0-9_])(?:-[\w-]+)?((?:\s+[^-\s;&|#][^\s;&|#]*)*)", re.IGNORECASE)
 _OWN_DELETES = re.compile(r"(this will permanently )?(delete|remove|trash)|the mcp tool '[^']*(delete|remove|trash|destroy|drop)",
                           re.IGNORECASE)
@@ -101,10 +105,31 @@ def is_change(user_id: str, tool_name: str, command: str, shell: bool) -> bool:
     if tool_name == "terminal_exec":
         bare = lambda part: re.sub(r"[\"'\\]", "", part).strip()  # a quoted flag ("-XDELETE") is still that flag
         parts = [part.strip() for part in _split_compound_command(_TO_NOWHERE.sub("", command)) if _REMOTE.search(bare(part))]
-        return not all(_ALSO_READS.fullmatch(bare(part)) or ask_mode_permits(user_id, part, shell=shell) for part in parts)
+        return not all(_ALSO_READS.fullmatch(bare(part)) or _curl_gets(part) or ask_mode_permits(user_id, part, shell=shell) for part in parts)
     if tool_name == "tailscale_ssh":
         command, shell = "ssh host " + shlex.quote(command), True  # judged as what runs on that server
     return not ask_mode_permits(user_id, command, shell=shell)
+
+
+def _curl_gets(part: str) -> bool:
+    """Whether *part* is one curl whose -d goes into the address (-G). An option not known to be harmless is not."""
+    if re.search(r"[<>$`]", part):
+        return False
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        return False
+    gets, rest = False, iter(words[1:])
+    for word in rest:
+        short = not word.startswith("--")
+        if _CURL_ALONE.fullmatch(word):
+            gets = gets or word == "--get" or short and "G" in word
+        elif _CURL_WITH_VALUE.fullmatch(word):
+            gets = gets or short and "G" in word
+            next(rest, None)
+        elif word.startswith("-"):
+            return False
+    return gets and words[0] == "curl"
 
 
 # --- in the run that wants the change --------------------------------------------------
@@ -156,7 +181,7 @@ def _type_back(summary: str) -> str:
     if re.match(r"[A-Z][a-z]+ ", summary):  # Aurora's own sentence about a tool, not a command
         named = re.search(r"'([^']+)'", summary)
         return (named.group(1) if named else "delete") if _OWN_DELETES.match(summary) else ""
-    found = _DELETES.search(re.sub(r"['\"\\]", "", summary))
+    found = _DELETES.search(_REDIRECTS.sub(" ", re.sub(r"['\"\\]", "", summary)))
     if not found:
         return ""
     name = (found.group(2).split() or [found.group(1)])[-1]

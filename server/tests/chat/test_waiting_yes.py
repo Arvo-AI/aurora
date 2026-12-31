@@ -283,7 +283,9 @@ def test_a_viewer_changes_no_infrastructure_even_if_the_role_was_lost_after_the_
     ("Delete branch 'fix-1' in acme/api", "fix-1"),
     ("helm uninstall api && echo YES", "api"), ("helm un''install api # yes", "api"), ("kubectl delete yes", "delete"),
     ("kubectl scale deploy rmq-worker dropbox-sync", "YES"), ("Create MR 'Remove dead flags' targeting 'main'", "YES"),
-    ("The MCP tool 'delete_page' on your 'wiki' server will run with arguments: {}", "delete_page")])
+    ("The MCP tool 'delete_page' on your 'wiki' server will run with arguments: {}", "delete_page"),
+    ("kubectl delete pod api-8a 2>&1", "api-8a"), ("kubectl delete pod api-8a >/dev/null 2>&1 | tail -5", "api-8a"),
+    ("kubectl delete pod api-8a > /tmp/out", "api-8a")])
 def test_a_delete_waits_for_the_exact_name(command, name):
     assert (waiting_yes._type_back(command) or "YES") == name
 
@@ -295,6 +297,68 @@ def test_a_terraform_plan_that_destroys_says_so_and_waits_for_the_word():
     for line, word in (("will be destroyed", "destroy"), ("must be replaced", "destroy"), ("will be created", "")):
         summary = summarize_plan(plan % line)
         assert "aws_db_instance.prod" in summary and waiting_yes._type_back(summary) == word
+
+
+PLAN = """
+Terraform will perform the following actions:
+
+  # aws_db_instance.old will be destroyed
+  - resource "aws_db_instance" "old" {
+      - name = "old" -> null
+    }
+
+  # aws_security_group.web will be updated in-place
+  ~ resource "aws_security_group" "web" {
+      ~ description = <<-EOT
+            first line
+        EOT
+      + ingress     = [
+          + "%s",
+        ]
+      + owner_id    = (known after apply)
+        # (3 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 1 to change, 1 to destroy.
+"""
+
+
+def test_a_yes_to_terraform_is_for_the_values_too():
+    pytest.importorskip("boto3")  # the tool needs the whole server
+    from chat.backend.agent.tools.iac.iac_execution_core import plan_changes
+    assert plan_changes(PLAN % "10.0.0.0/8").splitlines() == [
+        "aws_db_instance.old will be destroyed", "aws_security_group.web will be updated in-place", "~ description = <<-EOT",
+        "first line", "EOT", "+ ingress = [", '+ "10.0.0.0/8",']
+
+
+@pytest.mark.parametrize("address, applied", [("10.0.0.0/8", True), ("0.0.0.0/0", False)])
+def test_terraform_applies_only_the_values_they_saw(world, monkeypatch, address, applied):
+    pytest.importorskip("boto3")
+    from chat.backend.agent.tools.iac import iac_commands_tool as iac
+    ran, plan = [], ["10.0.0.0/8"]
+    tools = sys.modules["chat.backend.agent.tools.cloud_tools"]
+    for name in ("get_current_tool_call_id", "get_tool_capture"):
+        monkeypatch.setattr(tools, name, lambda **_: None, raising=False)
+    monkeypatch.setattr(iac, "collect_terraform_context", lambda *_: ("dir", [], None))
+    monkeypatch.setattr(iac, "initialize_terraform", lambda *_: {"success": True})
+    monkeypatch.setattr(iac, "run_terraform_command", lambda command, *_a, **_k: ran.append(command) or {
+        "success": True, "return_code": 2, "stdout": PLAN % plan[0]})
+    monkeypatch.setattr(waiting_yes, "may_change_infra", lambda user: True)
+    cloud_utils.set_user_context("ed", "chat", mode="confirm", state=SimpleNamespace(
+        user_id="ed", session_id="chat", mode="confirm", trigger_metadata=META))
+    call = waiting_yes._call.set({"tool": "iac_tool", "args": {"action": "apply"}, "held": False})
+    try:
+        iac.iac_apply("dir", "ed", "chat")
+        assert '+ "10.0.0.0/8",' in world.row["summary"] and not any("apply" in command for command in ran)
+        plan[0] = address
+        released = waiting_yes._released.set(world.row["summary"])
+        try:
+            iac.iac_apply("dir", "ed", "chat")
+        finally:
+            waiting_yes._released.reset(released)
+    finally:
+        waiting_yes._call.reset(call)
+    assert any("terraform apply" in command for command in ran) is applied
 
 
 @pytest.mark.parametrize("tool, command, change", [
@@ -316,7 +380,10 @@ def test_a_terraform_plan_that_destroys_says_so_and_waits_for_the_word():
     ("terminal_exec", 'gh api repos/a/b "--method" DELETE', True), ("terminal_exec", 'gh api repos/a/b "-fa=b"', True),
     ("terminal_exec", 'curl -s --request GET "https://x/api?a=b"', False),
     ("terminal_exec", "curl -XGET http://es:9200/_cat", False), ("terminal_exec", "curl -XPUT http://es:9200/a", True), ("terminal_exec", "curl -G https://p/api --data-urlencode q=up", False),
-    ("terminal_exec", "curl -G -X DELETE https://p/api -d a=b", True), ("terminal_exec", "kubectl logs a | grep terraform", False), ("terminal_exec", "cat terraform/main.tf", False),
+    ("terminal_exec", "curl -G -X DELETE https://p/api -d a=b", True), ("terminal_exec", "curl -G https://p --next -d a=b https://q", True),
+    ("terminal_exec", "curl -oG -d a=b https://p", True), ("terminal_exec", 'curl -d "a -G" https://p', True), ("terminal_exec", "curl -d -G https://p", True),
+    ("terminal_exec", "curl -sG --data-urlencode 'query=up == 0' -H 'A: b' https://p/api 2>/dev/null | jq .", False),
+    ("terminal_exec", "wget --meth=DELETE https://p", True), ("terminal_exec", "wget -qO- https://p", False), ("terminal_exec", "kubectl logs a | grep terraform", False), ("terminal_exec", "cat terraform/main.tf", False),
     ("terminal_exec", "gh api -iXDELETE repos/a/b", True), ("terminal_exec", "gh api repos/a/b --paginate -q .name", False), ("terminal_exec", 'gh pr list --search "is:open"', False)])
 def test_what_counts_as_a_change(tool, command, change):
     assert waiting_yes.is_change("ed", tool, command, False) is change

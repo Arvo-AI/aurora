@@ -321,6 +321,26 @@ def summarize_plan(plan_stdout: str) -> str:
     return "\n".join(parts) if parts else default_summary
 
 
+# What a plan prints that says nothing: closing brackets, notes, and values Terraform does not know yet.
+_PLAN_NOISE = re.compile(r"[-+~\s]*[\]})]+,?|# \(.*|[-+~/]+ resource \".*|\+ [^=]+= \(known after apply\)")
+
+
+def plan_changes(plan_stdout: str) -> str:
+    """Every resource of a plan with the values it will have, for a person who sees nothing else of it.
+
+    Of what is destroyed only the name: its values go with it.
+    """
+    kept, destroyed = [], False
+    for line in plan_stdout.partition("\nPlan:")[0].splitlines():
+        text = " ".join(line.split())
+        if re.match(r"# .+ (will|must) be ", text):
+            destroyed = "will be destroyed" in text
+            kept.append(text[2:])
+        elif kept and text and not destroyed and not _PLAN_NOISE.fullmatch(text):
+            kept.append(text)
+    return "\n".join(kept)
+
+
 __all__ = [
     "run_terraform_command",
     "initialize_terraform",
@@ -329,4 +349,5 @@ __all__ = [
     "parse_terraform_outputs",
     "analyze_terraform_error",
     "summarize_plan",
+    "plan_changes",
 ]

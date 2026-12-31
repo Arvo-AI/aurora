@@ -8,6 +8,7 @@ import logging
 import shlex
 from typing import Any, Dict, Optional
 
+from utils.auth import waiting_yes
 from utils.auth.command_gate import gate_action
 
 # Import core execution utilities
@@ -17,6 +18,7 @@ from .iac_execution_core import (
     initialize_terraform,
     parse_fmt_changes,
     parse_terraform_outputs,
+    plan_changes,
     run_terraform_command,
     summarize_plan,
 )
@@ -235,6 +237,8 @@ def iac_apply(
             )
 
         plan_summary_msg = summarize_plan(plan_result.get("stdout", ""))
+        if waiting_yes.on():
+            plan_summary_msg += "\n" + plan_changes(plan_result.get("stdout", ""))
 
         if not gate_action(
             user_id=user_id or "",
@@ -531,6 +535,8 @@ def iac_destroy(
             )
 
         plan_summary_msg = summarize_plan(destroy_plan_result.get("stdout", ""))
+        if waiting_yes.on():
+            plan_summary_msg += "\n" + plan_changes(destroy_plan_result.get("stdout", ""))
 
         if not gate_action(
             user_id=user_id or "",

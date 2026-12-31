@@ -552,18 +552,6 @@ def _these(whys: set) -> str:
     return leads.pop() + " yours" if len(leads) == 1 and all(whys) else ""
 
 
-def local_time(user_id: Optional[str]) -> str:
-    """The date and time where this person is, in UTC when they saved no timezone."""
-    try:
-        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT timezone FROM users WHERE id = %s", (user_id,))
-            row = cur.fetchone()
-        return _local(row and row[0])
-    except Exception:
-        logger.exception("%s Could not read a timezone", _LOG)
-        return _local(None)
-
-
 def _local(zone: Optional[str]) -> str:
     try:
         now = datetime.now(ZoneInfo(zone or "UTC"))
