@@ -21,6 +21,7 @@ import os
 import re
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import requests
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _API_BASE = "https://api.linqapp.com/api/partner/v3"
 _SEND_TIMEOUT_SECONDS = 10
+_TYPING_TIMEOUT_SECONDS = 3
 # Linq's webhooks follow the Standard Webhooks scheme: reject anything older.
 _SIGNATURE_TOLERANCE_SECONDS = 300
 _E164 = re.compile(r"^\+[1-9]\d{7,14}$")
@@ -110,6 +112,20 @@ def send_text(to: str, body: str) -> bool:
         logger.warning("[Text] Send to %s refused: HTTP %s", mask_phone(to), response.status_code)
         return False
     return True
+
+
+def show_typing(chat_id: str) -> None:
+    """The dots on the person's phone, for about 85 seconds. iMessage only, and a courtesy: never raises."""
+    token = os.getenv("LINQ_API_TOKEN")
+    if not token or not chat_id:
+        return
+    try:
+        requests.post(
+            "%s/chats/%s/typing" % (_API_BASE, quote(chat_id, safe="")),
+            headers={"Authorization": "Bearer " + token}, timeout=_TYPING_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as error:
+        logger.debug("[Text] Typing sign failed: %s", type(error).__name__)
 
 
 def verify_webhook(headers: Any, raw_body: bytes, now: Optional[float] = None) -> bool:
@@ -368,6 +384,7 @@ UNKNOWN_SENDER_TEXT = (
 TEXTS_OFF_TEXT = "Aurora: texts to this number are off. Text START to turn them back on."
 TEXTS_ON_TEXT = "Aurora: texts to this number are back on."
 STILL_WORKING_TEXT = "Still working on your last text. I'll answer this one right after."
+STILL_LOOKING_TEXT = "Still looking into it."
 # The same words Slack uses when a viewer's role may not start a chat.
 ROLE_REFUSED_TEXT = "Starting a chat isn't enabled for your role. Ask an admin to turn it on."
 

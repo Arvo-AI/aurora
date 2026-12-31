@@ -752,6 +752,10 @@ class Workflow:
                     logger.info(f"DEDUP ADDED: Stored {tool_call_id} in seen_tool_messages")
                     
             else:
+                # By text, "still ok?" and "Yes." twice are two questions and two answers.
+                if msg_type == "HumanMessage" and (getattr(self, "_trigger_metadata", None) or {}).get("source") == "text":
+                    seen_ai_content.clear()
+                    seen_other_messages.clear()
                 # Handle other message types
                 msg_content = str(getattr(msg, 'content', ''))
                 msg_signature = f"{msg_type}:{msg_content}"
@@ -1054,7 +1058,7 @@ class Workflow:
         
         # Number of history messages prepended above; anything after this index
         # in _last_state.messages belongs to this turn.
-        history_prefix_len = len(input_state.messages) - new_turn_input_count
+        history_prefix_len = len(self._deduplicate_messages(input_state.messages[:-new_turn_input_count or None]))
         self._history_prefix_len = history_prefix_len
 
         # --- Input rail: fire check concurrently with persistence + LangGraph setup ---
@@ -1371,7 +1375,7 @@ class Workflow:
                 # The collector is a new task, so a Slack guest pin does not follow it.
                 try:
                     from services.memory.collector import extract_memories_from_session
-                    from services.memory.personal import personal_owner
+                    from services.memory.personal import asked_in_person, personal_owner
                     access_as = (getattr(self, "_trigger_metadata", None) or {}).get("access_as")
                     extract_memories_from_session.delay(
                         session_id=session_id,
@@ -1380,7 +1384,7 @@ class Workflow:
                         # Personal memory is for a person's own chat. Only this
                         # process knows whether that is what this run was.
                         personal=(
-                            not getattr(input_state, "is_background", False)
+                            asked_in_person(input_state)
                             and personal_owner(user_id) is not None
                         ),
                     )

@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -121,6 +122,11 @@ def _get_worker_agent():
 def _build_slack_progress_reporter(user_id: str, trigger_metadata: Optional[Dict[str, Any]], wf):
     """Reporter for the Slack placeholder, or None when this turn has no placeholder to edit."""
     meta = trigger_metadata or {}
+    if meta.get("source") == "text" and meta.get("phone"):
+        from chat.background.slack_progress import TextProgressReporter
+        # Every 45 seconds: Linq's typing dots last about 85.
+        return TextProgressReporter(user_id=user_id, channel=meta["phone"], message_ts=meta.get("chat_id") or "",
+                                    workflow=wf, interval_seconds=45)
     # slack_button's placeholder says what is executing; a generic note would replace it
     if meta.get("source") != "slack":
         return None
@@ -651,8 +657,11 @@ def run_background_chat(
     if (trigger_metadata or {}).get("source") == "text":
         # One thought often comes as several texts: they are one question.
         try:
-            from utils.notifications import text_turns
+            from utils.notifications import text_service, text_turns
+            text_service.show_typing(trigger_metadata.get("chat_id"))
             initial_message = "\n".join([initial_message, *text_turns.gather(session_id, trigger_metadata.get("turn"))])
+            # Saved even if its answer reads like the last one: ContextManager skips a save that ends on the same words.
+            text_turns.store.remember(f"aurora:save_hash:{session_id}", "", 1)
         except Exception:
             logger.exception("[BackgroundChat] Could not read the texts waiting for session %s", session_id)
 
@@ -1116,9 +1125,11 @@ def run_background_chat(
                 said_outright = None
                 if result.get("guardrail_blocked"):
                     said_outright = _GUARDRAIL_USER_MSG
-                elif result.get("workflow_succeeded") is False:
+                elif result.get("workflow_succeeded") is False or result.get("answer_saved") is False:
                     said_outright = _CHAT_ERROR_FALLBACK
-                _chat_reply_sent = bool(_send_response_to_text(
+                _forced_reply = said_outright
+                # Tried early when an answer was saved: if that failed, the finally block tries once more.
+                _chat_reply_sent = bool(result.get('slack_sent_early') if result.get('answer_saved') else _send_response_to_text(
                     user_id, session_id, trigger_metadata, force_text=said_outright,
                 ))
             except Exception:
@@ -2058,11 +2069,18 @@ async def _execute_background_chat(
         _slack_early_sent = False
         from_slack = bool(trigger_metadata) and trigger_metadata.get('source') in ['slack', 'slack_button']
         answer_saved = None
-        if from_slack and succeeded and not guardrail_blocked:
-            answer_saved = _answer_saved_this_turn(user_id, session_id)
+        from_text = bool(trigger_metadata) and trigger_metadata.get('source') == 'text'
+        if (from_slack or from_text) and succeeded and not guardrail_blocked:
+            # The model's own error is saved as the reply: no text to a person.
+            # Otherwise a text's sender looks for this turn's answer itself, and is tried twice.
+            answer_saved = not _agent_error if from_text else _answer_saved_this_turn(user_id, session_id)
         if answer_saved:
             try:
-                _slack_early_sent = _send_response_to_slack(user_id, session_id, trigger_metadata)
+                send = _send_response_to_text if from_text else _send_response_to_slack
+                _slack_early_sent = send(user_id, session_id, trigger_metadata)
+                if from_text and _slack_early_sent:
+                    from utils.notifications import text_turns
+                    text_turns.answered(session_id, trigger_metadata.get("turn"))
             except Exception:
                 logger.exception("[BackgroundChat] Failed early Slack send")
 
@@ -3161,6 +3179,33 @@ def _record_teams_reply_delivered(user_id: str) -> None:
         logger.warning("Failed to record Teams bot reply timestamp", exc_info=True)
 
 
+def _with_whole_links(user_id: str, answer: str) -> str:
+    """*answer* with each incident link a model shortened made whole again, or left out when it fits no one incident."""
+    def whole(link: "re.Match") -> str:
+        from utils.validation import is_valid_uuid
+        start, incident_id, rest = link.groups()
+        if is_valid_uuid(incident_id) or not (incident_id or rest.strip(".!?*_")):  # the list of them all
+            return link.group(0)
+        found = []
+        try:
+            if len(incident_id) >= 6:
+                with db_pool.get_admin_connection() as conn, conn.cursor() as cursor:
+                    org_id = set_rls_context(cursor, conn, user_id, log_prefix="[BackgroundChat:TextResponse]")
+                    cursor.execute("SELECT id::text FROM incidents WHERE org_id = %s AND id::text LIKE %s LIMIT 2",
+                                   (org_id, incident_id.lower() + "%"))
+                    found = cursor.fetchall()
+        except Exception:
+            logger.warning("[BackgroundChat:TextResponse] Could not complete a link", exc_info=True)
+        ends = re.search(r"[.!?*_]*$", rest).group() if not re.search(r"\.\.|\u2026", rest) else ""
+        return start + found[0][0] + ends if len(found) == 1 else "(in Aurora)" + ends
+    aurora = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")  # never PagerDuty's or incident.io's own links
+    if not aurora:
+        return answer
+    host = re.escape(aurora.split("://", 1)[-1])
+    answer = re.sub(r"(?<![\w.@/-])((?:https?://)?%s/incidents/)([0-9a-f-]*)([^\s)\],]*)" % host, whole, answer, flags=re.IGNORECASE)
+    return re.sub(r"\[([^\]]*)\]\(\(in Aurora\)\)", r"\1 (in Aurora)", answer)
+
+
 def _send_response_to_text(
     user_id: str,
     session_id: str,
@@ -3178,6 +3223,9 @@ def _send_response_to_text(
         # A killed worker may have saved a partial draft. That is not the answer.
         # Nor is what an earlier turn of the conversation saved.
         if force_text:
+            from utils.notifications import text_turns
+            if text_turns.is_answered(trigger_metadata.get("turn")):
+                return True  # what failed came after the answer
             answer = force_text
         else:
             answer = _last_saved_assistant_text(
@@ -3195,7 +3243,7 @@ def _send_response_to_text(
         owner = find_sender(phone)
         if not owner or not owner["is_enabled"] or owner["user_id"] != user_id:
             return False
-        body = reply_text(answer, session_id)
+        body = reply_text(_with_whole_links(user_id, answer), session_id)
         return bool(body) and send_text(phone, body)
     except Exception:
         logger.exception("[BackgroundChat] Error sending response by text")

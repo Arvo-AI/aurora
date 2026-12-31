@@ -209,3 +209,13 @@ def test_a_finished_investigation_is_texted_at_any_hour(texting):
     incident = {"incident_id": "i1", "alert_title": "High CPU", "severity": "high", "aurora_summary": "Disk was full."}
     dispatcher._text_incident("org-1", "investigation_completed_text", incident)
     assert len(texting["sent"]) == len(PHONES)
+
+
+def test_an_alert_is_kept_for_the_question_it_leads_to_when_it_was_sent(texting, monkeypatch):
+    kept = {}
+    monkeypatch.setattr(text_recipients, "find_sender", lambda phone: {"org_id": "org-1", "user_id": "u-" + phone[-1]})
+    monkeypatch.setattr(text_recipients, "remember", lambda key, value, seconds: kept.update({key: (value, seconds)}))
+    monkeypatch.setattr(text_service, "send_text", lambda phone, body: phone != PHONES[1])
+    dispatcher.send_text_to_numbers(PHONES[:2], "older")
+    dispatcher.send_text_to_numbers(PHONES[:2], "newer")
+    assert kept == {text_recipients.notice_key({"org_id": "org-1", "user_id": "u-0"}, PHONES[0]): ("newer", 86400)}

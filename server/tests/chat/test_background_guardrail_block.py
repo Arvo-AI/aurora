@@ -175,6 +175,30 @@ def test_a_slack_question_that_ended_on_a_model_error_says_so_and_rewrites_nothi
     assert (left["statuses"], left["rewrites"]) == ([], [])
 
 
+@pytest.mark.parametrize("delivered", [True, False])
+def test_an_answer_by_text_goes_out_before_the_run_tidies_up(run, monkeypatch, delivered):
+    from utils.notifications import text_turns
+
+    task = importlib.import_module("chat.background.task")
+    sent, answered = [], []
+    monkeypatch.setattr(task, "_send_response_to_text", lambda *a, **k: sent.append(k) or delivered)
+    monkeypatch.setattr(text_turns, "answered", lambda *a: answered.append(a))
+    left = _slack_question(run, monkeypatch, trigger_metadata={"source": "text", "phone": "+1", "turn": "t1"})
+    assert sent == [{}]
+    assert left["result"]["slack_sent_early"] is delivered
+    assert answered == ([("sess-1", "t1")] if delivered else [])
+
+
+def test_a_models_error_is_not_texted_as_the_answer(run, monkeypatch):
+    task = importlib.import_module("chat.background.task")
+    sent = []
+    monkeypatch.setattr(task, "_send_response_to_text", lambda *a, **k: sent.append(k) or True)
+    left = _slack_question(run, monkeypatch, agent_error="overloaded",
+                           trigger_metadata={"source": "text", "phone": "+1", "turn": "t1"})
+    assert sent == []
+    assert left["result"]["answer_saved"] is False  # the sender then says that it failed
+
+
 @pytest.mark.parametrize("messages, answered", [
     ([{"sender": "user", "text": "q1"}, {"sender": "bot", "text": "a1"}], True),
     ([{"sender": "user", "text": "q1"}, {"sender": "bot", "text": "a1"}, {"sender": "user", "text": "q2"}], False),

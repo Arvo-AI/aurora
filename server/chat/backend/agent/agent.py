@@ -1021,7 +1021,8 @@ class Agent:
                     
                 # Inject conversation context to help agent remember original goals
                 context_injection = ""
-                if len(chat_history) > 0:
+                # Not by text: what opened a two-hour conversation is not what it is still about.
+                if len(chat_history) > 0 and getattr(state, "trigger_source", None) != "text":
                     # Find the original request (first human message)
                     original_request = None
                     for msg in chat_history:

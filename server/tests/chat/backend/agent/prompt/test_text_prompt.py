@@ -71,3 +71,15 @@ def test_the_web_chat_prompt_is_unchanged(prompt_for):
     prompt = prompt_for(None, is_background=False)
     assert "TOOL CALL MINIMUM" in prompt and "**Steps taken**" in prompt
     assert "TEXT MESSAGE CONVERSATION" not in prompt
+
+
+@pytest.mark.parametrize("name, line", [("Maya\n Ortiz", "The person texting is Maya Ortiz."), (None, None)])
+def test_a_text_knows_who_is_texting(prompt_for, monkeypatch, name, line):
+    monkeypatch.setattr("utils.auth.stateless_auth.get_user_display_name", lambda user_id: name)
+    assert (line in prompt_for("text")) if line else ("The person texting" not in prompt_for("text"))
+    assert "The person texting" not in prompt_for("slack", _alert("slack"))
+
+
+def test_a_text_is_given_the_start_of_an_incidents_link(prompt_for, monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://aurora.example/")
+    assert "https://aurora.example/incidents/ and its whole id" in prompt_for("text")

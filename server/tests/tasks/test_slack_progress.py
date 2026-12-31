@@ -265,3 +265,32 @@ def test_build_reporter_respects_kill_switch(bg, monkeypatch):
     monkeypatch.setenv("SLACK_PROGRESS_UPDATES_ENABLED", "false")
     meta = {"source": "slack", "channel": "C1", "thinking_message_ts": "1.2"}
     assert bg.task._build_slack_progress_reporter("uid-test", meta, wf=None) is None
+
+
+def test_a_question_by_text_gets_one_note_then_typing_dots_and_nothing_after_stop(bg, monkeypatch):
+    from utils.notifications import text_service, text_turns
+
+    shown = []
+    monkeypatch.setattr(text_service, "send_text", lambda phone, body: shown.append((phone, body)) or True)
+    monkeypatch.setattr(text_service, "show_typing", lambda chat: shown.append(chat))
+    monkeypatch.setattr(text_turns, "_still_theirs", lambda question: question == {"phone": "+1", "user_id": "u"})
+
+    def ticks(user_id):
+        shown.clear()
+        reporter = bg.task._build_slack_progress_reporter(user_id, {"source": "text", "phone": "+1", "chat_id": "c"}, None)
+        assert reporter.interval == 45
+        reporter.interval = 0.01
+
+        async def scenario():
+            run = asyncio.create_task(reporter.run())
+            await asyncio.sleep(0.1)
+            reporter.stop()
+            await run
+
+        asyncio.run(scenario())
+        return list(shown)
+
+    mine = ticks("u")
+    assert mine[:3] == [("+1", text_service.STILL_LOOKING_TEXT), "c", "c"]
+    assert set(mine[1:]) == {"c"}
+    assert ticks("the-number-moved-on") == []

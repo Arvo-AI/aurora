@@ -450,7 +450,7 @@ def send_text_to_numbers(phones: List[str], body: str) -> int:
         # allowance and everyone after them got nothing.
         pool = ThreadPoolExecutor(max_workers=min(len(phones), _TEXT_WORKERS), thread_name_prefix="text-send")
         try:
-            sends = [pool.submit(text_service.send_text, phone, body) for phone in phones]
+            sends = [pool.submit(_send_notice, phone, body) for phone in phones]
             done, late = wait(sends, timeout=_TEXT_BATCH_SECONDS)
         finally:
             # Does not wait: a send still in flight finishes by itself, one not yet started is dropped.
@@ -465,6 +465,17 @@ def send_text_to_numbers(phones: List[str], body: str) -> int:
     except Exception:
         logger.exception("[Dispatcher] Text dispatch failed")
         return 0
+
+
+def _send_notice(phone: str, body: str) -> bool:
+    """Text one notice, and keep it for the question it may lead to."""
+    from utils.notifications import text_recipients, text_service
+
+    sent = text_service.send_text(phone, body)
+    owner = sent and text_recipients.find_sender(phone)
+    if owner:
+        text_recipients.remember(text_recipients.notice_key(owner, phone), body, 86400)
+    return sent
 
 
 def _text_recipients(org_id: str, awake: Optional[Callable[[Optional[str]], bool]] = None) -> List[str]:

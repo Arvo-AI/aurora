@@ -406,6 +406,11 @@ def claim_once(key: str, seconds: int) -> bool:
         return False
 
 
+def notice_key(owner: Dict, phone: str) -> str:
+    """Where the notice *phone* last got is kept: under its owner, so a number that changes hands takes none along."""
+    return "text_notice:%s:%s:%s" % (owner["org_id"], owner["user_id"], phone)
+
+
 def remember(key: str, value: str, seconds: int) -> None:
     client = _redis()
     if client is None:

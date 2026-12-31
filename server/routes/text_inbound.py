@@ -42,10 +42,9 @@ text_inbound_bp = Blueprint('text_inbound', __name__)
 
 _HOUR_SECONDS = 3600
 _DAY_SECONDS = 86400
-# A follow-up within this long continues the same conversation. People answer a
-# text when they get to it, so "do it" two hours later is still about the last
-# answer. Not a day: every run reads the whole conversation again.
-_CONVERSATION_SECONDS = 4 * _HOUR_SECONDS
+# A follow-up within this long continues the same conversation, as in a Slack DM
+# (DM_FOLLOW_UP_WINDOW_MINUTES). Not longer: every run reads the whole conversation again.
+_CONVERSATION_SECONDS = 2 * _HOUR_SECONDS
 # Codes one phone may try in an hour, and how many wrong ones Aurora answers.
 # Past the first it stops looking, past the second it stays silent.
 MAX_CODE_TRIES_PER_HOUR = 10
@@ -207,6 +206,14 @@ def _ask_aurora(sender: dict, phone: str, text: str, chat_id: str) -> None:
         )
     recipients.remember(session_key, session_id, _CONVERSATION_SECONDS)
 
+    # What "this" is about: the notice this phone last got, said once. Under the heading
+    # of Slack's thread context, which the memory rules know to be other people's words.
+    notice_key = recipients.notice_key(sender, phone)
+    notice = recipients.recall(notice_key)
+    if notice:
+        recipients.remember(notice_key, "", 1)
+        text = "\n".join(["--- Recent conversation context: the notice Aurora last texted this person ---",
+                          re.sub("-{2,}", "-", notice), "--- End of context ---", text])
     text_turns.ask(session_id, user_id, phone, text, chat_id)
     if text_turns.kept_waiting(session_id):
         send_text(phone, STILL_WORKING_TEXT)

@@ -31,8 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked.
 - Texting Aurora: several texts in a row get one answer, and so does everything
   that waited while Aurora was working. The first text that has to wait is told
-  so. A conversation lasts until four hours pass without a text (was 30
-  minutes).
+  so. A conversation lasts until two hours pass without a text, as in a Slack
+  DM (was 30 minutes).
+- Texting Aurora: a text conversation works like one in Slack. The answer is
+  sent as soon as it is written, and a question that takes longer than 45
+  seconds gets one "Still looking into it." (with typing dots in iMessage).
+  Aurora knows who is texting, uses their personal memory and saves to it when
+  asked, and takes the question after an alert text to be about that alert.
 - Texting Aurora: answers keep their line breaks and are no longer cut at 480
   characters, or on the number of the next list item. The limit is 1,600, and
   an answer that is cut links to its chat. Names like `orders_db` and

@@ -116,3 +116,39 @@ def test_a_question_by_text_files_nothing_in_jira(monkeypatch):
     context = {"integrations": {"jira": True}}
     assert task._should_file_in_jira({**context, "source": "pagerduty"}, "s1", "u1") is True
     assert task._should_file_in_jira({**context, "source": "text"}, "s1", "u1") is False
+
+
+def test_no_error_follows_an_answer_that_went_out(texting, monkeypatch):
+    """The answer is sent before the run tidies up. When the tidying fails, or its
+    worker dies, whoever reports it would text an error after the answer."""
+    from utils.notifications import text_turns
+
+    kept = {}
+    monkeypatch.setattr(text_recipients, "_redis", lambda: MagicMock())
+    monkeypatch.setattr(text_recipients, "remember", lambda key, value, seconds: kept.update({key: value}))
+    monkeypatch.setattr(text_recipients, "recall", kept.get)
+    text_turns.answered("s1", "t1")
+    assert task._send_response_to_text("asker", "s1", {**META, "turn": "t1"}, force_text="error") is True
+    assert texting["sent"] == []
+    task._send_response_to_text("asker", "s1", {**META, "turn": "t2"}, force_text="error")
+    assert texting["sent"] == [(PHONE, "error")]
+
+
+def test_an_incident_link_the_model_cut_is_made_whole_or_left_out(texting, monkeypatch):
+    whole = "3f2a77c1-9b1e-4c55-8a0f-0d9f5c1b2e3d"
+    cursor = MagicMock()
+    cursor.execute.side_effect = lambda sql, params: setattr(cursor.fetchall, "return_value", [(whole,)] if params[1] == "3f2a77c1%" else [])
+    pool = MagicMock()
+    pool.get_admin_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(task, "db_pool", pool)
+    monkeypatch.setattr(task, "set_rls_context", lambda *a, **k: "org-1")
+    monkeypatch.setenv("FRONTEND_URL", "https://aurora.example")
+    link = "https://aurora.example/incidents/"
+    texting["saved"] = "Down since 9: %s3f2a77c1... Also %s3f2a77c1. And %s%s, and %sdeadbeef. https://acme.pagerduty.com/incidents/Q1" % (link, link, link, whole, link)
+    task._send_response_to_text("asker", "s1", META)
+    assert texting["sent"][0][1] == "Down since 9: %s%s Also %s%s. And %s%s, and (in Aurora). https://acme.pagerduty.com/incidents/Q1" % ((link, whole) * 3)
+    texting["saved"] = "See aurora.example/incidents/3f2a77c1, **%s3f2a77c1**, [the report](%sdeadbeef), https://eu.aurora.example/incidents/42, %s." % (link, link, link)
+    task._send_response_to_text("asker", "s1", META)
+    said = texting["sent"][1][1]
+    assert "aurora.example/incidents/%s," % whole in said and said.count(whole) == 2 and "the report (in Aurora)," in said
+    assert "https://eu.aurora.example/incidents/42, https://aurora.example/incidents/." in said

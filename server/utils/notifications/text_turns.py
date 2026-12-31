@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _WAITING = "text-turn:waiting:%s"   # the questions of a conversation, oldest first
 _RUNNING = "text-turn:running:%s"   # the id of the turn being answered
 _WORKING = "text-turn:working:%s"   # the turn whose run has started, and the texts it took
+_ANSWERED = "text-turn:answered:%s"  # a turn whose answer went out
 # Longer than any run, so a turn never ends under a run that is still going.
 _GRACE_SECONDS = 300
 # A run starts when nothing new has come for this long, and waits no longer than
@@ -88,6 +89,22 @@ def done(session_id: str, turn_id: Optional[str], lost: bool = False) -> None:
     else:
         _end(client, session_id, turn_id)
     _next(client, session_id)
+
+
+def answered(session_id: str, turn_id: Optional[str]) -> None:
+    """The answer is out, though its run may still tidy up: nothing to put back
+    if that run dies, and a text that comes now is not told to wait."""
+    client = store._redis()
+    if client is None or not turn_id:
+        return
+    store.remember(_ANSWERED % turn_id, "1", _turn_seconds())
+    if _working(session_id).get("turn") == turn_id:
+        client.delete(_WORKING % session_id)
+
+
+def is_answered(turn_id: Optional[str]) -> bool:
+    """Whether this turn's answer went out: no error text may follow it."""
+    return bool(turn_id and store.recall(_ANSWERED % turn_id))
 
 
 def renew(session_id: str, turn_id: Optional[str]) -> None:

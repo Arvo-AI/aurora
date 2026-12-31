@@ -1170,7 +1170,13 @@ A phone number belongs to one person, like a contact method on a profile.
   several texts gets one answer. A text sent while Aurora is still working on
   an earlier one waits for that answer; the first to wait is told so, and
   everything that waited is answered together.
-- Texts continue the same conversation until four hours pass without one.
+- Texts continue the same conversation until two hours pass without one.
+- While Aurora works, iMessage shows typing dots. A question that takes longer
+  than 45 seconds gets one "Still looking into it.".
+- The first question after a text about an incident is taken to be about that
+  incident, for a day.
+- Aurora uses your personal memory (Memory tab) when you text, and saves to it
+  when you ask ("from now on, one line").
 - An answer is one text, up to 1,600 characters. A longer one is cut at the
   end of a sentence or a list item, with a link to the chat in Aurora.
 - Texting `STOP` switches texts to that number off, and texting `START` turns

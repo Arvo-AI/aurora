@@ -454,3 +454,20 @@ def test_a_counter_that_expired_between_the_two_commands_gets_its_expiry_back(mo
     monkeypatch.setattr(text_recipients, "_redis", lambda: client)
     assert text_recipients.count_within("text_ask:x", 3600) == 1
     assert client.ttls["text_ask:x"] == 3600
+
+
+def test_typing_dots_are_a_courtesy_that_never_fails_a_question(monkeypatch):
+    calls = []
+
+    def post(url, headers, timeout):
+        calls.append((url, headers["Authorization"], timeout))
+        raise ts.requests.ConnectionError("linq is down")
+
+    monkeypatch.setattr(ts.requests, "post", post)
+    monkeypatch.delenv("LINQ_API_TOKEN", raising=False)
+    ts.show_typing("chat-1")
+    monkeypatch.setenv("LINQ_API_TOKEN", "token")
+    ts.show_typing("")
+    assert calls == []
+    ts.show_typing("chat/1")
+    assert calls == [("https://api.linqapp.com/api/partner/v3/chats/chat%2F1/typing", "Bearer token", 3)]
