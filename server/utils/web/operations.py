@@ -83,7 +83,7 @@ def find_operations(app, user_id: str, query: str, limit: int) -> list:
         for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
             if not may[permission]:
                 continue
-            where = mcp_access.only_in_web(method, rule.rule)
+            where = mcp_access.only_in_web(view, method, rule.rule)
             if where or not mcp_access.route_refusal(view, method, rule.rule, request.headers):
                 doc, fields = _describe(view)
                 operations.append({"name": f"{method} {rule.rule}", "what": f"{view.__name__.replace('_', ' ')}. {doc}",

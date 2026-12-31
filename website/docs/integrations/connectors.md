@@ -1167,8 +1167,8 @@ A phone number belongs to one person, like a contact method on a profile.
   organization's **Viewers can run chats** switch is on, as in Slack.
 - A change asked for by text is not made at once. Aurora texts back exactly what
   it will run, and runs it once if you reply YES within 10 minutes. For something
-  that deletes, you type its name instead. Inviting or removing
-  a member, roles and the command policy are changed in Aurora itself.
+  that deletes, you type its name instead. What only an admin
+  may change, like members, teams and the command policy, is changed in Aurora itself.
 - A number can ask up to 100 questions a day.
 - Aurora waits a few seconds for you to finish typing, so a thought sent as
   several texts gets one answer. A text sent while Aurora is still working on

@@ -70,18 +70,19 @@ Specific endpoints are not in the upfront list. Discover them with `search_tools
 - **Action writes** — `action_create`, `action_update`, `action_delete`, `action_restore_default`, `action_trigger` (the action *reads* are first-class Tier-1 tools above)
 - **Logs / metrics, Jira, GitHub, Bitbucket, Notion, Confluence/SharePoint runbooks** — and more
 
-**Everything else** — `search_tools` also returns `operations`: every route of the web app that the token's owner may use, such as creating a team or retiring a monitor. `call_tool` runs one by its route. Commands on your infrastructure go through `chat_with_aurora` with `mode: "agent"`, under the organization's command policy.
+**Everything else** — `search_tools` also returns `operations`: every route of the web app that the token's owner may use, such as creating an action or retiring a monitor. `call_tool` runs one by its route. Commands on your infrastructure go through `chat_with_aurora` with `mode: "agent"`, under the organization's command policy.
 
-**Only from the web app:** inviting or removing a member, changing a role, changing the command policy or the tool permissions beside it, making a login with a password, adding a phone number or laptop, creating, rotating or extending tokens, single sign-on and SCIM. A step that takes or returns a secret, such as connecting a tool, is refused over MCP, because the secret would pass through an AI model. Use the HTTP API or the CLI for it.
+**Only from the web app:** every change that only an admin may make (members, roles, teams, connector access, the command policy, organization settings, single sign-on and SCIM), adding a phone number or laptop, and creating, rotating or extending tokens. A step that takes or returns a secret, such as connecting a tool, is refused over MCP, because the secret would pass through an AI model. Use the HTTP API or the CLI for it.
 
 ## HTTP API
 
 The same token works over plain HTTP, on the same routes, at `/v1` on the API host:
 
 ```bash
-curl -H "Authorization: Bearer $AURORA_API_KEY" "$AURORA_API_URL/v1/api/routes?q=create+team"
+curl -H "Authorization: Bearer $AURORA_API_KEY" "$AURORA_API_URL/v1/api/routes?q=new+memory"
 curl -H "Authorization: Bearer $AURORA_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name":"Payments"}' "$AURORA_API_URL/v1/api/org/teams"
+  -d '{"category":"runbook","title":"Payments","content":"Restart the worker first."}' \
+  "$AURORA_API_URL/v1/api/memory/entries"
 ```
 
 Requests and answers are JSON (an upload is `multipart/form-data`), and the limits, the activity list and the owner's role are the same as over MCP.

@@ -49,13 +49,10 @@ _PATH_CONNECTORS.update({
     "api/gcp": "gcp", "auth": "gcp", "login": "gcp", "billing": "gcp", "get-credentials": "aws", "api/kubectl": "kubectl", "api/kubeconfig": "kubectl",
 })
 
-# Who is in the organization and as what, a way in which outlives the token, how everyone signs in,
-# and what Aurora may run unasked.
-_WEB_ONLY = re.compile(r"DELETE /api/(orgs/members|admin/users)/<[^/]+>$|POST /api/(orgs/members|admin/users|laptops)$"
-                       r"|POST /api/(rca-phones/(add|<[^/]+>/code)|kubectl/tokens)$"
-                       r"|(POST|PATCH) /api/mcp/tokens|(POST|PUT|DELETE) /api/orgs/sso"
-                       r"|POST /api/orgs/invitations|(POST|DELETE) /api/admin/users/<[^/]+>/roles"
-                       r"|(POST|PUT|DELETE) /api/org/(command-polic(?!ies/test$)|tool-permissions)")
+# An admin's settings: who is in the organization and as what, what each may reach, and what Aurora may run unasked.
+_ADMIN_SETTINGS = {("admin", "access"), ("users", "manage"), ("org", "manage")}
+# A way in that outlives the token.
+_WEB_ONLY = re.compile(r"POST /api/(laptops|kubectl/tokens|rca-phones/(add|<[^/]+>/code)|mcp/tokens/<[^/]+>/rotate)$")
 # Steps that take or answer with a secret. Over MCP it would pass through a model and its logs.
 _HOLDS_A_SECRET = re.compile(
     r"POST \S*/(connect|connect-platform|connect/bulk|login|auth|kubeconfig/upload|controllers|tokens|access-token|oauth2/refresh)$"
@@ -71,12 +68,12 @@ READING_POST = re.compile(r"/(search|jobs|query|esql|fetch|parse|fetch-page|fetc
 _POSTMORTEM_EXPORT = re.compile(r"api/incidents/[^/]+/postmortem/export/[^/]+")
 
 
-def only_in_web(method: str, rule: str) -> str | None:
+def only_in_web(view, method: str, rule: str) -> str | None:
     """Where a person does what no token and no text may do, or None when it is not such a step."""
-    if not _WEB_ONLY.match(f"{method} {rule}"):
-        return None
-    page = "Organization, Members" if re.search("members|users|invitations", rule) else "Security" if rule.startswith("/api/org/") else ""
-    return "Done only in Aurora's web app" + (", by an admin: Settings, %s." % page if page else ", signed in.")
+    if method not in ("GET", "HEAD") and getattr(view, "aurora_permission", None) in _ADMIN_SETTINGS:
+        return "Done only in Aurora's web app, by an admin: Settings%s." % (
+            ", Organization, Members" if re.search("members|users|invitations", rule) else "")
+    return "Done only in Aurora's web app, signed in." if _WEB_ONLY.match(f"{method} {rule}") else None
 
 
 def is_mcp_call(headers) -> bool:
@@ -92,7 +89,7 @@ def route_refusal(view, method: str, rule: str, headers) -> str | None:
     reads = method in ("GET", "HEAD")
     if reads and rule == "/health/":
         return None
-    if where := only_in_web(method, rule):
+    if where := only_in_web(view, method, rule):
         return where
     if permission is None or not (permission[0] or reads):
         return "Aurora allows this only from its web app, signed in."

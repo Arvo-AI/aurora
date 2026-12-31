@@ -53,8 +53,8 @@ A finding is shown once, by whichever agent can show it first.
 ```
 export AURORA_API_KEY=aurora_mcp_...  AURORA_API_URL=https://api.aurora.example.com
 aurora ask "why did checkout slow down this morning?"
-aurora api GET "/api/routes?q=create+team"
-aurora api POST /api/org/teams -d '{"name":"Payments"}'
+aurora api GET "/api/routes?q=new+memory"
+aurora api POST /api/memory/entries -d '{"category":"runbook","title":"Payments","content":"Restart the worker first."}'
 ```
 
 These two act as you, in Aurora: they can do what your role can do in the web app. An admin makes the key for you in Aurora, under Organization, MCP; the laptop's own token cannot do this. Any program you start with that key in its environment can use it, a coding agent included. Give those a read-only key.
