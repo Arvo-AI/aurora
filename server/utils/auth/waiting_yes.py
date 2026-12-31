@@ -57,7 +57,7 @@ _ALSO_READS = re.compile(r"(gh (run|pr|issue|repo|release|workflow) (list|view|c
 _CURL_ALONE = re.compile(r"-[sSfLkviIgGN46]+|--(silent|show-error|fail|fail-with-body|location|insecure|verbose|head|include|globoff|compressed|get)")
 _CURL_WITH_VALUE = re.compile(r"-[sSfLkviIgGN46]*[dHuAebmow]|--(data|data-raw|data-binary|data-urlencode|header|user|user-agent|referer|cookie"
                               r"|max-time|connect-timeout|retry|output|write-out|url)")
-_REDIRECTS = re.compile(r"\s*(\d|&)?>>?\s*(&\d|[^\s;&|]+)")
+_REDIRECTS = re.compile(r"[\d&]?>>?\s*(&\d|[^\s;&|]+)")
 _DELETES = re.compile(r"(?<![\w/])(delete|destroy|terminate|drop|uninstall|remove|trash|rm|rb)(?![a-z0-9_])(?:-[\w-]+)?((?:\s+[^-\s;&|#][^\s;&|#]*)*)", re.IGNORECASE)
 _OWN_DELETES = re.compile(r"(this will permanently )?(delete|remove|trash)|the mcp tool '[^']*(delete|remove|trash|destroy|drop)",
                           re.IGNORECASE)
