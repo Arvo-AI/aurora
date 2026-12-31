@@ -13,7 +13,7 @@ from connectors.slack_connector.client import SlackAPIError, SlackClient, SlackR
 from utils.auth.stateless_auth import get_credentials_from_db, get_org_preference, set_rls_context
 from utils.cache.redis_client import get_redis_client
 from utils.db.connection_pool import db_pool
-from utils.notifications import incident_channel, rca_change
+from utils.notifications import incident_channel, person_alerts, rca_change
 from utils.notifications.slack_alert_match import SOURCE_REPLY_PREFERENCES, find_source_thread, source_thread_window_end
 from utils.notifications.slack_threading import placed_thread_ts
 
@@ -116,7 +116,9 @@ def queue_source_reply(user_id, incident_id, again=False):
 def retry_due_source_replies():
     from services.detection.runner import _for_each_org
 
-    def collect(cur, conn, _user, org_id):
+    alerts = []
+
+    def collect(cur, conn, user, org_id):
         cur.execute("SELECT user_id, id FROM incidents WHERE org_id=%s AND slack_source_reply_due <= NOW()",
                     (org_id,))
         for owner, incident in cur.fetchall():
@@ -125,8 +127,17 @@ def retry_due_source_replies():
                     (org_id,))
         for owner, incident in cur.fetchall():
             deliver_rca_update.delay(owner, str(incident))
+        cur.execute("SELECT 1 FROM incidents WHERE org_id=%s AND person_alert_due <= NOW() LIMIT 1", (org_id,))
+        if cur.fetchone():
+            alerts.append(user)
 
     _for_each_org(collect, "retrying due Slack source replies")
+    # Sent here, after every organization's replies are queued: this can take a while.
+    for user in alerts:
+        try:
+            person_alerts.send_due(user)
+        except Exception:
+            logger.exception("Could not send the due alerts of an organization")
 
 
 def _incident_channel_target(client, org, team, data, target):

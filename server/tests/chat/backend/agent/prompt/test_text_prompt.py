@@ -83,3 +83,11 @@ def test_a_text_knows_who_is_texting(prompt_for, monkeypatch, name, line):
 def test_a_text_is_given_the_start_of_an_incidents_link(prompt_for, monkeypatch):
     monkeypatch.setenv("FRONTEND_URL", "https://aurora.example/")
     assert "https://aurora.example/incidents/ and its whole id" in prompt_for("text")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_text_is_told_how_to_answer_an_alert_only_where_people_get_them(prompt_for, monkeypatch, on):
+    from utils.notifications import person_alerts
+
+    monkeypatch.setattr(person_alerts, "is_on_for", lambda user_id: on and user_id == "u1")
+    assert ("alert_most_likely_person" in prompt_for("text")) is on

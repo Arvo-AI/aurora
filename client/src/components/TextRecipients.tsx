@@ -19,8 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuthHooks";
-import { canWrite } from "@/lib/roles";
-import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2 } from "lucide-react";
+import { canWrite, isAdmin } from "@/lib/roles";
+import { Check, Clock, MessageSquare, Plus, Sparkles, Trash2, Zap } from "lucide-react";
 import { NotificationToggle } from "@/components/NotificationToggle";
 import {
   addRCAPhone,
@@ -49,6 +49,12 @@ const SWITCHES = [
     title: "Dynamic alerting",
     description: "Text when Aurora decides on its own that something is worth a look",
     icon: <Sparkles className="h-4 w-4" />,
+  },
+  {
+    key: "alert_most_likely_person",
+    title: "Tell someone right away",
+    description: "When something serious breaks, tell the most likely person at once, by text or by Slack message without a number, instead of texting when the investigation finishes. Only an admin can change this",
+    icon: <Zap className="h-4 w-4" />,
   },
 ] as const;
 
@@ -567,6 +573,7 @@ export function TextRecipients() {
   const [switches, setSwitches] = useState<Record<SwitchKey, boolean>>({
     rca_text_notifications: true,
     rca_text_dynamic_alerting: true,
+    alert_most_likely_person: false,
   });
   const [switchesLoading, setSwitchesLoading] = useState(true);
   const [saving, setSaving] = useState<Partial<Record<SwitchKey, boolean>>>({});
@@ -705,7 +712,8 @@ export function TextRecipients() {
                 checked={switches[key]}
                 onChange={checked => saveSwitch(key, checked)}
                 isLoading={switchesLoading || !!saving[key]}
-                disabled={!canEdit || (key !== "rca_text_notifications" && !textsOn)}
+                disabled={key === "alert_most_likely_person" ? !isAdmin(role)
+                  : !canEdit || (key !== "rca_text_notifications" && !textsOn)}
               />
             ))}
           </div>

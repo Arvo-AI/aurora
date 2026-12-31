@@ -14,7 +14,7 @@ from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 from services.memory import TEAM_ROUTING_SOURCE
-from utils.notifications import text_routing
+from utils.notifications import person_alerts, text_routing
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,42 @@ def list_text_recipients(user_id: str | None = None, **kwargs) -> str:
     if people is None:
         return json.dumps({"error": _ERR_NOT_ROUTING})
     return json.dumps({"status": "ok", "people": people, "total": len(people)})
+
+
+class AlertPersonArgs(BaseModel):
+    person: str = Field(default="", description=(
+        "Whoever most likely looks after what broke: their id from PEOPLE, or a Slack id (U...). "
+        "Someone answering by text can be taken at their word: a name or email does, and \"me\" when it is theirs. "
+        "Empty only when they say it is not theirs and name nobody."))
+    sure: bool = Field(default=False, description=(
+        "True only when a person, the memory or a CODEOWNERS file says this is theirs."))
+    numbers: List[int] = Field(default_factory=list, description=(
+        "For an answer to several alerts at once: the numbers this is about, all of them only when they said so."))
+    why: str = Field(default="", description=(
+        "What points to them, said TO the person named above, in under 15 words: \"you made the last 3 changes to "
+        "checkout\". A statement, never a question. Leave out who said so: Aurora adds that. Empty when no reason was given."))
+
+
+def alert_most_likely_person(person: str = "", sure: bool = False, why: str = "", numbers: Optional[List[int]] = None,
+                             user_id: str | None = None, **kwargs) -> str:
+    """Tell one person that something broke. The incident comes from the run, never from the model."""
+    from utils.cloud.cloud_utils import get_state_context
+
+    state = get_state_context()
+    try:
+        alerts = list(enumerate(person_alerts.incidents_of(state) if user_id else [], 1))
+        if len(alerts) > 1 and not numbers:
+            return json.dumps({"error": "Nothing was changed: their last message held several alerts. Pass the numbers they mean. "
+                                        "When they did not say which, ask them.", "alerts": {n: what for n, (_id, what) in alerts}})
+        incident_ids = [incident_id for number, (incident_id, _what) in alerts if not numbers or number in numbers]
+        if not incident_ids:
+            return json.dumps({"error": "There is no alert to pass on here."})
+        by_text = (getattr(state, "trigger_metadata", None) or {}).get("source") == "text"
+        return json.dumps(person_alerts.name_person(
+            user_id, incident_ids, person, sure, why, texter=user_id if by_text else None))
+    except Exception as e:
+        logger.exception("[TextRoutingTool] Could not tell the most likely person")
+        return json.dumps({"error": f"Could not tell them: {type(e).__name__}"})
 
 
 def text_incident_report(people: Optional[List[str]] = None, user_id: str | None = None, **kwargs) -> str:

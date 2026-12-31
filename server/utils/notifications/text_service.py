@@ -340,6 +340,40 @@ def short_plain(text: Any, limit: int) -> str:
     return _cut(_plain(text), limit)
 
 
+# Where a sentence can stop early and still be true, and the small words it must not stop on.
+_CLAUSE = re.compile(r"[,;](?= )| (?:so|but|because|since|which|where|while|after|when)(?= )| - ")
+_DANGLING = re.compile(r"(?: (?:an?|the|this|its|of|to|in|on|at|by|for|from|with|and|or|is|are|was|were|has|have|that|who))+$", re.IGNORECASE)
+
+
+def short_whole(text: Any, limit: int) -> str:
+    """*text* as plain words within *limit* characters that end as a sentence, so another can follow.
+
+    What stands in brackets goes first. Then it is cut after a sentence, else after a clause. Where neither fits, after a word,
+    and "..." shows it.
+    """
+    text = _plain(text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if not text or len(text + end) <= limit:
+        return text and text + end
+    text = re.sub(r" \([^()]*\)", "", text).rstrip(" ,;:-")
+    end = "" if text[-1:] in ".!?" else "."
+    if len(text + end) <= limit:
+        return text + end
+    head = text[:limit - 1]
+    stop = max((match.end() for match in _BREAK.finditer(text[:limit + 1]) if match.end() <= limit), default=0)
+    if stop > limit // 2:
+        return head[:stop].rstrip() if stop < limit else text[:stop]
+    stop = max((match.start() for match in _CLAUSE.finditer(head)), default=0)
+    if stop >= limit * 2 // 5:
+        return head[:stop].rstrip(" ,;:-") + "."
+    return _DANGLING.sub("", text[:limit - 3].rpartition(" ")[0] or text[:limit - 3]).rstrip(" ,;:-(") + "..."
+
+
+def root_cause(summary: Any) -> str:
+    """The report's root-cause paragraph, plain and whole."""
+    return _summary_body(summary)
+
+
 def short_cause(summary: Any, limit: int) -> str:
     """The report's root-cause paragraph, plain, within *limit* characters."""
     return _cut(_summary_body(summary), limit)
@@ -360,6 +394,11 @@ def investigation_completed_text(incident: Dict[str, Any]) -> str:
         _headline(incident).rstrip(".") + ".", _summary_body(incident.get("aurora_summary")),
         incident.get("incident_id"),
     )
+
+
+def alert_text(said: str, incident_id: Any = None) -> str:
+    """What Aurora tells one person about an incident (or several, with no id), with the link to it."""
+    return _assemble("Aurora: " + _plain(said), "", incident_id or "")
 
 
 def confirm_instruction(code: str) -> str:

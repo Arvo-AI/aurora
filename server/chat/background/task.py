@@ -911,6 +911,8 @@ def run_background_chat(
                         logger.info(f"[BackgroundChat] Set incident {incident_id} aurora_status to 'hook_blocked'")
                 except Exception as hb_err:
                     logger.error(f"[BackgroundChat] Failed to set hook_blocked status for incident {incident_id}: {hb_err}")
+                from utils.notifications import person_alerts
+                person_alerts.concluded(user_id, {"incident_id": incident_id}, failed=True)
             return {"session_id": session_id, "status": "hook_blocked", "error": hook_message}
 
         # Send action started notification after hook gate passes
@@ -1317,6 +1319,9 @@ def run_background_chat(
                     user_id, session_id, trigger_metadata,
                     **_fallback_kwargs,
                 )
+            elif src == "team_routing" and trigger_metadata.get("opening"):
+                from utils.notifications import person_alerts
+                person_alerts.finish(user_id, trigger_metadata)
             elif src == "team_routing":
                 # A text held for this run that it sent to nobody, and did not
                 # decide to send to nobody, goes to everyone.
@@ -3743,6 +3748,9 @@ def _notify_orphaned_chat_reply(user_id: str, session_id: str, ui_state) -> None
             _send_response_to_text(
                 user_id, session_id, meta, force_text=_WORKER_LOST_REPLY,
             )
+        elif src == "team_routing" and meta.get("opening"):
+            from utils.notifications import person_alerts
+            person_alerts.finish(user_id, meta)
         elif src == "team_routing":
             from utils.notifications import text_routing
             text_routing.finish(meta.get("incident_id"))

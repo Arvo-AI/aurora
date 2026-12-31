@@ -15,6 +15,8 @@ from utils.auth.rbac_decorators import require_permission
 from utils.auth.enforcer import enforce_with_reload
 import json
 
+from utils.notifications.person_alerts import PREFERENCE as ALERT_PREFERENCE, is_on
+
 SOURCE_REPLY_KEYS = frozenset(SOURCE_REPLY_PREFERENCES.values())
 # Switches a worker reads as true or false: anything else is refused on write, and
 # a failed read or write is an error, never a default shown or a save reported.
@@ -23,6 +25,7 @@ BOOLEAN_KEYS = SOURCE_REPLY_KEYS | {
     'slack_rca_pin_in_incident_channel',
     'slack_incident_channel_announcements',
     'slack_monitor_found_notifications',
+    ALERT_PREFERENCE,
 }
 ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     *SOURCE_REPLY_KEYS,
@@ -47,6 +50,8 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     'slack_allow_unregistered',
     'google_chat_investigation_notifications',
     'pagerduty_incident_notes',
+    # Text Messages page: tell the most likely person as soon as something serious breaks.
+    ALERT_PREFERENCE,
 })
 
 # Enabling grants Aurora write access to the org's paging system, so it must go
@@ -56,8 +61,9 @@ ENABLE_VIA_DEDICATED_ENDPOINT = {
 }
 
 EDITOR_ONLY_PREFERENCE_KEYS = ORG_SCOPED_PREFERENCE_KEYS
-# Letting people with no Aurora account mention Slack is an admin decision.
-ADMIN_ONLY_PREFERENCE_KEYS = frozenset({'slack_allow_unregistered'})
+# Letting people with no Aurora account mention Slack is an admin decision. So is
+# messaging people who did not ask for it.
+ADMIN_ONLY_PREFERENCE_KEYS = frozenset({'slack_allow_unregistered', ALERT_PREFERENCE})
 
 
 def _org_pref_write_denied(user_id, keys):
@@ -94,6 +100,8 @@ def get_user_preferences(user_id):
     if key in ORG_SCOPED_PREFERENCE_KEYS:
         org_id = get_org_id_from_request() or get_org_id_for_user(user_id)
         value = get_org_preference(org_id, key, strict=key in BOOLEAN_KEYS) if org_id else None
+        if key == ALERT_PREFERENCE and value is None:
+            value = is_on(org_id)
     else:
         value = get_user_preference(user_id, key)
 

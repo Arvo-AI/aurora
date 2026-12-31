@@ -19,7 +19,7 @@ from typing import Optional
 
 from flask import Blueprint, jsonify, request
 
-from utils.notifications import text_recipients as recipients
+from utils.notifications import person_alerts, text_recipients as recipients
 from utils.notifications.text_service import (
     CONFIRMED_TEXT,
     PENDING_SENDER_TEXT,
@@ -157,8 +157,10 @@ def _switch_off(sender: dict, phone: str) -> None:
 
 def _answer(sender: dict, phone: str, text: str, chat_id: str) -> None:
     """A question from a confirmed number: asked as its owner, when their role allows it."""
+    person_alerts.answered(sender["org_id"], sender["user_id"])
     refusal = _refusal(sender)
     if refusal:
+        person_alerts.refused(sender["user_id"])
         if recipients.claim_once("text_refused:" + phone, _HOUR_SECONDS):
             send_text(phone, refusal)
         return

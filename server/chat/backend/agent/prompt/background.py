@@ -134,6 +134,9 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         aurora = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
         if aurora:
             text_parts.append(f"An incident's link is {aurora}/incidents/ and its whole id: every character, or no link.")
+        from utils.notifications import person_alerts
+        if person_alerts.is_on_for(getattr(state, 'user_id', None)):
+            _append_segment(text_parts, "background_text_alerts", leading_blank=True)
         return "\n".join(text_parts)
 
     rca_context = getattr(state, 'rca_context', None)

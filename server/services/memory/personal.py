@@ -11,7 +11,7 @@ hand any call with that category to the functions here.
 Who gets it (``personal_owner``): a person in their own chat. Not a Slack guest,
 who runs under the id of whoever connected Slack; not a run Aurora started by
 itself; not a background run (an RCA, an action), whose output the org reads
-(a question by text is one, but only the asker gets its answer);
+(a question by text is one, but only the asker gets its answer, and says there what to text them about);
 not an incident's chat, which everyone with the incident reads and continues.
 What Aurora writes in a chat stays part of that chat: whoever may read the chat
 (the org's chat auditors, someone given its share link) reads what was quoted.

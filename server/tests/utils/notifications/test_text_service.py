@@ -471,3 +471,17 @@ def test_typing_dots_are_a_courtesy_that_never_fails_a_question(monkeypatch):
     assert calls == []
     ts.show_typing("chat/1")
     assert calls == [("https://api.linqapp.com/api/partner/v3/chats/chat%2F1/typing", "Bearer token", 3)]
+
+
+@pytest.mark.parametrize("text, limit, said", [
+    ("Search is down", 40, "Search is down."),
+    ("Is search down?", 40, "Is search down?"),
+    ("", 40, ""),
+    ("No order was processed for 20 minutes, so customers may be unable to buy", 60, "No order was processed for 20 minutes."),
+    ("Latency is above 4 s (threshold: 2 s) for customers in the EU", 50, "Latency is above 4 s for customers in the EU."),
+    ("Search is down for everyone. The index was deleted by a job at noon.", 50, "Search is down for everyone."),
+    ("The storefront returns errors on most of the checkout requests", 44, "The storefront returns errors on most..."),
+    ("x" * 50, 20, "x" * 17 + "..."),
+])
+def test_a_sentence_that_another_follows_is_whole(text, limit, said):
+    assert ts.short_whole(text, limit) == said and len(said) <= limit

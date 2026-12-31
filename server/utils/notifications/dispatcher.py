@@ -639,6 +639,7 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
     # and whether the finding laptops are told about is (see _hold_laptop_finding).
     text_parked = False
     laptop_parked = False
+    from utils.notifications import person_alerts
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -665,8 +666,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
         # --- Text messages --- (a partial report is not a conclusion: no text for it)
         # With several people to choose between, the routing run at the end of
         # this function sends it, to the people the incident concerns.
+        # Not when the most likely person was told that it broke: they hear the cause below.
         if concluded and not refresh_only:
-            text_parked = _text_incident(org_id, 'investigation_completed_text', incident_data, choose=True)
+            text_parked = not person_alerts.has_alert(user_id, incident_id) and _text_incident(
+                org_id, 'investigation_completed_text', incident_data, choose=True)
             laptop_parked = _hold_laptop_finding(user_id, org_id, incident_id)
             if incident_data.get('monitor'):
                 # The person who set up the monitor, when it asks for that (monitor_notice.py).
@@ -774,6 +777,10 @@ def notify_investigation_completed(user_id: str, incident_id: str, session_id: O
             if laptop_parked and not routing:
                 _release_laptop_finding(user_id, incident_id)
 
+        # Last: it can take a while, and nothing above may wait for it.
+        if not refresh_only:
+            person_alerts.concluded(user_id, incident_data)
+
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_completed")
         # Whatever stopped this function, a text held for the routing run must still go out.
@@ -827,6 +834,7 @@ def _finish_continue_notice(user_id: str, incident_data: Dict[str, Any], failed:
 
 def notify_investigation_failed(user_id: str, incident_id: str, error_message: Optional[str] = None) -> None:
     """Send notifications for investigation failed event across all enabled channels."""
+    from utils.notifications import person_alerts
     try:
         org_id = get_org_id_for_user(user_id)
         if not org_id:
@@ -849,6 +857,8 @@ def notify_investigation_failed(user_id: str, incident_id: str, error_message: O
                 send_teams_investigation_failed_notification(user_id, incident_data, error_message=error_message)
             except Exception:
                 logger.exception("[Dispatcher] Teams failed notification failed")
+
+        person_alerts.concluded(user_id, incident_data, failed=True)
 
     except Exception:
         logger.exception("[Dispatcher] Error in notify_investigation_failed")
