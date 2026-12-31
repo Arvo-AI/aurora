@@ -7,7 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.42] - 2026-12-31
+
 ### Added
+- When something serious breaks (production down, customers affected, or a
+  serious security hole), Aurora works out who most likely looks after it and
+  tells that person at once, by text, or by Slack direct message when they have
+  no confirmed number. They get one reminder if a text goes unanswered, and the
+  cause once it is found. On by default, for organizations that already exist
+  too: an admin turns it off with **Tell someone right away**, on the Text
+  Messages card in the Connectors page or in Settings.
+- Personal memory: each person has notes of their own beside the organization's
+  memory, on the Activity page's Memory tab. Aurora uses them only in chats that
+  person starts, and removing the person deletes them.
+- SCIM 2.0 provisioning (`/scim/v2/Users`): an identity provider such as
+  Microsoft Entra ID can create members and remove them. Off until an admin
+  creates a token under Settings, Organization, SSO.
+- Alert investigations send fewer tokens, behind three settings that are on by
+  default: `RCA_TRIMS`, `RCA_GRAPH_CONTEXT` and `RCA_UNDER_PRICE_STEP`. Set one
+  to `false` to turn it off.
+- `BEDROCK_MAX_OUTPUT_TOKENS` (32000): the output limit sent to Bedrock with
+  every call. Without one, Bedrock cut each reply at 4096 tokens.
+- `BEDROCK_MODEL_EFFORT` (empty): how hard a model on Bedrock thinks when it
+  does the agent's own work, for example `anthropic/claude-haiku-5.5=max`.
+  Empty keeps each model's default, so nothing changes until it is set.
+- Slack: when a follow-up changes an RCA's root cause or fix, a short update is
+  posted where the first RCA went, and the pin moves to it.
 - Alerts Aurora manages (`MONITORING_VERSION=actions`). Ask for one in chat,
   Slack, a text, the API or MCP, and Aurora makes a monitor for that service.
   Editors and admins can also change, mute (7 days at most), acknowledge or
@@ -62,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comparisons like `p95 > 200` arrive as written, in incident texts too.
 - Texting Aurora: a run that ends without an answer says so. It used to send
   the answer to the previous question again.
+- Slack: questions asked quickly one after another about the same RCA are
+  answered in turn. One whose worker stops is picked up again, and a question
+  that fails leaves the report as it was.
+- A saved conversation is always built from the chat's own messages.
 
 ## [1.5.41] - 2026-12-26
 

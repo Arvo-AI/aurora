@@ -662,6 +662,13 @@ class Agent:
                 logging.info(f"Provider routing: model={name}, detected={detected}, mode={provider_mode}, use_direct={use_direct}")
                 mode_for_model = "direct" if direct_only else provider_mode
                 if use_direct:
+                    # A call with its own output limit (the review step) keeps the model's
+                    # default effort: deep thinking would use up that limit.
+                    if (
+                        "max_tokens" not in model_options
+                        and get_registry().resolve_provider_name(name, mode_for_model) == "bedrock"
+                    ):
+                        model_options["use_model_effort"] = True
                     llm = create_chat_model(
                         model=name,
                         temperature=self.llm_manager.main_llm.temperature,

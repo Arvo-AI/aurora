@@ -523,6 +523,7 @@ config:
   BEDROCK_BASE_URL: ""   # gateway mode (OpenAI-compatible URL); empty = native AWS SDK
   BEDROCK_REGION: ""     # native mode AWS region; falls back to AWS_REGION
   BEDROCK_MAX_OUTPUT_TOKENS: ""   # native mode output-token limit per reply; empty = 32000, 0 = no limit (Bedrock then stops at 4096)
+  BEDROCK_MODEL_EFFORT: ""   # native mode, comma-separated model=level for the agent's own work, e.g. anthropic/claude-haiku-5.5=max; empty = each model's default
   BEDROCK_PROFILE: ""    # native mode named AWS profile (alternative to keys)
 
   # --- Security ---

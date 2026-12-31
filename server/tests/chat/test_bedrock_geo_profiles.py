@@ -208,3 +208,95 @@ class TestOutputLimit:
     def test_callers_own_limit_wins(self, bedrock_module, monkeypatch):
         monkeypatch.delenv("BEDROCK_MAX_OUTPUT_TOKENS", raising=False)
         assert self._built_config(bedrock_module, monkeypatch, max_tokens=1234)["max_tokens"] == 1234
+
+
+class TestModelEffort:
+    """BEDROCK_MODEL_EFFORT reaches the agent's own calls to that model, and nothing else."""
+
+    HAIKU = "anthropic/claude-haiku-5.5"
+
+    @pytest.fixture(autouse=True)
+    def _no_limit_env(self, monkeypatch):
+        monkeypatch.delenv("BEDROCK_MAX_OUTPUT_TOKENS", raising=False)
+        monkeypatch.delenv("BEDROCK_MODEL_EFFORT", raising=False)
+
+    def _config(self, bedrock_module, monkeypatch, model=HAIKU, **kwargs):
+        captured = {}
+        monkeypatch.setattr(
+            bedrock_module, "_adaptive_bedrock_converse", lambda: lambda **cfg: captured.update(cfg)
+        )
+        provider = _provider(bedrock_module, "us-west-2")
+        provider.access_key = provider.secret_key = provider.session_token = provider.profile = None
+        provider.get_chat_model(model, **kwargs)
+        assert "use_model_effort" not in captured
+        return captured
+
+    def test_unset_changes_nothing(self, bedrock_module, monkeypatch):
+        config = self._config(bedrock_module, monkeypatch, use_model_effort=True)
+        assert "additional_model_request_fields" not in config
+        assert config["max_tokens"] == 32000
+
+    def test_max_is_sent_with_room_to_answer(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=max")
+        config = self._config(bedrock_module, monkeypatch, use_model_effort=True)
+        assert config["additional_model_request_fields"] == {"output_config": {"effort": "max"}}
+        assert config["max_tokens"] == 64000
+
+    def test_a_set_output_limit_wins(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=max")
+        monkeypatch.setenv("BEDROCK_MAX_OUTPUT_TOKENS", "20000")
+        assert self._config(bedrock_module, monkeypatch, use_model_effort=True)["max_tokens"] == 20000
+
+    def test_lower_levels_keep_the_default_limit(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=high")
+        assert self._config(bedrock_module, monkeypatch, use_model_effort=True)["max_tokens"] == 32000
+
+    def test_helper_calls_are_left_alone(self, bedrock_module, monkeypatch):
+        # Thinking turned off returns a 400 at max, so these must never get the effort.
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=max")
+        off = {"thinking": {"type": "disabled"}}
+        config = self._config(bedrock_module, monkeypatch, additional_model_request_fields=off)
+        assert config["additional_model_request_fields"] == off
+        assert config["max_tokens"] == 32000
+
+    @pytest.mark.parametrize("model", ["anthropic/claude-haiku-4.5", "anthropic/claude-opus-5.5"])
+    def test_other_models_are_left_alone(self, bedrock_module, monkeypatch, model):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=max")
+        config = self._config(bedrock_module, monkeypatch, model=model, use_model_effort=True)
+        assert "additional_model_request_fields" not in config
+
+    def test_other_request_fields_are_kept(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=xhigh")
+        config = self._config(
+            bedrock_module, monkeypatch, use_model_effort=True,
+            additional_model_request_fields={"output_config": {"other": 1}, "x": 2},
+        )
+        assert config["additional_model_request_fields"] == {
+            "output_config": {"other": 1, "effort": "xhigh"}, "x": 2,
+        }
+
+    @pytest.mark.parametrize(
+        ("value", "model", "expected"),
+        [
+            ("anthropic/claude-haiku-5.5=max", "bedrock/us.anthropic.claude-haiku-5-5", "max"),
+            ("claude-haiku-5-5 = MAX , anthropic/claude-opus-5.5=high", HAIKU, "max"),
+            ("claude-haiku-5-5=max,anthropic/claude-opus-5.5=high", "anthropic/claude-opus-5.5", "high"),
+            ("anthropic/claude-haiku-5.5=most", HAIKU, None),
+            ("max", HAIKU, None),
+            ("=max", HAIKU, None),
+            (",,", HAIKU, None),
+        ],
+    )
+    def test_parsing(self, bedrock_module, monkeypatch, value, model, expected):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", value)
+        assert bedrock_module.model_effort(model) == expected
+
+    def test_gateway_mode_never_sees_it(self, bedrock_module, monkeypatch):
+        monkeypatch.setenv("BEDROCK_MODEL_EFFORT", "anthropic/claude-haiku-5.5=max")
+        captured = {}
+        monkeypatch.setattr(bedrock_module, "ChatOpenAI", lambda **cfg: captured.update(cfg))
+        provider = _provider(bedrock_module, "us-west-2")
+        provider.base_url, provider.api_key = "https://gateway.example/v1", "k"
+        provider.get_chat_model(self.HAIKU, use_model_effort=True)
+        assert captured and "use_model_effort" not in captured
+        assert "additional_model_request_fields" not in captured
