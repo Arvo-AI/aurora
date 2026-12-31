@@ -92,6 +92,22 @@ def note(user_id: str, kind: str, title: str, name: str = "", system: str = "", 
         return False
 
 
+def note_monitor(user_id: str, monitor: dict) -> None:
+    """The same note for a monitor that is an Action, where the alert scan would otherwise make it again."""
+    from services.actions.alert_scan_action import is_on
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            scans = is_on(cur, set_rls_context(cur, conn, user_id, log_prefix="[DetectionDeletions]"))
+    except Exception:
+        logger.exception("[DetectionDeletions] Could not tell whether to note a deletion")
+        return
+    if scans:
+        note(user_id, "monitor", monitor["name"], watched=monitor["instructions"])
+
+
 def note_check(user_id: str, name: str, reason: str = "") -> bool:
     """The same note for a check known only by its name (a Stop pressed in Slack).
 

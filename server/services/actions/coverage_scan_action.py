@@ -188,14 +188,18 @@ def owner_to_run_as(action_id: str, org_id: str, owner_id: str):
 def start_after_prediscovery(user_id: str, trigger: str) -> bool:
     """Start the org's scan once prediscovery has mapped a new integration.
 
-    Returns True when a run was dispatched. Skipped when checks are off, the
+    Returns True when a run was dispatched. Skipped when Monitoring is off, the
     trigger is a routine scheduled prediscovery, the org turned the action
     off, or a run is already pending or running.
     """
+    from services.actions import alert_scan_action
+    from services.actions.monitor_verdict import monitors_are_actions
     from services.detection import checks_enabled
 
-    if not checks_enabled() or trigger not in _START_AFTER:
+    if not (checks_enabled() or monitors_are_actions()) or trigger not in _START_AFTER:
         return False
+    # The scan of the Monitoring this install runs.
+    system_key = alert_scan_action.SYSTEM_KEY if monitors_are_actions() else SYSTEM_KEY
 
     from services.actions.executor import dispatch_action
     from services.actions.system_actions import seed_system_actions
@@ -217,7 +221,7 @@ def start_after_prediscovery(user_id: str, trigger: str) -> bool:
                WHERE a.org_id = %s AND a.system_key = %s AND a.enabled
                  AND NOT EXISTS (SELECT 1 FROM action_runs r WHERE r.action_id = a.id
                                  AND r.status IN ('pending', 'running'))""",
-            (org_id, SYSTEM_KEY),
+            (org_id, system_key),
         )
         row = cur.fetchone()
         owner = owner_to_run_as(str(row[0]), org_id, row[1]) if row else None

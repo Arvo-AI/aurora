@@ -82,8 +82,8 @@ def test_the_scheduler_query_does_not_cast_the_saved_interval():
 
 
 def _row(action_id, interval_text):
-    # id, org_id, created_by, system_key, interval (text), last_run_at, is_system, created_at, marked_monitor
-    return (action_id, "org-1", "user-1", None, interval_text, None, False, None, False)
+    # id, org_id, created_by, system_key, interval (text), last_run_at, is_system, created_at, marked_monitor, muted_until
+    return (action_id, "org-1", "user-1", None, interval_text, None, False, None, False, None)
 
 
 @pytest.fixture
@@ -132,7 +132,7 @@ def test_an_action_with_a_usable_interval_that_never_ran_is_started(scheduled):
 
 
 def _monitor_row(action_id):
-    return (action_id, "org-1", "user-1", None, "300", None, False, None, True)
+    return (action_id, "org-1", "user-1", None, "300", None, False, None, True, None)
 
 
 def test_a_monitor_waits_while_its_owner_is_over_the_background_chat_cap(scheduled, monkeypatch):

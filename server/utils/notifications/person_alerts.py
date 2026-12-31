@@ -28,6 +28,7 @@ from utils.auth.stateless_auth import get_org_id_for_user, get_org_preference, s
 from utils.db.connection_pool import db_pool
 from utils.notifications import text_recipients as store
 from utils.notifications.text_service import alert_text, is_text_configured, root_cause, short_plain, short_whole
+from utils.validation import is_valid_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ _REMIND_SECONDS = 15 * 60
 _SEARCH_SECONDS = 5 * 60               # a search that takes longer has failed: the admins stand in
 _CAUSE_SECONDS = 2 * 3600              # an investigation that takes longer has failed
 _ANSWER_SECONDS = 6 * 3600             # how long an alert can be passed on by an answer
+_SEEN_SECONDS = 24 * 3600              # a text sent later than this is no answer to it
 _IGNORED = 3                           # this many alerts of a kind in a row without an answer
 _SERIOUS = ("DOWN", "SERIOUS")
 _OPEN = ("investigating", "analyzed")
@@ -116,12 +118,16 @@ def opened(user_id: str, incident_id: str, level: str = "UNSURE", what: str = ""
             return
         if incident["source_type"] == "chat" and not incident["alert_metadata"].get("by_aurora"):
             return  # A person asked Aurora to look into it: the answer goes where they asked.
+        monitor, service, now = incident.get("monitor"), incident["service"], time.time()
+        if service == "unknown" and monitor:
+            service = monitor["name"]  # what it watches: its incident names no service
+        if monitor and level == "UNSURE" and incident.get("severity") == "critical":
+            level = "SERIOUS"  # the monitor's own run said so
         if level == "UNSURE" and what:
             # The summary is told not to read anything into an alert, and that can spill over. Asked once more, on its own.
             answer = _ask(user_id, "How serious is this, if it is true? %s %s Answer with that one word.\n<<<%s: %s>>>" % (
                 _LEVELS, _UNSURE, _clean(incident["alert_title"], 200), _clean(what, 300)))
             level = answer if answer in (*_SERIOUS, "NORMAL") else level
-        monitor, service, now = incident.get("monitor"), incident["service"], time.time()
         kind = monitor["action_id"] if monitor else "%s:%s" % (
             incident["source_type"], service if service != "unknown" else incident["alert_title"])
         with _alert(user_id, incident_id) as (cur, alert):
@@ -471,7 +477,7 @@ def concluded(user_id: str, incident: Dict[str, Any], failed: bool = False) -> N
 
 
 def answered(org_id: str, person_id: str) -> None:
-    """This person texted Aurora: every alert they were sent counts as seen, and no reminder follows."""
+    """This person texted Aurora: every alert they were sent in the last day counts as seen, and no reminder follows."""
     try:
         if not is_on(org_id):
             return
@@ -480,8 +486,9 @@ def answered(org_id: str, person_id: str) -> None:
             cur.execute(
                 """UPDATE incidents SET person_alert = jsonb_set(person_alert, ARRAY['people', %s, 'answered'], 'true')
                    WHERE org_id = %s AND (person_alert->'people'->%s->>'tries')::int > 0
+                     AND (person_alert->'people'->%s->>'last')::float > %s
                      AND person_alert->'people'->%s->'answered' IS NULL""",
-                (person_id, org_id, person_id, person_id))
+                (person_id, org_id, person_id, person_id, time.time() - _SEEN_SECONDS, person_id))
             conn.commit()
     except Exception:
         logger.exception("%s Could not record an answer", _LOG)
@@ -595,6 +602,7 @@ def send_due(user_id: str) -> Dict[str, str]:
         set_rls_context(cur, conn, user_id)
         cur.execute(select + " FOR UPDATE SKIP LOCKED", (org_id,))
         rows = cur.fetchall()
+        handled = _handled(cur, org_id, {row[2]["kind"] for row in rows})
         for incident_id, status, alert, investigation, acknowledged in rows:
             if not on:
                 _switched_off(alert)
@@ -618,7 +626,8 @@ def send_due(user_id: str) -> Dict[str, str]:
                             gone.append((str(incident_id), person_id))
                     elif field == "due" and (
                             status not in _OPEN
-                            or sent["tries"] and (sent.get("answered") or acknowledged or _taken(alert, person_id))):
+                            or sent["tries"] and (sent.get("answered") or acknowledged or alert["kind"] in handled
+                                                  or _taken(alert, person_id))):
                         sent[field] = None
                         if status in _OPEN and _taken(alert, person_id):
                             sent["spared"] = True
@@ -680,6 +689,18 @@ def send_due(user_id: str) -> Dict[str, str]:
     if unreached or late:  # all of them in one message
         went = {**send_due(user_id), **went}
     return went
+
+
+def _handled(cur, org_id: str, kinds: Any) -> set:
+    """The monitors among *kinds* that a person has muted or deleted: nobody needs a second text about those."""
+    from services.actions.monitor_verdict import MUTED_BY, is_muted
+
+    monitors = {kind for kind in kinds if is_valid_uuid(kind)}
+    if not monitors:
+        return monitors
+    cur.execute("SELECT id::text, trigger_config FROM actions WHERE org_id = %s AND id::text = ANY(%s)",
+                (org_id, list(monitors)))
+    return monitors - {row[0] for row in cur.fetchall() if not (is_muted(row[1]) and row[1].get(MUTED_BY) != "aurora")}
 
 
 def _message(person: Dict[str, Any], field: str, items: List[tuple]) -> tuple[str, Optional[str]]:

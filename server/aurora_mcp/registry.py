@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
+from services.actions.monitor_verdict import monitors_are_actions
+
 logger = logging.getLogger(__name__)
 
 # Aurora-internal artifacts API base path, shared by the artifact_* dispatch entries.
@@ -839,6 +841,8 @@ DISPATCH_ALLOWLIST: Tuple[DispatchEntry, ...] = (
         description=(
             "Create a new action (write). trigger_type one of manual/on_schedule/"
             "on_incident; on_schedule needs trigger_config.interval_seconds from 300 to 31536000."
+            + (" An alert Aurora runs itself: on_schedule, instructions one plain sentence saying what must keep "
+               "working, trigger_config {\"monitor\": true, \"interval_seconds\": 86400}." if monitors_are_actions() else "")
         ),
         category="actions",
         method="POST",
@@ -848,7 +852,9 @@ DISPATCH_ALLOWLIST: Tuple[DispatchEntry, ...] = (
     ),
     DispatchEntry(
         name="action_update",
-        description="Update an action's fields (write). Send only the fields to change.",
+        description=("Update an action's fields (write). Send only the fields to change."
+                     + (" To mute a monitor, send trigger_config.muted_until: ISO 8601 UTC, at most 7 days ahead."
+                        if monitors_are_actions() else "")),
         category="actions",
         method="PUT",
         path="/api/actions/{action_id}",

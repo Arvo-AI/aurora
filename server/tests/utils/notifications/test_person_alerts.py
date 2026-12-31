@@ -29,7 +29,7 @@ class World:
         self.people = [_person("ada", "Ada", ["+1"]), _person("grace", "Grace", ["+2"], "admin"), _person("linus", "Linus")]
         self.records, self.due, self.status, self.investigation, self.notes = {}, {}, {}, {}, {}
         self.claims, self.sent, self.dead, self.rows = {}, [], set(), []
-        self.acknowledged, self.who = set(), ""
+        self.monitors, self.acknowledged, self.who = {}, set(), ""
 
     @contextmanager
     def get_admin_connection(self):
@@ -68,6 +68,8 @@ class World:
                 if r["people"].get(params[0], {}).get("tries"):
                     r["people"][params[0]]["answered"] = True
                     self.records[key] = json.dumps(r)
+        elif "FROM actions" in sql:
+            self.rows = [(key, config) for key, config in self.monitors.items() if key in params[1]]
         elif "FROM user_memories" in sql:
             self.rows = [(person_id, *note) for person_id, note in self.notes.items()]
         else:  # this person's alerts of a kind since they changed their note, newest first
@@ -308,6 +310,21 @@ def test_switched_off_nothing_runs_and_what_was_due_is_dropped(world):
 ])
 def test_the_level_is_read_off_the_opening_summary(text, expected):
     assert alerts.split_level(text) == expected
+
+
+@pytest.mark.parametrize("muted_by, exists, second_text", [
+    (None, True, True), ("person", True, False), ("aurora", True, True), (None, False, False)])
+def test_no_second_text_about_a_monitor_a_person_has_muted_or_deleted(world, muted_by, exists, second_text):
+    from datetime import datetime, timedelta, timezone
+
+    monitor = "7b0f7a52-3a2e-4c5e-9d0f-0d8f5a7c1b11"
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    if exists:
+        world.monitors[monitor] = {"monitor": True, **({"muted_until": until, "muted_by": muted_by} if muted_by else {})}
+    world.open(monitor={"action_id": monitor, "name": "db"})
+    assert [person for person, _said in world.told()] == ["ada"]
+    world.later(16)
+    assert bool(world.told()) is second_text
 
 
 ADA = types.SimpleNamespace(user_id="ada", trigger_metadata={"source": "text"})
@@ -774,3 +791,13 @@ def test_what_the_summary_could_not_judge_is_asked_once_more_at_the_start(world,
 def test_a_summary_that_never_ran_asks_nothing(world, monkeypatch):
     monkeypatch.setattr(alerts, "_ask", lambda *_: pytest.fail("asked"))
     world.open(level="UNSURE", what="")
+
+
+def test_an_alert_of_auroras_own_is_kept_under_what_it_watches_and_told_at_once_when_serious(world):
+    own = dict(alert_title="Aurora monitor payments-api: SERIOUS nearly all requests fail", service="unknown",
+               source_type="monitor", monitor={"action_id": "m1", "name": "payments-api"})
+    world.open(level="UNSURE", what="Payments fail.", severity="critical", **own)
+    assert json.loads(world.records["i1"])["service"] == "payments-api"
+    assert world.told()
+    world.open("i2", level="UNSURE", what="Payments are slow.", severity="medium", **{**own, "monitor": {"action_id": "m2", "name": "payments-api"}})
+    assert not world.told()

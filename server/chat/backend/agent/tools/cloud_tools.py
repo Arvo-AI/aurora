@@ -2394,6 +2394,18 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
     except Exception as e:
         logging.warning(f"Failed to add the monitor checks tool: {e}")
 
+    # Aurora's own monitors, from any conversation and from the coverage scan. The tool itself
+    # refuses a monitor's own run, a guest and a viewer.
+    if not is_pr_review and not is_rca_context and not _checks_run:
+        from services.actions.monitor_verdict import monitors_are_actions as _monitors_are_actions
+        if _monitors_are_actions():
+            from chat.backend.agent.tools import alert_tool as _alerts
+            _manage = with_completion_notification(with_user_context(_alerts.manage_alert))
+            tools.append(StructuredTool.from_function(
+                func=wrap_func_with_capture(_manage, "manage_alert") if tool_capture else _manage,
+                name="manage_alert", description=_alerts.DESCRIPTION, args_schema=_alerts.ManageAlertArgs,
+            ))
+
     # The answer tool of a chat-report investigation. Only background sessions
     # get it, and it only works inside the session started for that report.
     try:

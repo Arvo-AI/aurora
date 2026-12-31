@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from celery_config import celery_app
+from services.actions.monitor_verdict import MUTED_UNTIL, muted_until
 from services.actions.ownership import reassign_actions_to_admin
 from services.actions.schedule import stored_interval
 from services.detection import MONITORING_ACTIONS, MONITORING_LEGACY, monitoring_version
@@ -19,7 +20,8 @@ _ACTIONS_QUERY = """
     SELECT a.id, a.org_id, a.created_by, a.system_key,
            a.trigger_config->>'interval_seconds' AS interval_seconds,
            MAX(r.started_at) AS last_run_at, a.is_system, a.created_at,
-           COALESCE(a.trigger_config->>'monitor', '') = 'true' AS marked_monitor
+           COALESCE(a.trigger_config->>'monitor', '') = 'true' AS marked_monitor,
+           a.trigger_config->>'muted_until' AS muted_until
     FROM actions a
     LEFT JOIN action_runs r ON r.action_id = a.id
     WHERE a.trigger_type = 'on_schedule' AND a.enabled = true
@@ -136,17 +138,27 @@ def _is_due(interval_seconds, last_run_at, now):
     return (now - last_run_at).total_seconds() >= interval_seconds
 
 
+def _mute_ended(mute_end, last_run_at, now) -> bool:
+    """Whether a monitor's mute ended since its last run: it looks again at once, not a day later."""
+    end = muted_until({MUTED_UNTIL: mute_end})
+    if end is None or last_run_at is None:
+        return False
+    if last_run_at.tzinfo is None:
+        last_run_at = last_run_at.replace(tzinfo=timezone.utc)
+    return last_run_at < end <= now
+
+
 def _version_runs(version: str, system_key, marked_monitor) -> bool:
     """Whether this install's Monitoring (MONITORING_VERSION) lets a scheduled Action run.
 
-    A monitor runs only where monitors are Actions. A built-in that belongs to
+    A monitor, and the scan that makes them, runs only where monitors are Actions. A built-in that belongs to
     legacy Monitoring runs only on legacy: on any other version its tools are
     withheld, so a run could not do what its instructions say. Everything else
     always runs.
     """
-    from services.actions.system_actions import LEGACY_MONITORING_KEYS
+    from services.actions.system_actions import ALERT_SCAN_KEY, LEGACY_MONITORING_KEYS
 
-    if marked_monitor:
+    if marked_monitor or system_key == ALERT_SCAN_KEY:
         return version == MONITORING_ACTIONS
     return version == MONITORING_LEGACY or system_key not in LEGACY_MONITORING_KEYS
 
@@ -205,12 +217,12 @@ def run_scheduled_actions():
 
     version = monitoring_version()
     for (action_id, org_id, created_by, system_key, interval_text, last_run_at, is_system, created_at,
-         marked_monitor) in rows:
+         marked_monitor, mute_end) in rows:
         if not _version_runs(version, system_key, marked_monitor):
             continue
         # Read as text and checked here: a saved value outside the rule counts as not scheduled.
         interval_seconds = stored_interval(interval_text)
-        if not _is_due(interval_seconds, last_run_at, now):
+        if not (_is_due(interval_seconds, last_run_at, now) or _mute_ended(mute_end, last_run_at, now)):
             continue
         if (is_system and last_run_at is None and created_at is not None
                 and now < _first_run_at(action_id, created_at, interval_seconds)):
@@ -220,8 +232,8 @@ def run_scheduled_actions():
                 # A monitor that cannot start leaves no run, so it stays due. It
                 # waits here for room instead of asking again every tick.
                 continue
-            from services.actions import coverage_scan_action
-            if version == MONITORING_LEGACY and system_key == coverage_scan_action.SYSTEM_KEY:
+            from services.actions import alert_scan_action, coverage_scan_action
+            if system_key == (coverage_scan_action if version == MONITORING_LEGACY else alert_scan_action).SYSTEM_KEY:
                 created_by = coverage_scan_action.owner_to_run_as(str(action_id), org_id, created_by)
                 if not created_by:
                     continue

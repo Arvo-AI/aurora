@@ -14,7 +14,7 @@ def monitors_are_actions(monkeypatch):
 
 
 def _action_row(monitor, mode="ask", enabled=True):
-    return ("a1", "org-1", "Watch disk", "Check disk", mode, {"monitor": True} if monitor else {}, enabled)
+    return ("a1", "org-1", "Watch disk", "Check disk", mode, {"monitor": True} if monitor else {}, enabled, None)
 
 
 @pytest.fixture

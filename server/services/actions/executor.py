@@ -7,9 +7,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from services.actions import alert_scan_action
 from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
 from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
-from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
+from services.actions.monitor_verdict import MONITOR_MODE, MUTED_BY, is_muted, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from services.actions.monitor_wake import SECOND_LOOK, SOURCE as CHECKS_SOURCE
 from utils.db.connection_pool import db_pool
 from utils.auth.stateless_auth import set_rls_context
@@ -32,7 +33,7 @@ def dispatch_action(
                 raise ValueError(f"Action {action_id} not found")
             # Scope by org explicitly: RLS is a no-op when the DB role bypasses it.
             cur.execute(
-                "SELECT id, org_id, name, instructions, mode, trigger_config, enabled FROM actions "
+                "SELECT id, org_id, name, instructions, mode, trigger_config, enabled, system_key FROM actions "
                 "WHERE id = %s AND org_id = %s",
                 (action_id, user_org_id),
             )
@@ -42,6 +43,8 @@ def dispatch_action(
             if not row[6] and trigger_context.get("source") in (CHECKS_SOURCE, SECOND_LOOK):
                 # Paused since its checks asked for this run: a person can still run it by hand.
                 raise ValueError(f"Action {action_id} is paused")
+            if not row[6] and row[7] == alert_scan_action.SYSTEM_KEY:
+                raise ValueError(f"Action {action_id} is off until an admin turns it on")
             action = {
                 "id": str(row[0]),
                 "org_id": row[1],
@@ -50,6 +53,9 @@ def dispatch_action(
                 "mode": row[4],
                 "trigger_config": row[5],
             }
+            if marked_monitor(row[5]):
+                action["mark_serious"] = alert_scan_action.marks_serious(cur, row[1], row[5])
+                action["quieted"] = is_muted(row[5]) and row[5].get(MUTED_BY) == "aurora"
 
     org_id = action["org_id"]
     is_monitor = marked_monitor(action.get("trigger_config"))
@@ -286,7 +292,7 @@ def build_action_prompt(
         before = incident_later_lines(raised)
         if before:
             parts += ["", "## Incidents", *before]
-        parts += ["", "## Monitor", *monitor_prompt_lines()]
+        parts += ["", "## Monitor", *monitor_prompt_lines(action.get("mark_serious", False), action.get("quieted", False))]
 
     return "\n".join(parts), rail_text
 

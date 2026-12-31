@@ -24,7 +24,7 @@ class CallAuroraArgs(BaseModel):
 
 TOOLS = (
     ("find_in_aurora", FindInAuroraArgs,
-     "Find what this person can read or change in Aurora itself: members, roles, actions, monitors, settings, "
+     "Find what this person can read or change in Aurora itself: members, roles, actions, settings, "
      "incidents, connectors. Returns routes with the fields each one reads. One with not_here cannot be called: "
      "tell them where it says it is done."),
     ("call_aurora", CallAuroraArgs,

@@ -348,6 +348,8 @@ def _shown(kept: Dict[str, Any]) -> str:
     if kept.get("tool") == "call_aurora":  # its path is in the words, by name
         query, body = args.get("query") or {}, args.get("body") or {}
         rest = _flat({**{("query " + k if k in body else k): v for k, v in query.items()}, **body})
+    elif kept.get("tool") == "manage_alert":
+        rest = []  # its sentence is written from all of them
     else:
         # Only the command itself is left out: whatever else a word of it also says, the person has to see.
         rest = [(k, v) for k, v in _flat(args) if v not in (None, "", {}, []) and not (k == "command" and str(v) in says)]

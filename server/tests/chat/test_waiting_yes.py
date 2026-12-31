@@ -435,6 +435,8 @@ def test_a_change_in_aurora_is_asked_about_in_plain_words():
     kept = {"tool": "call_aurora", "summary": "PUT /api/actions/3f2a", "says": "Update action: Nightly report", "args": {
         "method": "PUT", "path": "/api/actions/3f2a", "query": {}, "body": {"enabled": False, "trigger_config": {"interval_seconds": 60}}}}
     assert waiting_yes._shown(kept) == "Update action: Nightly report\nenabled: no\ntrigger config interval seconds: 60"
+    kept = {"tool": "manage_alert", "summary": "Make an alert on 'shop': It opens", "args": {"op": "create", "asset": "shop"}}
+    assert waiting_yes._shown(kept) == "Make an alert on 'shop': It opens"
 
 
 @pytest.mark.parametrize("args, shown", [

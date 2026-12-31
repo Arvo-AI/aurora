@@ -137,6 +137,8 @@ def build_background_mode_segment(state: Optional[Any]) -> str:
         from utils.notifications import person_alerts
         if person_alerts.is_on_for(getattr(state, 'user_id', None)):
             _append_segment(text_parts, "background_text_alerts", leading_blank=True)
+        # Last, because it changes: "mute it until tomorrow" is a date and time to the tool.
+        text_parts.append("\nIt is now %s for them. Tools take and give UTC." % person_alerts.local_time(getattr(state, 'user_id', None)))
         return "\n".join(text_parts)
 
     rca_context = getattr(state, 'rca_context', None)

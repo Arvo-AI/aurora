@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from services.actions.alert_scan_action import NAME as ALERT_SCAN_NAME
 from utils.auth.stateless_auth import (
     get_credentials_from_db,
     get_org_id_for_user,
@@ -287,7 +288,10 @@ def _get_action_data(user_id: str, trigger_metadata: Dict[str, Any], session_id:
 
     if session_id and status == 'success' and not error_message:
         last_bot_text = _fetch_last_bot_message(session_id, user_id)
-        if last_bot_text:
+        if last_bot_text and action_name == ALERT_SCAN_NAME:
+            from utils.notifications.text_service import reply_text
+            result_summary = reply_text(last_bot_text, session_id)  # already written for the people who read it
+        elif last_bot_text:
             result_summary = _summarize_action_result(action_name, last_bot_text, user_id)
 
     return {

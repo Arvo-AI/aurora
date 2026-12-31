@@ -135,6 +135,12 @@ def test_no_error_follows_an_answer_that_went_out(texting, monkeypatch):
     assert texting["sent"] == [(PHONE, "error")]
 
 
+def test_a_yes_that_met_nothing_and_got_no_answer_is_not_called_an_error(texting):
+    texting.update(saved=None, asked="YES")
+    assert task._send_response_to_text("asker", "s1", META, fallback_text=task._CHAT_ERROR_FALLBACK) is True
+    assert "Nothing is waiting for a YES" in texting["sent"][0][1]
+
+
 def test_an_incident_link_the_model_cut_is_made_whole_or_left_out(texting, monkeypatch):
     whole = "3f2a77c1-9b1e-4c55-8a0f-0d9f5c1b2e3d"
     cursor = MagicMock()
@@ -153,9 +159,3 @@ def test_an_incident_link_the_model_cut_is_made_whole_or_left_out(texting, monke
     said = texting["sent"][1][1]
     assert "aurora.example/incidents/%s," % whole in said and said.count(whole) == 2 and "the report (in Aurora)," in said
     assert "https://eu.aurora.example/incidents/42, https://aurora.example/incidents/." in said
-
-
-def test_a_yes_that_met_nothing_and_got_no_answer_is_not_called_an_error(texting):
-    texting.update(saved=None, asked="YES")
-    assert task._send_response_to_text("asker", "s1", META, fallback_text=task._CHAT_ERROR_FALLBACK) is True
-    assert "Nothing is waiting for a YES" in texting["sent"][0][1]
