@@ -149,7 +149,7 @@ def _finish(db, verdict_line, open_incident=None, config=None, alert=None):
     open_incident is the open incident this monitor opened, alert an alert attached to it.
     """
     run = ("Watch shop", "Watch the shop", CONFIG if config is None else config, _messages(verdict_line))
-    db.cur.fetchone.side_effect = [run, open_incident, alert, None]
+    db.cur.fetchone.side_effect = [run, open_incident, alert]
     return monitor_incidents.after_run("u1", "a1", "run-1", "s1")
 
 
@@ -231,13 +231,13 @@ def test_two_runs_of_one_monitor_cannot_both_find_nothing_open(db):
     assert db.cur.execute.call_args_list[lock].args[1] == ("monitor-incident:a1",)
 
 
-@pytest.mark.parametrize("marks", [True, False])
-def test_a_problem_that_turned_serious_gets_its_own_incident_only_where_aurora_mutes(db, monkeypatch, marks):
-    monkeypatch.setattr(monitor_incidents, "marks_serious", lambda cur, org, config: marks)
-    assert _finish(db, "VERDICT: PROBLEM SERIOUS customers cannot pay.") == ("opened", "i-new")
-    assert db.rca.call_args.kwargs["severity"] == ("critical" if marks else "medium")
-    looked = [c for c in db.cur.execute.call_args_list if "i.severity = 'critical'" in c.args[0]]
-    assert looked[0].args[1][-1] is marks
+@pytest.mark.parametrize("hours, opens", [(1, False), (-1, True)])
+def test_a_muted_monitor_opens_no_incident(db, hours, opens):
+    from datetime import datetime, timedelta, timezone
+
+    until = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+    assert bool(_finish(db, "VERDICT: PROBLEM customers cannot pay.", config={**CONFIG, "muted_until": until})) is opens
+    assert db.rca.called is opens
 
 
 def test_ok_closes_the_open_incident_without_a_person(db):

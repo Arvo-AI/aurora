@@ -14,15 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   close alerts from web chat or by text, Aurora's own and those in Datadog and
   PagerDuty; each change shows what it will do and waits for a yes. Changing
   Datadog alerts needs two more permissions on its application key:
-  `monitors_downtime` and `monitors_write`.
-- Alert Scan, a built-in action. Every week, and when a tool is connected, it
-  finds what nothing watches, makes at most 10 alerts for it (what customers
-  use first, then security), mutes for 7 days what fired 5 times in 14 days
-  with nobody acting, and says so in the incidents channel. A serious problem
-  still opens an incident while Aurora's mute stands. While it is on, a
-  Datadog recovery also resolves its incident. It is on for new
-  organizations and off for existing ones until an admin turns it on under
-  Activity, Features.
+  `monitors_downtime` and `monitors_write`. Where Aurora tells the most likely
+  person about an alert, a Datadog recovery also resolves its incident.
 - Redis connector, for Redis and Valkey wherever they run (Amazon ElastiCache
   and MemoryDB, Azure Cache for Redis, Azure Managed Redis, self-hosted). Add
   instances by host and port and sign in with a password (and optional user

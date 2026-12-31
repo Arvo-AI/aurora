@@ -21,8 +21,7 @@ from services.actions.coverage_scan_action import (
     DEFAULT_COVERAGE_SCAN_INSTRUCTIONS,
     SYSTEM_KEY as COVERAGE_SCAN_KEY,
 )
-from services.actions.alert_scan_action import DEFAULT_ALERT_SCAN_INSTRUCTIONS, NAME as ALERT_SCAN_NAME, SYSTEM_KEY as ALERT_SCAN_KEY
-from services.detection import MONITORING_ACTIONS, MONITORING_LEGACY, monitoring_version
+from services.detection import MONITORING_LEGACY, monitoring_version
 from utils.db.connection_pool import db_pool
 
 logger = logging.getLogger(__name__)
@@ -150,19 +149,6 @@ SYSTEM_ACTIONS = [
         "mode": "ask",
         "instructions": None,
     },
-    {
-        "system_key": ALERT_SCAN_KEY,
-        "name": ALERT_SCAN_NAME,
-        "description": "Finds what nothing watches in your connected infrastructure and sets up an "
-                       "alert for it, customer-facing services first. Mutes alerts that keep firing "
-                       "while nobody acts. Runs weekly and when a new integration is connected.",
-        "trigger_type": "on_schedule",
-        "trigger_config": {"interval_seconds": 604800},
-        "mode": "ask",
-        # On only for an org created with it: one that was there before keeps what it has.
-        "new_orgs_only": True,
-        "instructions": None,
-    },
 ]
 
 # The built-ins that belong to legacy Monitoring. An install on another version
@@ -170,8 +156,6 @@ SYSTEM_ACTIONS = [
 LEGACY_MONITORING_KEYS = (CHECK_REVIEW_KEY, COVERAGE_SCAN_KEY)
 if monitoring_version() != MONITORING_LEGACY:
     SYSTEM_ACTIONS = [a for a in SYSTEM_ACTIONS if a["system_key"] not in LEGACY_MONITORING_KEYS]
-if monitoring_version() != MONITORING_ACTIONS:
-    SYSTEM_ACTIONS = [a for a in SYSTEM_ACTIONS if a["system_key"] != ALERT_SCAN_KEY]
 
 
 _DEFAULT_INSTRUCTIONS = {
@@ -181,7 +165,6 @@ _DEFAULT_INSTRUCTIONS = {
     "memory_consolidation": DEFAULT_MEMORY_CONSOLIDATION_INSTRUCTIONS,
     CHECK_REVIEW_KEY: DEFAULT_CHECK_REVIEW_INSTRUCTIONS,
     COVERAGE_SCAN_KEY: DEFAULT_COVERAGE_SCAN_INSTRUCTIONS,
-    ALERT_SCAN_KEY: DEFAULT_ALERT_SCAN_INSTRUCTIONS,
 }
 
 # Fail fast at import if a SYSTEM_ACTIONS entry has no instructions. Deferring
@@ -245,11 +228,6 @@ def seed_system_actions_with_cursor(cur, org_id: str, creator: str) -> int:
             continue
 
         enabled = action_def.get("enabled", True)
-        if action_def.get("new_orgs_only"):
-            # Its creator too: someone here before can move what they have into an organization made now.
-            cur.execute("SELECT 1 FROM organizations o JOIN users u ON u.id = o.created_by WHERE o.id = %s "
-                        "AND LEAST(o.created_at, u.created_at) > NOW() - INTERVAL '1 hour'", (org_id,))
-            enabled = cur.fetchone() is not None
         cur.execute(
             """INSERT INTO actions
                (org_id, created_by, name, description, instructions,

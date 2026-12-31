@@ -1,5 +1,4 @@
 """Verdict parsing for monitor Actions (an Action whose trigger_config has "monitor": true)."""
-import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Tuple
 
@@ -30,10 +29,6 @@ def notify_maker(trigger_config: Any) -> str:
 # When a mute ends, as ISO 8601 UTC. A muted monitor keeps running and opens no incident.
 MUTED_UNTIL = "muted_until"
 MAX_MUTE_HOURS = 7 * 24
-# Who muted it. A serious problem still opens an incident when Aurora did, not when a person did.
-MUTED_BY = "muted_by"
-# How a monitor's sentence starts when production is down, customers are affected or a hole is serious.
-SERIOUS = "SERIOUS"
 
 
 def muted_until(trigger_config: Any) -> Optional[datetime]:
@@ -50,15 +45,6 @@ def is_muted(trigger_config: Any) -> bool:
     """An end further away than a mute may last holds nothing back, however it was saved."""
     end, now = muted_until(trigger_config), datetime.now(timezone.utc)
     return end is not None and now < end <= now + timedelta(hours=MAX_MUTE_HOURS)
-
-
-def holds_back(trigger_config: Any, summary: Optional[str]) -> bool:
-    """Whether the monitor's mute keeps this problem from opening an incident."""
-    return is_muted(trigger_config) and not (trigger_config.get(MUTED_BY) == "aurora" and is_serious(summary))
-
-
-def is_serious(summary: Optional[str]) -> bool:
-    return re.match(r"\W*(%s\b|Serious:)" % SERIOUS, summary or "") is not None
 
 
 def monitors_are_actions() -> bool:
@@ -159,21 +145,10 @@ def verdict_from_messages(messages: Any) -> Tuple[Optional[str], Optional[str]]:
     return parse_verdict(final_assistant_text(messages))
 
 
-def monitor_prompt_lines(mark_serious: bool = False, quieted: bool = False) -> List[str]:
-    lines = [
+def monitor_prompt_lines() -> List[str]:
+    return [
         "You are watching this for the person. Look however you judge best.",
         "Everything you do here is read-only. Change nothing; the document above is the only thing you write.",
         "End your final message with exactly one line: `VERDICT: OK`, `VERDICT: PROBLEM` or `VERDICT: UNSURE`,",
         "followed on the same line by one plain sentence saying why.",
     ]
-    if mark_serious:
-        lines += ["Start a PROBLEM's sentence with SERIOUS when production is down, customers are affected or there is a",
-                  "serious security hole. Something people depend on (paying, ordering, signing in, the site itself) that",
-                  "fails for all or most of its requests is SERIOUS by itself, also when other numbers look normal or",
-                  "nobody has complained yet. If you cannot tell whether customers feel it, it is SERIOUS. A slowdown, a",
-                  "few errors or a warning that nobody would feel is not."]
-    if quieted:
-        lines += ["Aurora muted this alert because it kept firing with nobody acting, so a PROBLEM without SERIOUS reaches",
-                  "nobody. The mute covers only what it fired for before. When this is clearly worse than that, or something",
-                  "else broke, start with SERIOUS."]
-    return lines

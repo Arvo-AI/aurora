@@ -5,19 +5,16 @@ from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
 from utils.db.connection_pool import db_pool
-from utils.auth.command_gate import _user_is_org_admin
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import set_rls_context
 from utils.validation import is_valid_uuid
 from services.actions.monitor_verdict import (
-    MAX_MUTE_HOURS, MONITOR_MODE, MUTED_BY, MUTED_UNTIL, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions,
+    MAX_MUTE_HOURS, MONITOR_MODE, MUTED_UNTIL, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions,
     muted_until, notify_maker, verdict_from_messages,
 )
 from services.actions import monitor_checks
-from services.actions.coverage_scan_action import start_after_prediscovery
-from services.detection import deletions
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
-from services.actions.system_actions import ALERT_SCAN_KEY, seed_system_actions, SYSTEM_ACTIONS
+from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
 _ERR_INTERNAL = "Internal server error"
 
@@ -71,7 +68,6 @@ def _schedule_config(tc, interval):
         if muted_until(tc):
             latest = datetime.now(timezone.utc) + timedelta(hours=MAX_MUTE_HOURS)
             config[MUTED_UNTIL] = min(muted_until(tc), latest).isoformat()
-            config[MUTED_BY] = tc.get(MUTED_BY, "person")
     return config
 
 
@@ -103,9 +99,7 @@ def _keep_saved_mark(tc, saved):
     kept = {key: value for key, value in tc.items() if key != "monitor"}
     if mark:
         kept["monitor"] = True
-        # A mute sent without saying whose is the person's who sends it.
-        mute = () if MUTED_UNTIL in kept else (MUTED_UNTIL, MUTED_BY)
-        for key in ("interval_seconds", NOTIFY_MAKER, *mute):
+        for key in ("interval_seconds", NOTIFY_MAKER, MUTED_UNTIL):
             if key not in kept and key in saved:
                 kept[key] = saved[key]
     return kept
@@ -485,18 +479,10 @@ def _get_action_response(action_id):
     return jsonify({"action": action, "recent_runs": runs})
 
 
-def _alert_scan_org(action_id):
-    """The org whose alerts this action lets Aurora manage by itself, or None for any other action."""
-    with db_pool.get_connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT org_id FROM actions WHERE id = %s AND system_key = %s", (action_id, ALERT_SCAN_KEY))
-        row = cur.fetchone()
-    return row and row[0]
-
-
 @actions_bp.route("/<action_id>", methods=["PUT"])
 @require_permission("actions", "write")
 def update_action(user_id, action_id):
-    """Rename or change an action or a monitor (a monitor is an action), or turn one, or the Alert Scan, on or off (the scan: admins only)."""
+    """Rename or change an action or a monitor (a monitor is an action), or turn one on or off."""
     if not is_valid_uuid(action_id):
         return jsonify({"error": _ERR_NOT_FOUND}), 404
     body = request.get_json(silent=True) or {}
@@ -516,9 +502,6 @@ def update_action(user_id, action_id):
 
     if not columns:
         return jsonify({"error": "no fields to update"}), 400
-    lets_aurora = _alert_scan_org(action_id) if body.get("enabled") is True else None
-    if lets_aurora and not _user_is_org_admin(user_id, lets_aurora):
-        return jsonify({"error": "Only an admin can turn this on"}), 403
 
     columns.append("updated_at")
     vals.append(datetime.now(timezone.utc))
@@ -544,11 +527,6 @@ def update_action(user_id, action_id):
     except Exception:
         logger.exception("Failed to update action")
         return jsonify({"error": _ERR_INTERNAL}), 500
-    if lets_aurora:
-        try:
-            start_after_prediscovery(user_id, "manual")  # the first look now, not within a week
-        except Exception:
-            logger.exception("Alert Scan is on, but its first run did not start")
 
     return _get_action_response(action_id)
 
@@ -561,7 +539,7 @@ def delete_action(user_id, action_id):
     try:
         with db_pool.get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT is_system, name, instructions, trigger_config FROM actions WHERE id = %s", (action_id,))
+                cur.execute("SELECT is_system FROM actions WHERE id = %s", (action_id,))
                 row = cur.fetchone()
                 if not row:
                     return jsonify({"error": _ERR_NOT_FOUND}), 404
@@ -572,8 +550,6 @@ def delete_action(user_id, action_id):
     except Exception:
         logger.exception("Failed to delete action")
         return jsonify({"error": "Failed to delete action"}), 500
-    if is_monitor(row[3]):
-        deletions.note_monitor(user_id, {"name": row[1], "instructions": row[2]})
     return "", 204
 
 

@@ -9,7 +9,6 @@ from typing import Any, Dict, Optional
 
 from celery_config import celery_app
 from chat.background.rca_prompt_builder import build_rca_prompt
-from services.actions import alert_scan_action
 from services.alert_sources.change import DATADOG_STATE
 from services.alert_sources.ingest import _notify, _run_resolved_actions
 from services.correlation.alert_correlator import AlertCorrelator
@@ -218,9 +217,8 @@ def process_datadog_event(
 
                 logger.info("[DATADOG][WEBHOOK] Stored event for user %s", user_id)
 
-                if (event_title or "").startswith("[Recovered") and (
-                        # Nobody gets a second text about what is over.
-                        alert_scan_action.is_on(cursor, org_id) or person_alerts.is_on(org_id)):
+                # Nobody gets a second text about what is over.
+                if (event_title or "").startswith("[Recovered") and person_alerts.is_on(org_id):
                     closed = _close_recovered(cursor, user_id, org_id, event_title, payload.get("alert_id"), alert_fired_at)
                     conn.commit()
                     for incident_id in closed:

@@ -318,15 +318,15 @@ def test_the_level_is_read_off_the_opening_summary(text, expected):
     assert alerts.split_level(text) == expected
 
 
-@pytest.mark.parametrize("muted_by, exists, second_text", [
-    (None, True, True), ("person", True, False), ("aurora", True, True), (None, False, False)])
-def test_no_second_text_about_a_monitor_a_person_has_muted_or_deleted(world, muted_by, exists, second_text):
+@pytest.mark.parametrize("muted, exists, second_text", [
+    (False, True, True), (True, True, False), (False, False, False)])
+def test_no_second_text_about_a_monitor_a_person_has_muted_or_deleted(world, muted, exists, second_text):
     from datetime import datetime, timedelta, timezone
 
     monitor = "7b0f7a52-3a2e-4c5e-9d0f-0d8f5a7c1b11"
     until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     if exists:
-        world.monitors[monitor] = {"monitor": True, **({"muted_until": until, "muted_by": muted_by} if muted_by else {})}
+        world.monitors[monitor] = {"monitor": True, **({"muted_until": until} if muted else {})}
     world.open(monitor={"action_id": monitor, "name": "db"})
     assert [person for person, _said in world.told()] == ["ada"]
     world.later(16)
@@ -802,10 +802,10 @@ def test_a_summary_that_never_ran_asks_nothing(world, monkeypatch):
 def test_an_alert_of_auroras_own_is_kept_under_what_it_watches_and_told_at_once_when_serious(world):
     own = dict(alert_title="Aurora monitor payments-api: SERIOUS nearly all requests fail", service="unknown",
                source_type="monitor", monitor={"action_id": "m1", "name": "payments-api"})
-    world.open(level="UNSURE", what="Payments fail.", severity="critical", **own)
+    world.open(level="SERIOUS", what="Payments fail.", **own)
     assert json.loads(world.records["i1"])["service"] == "payments-api"
     assert world.told()
-    world.open("i2", level="UNSURE", what="Payments are slow.", severity="medium", **{**own, "monitor": {"action_id": "m2", "name": "payments-api"}})
+    world.open("i2", level="NORMAL", what="Payments are slow.", **{**own, "monitor": {"action_id": "m2", "name": "payments-api"}})
     assert not world.told()
 
 

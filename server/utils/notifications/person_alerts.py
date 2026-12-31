@@ -127,8 +127,6 @@ def opened(user_id: str, incident_id: str, level: str = "UNSURE", what: str = ""
         monitor, service, now = incident.get("monitor"), incident["service"], time.time()
         if service == "unknown" and monitor:
             service = monitor["name"]  # what it watches: its incident names no service
-        if monitor and level == "UNSURE" and incident.get("severity") == "critical":
-            level = "SERIOUS"  # the monitor's own run said so
         if level == "UNSURE" and what:
             # The summary is told not to read anything into an alert, and that can spill over. Asked once more, on its own.
             answer = _ask(user_id, "How serious is this, if it is true? %s %s Answer with that one word.\n<<<%s: %s>>>" % (
@@ -767,14 +765,14 @@ def _wait_hours(times: int) -> int:
 
 def _handled(cur, org_id: str, kinds: Any) -> set:
     """The monitors among *kinds* that a person has muted or deleted: nobody needs a second text about those."""
-    from services.actions.monitor_verdict import MUTED_BY, is_muted
+    from services.actions.monitor_verdict import is_muted
 
     monitors = {kind for kind in kinds if is_valid_uuid(kind)}
     if not monitors:
         return monitors
     cur.execute("SELECT id::text, trigger_config FROM actions WHERE org_id = %s AND id::text = ANY(%s)",
                 (org_id, list(monitors)))
-    return monitors - {row[0] for row in cur.fetchall() if not (is_muted(row[1]) and row[1].get(MUTED_BY) != "aurora")}
+    return monitors - {row[0] for row in cur.fetchall() if not is_muted(row[1])}
 
 
 def _message(person: Dict[str, Any], field: str, items: List[tuple]) -> tuple[str, Optional[str]]:

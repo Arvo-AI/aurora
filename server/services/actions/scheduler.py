@@ -151,14 +151,14 @@ def _mute_ended(mute_end, last_run_at, now) -> bool:
 def _version_runs(version: str, system_key, marked_monitor) -> bool:
     """Whether this install's Monitoring (MONITORING_VERSION) lets a scheduled Action run.
 
-    A monitor, and the scan that makes them, runs only where monitors are Actions. A built-in that belongs to
+    A monitor runs only where monitors are Actions. A built-in that belongs to
     legacy Monitoring runs only on legacy: on any other version its tools are
     withheld, so a run could not do what its instructions say. Everything else
     always runs.
     """
-    from services.actions.system_actions import ALERT_SCAN_KEY, LEGACY_MONITORING_KEYS
+    from services.actions.system_actions import LEGACY_MONITORING_KEYS
 
-    if marked_monitor or system_key == ALERT_SCAN_KEY:
+    if marked_monitor:
         return version == MONITORING_ACTIONS
     return version == MONITORING_LEGACY or system_key not in LEGACY_MONITORING_KEYS
 
@@ -232,8 +232,8 @@ def run_scheduled_actions():
                 # A monitor that cannot start leaves no run, so it stays due. It
                 # waits here for room instead of asking again every tick.
                 continue
-            from services.actions import alert_scan_action, coverage_scan_action
-            if system_key == (coverage_scan_action if version == MONITORING_LEGACY else alert_scan_action).SYSTEM_KEY:
+            from services.actions import coverage_scan_action
+            if version == MONITORING_LEGACY and system_key == coverage_scan_action.SYSTEM_KEY:
                 created_by = coverage_scan_action.owner_to_run_as(str(action_id), org_id, created_by)
                 if not created_by:
                     continue

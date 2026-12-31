@@ -43,7 +43,6 @@ class Datadog:
         self.op, self._path = op, "/api/v1/monitor/%s" % monitor_id
         self.monitor = self._call("GET", self._path, "monitors_read")
         self.name = "the Datadog alert '%s'" % self.monitor.get("name")
-        self.scope = "*"
         self._change: Dict[str, Any] = {}
 
     def _call(self, method: str, path: str, needs: str = "", **kwargs) -> Any:
@@ -56,15 +55,6 @@ class Datadog:
                 raise Refused("Aurora's Datadog key needs the %s permission." % (needs or self._NEEDS[self.op])) from exc
             raise Refused("Datadog refused: %s" % str(exc)[:300]) from exc
         return response.json() if response.content else {}
-
-    def only(self, service: str) -> None:
-        """Keep the mute to this service: the monitor's other groups may be on services nothing else watches."""
-        query = self.monitor.get("query") or ""
-        if not self.monitor.get("multi") or re.findall(r"(!?)\bservice:([\w./*-]+)", query) == [("", service)]:
-            return
-        if not re.search(r"\bby\s*\{[^}]*\bservice\b", query):
-            raise Refused("Left alone: it covers more than %s, and Datadog can't mute that part alone." % service)
-        self.scope = "service:%s" % service
 
     def set_threshold(self, value: Optional[float]) -> str:
         self._change = _with_threshold(self.monitor, value)
@@ -88,7 +78,7 @@ class Datadog:
         if self.op == "mute":
             # An end always: without one Datadog mutes forever.
             self._call("POST", "/api/v2/downtime", json={"data": {"type": "downtime", "attributes": {
-                "scope": self.scope, "monitor_identifier": {"monitor_id": int(number)}, "message": MADE_BY,
+                "scope": "*", "monitor_identifier": {"monitor_id": int(number)}, "message": MADE_BY,
                 "schedule": {"start": None, "end": until.isoformat()}}}})
         elif others:
             raise Refused("A mute someone set in Datadog still holds it. End that one in Datadog.")

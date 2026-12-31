@@ -20,9 +20,8 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
-from services.actions.alert_scan_action import marks_serious
 from services.actions.monitor_study import study_title
-from services.actions.monitor_verdict import final_assistant_text, holds_back, is_monitor, is_serious, notify_maker, parse_verdict
+from services.actions.monitor_verdict import final_assistant_text, is_monitor, is_muted, notify_maker, parse_verdict
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -181,7 +180,7 @@ _OPEN_SQL = """
     FROM action_runs r JOIN incidents i ON i.id = r.incident_id
     WHERE r.action_id = %s AND r.org_id = %s AND i.org_id = %s
       AND r.""" + _IS_OPENER + """
-      AND i.status IN ('investigating', 'analyzed') AND (NOT %s OR i.severity = 'critical')
+      AND i.status IN ('investigating', 'analyzed')
     ORDER BY i.started_at DESC LIMIT 1
 """
 
@@ -225,9 +224,9 @@ def monitor_of(cur, incident_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def _open_incident(cur, org_id: str, action_id: str, serious: bool = False) -> Optional[Tuple[str, str]]:
-    """(id, status) of the open incident this monitor opened, or None. *serious*: only one opened as serious."""
-    cur.execute(_OPEN_SQL, (action_id, org_id, org_id, serious))
+def _open_incident(cur, org_id: str, action_id: str) -> Optional[Tuple[str, str]]:
+    """(id, status) of the open incident this monitor opened, or None."""
+    cur.execute(_OPEN_SQL, (action_id, org_id, org_id))
     row = cur.fetchone()
     return (str(row[0]), row[1]) if row else None
 
@@ -247,9 +246,7 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
 
     with _org_cursor(user_id, "raise") as (cur, conn, org_id):
         _one_at_a_time(cur, action["id"])
-        serious = is_serious(summary) and marks_serious(cur, org_id, action.get("trigger_config"))
-        # One that turned serious gets its own: people were told of the other as less, or not at all.
-        found = _open_incident(cur, org_id, action["id"], serious)
+        found = _open_incident(cur, org_id, action["id"])
         if found:
             what, incident_id = ADDED, found[0]
             cur.execute(
@@ -260,7 +257,7 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
             result = json.loads(trigger_rca(
                 issue_description=incident_description(action, summary, said),
                 title=incident_title(action["name"], summary),
-                severity="critical" if serious else "medium",
+                severity="medium",
                 user_id=user_id,
                 session_id=session_id,
                 expected_org_id=org_id,
@@ -362,13 +359,11 @@ def after_run(user_id: str, action_id: str, run_id: str,
         said = final_assistant_text(_json(row[3]))
         verdict, summary = parse_verdict(said)
         if verdict == "problem":
-            if holds_back(config, summary):
+            if is_muted(config):
                 return None
             return _raise(user_id, action, run_id, session_id, summary, said)
         if verdict == "ok":
             closed = _close(user_id, action_id, run_id)
-            if closed:
-                _close(user_id, action_id, run_id)  # the one from before it turned serious
             return (CLOSED, closed) if closed else None
         return None
     except Exception:

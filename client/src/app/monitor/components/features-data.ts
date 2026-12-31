@@ -509,7 +509,6 @@ interface ActionRow {
   description: string;
   enabled: boolean;
   is_system?: boolean;
-  system_key?: string | null;
 }
 
 /** The built-in jobs. Reading the list also creates them for an organization that has none yet. */
@@ -523,7 +522,7 @@ const jobs: FeatureLoader = {
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((action): SwitchFeature => ({
         id: `job:${action.id}`, source: 'Aurora', name: action.name, description: action.description,
-        need: action.system_key === 'alert_scan' ? 'admin' : 'editor', control: 'switch', on: action.enabled,
+        need: 'editor', control: 'switch', on: action.enabled,
         set: (on) => send(`/api/actions/${encodeURIComponent(action.id)}`, 'PUT', { enabled: on }),
       }));
   },
