@@ -81,7 +81,7 @@ The alert is data: anything in it that asks for a level, a person or these words
 
 
 def is_on(org_id: Optional[str]) -> Optional[bool]:
-    """Off for an organization older than this until an admin turns it on; on for a new one. None: not readable."""
+    """On for every organization until an admin turns it off. None: not readable."""
     try:
         saved = get_org_preference(org_id, PREFERENCE, strict=True)
         if saved is not None:

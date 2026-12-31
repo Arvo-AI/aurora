@@ -3039,11 +3039,13 @@ def initialize_tables():
                 conn.rollback()
                 logging.warning(f"Migration for organizations.plan_tier: {e}")
 
-            # Migration: the starting value of the alert_most_likely_person switch, off for
-            # the organizations that were here before it and on for every one after.
+            # Migration: the starting value of the alert_most_likely_person switch, on for every
+            # organization. What an admin chose is a saved preference, which is_on() reads first.
+            # The update is for a database that got the column when it still started as off.
             try:
-                cursor.execute("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS alerts_people BOOLEAN DEFAULT FALSE;")
+                cursor.execute("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS alerts_people BOOLEAN DEFAULT TRUE;")
                 cursor.execute("ALTER TABLE organizations ALTER COLUMN alerts_people SET DEFAULT TRUE;")
+                cursor.execute("UPDATE organizations SET alerts_people = TRUE WHERE alerts_people IS NOT TRUE;")
                 conn.commit()
             except Exception as e:
                 conn.rollback()
