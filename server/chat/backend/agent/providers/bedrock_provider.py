@@ -26,6 +26,9 @@ default 32000). Without one, Bedrock Converse stops every reply at 4096 output t
 whatever the model can do, and thinking counts toward that — so a long reasoning step
 or a long report was cut off mid-way.
 
+``BEDROCK_MODEL_EFFORT`` (native mode, empty by default) sets how hard a model thinks when
+it does the agent's own work, e.g. ``anthropic/claude-haiku-5.5=max``.
+
 Configuration is environment-variable based, like Ollama and Vertex. Bedrock-
 specific ``BEDROCK_*`` vars take precedence over the standard ``AWS_*`` vars.
 """
@@ -121,12 +124,50 @@ def _resolve_client_region(region: str | None) -> str | None:
 _DEFAULT_MAX_OUTPUT_TOKENS = 32000
 
 
-def _max_output_tokens() -> int | None:
+# Thinking counts toward the limit, and at these levels a long think can use all of the
+# default and leave no room for the answer.
+_DEEP_EFFORT_MAX_OUTPUT_TOKENS = 64000
+_DEEP_EFFORTS = ("xhigh", "max")
+_EFFORT_LEVELS = ("low", "medium", "high", *_DEEP_EFFORTS)
+
+
+def _model_key(model: str) -> str:
+    """``anthropic/claude-haiku-5.5`` and ``bedrock/us.anthropic.claude-haiku-5-5``
+    both become ``claude-haiku-5-5``."""
+    name = model.strip().lower().split("/", 1)[-1].replace(".", "-")
+    return name[max(name.find("claude"), 0):]
+
+
+def model_effort(model: str) -> str | None:
+    """Effort that ``BEDROCK_MODEL_EFFORT`` sets for ``model``, or None to send none.
+
+    The value is a comma-separated list of ``model=level``. It is per model because a
+    model without effort (Haiku 4.5) rejects the call. An entry that can't be read is
+    skipped with a warning, never fatal.
+    """
+    found = None
+    for entry in (os.getenv("BEDROCK_MODEL_EFFORT") or "").split(","):
+        if not entry.strip():
+            continue
+        name, _, level = entry.partition("=")
+        level = level.strip().lower()
+        if not name.strip() or level not in _EFFORT_LEVELS:
+            logger.warning(
+                "Ignoring an entry of BEDROCK_MODEL_EFFORT; expected model=level, level one of %s.",
+                ", ".join(_EFFORT_LEVELS),
+            )
+            continue
+        if _model_key(name) == _model_key(model):
+            found = level
+    return found
+
+
+def _max_output_tokens(effort: str | None = None) -> int | None:
     """Output-token limit for native Converse calls. ``BEDROCK_MAX_OUTPUT_TOKENS``
     overrides the default; ``0`` sends no limit, so Bedrock's own default applies."""
     raw = (os.getenv("BEDROCK_MAX_OUTPUT_TOKENS") or "").strip()
     if not raw:
-        return _DEFAULT_MAX_OUTPUT_TOKENS
+        return _DEEP_EFFORT_MAX_OUTPUT_TOKENS if effort in _DEEP_EFFORTS else _DEFAULT_MAX_OUTPUT_TOKENS
     try:
         value = int(raw)
     except ValueError:
@@ -215,6 +256,9 @@ class BedrockProvider(BaseLLMProvider):
             raise ValueError(f"Model {model} is not supported by Bedrock provider")
 
         native_model = self.get_native_model_name(model)
+        # Only a caller that asks for it gets the configured effort: short helper calls
+        # turn thinking off or have a small output limit, and both fail at a high effort.
+        effort = model_effort(model) if kwargs.pop("use_model_effort", False) else None
 
         # Gateway mode is auto-selected by the presence of BEDROCK_BASE_URL; otherwise
         # native mode (AWS SDK). is_available() above guarantees one of the two is set.
@@ -271,7 +315,7 @@ class BedrockProvider(BaseLLMProvider):
         }
         # Without maxTokens, Converse cuts every reply at 4096 output tokens. A caller's
         # own max_tokens (in kwargs, applied below) still wins.
-        output_limit = _max_output_tokens()
+        output_limit = _max_output_tokens(effort)
         if output_limit is not None:
             config["max_tokens"] = output_limit
         # Pass explicit credentials only if set; otherwise rely on boto3's default
@@ -285,6 +329,13 @@ class BedrockProvider(BaseLLMProvider):
             config["credentials_profile_name"] = self.profile
 
         config.update(kwargs)
+        if effort:
+            fields = config.get("additional_model_request_fields") or {}
+            config["additional_model_request_fields"] = {
+                **fields,
+                "output_config": {**(fields.get("output_config") or {}), "effort": effort},
+            }
+            logger.info("Bedrock effort for %s: %s", native_model, effort)
         return converse_cls(**config)
 
     def is_available(self) -> bool:

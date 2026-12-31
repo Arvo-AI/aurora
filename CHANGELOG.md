@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `false` to turn it off.
 - `BEDROCK_MAX_OUTPUT_TOKENS` (32000): the output limit sent to Bedrock with
   every call. Without one, Bedrock cut each reply at 4096 tokens.
+- `BEDROCK_MODEL_EFFORT` (empty): how hard a model on Bedrock thinks when it
+  does the agent's own work, for example `anthropic/claude-haiku-5.5=max`.
+  Empty keeps each model's default, so nothing changes until it is set.
 - Slack: when a follow-up changes an RCA's root cause or fix, a short update is
   posted where the first RCA went, and the pin moves to it.
 - Alerts Aurora manages (`MONITORING_VERSION=actions`). Ask for one in chat,
