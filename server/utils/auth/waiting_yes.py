@@ -95,6 +95,12 @@ def on() -> bool:
     return getattr(_state(), "mode", None) == MODE
 
 
+def role_refusal() -> str:
+    """Why the person who texts may not change infrastructure, or ''."""
+    return "" if may_change_infra(getattr(_state(), "user_id", "")) else (
+        "Not run: their role can look at infrastructure and not change it. An admin can change their role.")
+
+
 def is_change(user_id: str, tool_name: str, command: str, shell: bool) -> bool:
     """Whether Ask mode would refuse *command*. A scratch command in the sandbox is not a change."""
     from utils.auth.command_policy import _bq_is_write, _split_compound_command, ask_mode_permits
@@ -198,8 +204,8 @@ def hold(summary: str, computed: bool = False, any_role: bool = False, type_back
 
     released = _released.get()
     call, state = _call.get(), _state()
-    if not any_role and not may_change_infra(getattr(state, "user_id", "")):
-        return "Not run: their role can look at infrastructure and not change it. An admin can change their role."
+    if refusal := "" if any_role else role_refusal():
+        return refusal
     if released is not None:
         if computed and released not in (_WHOLE_CALL, summary):
             return "Not run: it is no longer what they said YES to. Say what changed."

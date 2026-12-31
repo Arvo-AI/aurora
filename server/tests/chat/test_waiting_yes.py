@@ -274,6 +274,8 @@ def test_a_viewer_changes_no_infrastructure_even_if_the_role_was_lost_after_the_
     assert "their role" in world.run(yes) and world.did == []
     world.row = {}
     assert "their role" in world.ask() and world.row == {}
+    for action, allowed in (("plan", True), ("write", False), ("validate", False), ("apply", False)):
+        assert ModeAccessController.ensure_iac_action_allowed("ask", action)[0] is allowed
 
 
 @pytest.mark.parametrize("command,name", [

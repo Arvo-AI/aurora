@@ -122,9 +122,12 @@ class ModeAccessController:
             return True, ""
 
         normalized = (action or "").strip().lower()
-        # apply and destroy ask for a YES by themselves, with their plan.
-        if normalized in cls._POLICY.iac_safe_actions or waiting_yes.on():
+        if normalized in cls._POLICY.iac_safe_actions:
             return True, ""
+        if waiting_yes.on():
+            # apply and destroy ask for a YES by themselves, with their plan.
+            refusal = waiting_yes.role_refusal()
+            return not refusal, refusal
 
         message = (
             "IaC action '%s' is blocked in Ask mode. Switch to Agent mode to modify infrastructure." % normalized
