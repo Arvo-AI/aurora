@@ -209,10 +209,10 @@ def discovery(rig, monkeypatch):
                                 is_background=True, mode="ask", session_id="run-1")
     rig.recorded, rig.refusal = [], None
     monkeypatch.setattr(tool, "_monitor_on", lambda cur, org, asset: None)
-    monkeypatch.setattr(auto_monitors, "refusal", lambda cur, org, session, asset: rig.refusal)
+    monkeypatch.setattr(auto_monitors, "refusal", lambda cur, org, session, asset, account: rig.refusal)
     monkeypatch.setattr(auto_monitors, "record", lambda cur, *row: rig.recorded.append(row))
     monkeypatch.setattr(auto_monitors, "known", lambda cur, org: (
-        {MONITOR: {"account": "aws 111", "why": "Nothing watched it."}}, ["old-shop"]))
+        {MONITOR: {"account": "aws 111", "why": "Nothing watched it.", "system": ""}}, [{"asset": "old-shop", "account": ""}]))
     return rig
 
 
@@ -256,7 +256,7 @@ def test_the_run_after_discovery_is_told_what_it_made_and_what_people_deleted(di
         {"id": MONITOR, "name": "checkout", "instructions": "People can pay.", "enabled": True, "trigger_config": {}},
         {"id": "other", "name": "billing", "instructions": "Invoices go out.", "enabled": True, "trigger_config": {}}])
     listed = discovery.call("list")
-    assert listed["deleted"] == ["old-shop"]
+    assert listed["deleted"] == [{"asset": "old-shop", "account": ""}]
     assert [(a["asset"], a.get("by_discovery"), a.get("account")) for a in listed["alerts"]] == [
         ("checkout", True, "aws 111"), ("billing", None, None)]
     plain = [{"alert_id": a["alert_id"], "asset": a["asset"], "watch": a["watch"], "on": True, "muted_until": None}
@@ -277,9 +277,13 @@ def test_the_run_after_discovery_is_told_what_it_made_and_what_people_deleted(di
     assert discovery.call("list") == {"alerts": plain}
     discovery.guest, discovery.state.trigger_metadata = None, {"source": "teams"}
     assert discovery.call("list") == {"alerts": plain}
+    # So does someone who may not open the Monitoring page.
+    discovery.state.trigger_metadata, discovery.role = {"source": "slack"}, False
+    assert discovery.call("list") == {"alerts": plain}
 
 
-@pytest.mark.parametrize("started, status", [("started", "started"), ("running", "already running"), ("no_owner", "not started")])
+@pytest.mark.parametrize("started, status", [("started", "started"), ("running", "already running"), ("no_owner", "not started"),
+                                             ("too_many", "not started")])
 def test_asked_to_watch_everything_aurora_starts_the_run_in_ask_mode_too(rig, monkeypatch, started, status):
     from services.actions import auto_monitors
 
@@ -287,7 +291,6 @@ def test_asked_to_watch_everything_aurora_starts_the_run_in_ask_mode_too(rig, mo
     monkeypatch.setenv("MONITORING_VERSION", "actions")
     calls = []
     monkeypatch.setattr(auto_monitors, "start", lambda user, asked, reply: calls.append((user, asked, reply)) or started)
-    monkeypatch.setattr(auto_monitors, "will_post", lambda user: False)
     rig.state.mode, rig.state.session_id = "ask", "chat-1"
     rig.state.trigger_metadata = {"source": "text", "phone": "+15550100", "chat_id": "c"}
     done = rig.call("scan")
@@ -296,6 +299,10 @@ def test_asked_to_watch_everything_aurora_starts_the_run_in_ask_mode_too(rig, mo
     assert calls == [("u1", True, {"user_id": "u1", "org_id": "org-1", "session_id": "chat-1", "source": "text",
                                    "phone": "+15550100"})]
     assert [entry[2] for entry in rig.audit] == (["alert_scan"] if started == "started" else [])
+    if started != "started" and status == "not started":
+        # Each reason is told apart: one is for an admin to fix, the other passes by itself.
+        assert ("no admin" in done["why"]) is (started == "no_owner")
+        assert ("five minutes" in done["why"]) is (started == "too_many")
     if started == "started":
         assert "added to this conversation when it is done." in done["then"]
         assert "Slack" not in done["then"]
@@ -348,11 +355,72 @@ def test_only_the_run_after_discovery_reports_services(discovery, monkeypatch):
     from services.actions import auto_monitors
 
     got = []
-    monkeypatch.setattr(auto_monitors, "report", lambda cur, org, session, idle, gone, unreadable, seen:
-                        got.append((org, session, idle, gone, unreadable, seen)) or {"status": "saved"})
+    monkeypatch.setattr(auto_monitors, "report", lambda cur, org, session, idle, gone, unreadable, seen, read, counts:
+                        got.append((org, session, idle, gone, unreadable, seen, read, counts)) or {"status": "saved"})
     report = lambda **k: json.loads(tool.report_services(user_id="u1", **k))
-    assert report(idle=[{"service": "old"}], gone=["shop"], seen=["billing"]) == {"status": "saved"}
-    assert got == [("org-1", "run-1", [{"service": "old"}], ["shop"], [], ("billing",))]
+    assert report(idle=[{"service": "old"}], gone=["shop"], seen=["billing"], read=["aws 111"], found=5, covered=2) == {"status": "saved"}
+    assert got == [("org-1", "run-1", [{"service": "old"}], ["shop"], [], ("billing",), ("aws 111",), {"found": 5, "covered": 2})]
     discovery.state.trigger_metadata = {"source": "slack"}
     assert "Only the run" in report(gone=["shop"])["error"]
     assert len(got) == 1
+
+
+def test_the_run_sees_parts_under_their_system_and_a_person_sees_what_each_is_a_part_of():
+    alerts = lambda: [{"alert_id": "p", "asset": "checkout: cache"}, {"alert_id": "s", "asset": "checkout"},  # noqa: E731
+                      {"alert_id": "h", "asset": "billing"}]
+    its = {"s": {"account": "aws 111", "why": "Takes payments.", "system": ""},
+           "p": {"account": "aws 111", "why": "", "system": "s"}}
+    assert tool._for_its_run(alerts(), its) == [
+        {"alert_id": "s", "asset": "checkout", "by_discovery": True, "why": "Takes payments.", "account": "aws 111",
+         "parts": ["checkout: cache"]}, {"alert_id": "h", "asset": "billing"}]
+    theirs = alerts()
+    tool._say_who_made(theirs, its)
+    assert [a.get("part_of") for a in theirs] == ["checkout", None, None]
+    assert theirs[2] == {"alert_id": "h", "asset": "billing"}
+
+
+def test_a_run_that_lost_its_organization_to_another_makes_and_reports_nothing(discovery, monkeypatch):
+    from services.actions import auto_monitors
+
+    asked, reported = [], []
+    monkeypatch.setattr(auto_monitors, "taken_over", lambda org, hold: asked.append((org, hold)) or True)
+    monkeypatch.setattr(auto_monitors, "report", lambda *a, **k: reported.append(a) or {"status": "saved"})
+    discovery.state.trigger_metadata["hold"] = "mine"
+    made = discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")
+    assert made["status"] == "stopped"
+    assert json.loads(tool.report_services(user_id="u1", gone=["shop"]))["status"] == "stopped"
+    assert (discovery.recorded, reported) == ([], [])
+    assert asked == [("org-1", "mine")] * 2
+    # While it has the organization, both go through.
+    monkeypatch.setattr(auto_monitors, "taken_over", lambda org, hold: False)
+    assert discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")["status"] == "created"
+    assert json.loads(tool.report_services(user_id="u1", gone=["shop"])) == {"status": "saved"}
+
+
+def test_a_run_whose_asker_left_meanwhile_makes_and_reports_nothing(discovery, monkeypatch):
+    from services.actions import auto_monitors
+
+    seen, reported = [], []
+    monkeypatch.setattr(auto_monitors, "taken_over", lambda org, hold: False)
+    monkeypatch.setattr(auto_monitors, "asker_lost", lambda org, asker, asked: seen.append((org, asker, asked)) or True)
+    monkeypatch.setattr(auto_monitors, "report", lambda *a, **k: reported.append(a) or {"status": "saved"})
+    discovery.state.trigger_metadata.update(asked_by="asker", trigger="asked")
+    made = discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")
+    assert (made["status"], "left the organization" in made["why"]) == ("stopped", True)
+    assert json.loads(tool.report_services(user_id="u1", gone=["shop"]))["status"] == "stopped"
+    assert (discovery.recorded, reported) == ([], [])
+    assert seen == [("org-1", "asker", True)] * 2
+    # A run after someone's discovery is for them too, and they need not be able to change monitors.
+    discovery.state.trigger_metadata["trigger"] = "discovery"
+    discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")
+    assert seen[-1] == ("org-1", "asker", False)
+
+
+def test_a_started_scan_tells_the_chat_which_run_it_is(rig, monkeypatch):
+    from services.actions import auto_monitors
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    monkeypatch.setattr(auto_monitors, "start", lambda user, asked, reply: reply.update(run="a" * 32) or "started")
+    rig.state.mode, rig.state.session_id = "ask", "chat-1"
+    assert rig.call("scan")["run"] == "a" * 32

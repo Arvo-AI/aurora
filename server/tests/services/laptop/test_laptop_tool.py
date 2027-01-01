@@ -1,5 +1,6 @@
 """laptop_exec: read-only in every mode, gated like every other command, and honest when offline."""
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -236,3 +237,55 @@ def test_the_inventory_the_agent_sees_names_what_runs_and_what_was_only_found(mo
     assert laptop["found_but_not_run"] == ["PagerDuty CLI"]
     assert laptop["also_configured"] == ["datadog"]
     assert laptop["repository"]["remote_slug"] == "acme/api"
+
+
+def test_a_run_of_aurora_s_that_a_person_is_behind_uses_their_laptops_not_the_admin_s_it_runs_as(wired, monkeypatch):
+    from services.laptop import store
+    from utils.auth import connector_access as ca
+
+    picked = []
+    monkeypatch.setattr(routing, "pick", lambda user_id, org_id, argv: picked.append(user_id) or routing.Route(install=INSTALL))
+    monkeypatch.setattr(ca, "load_team_grants", lambda _uid, team: [])
+    monkeypatch.setattr(ca, "load_grants", lambda _uid: [])
+    monkeypatch.setattr(ca, "load_team_rules", lambda _uid: (set(), []))
+    monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid, fresh=False: "org-1")
+    admins = Install(id="laptop-1", org_id="org-1", user_id="user-1", name="the admin's own", inventory={"tools": []})
+    monkeypatch.setattr(store, "org_installs", lambda user_id, org_id: [admins])
+    monkeypatch.setattr(channel, "live_ids", set)
+
+    with ca.pin_run_access("user-1", {"source": "auto_monitors", "trigger": "asked", "asked_by": "editor"}):
+        _run("aws ecs list-clusters --profile work")
+        listed = json.loads(laptop_tool.get_laptop_tools(user_id="user-1"))
+    # The admin never shared it: the person the run is for may not use it, here either.
+    assert picked == ["editor"]
+    assert listed["laptops"] == []
+    # Nor may a run nobody is behind: only the shared ones are left for it.
+    with ca.pin_run_access("user-1", {"source": "auto_monitors", "trigger": "discovery"}):
+        _run("aws ecs list-clusters --profile work")
+        assert json.loads(laptop_tool.get_laptop_tools(user_id="user-1"))["laptops"] == []
+        monkeypatch.setattr(store, "org_installs", lambda user_id, org_id: [dataclasses.replace(admins, shared=True)])
+        assert len(json.loads(laptop_tool.get_laptop_tools(user_id="user-1"))["laptops"]) == 1
+        monkeypatch.setattr(store, "org_installs", lambda user_id, org_id: [admins])
+    # The admin's own chat keeps using it.
+    _run("aws ecs list-clusters --profile work")
+    assert picked == ["editor", "", "user-1"]
+    assert [laptop["name"] for laptop in json.loads(laptop_tool.get_laptop_tools(user_id="user-1"))["laptops"]] == ["the admin's own"]
+
+
+def test_the_laptop_tools_are_offered_by_the_laptops_of_the_person_the_run_is_for(wired, monkeypatch):
+    from utils.auth import connector_access as ca
+
+    asked = []
+    monkeypatch.setattr(routing, "usable_installs", lambda user_id, org_id: asked.append(user_id) or [])
+    monkeypatch.setattr("services.laptop.runner_enabled", lambda: True)
+    monkeypatch.setattr(laptop_tool, "_org_of", lambda _uid: "org-1")
+    monkeypatch.setattr(ca, "load_team_grants", lambda _uid, team: [])
+    monkeypatch.setattr(ca, "load_grants", lambda _uid: [])
+    monkeypatch.setattr(ca, "load_team_rules", lambda _uid: (set(), []))
+    monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid, fresh=False: "org-1")
+
+    with ca.pin_run_access("user-1", {"source": "auto_monitors", "trigger": "asked", "asked_by": "editor"}):
+        laptop_tool.is_laptop_connected("user-1")
+    laptop_tool.is_laptop_connected("user-1")
+    # The same person as the tools then list and route by: else a laptop only the asker has is never offered.
+    assert asked == ["editor", "user-1"]

@@ -1995,13 +1995,18 @@ def initialize_tables():
                 """,
                 # What the run after discovery made or skipped (services/actions/auto_monitors.py).
                 #   kind       -- monitor (one it made), gone (one deleted because its service was gone), run (one
-                #                 per run, naming its chat), or from the last run: idle (a service skipped) and
-                #                 unreadable (an account it could not read)
+                #                 per run, naming its chat), deleted (one a person made by hand and deleted), or
+                #                 from the last run: idle (a service skipped) and unreadable (an account it
+                #                 could not read; kept until it was read, once the channel was told)
                 #   action_id  -- the monitor. No foreign key: the row outlives a monitor a person
                 #                 deleted, so that it is not made again
                 #   session_id -- the run that wrote the row
-                #   missed, missed_at -- runs in a row that did not find the service, and the last one counted
-                #   asked_at, answer  -- the Slack question about a service that is gone: asked once; delete or keep
+                #   missed, missed_at -- runs 20 hours or more apart that did not find the service, and the last one counted
+                #   asked_at, answer  -- the Slack question about a service that is gone: asked once; delete or keep.
+                #                 For unreadable, asked_at is when the channel was told
+                #   parent_id  -- for the monitor of one part of a system: the system's monitor (actions.id)
+                #   details    -- a part: {part: its name in the study}; a system: {left_out: [parts there was no
+                #                 room for]}; a run: {found, covered: how many systems it found, and had alerts}
                 "auto_monitors": """
                     CREATE TABLE IF NOT EXISTS auto_monitors (
                         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2020,6 +2025,9 @@ def initialize_tables():
                     );
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_monitors_service
                         ON auto_monitors(org_id, kind, lower(service));
+                    ALTER TABLE auto_monitors
+                        ADD COLUMN IF NOT EXISTS parent_id UUID,
+                        ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
                 """,
                 # Detection memory (services/detection). A check is a read-only command
                 # plus an assertion on its output, run on a schedule with no model.

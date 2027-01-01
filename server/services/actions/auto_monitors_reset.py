@@ -11,7 +11,8 @@ chats:
      also has an alert from elsewhere is kept.
   2. the chats of their runs, and their saved studies.
   3. the monitors, which takes their runs and checks with them.
-  4. the Slack setting's saved value, and the rows of auto_monitors.
+  4. the Slack setting's saved value, and the rows of auto_monitors, among them
+     the names of monitors people made by hand and deleted.
 
 Monitors people made are never touched. Slack messages, audit logs and usage
 records stay: take a database snapshot first if the install must be restored
@@ -33,7 +34,7 @@ _INCIDENTS_SQL = """
     SELECT DISTINCT r.incident_id::text FROM action_runs r
     WHERE r.org_id = %s AND r.action_id::text = ANY(%s) AND r.incident_id IS NOT NULL
       AND r.trigger_context->>'opened_incident' = 'true'
-      AND NOT EXISTS (SELECT 1 FROM incident_alerts a WHERE a.incident_id = r.incident_id)
+      AND NOT EXISTS (SELECT 1 FROM incident_alerts a WHERE a.incident_id = r.incident_id AND a.source_type <> 'monitor')
 """
 # A monitor's runs, the runs that wrote or fixed its checks, its incidents' investigations,
 # and the runs that made the monitors.
@@ -98,6 +99,11 @@ def delete(cur, conn, org: Dict[str, Any]) -> None:
     org_id = org["org_id"]
     if set_rls_context(cur, conn, org["user_id"], log_prefix="[AutoMonitorsReset]") != org_id:
         raise RuntimeError("no context for org %s" % org_id)
+    # An alert attached since the list was shown makes the incident one to keep: its chats are in that list.
+    cur.execute(_INCIDENTS_SQL, (org_id, org["monitors"]))
+    if {r[0] for r in cur.fetchall()} != set(org["incidents"]):
+        conn.rollback()
+        raise RuntimeError("the incidents of org %s changed since they were listed: run this again" % org_id)
     cur.execute("DELETE FROM incidents WHERE org_id = %s AND id::text = ANY(%s)", (org_id, org["incidents"]))
     cur.execute("DELETE FROM chat_sessions WHERE org_id = %s AND id = ANY(%s)", (org_id, org["chats"]))
     cur.execute("DELETE FROM artifacts WHERE org_id = %s AND id::text = ANY(%s)", (org_id, org["studies"]))

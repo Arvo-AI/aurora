@@ -1226,6 +1226,8 @@ _AUTO_MONITOR_NOTES = {
     "already": "Someone already answered that.",
     "not_allowed": "Answering this needs the editor role in Aurora. Ask an editor.",
     "missing": "That monitor no longer exists. Nothing to do.",
+    "asked_again": "Nothing changed. This question is out of date: the service came back and went again since, and "
+                   "Aurora asks about it anew.",
 }
 
 
@@ -1251,13 +1253,15 @@ def _handle_auto_monitor_answer(payload: dict, action: dict, slack_user_id: str,
     from utils.auth.stateless_auth import get_org_id_for_user
     from utils.validation import is_valid_uuid
 
+    client = None
     try:
         clicker_user_id = aurora_user_for_slack_sender(slack_user_id, team_id)
         if not clicker_user_id:
             _warn_unauthenticated_clicker(slack_user_id, team_id, channel_id)
             return {"text": ""}
         client = _slack_client_for_feedback(clicker_user_id, team_id)
-        row_id = (action.get("value") or "").strip()
+        # The row, and which asking of the question the button belongs to (auto_monitors.gone_blocks).
+        row_id, _, asked = (action.get("value") or "").strip().partition(":")
         org_id = get_org_id_for_user(clicker_user_id)
         if not is_valid_uuid(row_id) or not org_id:
             _send_ephemeral(client, channel_id, slack_user_id, _AUTO_MONITOR_NOTES["missing"])
@@ -1265,7 +1269,7 @@ def _handle_auto_monitor_answer(payload: dict, action: dict, slack_user_id: str,
         delete = action.get("action_id") == auto_monitors.ACTION_DELETE
         # Either answer ends the question for everyone, so both need the role a delete needs anywhere.
         may_answer = enforce_with_reload(clicker_user_id, org_id, "actions", "write")
-        done, service = auto_monitors.decide(clicker_user_id, row_id, delete, may_answer)
+        done, service = auto_monitors.decide(clicker_user_id, row_id, delete, may_answer, asked)
         # "missing" with a service: the monitor was deleted elsewhere. Without one the row is not this org's.
         void = _AUTO_MONITOR_VOID.get(done) if service else None
         if done not in _AUTO_MONITOR_REPLIES and not void:
@@ -1279,6 +1283,11 @@ def _handle_auto_monitor_answer(payload: dict, action: dict, slack_user_id: str,
         return {"text": ""}
     except Exception:
         logger.exception("Error handling the answer about a service that is gone")
+        # Nothing changed (the answer is all or nothing), and the buttons are still there to press.
+        try:
+            _send_ephemeral(client, channel_id, slack_user_id, "That did not work, and nothing was changed. Try again.")
+        except Exception:
+            logger.exception("Could not say that the answer failed")
         return {"text": ""}
 
 

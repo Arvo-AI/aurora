@@ -38,7 +38,7 @@ from connectors.mcp_connector.store import (
     tool_mode,
     update_auth,
 )
-from utils.auth.connector_access import may_use
+from utils.auth.connector_access import may_use, nobody_is_behind, pinned_asker
 from utils.auth import waiting_yes
 from utils.auth.command_gate import gate_action
 from utils.cloud.cloud_utils import get_state_context, get_user_context
@@ -435,6 +435,8 @@ def _person_started(is_background: bool) -> bool:
     """Foreground chat is a person; a background run is one only when its trigger source says so."""
     if not is_background:
         return True
+    if nobody_is_behind():
+        return False  # the investigation such a run opens says "chat", and would use its owner's link
     state = get_state_context()
     return getattr(state, "trigger_source", None) in HUMAN_TRIGGER_SOURCES
 
@@ -447,8 +449,11 @@ def _servers(
     A per-user (Entra) server carries the token of the person who started the run and the
     tools it lists for them, and is left out until they link it. A run no person started
     uses the Entra app's own token instead, and the server is left out unless that token
-    carries an app role.
+    carries an app role. A run of Aurora's that a person is behind (pinned_asker) is that
+    person's here too: their own link or nothing, never the app's token, which reads more
+    than they may.
     """
+    asker = pinned_asker()
     person = _person_started(is_background)
     out: List[Dict[str, Any]] = []
     for server in servers_for_user(user_id):
@@ -456,8 +461,8 @@ def _servers(
             continue
         if is_entra(server.get("auth")):
             server = (
-                user_tokens.as_user(user_id, server)
-                if person
+                user_tokens.as_user(asker or user_id, server)
+                if asker or person
                 else user_tokens.as_app(user_id, server)
             )
         if server:
@@ -549,11 +554,13 @@ def _list_tools(
         limit = DEFAULT_LIST_LIMIT
 
     pairs = _visible(user_id, is_background, is_pr_review, mode)
-    person = _person_started(is_background)
+    # The same person as _servers resolves the link of.
+    asker = pinned_asker()
+    person = bool(asker) or _person_started(is_background)
     unlinked = [
         s["label"] for s in servers_for_user(user_id)
         if person and is_entra(s.get("auth"))
-        and user_tokens.link_status(user_id, s) != LinkStatus.LINKED
+        and user_tokens.link_status(asker or user_id, s) != LinkStatus.LINKED
     ]
     # Without this the agent cannot tell "no such server" from "connect your account first".
     not_connected = {"not_connected": unlinked, "hint": "The user can connect their account under "

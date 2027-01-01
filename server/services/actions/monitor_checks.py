@@ -303,7 +303,8 @@ def _claim(cur, org_id: str, action_id: str, mark: str) -> bool:
 
 
 class OrgFull(Exception):
-    """Saving would take the org past MAX_CHECKS_PER_ORG. *room*: how many it may still save here."""
+    """Saving would take the org past MAX_CHECKS_PER_ORG, or Aurora's own monitors past their share of it.
+    *room*: how many it may still save here."""
 
     def __init__(self, room: int):
         super().__init__("org has room for %d checks" % room)
@@ -317,9 +318,14 @@ WHERE org_id = %s AND state = %s AND action_id <> %s
 
 
 def _org_room(cur, org_id: str, action_id: str) -> int:
-    """How many checks the org's other monitors leave for this one."""
+    """How many checks the org's other monitors leave for this one. One Aurora made also keeps to the share of those."""
+    from services.actions import auto_monitors
+
     cur.execute(_ORG_COUNT_SQL, (org_id, STATE_READY, action_id))
-    return max(0, MAX_CHECKS_PER_ORG - int(cur.fetchone()[0]))
+    room = MAX_CHECKS_PER_ORG - int(cur.fetchone()[0])
+    if auto_monitors.made_by_aurora(cur, org_id, action_id):
+        room = min(room, auto_monitors.room_left(cur, org_id, action_id))
+    return max(0, room)
 
 
 def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) -> bool:
@@ -327,6 +333,8 @@ def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) 
 
     Raises OrgFull, saving nothing, when the org's other monitors leave too little room.
     """
+    from services.actions import auto_monitors
+
     with _org_cursor(user_id, "save") as (cur, conn, org_id):
         # The row keeps the old mark until the monitor's next run, so ask the monitor itself.
         # Locked, so neither can change under this save: a pause that follows drops what it saved.
@@ -338,20 +346,29 @@ def save(user_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]]) 
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("monitor_checks:" + org_id,))
         room = _org_room(cur, org_id, action_id)
         if len(checks) > room:
-            conn.commit()  # nothing was written; this ends the lock
+            auto_monitors.note_no_room(cur, org_id, action_id, True)
+            conn.commit()  # no list was written; this ends the lock
             raise OrgFull(room)
-        cur.execute(
-            """UPDATE monitor_checks
-               SET commands = %s::jsonb, state = %s, seen = '[]'::jsonb, strikes = '{}'::jsonb,
-                   errors = '{}'::jsonb, to_fix = '{}'::jsonb, lost = '[]'::jsonb, look_again = FALSE,
-                   fixing = NULL, fixing_at = NULL, updated_at = NOW()
-               WHERE action_id = %s AND org_id = %s AND study_mark = %s
-               RETURNING 1""",
-            (json.dumps(checks), STATE_READY, action_id, org_id, mark),
-        )
-        saved = cur.fetchone() is not None
+        saved = put_checks(cur, org_id, action_id, mark, checks)
+        if saved:
+            auto_monitors.note_no_room(cur, org_id, action_id, False)
         conn.commit()
     return saved
+
+
+def put_checks(cur, org_id: str, action_id: str, mark: str, checks: List[Dict[str, Any]], beat_now: bool = False) -> bool:
+    """Replace the list in the caller's transaction. False when the row is not of this study. *beat_now*: count now as
+    its last heartbeat, so that the next is a whole beat away."""
+    cur.execute(
+        """UPDATE monitor_checks
+           SET commands = %s::jsonb, state = %s, seen = '[]'::jsonb, strikes = '{}'::jsonb,
+               errors = '{}'::jsonb, to_fix = '{}'::jsonb, lost = '[]'::jsonb, look_again = FALSE,
+               fixing = NULL, fixing_at = NULL, updated_at = NOW()""" + (", beat_at = NOW()" if beat_now else "") + """
+           WHERE action_id = %s AND org_id = %s AND study_mark = %s
+           RETURNING 1""",
+        (json.dumps(checks), STATE_READY, action_id, org_id, mark),
+    )
+    return cur.fetchone() is not None
 
 
 _DROP_IF_OFF_SQL = """
@@ -429,6 +446,8 @@ def after_monitor_run(user_id: str, action_id: str) -> Optional[Tuple[str, Dict[
     here: the caller runs the step and calls writer_finished when it ended well. One that
     failed leaves its row writing, and a run an hour later is given the step again.
     """
+    from services.actions import auto_monitors
+
     if not enabled() or not action_id:
         return None
     try:
@@ -449,14 +468,22 @@ def after_monitor_run(user_id: str, action_id: str) -> Optional[Tuple[str, Dict[
             # for this study, and one that comes after waits, then drops the row.
             # No step for an org with no room: it could save nothing.
             locked = load_action(cur, org_id, action_id, lock=True)
-            claimed = (is_on(locked) and study_mark(locked) == mark
-                       and _org_room(cur, org_id, action_id) > 0 and _claim(cur, org_id, action_id, mark))
+            current = is_on(locked) and study_mark(locked) == mark
+            room = current and _org_room(cur, org_id, action_id) > 0
+            if current and not room:
+                auto_monitors.note_no_room(cur, org_id, action_id, True)
+            claimed = room and _claim(cur, org_id, action_id, mark)
             conn.commit()
         if not claimed:
             return None
         logger.info("%s Monitor %s writes its checks", _LOG, sanitize(action_id))
-        return (writer_prompt(action["instructions"], study),
-                {"source": SOURCE, "action_id": action["id"], "study_mark": mark})
+        meta = {"source": SOURCE, "action_id": action["id"], "study_mark": mark}
+        # A system Aurora watches: the step makes a monitor of each of its parts too.
+        from services.actions.monitor_parts import writer_step
+        for_parts = writer_step(user_id, action, study)
+        if for_parts:
+            return for_parts, dict(meta, system=True)
+        return writer_prompt(action["instructions"], study), meta
     except Exception:
         logger.exception("%s Could not give monitor %s the step that writes its checks", _LOG, sanitize(action_id))
         return None

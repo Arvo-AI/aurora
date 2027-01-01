@@ -1,6 +1,7 @@
 """CRUD + trigger routes for Aurora Actions."""
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
@@ -12,7 +13,7 @@ from services.actions.monitor_verdict import (
     MAX_MUTE_HOURS, MONITOR_MODE, MUTED_UNTIL, NOTIFY_MAKER, is_monitor, marked_monitor, monitors_are_actions,
     muted_until, notify_maker, verdict_from_messages,
 )
-from services.actions import monitor_checks
+from services.actions import auto_monitors, monitor_checks
 from services.actions.schedule import INTERVAL_ERROR, usable_interval
 from services.actions.system_actions import seed_system_actions, SYSTEM_ACTIONS
 
@@ -169,13 +170,18 @@ def _started_by(trigger_context):
 
 
 def _attach_made_by_aurora(cur, rows) -> None:
-    """Mark the monitors Aurora set up by itself, with why (services/actions/auto_monitors.py)."""
-    cur.execute("SELECT action_id::text, why FROM auto_monitors WHERE kind = 'monitor' AND action_id IS NOT NULL")
-    why = dict(cur.fetchall())
+    """Mark the monitors Aurora set up by itself, with why (services/actions/auto_monitors.py). part_of: the id of the
+    system's monitor this one is a part of. parts: how many monitors of its parts a system has."""
+    cur.execute("SELECT action_id::text, why, parent_id::text FROM auto_monitors WHERE kind = 'monitor' AND action_id IS NOT NULL")
+    made = {action_id: (why, system) for action_id, why, system in cur.fetchall()}
     for r in rows:
-        if r["id"] in why:
+        if r["id"] in made:
             r["made_by_aurora"] = True
-            r["made_why"] = why[r["id"]] or ""
+            r["made_why"], r["part_of"] = made[r["id"]][0] or "", made[r["id"]][1]
+    parts = Counter(r["part_of"] for r in rows if r.get("part_of"))
+    for r in rows:
+        if r.get("made_by_aurora"):
+            r["parts"] = parts[r["id"]]
 
 
 def _attach_monitor_results(cur, actions):
@@ -550,14 +556,18 @@ def delete_action(user_id, action_id):
     try:
         with db_pool.get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT is_system FROM actions WHERE id = %s", (action_id,))
+                # By the caller's organization too: a database user that is a superuser passes row security.
+                cur.execute("SELECT is_system, org_id FROM actions WHERE id = %s "
+                            "AND org_id = (SELECT org_id FROM users WHERE id = %s)", (action_id, user_id))
                 row = cur.fetchone()
                 if not row:
                     return jsonify({"error": _ERR_NOT_FOUND}), 404
                 if row[0]:
                     return jsonify({"error": "System actions cannot be deleted. You can disable them instead."}), 403
-                cur.execute("DELETE FROM actions WHERE id = %s", (action_id,))
+                _parts, closed = auto_monitors.deleted_by_hand(cur, row[1], action_id, user_id)
+                cur.execute("DELETE FROM actions WHERE id = %s AND org_id = %s", (action_id, row[1]))
                 conn.commit()
+        auto_monitors.announce_closed(user_id, row[1], closed)
     except Exception:
         logger.exception("Failed to delete action")
         return jsonify({"error": "Failed to delete action"}), 500

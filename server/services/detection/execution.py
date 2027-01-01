@@ -511,6 +511,7 @@ def _judge_tool(check: dict, user_id: str, session_id: str, limit: int) -> Verdi
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
     from pydantic import ValidationError
     from services.detection.tool_check import problem, reading
+    from utils.auth.connector_access import pinned_access, push_connector_access
 
     name, args, path = check["tool"], check.get("args") or {}, check.get("path") or ""
     # Checked on every run, as a command is: a row changed some other way must still name a read.
@@ -518,10 +519,14 @@ def _judge_tool(check: dict, user_id: str, session_id: str, limit: int) -> Verdi
     if why:
         return Verdict(STATUS_ERROR, detail=why)
     slots = _tool_calls
+    access = pinned_access()
     built, given_up = threading.Event(), threading.Event()
 
     def work():
         """The tool's answer, or a Verdict when there is no tool to call. In its own thread."""
+        if access is not None:
+            # A new thread starts with nothing pinned, and would use the account's own access.
+            push_connector_access(access)
         try:
             try:
                 tool = _tool_or_verdict(name, user_id, session_id)

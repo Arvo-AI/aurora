@@ -153,6 +153,14 @@ def test_an_incident_the_agent_opens_belongs_to_who_started_its_run(monkeypatch,
         trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
     assert _incident_metadata(cur)["access_as"] == "general_viewer"
 
+    # And so is Aurora's, for the problem a monitor it made found.
+    monkeypatch.setattr(connector_access, "load_team_grants", lambda _uid, _team: [])
+    monkeypatch.setattr(connector_access, "load_team_rules", lambda _uid: (set(), []))
+    marks = {"access_as": "aurora", "nobody": True}
+    with connector_access.pin_run_access("u1", {"source": "chat", **marks}):
+        trigger_rca_tool.trigger_rca("checkout is slow", user_id="u1", dedupe_key="k" if internal else None)
+    assert marks.items() <= _incident_metadata(cur).items()
+
 
 def _incident_metadata(cur):
     insert = [c.args[1] for c in cur.execute.call_args_list if "INSERT INTO incidents" in c.args[0]][-1]

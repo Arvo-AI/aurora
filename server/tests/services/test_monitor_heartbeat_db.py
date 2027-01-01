@@ -1164,3 +1164,20 @@ def test_the_page_does_not_say_sooner_once_the_owner_has_left_the_org(db):
     db.cur.execute("UPDATE users SET org_id = %s WHERE id = %s", (db.b_org, db.a_user))
     assert not _has_checks(db)
     assert _listed(db) == []
+
+
+@pytest.mark.parametrize("made, whose", [(True, True), (False, None)])
+def test_the_checks_of_a_monitor_aurora_made_run_with_aurora_s_access(heart, monkeypatch, made, whose):
+    from services.detection import execution
+    from utils.auth import connector_access as ca
+
+    _ready(heart.db)
+    asked, seen = [], []
+    monkeypatch.setattr(ca, "_made_by_aurora", lambda user, action: asked.append((user, action)) or made)
+    monkeypatch.setattr(ca, "load_team_grants", lambda _uid, _team: [])
+    monkeypatch.setattr(execution, "judge", lambda *a, **k: (
+        seen.append(ca.pinned_access() and ca.pinned_access().is_aurora), Verdict(STATUS_PASS, observed="2"))[1])
+    assert len(_beat(heart)) == 2
+    assert asked == [(heart.db.a_user, heart.db.action)]
+    assert seen == [whose, whose]
+    assert ca.pinned_access() is None

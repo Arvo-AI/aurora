@@ -323,7 +323,9 @@ def run_prediscovery(
         # And make the monitors nothing else covers, where that is switched on.
         try:
             from services.actions import auto_monitors
-            auto_monitors.start(user_id)
+            from utils.run_identity import PERSON_TRIGGERS
+            # A discovery a person set off is theirs, and so is the run that follows it.
+            auto_monitors.start(user_id, by=user_id if trigger in PERSON_TRIGGERS else "")
         except Exception:
             logger.exception("[Prediscovery] Could not start the automatic monitors")
         return {"status": "completed", "session_id": session_id, "user_id": user_id}
@@ -343,13 +345,15 @@ def run_prediscovery(
     soft_time_limit=_INVESTIGATION_SOFT_TIMEOUT,
 )
 def run_auto_monitors(self, user_id: str, trigger: str = "discovery", reply: Optional[Dict[str, Any]] = None,
-                      org_id: Optional[str] = None) -> Dict[str, Any]:
+                      org_id: Optional[str] = None, hold: str = "", asked_by: str = "") -> Dict[str, Any]:
     """Discovery's last step: make a monitor for each system nothing watches.
 
     Started by services.actions.auto_monitors.start, as the admin the monitors will
     belong to. A run of its own, so that discovery keeps its whole time limit.
     *reply*: where the person who asked for it gets the result.
     *org_id*: the organization start() holds for this run, which is freed here however the run ends.
+    *asked_by*: the person whose doing the run is (they asked, or set off the discovery): it reads only what they may.
+    *hold*: what start() held it with. A run that waited in the queue until another took the organization stops.
     """
     from celery.exceptions import SoftTimeLimitExceeded
     from chat.background.liveness import run_watched
@@ -366,19 +370,27 @@ def run_auto_monitors(self, user_id: str, trigger: str = "discovery", reply: Opt
 
     session_id = None
     finished_ok = False
+    # Whether asking again can help, for the answer to a run that never began: not when it is refused for good.
+    again = False
+    asker = str(asked_by or (reply or {}).get("user_id") or "")
     try:
         org_id = org_id or get_org_id_for_user(user_id)
-        if not auto_monitors.enabled():
-            return {"status": "off"}
-        # It waited in a queue: the admin it runs as may have left or lost the role since.
-        if auto_monitors.owner(org_id) != user_id:
-            return {"status": "no_owner"}
-        with auto_monitors.held(org_id):
+        refused = _auto_monitors_refused(user_id, org_id, asker, asked=bool(reply))
+        if refused:
+            return {"status": refused}
+        with auto_monitors.held(org_id, hold) as has_org:
+            if not has_org:
+                again = True
+                return {"status": "running"}
             hook_allowed, hook_message = get_hook("before_llm_call")(org_id, user_id)
             if not hook_allowed:
                 logger.warning(f"[AutoMonitors] Hook blocked for user {user_id}: {hook_message}")
                 return {"status": "hook_blocked", "error": hook_message}
-            trigger_metadata = {"source": auto_monitors.SOURCE, "trigger": trigger, "task_id": self.request.id}
+            again = True
+            trigger_metadata = {"source": auto_monitors.SOURCE, "trigger": trigger, "task_id": self.request.id,
+                                "hold": hold}
+            if asker:
+                trigger_metadata["asked_by"] = asker
             session_id = create_background_chat_session(
                 user_id=user_id, title=_auto_monitors_title(reply), trigger_metadata=trigger_metadata,
             )
@@ -388,7 +400,7 @@ def run_auto_monitors(self, user_id: str, trigger: str = "discovery", reply: Opt
                     _execute_background_chat(
                         user_id=user_id,
                         session_id=session_id,
-                        initial_message=auto_monitors.PROMPT,
+                        initial_message=auto_monitors.prompt(),
                         trigger_metadata=trigger_metadata,
                         provider_preference=get_user_providers(user_id),
                         mode="ask",
@@ -407,23 +419,65 @@ def run_auto_monitors(self, user_id: str, trigger: str = "discovery", reply: Opt
         return {"status": "completed", "session_id": session_id, "user_id": user_id}
     except SoftTimeLimitExceeded:
         logger.error(f"[AutoMonitors] Timeout for user {user_id}")
+        again = True
         return {"status": "timeout", "user_id": user_id}
     except Exception as e:
         logger.exception(f"[AutoMonitors] Failed for user {user_id}: {e}")
+        again = True
         return {"status": "error", "user_id": user_id, "error": str(e)}
     finally:
-        auto_monitors.finished(org_id)
-        if session_id and not finished_ok:
-            # Its chat says so at once, to the Activity page and to a chat asked how the run went.
-            try:
-                _update_session_status(session_id, "failed", user_id=user_id)
-            except Exception:
-                logger.exception("[AutoMonitors] Could not mark the run's chat as failed")
-        # Whatever the run made before it ended is there: people hear of it either way.
-        if session_id:
-            auto_monitors.after_run(user_id, session_id, reply, finished_ok)
-        elif reply:
-            auto_monitors.after_run_not_started(reply)
+        auto_monitors.finished(org_id, hold)
+        _auto_monitors_ended(user_id, session_id, reply, finished_ok, again, bool(asker))
+
+
+def _auto_monitors_refused(user_id: str, org_id: Optional[str], asker: str, asked: bool) -> Optional[str]:
+    """Why a queued run does not begin, as its status, or None. It waited in a queue, and things change meanwhile."""
+    from services.actions import auto_monitors
+
+    if not auto_monitors.enabled():
+        return "off"
+    # The admin it runs as may have left or lost the role since.
+    if auto_monitors.owner(org_id) != user_id:
+        return "no_owner"
+    if not asker:
+        return None
+    # And the person whose doing it is: the run reads what they may read, which nobody who left has a say
+    # in, and one who asked for it must still be allowed to.
+    return "asker_left" if auto_monitors.asker_lost(org_id, asker, asked) else None
+
+
+def _auto_monitors_ended(user_id: str, session_id: Optional[str], reply: Optional[Dict[str, Any]],
+                         finished_ok: bool, again: bool, for_a_person: bool = False) -> None:
+    """What people hear once the run is over: whatever it made before it ended is there either way.
+    *for_a_person*: the run read only what that person may read as well."""
+    from services.actions import auto_monitors
+
+    if not session_id:
+        if reply:
+            auto_monitors.after_run_not_started(reply, again)
+        return
+    if not finished_ok:
+        _mark_auto_monitors_failed(session_id, user_id)
+    auto_monitors.after_run(user_id, session_id, reply, finished_ok, for_a_person)
+
+
+def _mark_auto_monitors_failed(session_id: str, user_id: str) -> None:
+    """The Activity page must not list as completed a run that did not finish. Never raises.
+
+    The chat itself ended and is marked completed by then, which _update_session_status leaves alone.
+    """
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            if not set_rls_context(cur, conn, user_id, log_prefix="[AutoMonitors]"):
+                return
+            cur.execute("UPDATE chat_sessions SET status = 'failed', updated_at = NOW() "
+                        "WHERE id = %s AND status IN ('in_progress', 'completed')", (session_id,))
+            conn.commit()
+    except Exception:
+        logger.exception("[AutoMonitors] Could not mark the run's chat as failed")
 
 
 def _auto_monitors_title(reply: Optional[Dict[str, Any]]) -> str:

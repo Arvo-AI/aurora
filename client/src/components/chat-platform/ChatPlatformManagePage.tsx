@@ -948,7 +948,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                 <div>
                   <h4 className="font-medium text-sm">Posts about monitors Aurora sets up by itself</h4>
                   <p className="text-xs text-muted-foreground">
-                    Post in the card channel which monitors Aurora made and why, and ask before deleting one whose service is gone. Off: Aurora still makes them, posts nothing and never asks, so the monitor of a service that is gone stays until someone deletes it.
+                    Post in the card channel when Aurora cannot read an account, and ask before deleting a monitor whose service is gone. The monitors Aurora makes show on the Monitoring page. Off: Aurora still makes them, posts nothing and never asks, so the monitor of a service that is gone stays until someone deletes it.
                   </p>
                 </div>
                 <Switch

@@ -37,6 +37,13 @@ export function questionHealth(q: Question): Health {
   return 'pending';
 }
 
+/** A system's monitor takes the monitors of its parts with it. */
+function deleteQuestion(parts: number): string {
+  if (!parts) return 'Delete this monitor? It stops running and leaves the list.';
+  const those = parts === 1 ? 'the monitor of its one part' : `the ${parts} monitors of its parts`;
+  return `Delete this monitor and ${those}? They stop running and leave the list.`;
+}
+
 /** What a row says when it was asked and no look started. */
 export const NOT_STARTED = 'Not started. It is already running, or too many runs were started just now.';
 
@@ -81,8 +88,12 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
   let line = q.answer || q.question.split('\n')[0];
   if (q.running) line = 'Aurora is looking into this...';
 
-  let statusTag = <Tag tone="zinc" title="Not run yet">Pending</Tag>;
-  if (q.running) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
+  // No run has finished yet. A part was studied with its system, so its checks run already.
+  let statusTag = q.is_part
+    ? <Tag tone="blue" title="Its checks run already. Its first full look comes within a day.">Watching</Tag>
+    : <Tag tone="zinc" title="Its first run learns what healthy looks like, and its checks are written at the end of it.">Being studied</Tag>;
+  if (q.running && (q.is_part || q.session_id)) statusTag = <Tag tone="blue" dot pulse title="Aurora is running this now">Running</Tag>;
+  else if (q.running) statusTag = <Tag tone="blue" dot pulse title="Its first run is going: it learns what healthy looks like">Being studied</Tag>;
   else if (!q.enabled) statusTag = <Tag tone={HEALTH_TONES.paused} title="Not running on its schedule. Its last result is kept.">{HEALTH_LABEL.paused}</Tag>;
   else if (q.muted_until) statusTag = <Tag tone={HEALTH_TONES.paused} title={`Opens no incident until ${new Date(q.muted_until).toLocaleString()}.`}>Muted</Tag>;
   else if (q.status === 'problem') statusTag = <Tag tone={HEALTH_TONES.firing} title="The last run found a problem">Problem</Tag>;
@@ -171,7 +182,8 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
           <span className={COL.priority}>
             {q.priority ? <PriorityTag priority={q.priority} /> : <span className="text-xs text-zinc-700">—</span>}
           </span>
-          <span className={`${COL.status} flex items-center gap-1.5`}>
+          {/* One under the other: the column is too narrow for two tags side by side, and neither wraps. */}
+          <span className={`${COL.status} flex flex-col items-start gap-1 py-1.5`}>
             {statusTag}
             {q.by_aurora && <Tag tone="zinc" title="Aurora set this up by itself, because nothing was watching it">By Aurora</Tag>}
           </span>
@@ -275,7 +287,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
               <div className="flex items-center gap-2">
                 {confirming ? (
                   <>
-                    <span className="text-xs text-zinc-400">Delete this monitor? It stops running and leaves the list.</span>
+                    <span className="text-xs text-zinc-400">{deleteQuestion(q.parts)}</span>
                     <Button variant="destructive" size="sm" disabled={deleting} onClick={remove}>
                       {deleting ? 'Deleting...' : 'Delete monitor'}
                     </Button>

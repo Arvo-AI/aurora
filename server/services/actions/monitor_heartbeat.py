@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from celery_config import celery_app
 from services.actions import monitor_checks, monitor_fixer, monitor_wake
 from services.detection import STATUS_ERROR, STATUS_FAIL, access
+from utils.auth.connector_access import pin_run_access
 from utils.auth.stateless_auth import set_rls_context
 from utils.db.connection_pool import db_pool
 from utils.log_sanitizer import sanitize
@@ -334,7 +335,9 @@ def run_heartbeat(action_id: str, org_id: str, user_id: str) -> List[Dict[str, A
         return []
 
     started = time.monotonic()
-    answers = _run(user_id, action_id, checks)
+    # As the monitor's own runs: the checks of one Aurora made use Aurora's access, not its owner's.
+    with pin_run_access(user_id, {"source": monitor_checks.SOURCE, "action_id": action_id}):
+        answers = _run(user_id, action_id, checks)
     seconds = time.monotonic() - started
 
     try:

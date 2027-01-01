@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from services.actions import monitor_checks
+from services.actions import monitor_checks, monitor_parts
 from services.actions.monitor_study import study_title
 from services.detection import STATUS_ERROR, STATUS_FAIL, STATUS_PASS
 from services.detection.assertion import Verdict
@@ -200,6 +200,17 @@ def test_the_tools_arguments_refuse_a_value_of_the_wrong_type(field, value):
         SaveMonitorChecksArgs(checks=checks)
 
 
+def test_the_save_tool_of_a_hand_made_monitor_asks_for_exactly_what_it_always_did():
+    import hashlib
+    from chat.backend.agent.tools.monitor_checks_tool import MonitorCheck, SaveMonitorChecksArgs
+
+    assert {name: field.description for name, field in SaveMonitorChecksArgs.model_fields.items()} == {
+        "checks": "The full list, at most 25. It replaces the list saved before."}
+    told = "\n".join("%s %s: %s" % (name, field.is_required(), field.description)
+                     for name, field in MonitorCheck.model_fields.items())
+    assert hashlib.sha256(told.encode()).hexdigest() == "fb6cfb0fcd50860abdf47020ba67c3840e0a5ff8b8e88447c6ebc36aab04307a"
+
+
 def test_the_gate_judges_the_command_as_it_will_run(monkeypatch):
     from chat.backend.agent.tools import monitor_checks_tool as tool
     import utils.auth.command_gate as command_gate
@@ -307,10 +318,11 @@ def rig(monkeypatch):
         yield cur, conn, "org-1"
 
     monkeypatch.setattr(monitor_checks, "_org_cursor", org_cursor)
-    rig = SimpleNamespace(cur=cur, conn=conn, action=dict(_ACTION), study="STUDY", claimed=True)
+    rig = SimpleNamespace(cur=cur, conn=conn, action=dict(_ACTION), study="STUDY", claimed=True, system=None)
     monkeypatch.setattr(monitor_checks, "load_action", lambda c, org_id, action_id, lock=False: rig.action)
     monkeypatch.setattr(monitor_checks, "saved_study", lambda user_id, action: rig.study)
     monkeypatch.setattr(monitor_checks, "_claim", lambda c, org_id, action_id, mark: rig.claimed)
+    monkeypatch.setattr(monitor_parts, "system_of", lambda user_id, action_id: rig.system)
     return rig
 
 
@@ -319,6 +331,30 @@ def test_a_studied_monitor_with_no_checks_is_given_the_step_that_writes_them(rig
     assert meta == {"source": "monitor_checks", "action_id": "a1", "study_mark": monitor_checks.study_mark(_ACTION)}
     assert prompt == monitor_checks.writer_prompt("Check for security failures", "STUDY")
     rig.conn.commit.assert_called()
+
+
+_SYSTEM_STUDY = "## System\nA shop.\n## Front door\nPeople can pay.\n## Part: orders database\nPostgres."
+
+
+def test_a_hand_made_monitor_is_given_its_own_step_even_when_its_study_has_such_headings(rig):
+    rig.study = _SYSTEM_STUDY
+    prompt, meta = monitor_checks.after_monitor_run("u1", "a1")
+    assert "system" not in meta
+    assert prompt == monitor_checks.writer_prompt("Check for security failures", _SYSTEM_STUDY)
+
+
+def test_a_system_s_step_saves_each_part(rig, monkeypatch):
+    rig.study, rig.system = _SYSTEM_STUDY, {"account": "", "why": "", "parts": []}
+    prompt, meta = monitor_checks.after_monitor_run("u1", "a1")
+    assert meta["system"] is True
+    assert prompt.startswith(monitor_checks.CHECKS_STEP)
+    assert "\n- orders database\n" in prompt
+    # A study with no parts, or automatic monitors switched off: the step of any monitor.
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "false")
+    assert "system" not in monitor_checks.after_monitor_run("u1", "a1")[1]
+    monkeypatch.delenv("AUTO_MONITORS_ENABLED")
+    rig.study = "STUDY"
+    assert "system" not in monitor_checks.after_monitor_run("u1", "a1")[1]
 
 
 @pytest.mark.parametrize("what", ["not a monitor", "paused during its run", "run by someone else", "not studied",

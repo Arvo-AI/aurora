@@ -91,6 +91,7 @@ def rig(monkeypatch):
     rig.cur, rig.task = cur, task
     rig.saved = MagicMock(return_value=None)
     monkeypatch.setattr(executor, "saved_study", rig.saved)
+    monkeypatch.setattr(executor, "for_run", lambda user_id, action, study: (None, study))  # made by a person
     return rig
 
 
@@ -136,3 +137,55 @@ def test_an_action_that_is_not_a_monitor_never_studies(rig):
     rig.saved.assert_not_called()
     assert "monitor_study" not in sent["trigger_metadata"]
     assert "## Study" not in sent["initial_message"]
+
+
+# --- a monitor a person made by hand keeps exactly these texts -------------------------------------
+
+_FIRST_RUN = """This is the first run of this monitor, and it is the study. Later runs are short only
+because this one is thorough, so take the time it needs.
+
+Look until you can answer these from what you saw, not from what you assume:
+- What the person means, what the thing is for, and what working means for the people who use it.
+- Where it lives, by exact name: accounts, regions, clusters, namespaces, workloads, databases,
+  buckets, queues, log groups, repositories. Read its code and configuration where you can reach them.
+- What it depends on, and what depends on it.
+- How it is used right now and what normal looks like: counts, rates, sizes, ages, with the time you saw them.
+- How it would fail, and how each failure would show in something you can read. Include the quiet ones:
+  still running but doing nothing, data that stopped arriving, a credential or permission that stopped
+  working, a dependency that refuses it.
+- What you could not read or verify, and what access would fix that.
+
+Then save the study with write_artifact under exactly this title: "%s".
+Later runs are done by a smaller, faster model that is handed the person's sentence and this study,
+and nothing else you learned. Write it for that reader, in this order:
+1. Purpose: one or two sentences.
+2. Where it lives: the exact names.
+3. Normal today: the numbers, with the date. Pair every number with what would count as broken
+   for it, like "about 40 a minute; a problem if none for five minutes".
+4. Checks: the shortest list of read-only commands or tool calls that together say whether it is healthy.
+   For each: the exact call, what it returned today, and what answer would mean a problem.
+   List only calls you ran yourself in this run and saw work.
+5. Look further when: the signs that mean a run should stop trusting the checks and investigate.
+6. Blind spots: what could not be read, and what would fix it.
+Keep it short enough to read in full on every run."""
+
+_LATER_RUN = """Aurora studied this when the monitor was set up. The study is between the lines below. Start from it.
+- Run its checks first, as written, together where you can. If every one gives its healthy answer and
+  nothing under "Look further when" applies, you are done: do not explore further.
+- If a check is off or cannot run, or something differs from what the study describes, investigate
+  freely until you know whether it is a real problem.
+- Anything the study does not describe, such as a new deploy, job, config change or service, is
+  unchecked. Look at what it touches before you say OK; do not leave it for the owner to confirm.
+
+----- study -----
+STUDY
+----- end of study -----"""
+
+
+def test_a_hand_made_monitors_first_run_is_given_exactly_this_text():
+    action = {"id": "ACTION-ID", "instructions": "Watch checkout."}
+    assert "\n".join(monitor_study.first_run_lines(action)) == _FIRST_RUN % monitor_study.study_title(action)
+
+
+def test_a_hand_made_monitors_later_run_is_given_exactly_this_text():
+    assert "\n".join(monitor_study.later_run_lines("STUDY")) == _LATER_RUN

@@ -370,3 +370,20 @@ def test_a_tools_error_that_reads_like_lost_access_did_not_reach_what_it_reads(o
     assert execution.judge(_CHECK, "u1", "c1").ran is False
     offered.tool = _Tool(json.dumps({"error": "no incident with that id"}))
     assert execution.judge(_CHECK, "u1", "c1").ran is True
+
+
+def test_a_tool_is_built_and_called_with_the_access_the_check_runs_with(offered, monkeypatch):
+    # It runs in a thread of its own, where nothing is pinned unless it is carried over.
+    from utils.auth import connector_access as ca
+
+    seen = []
+    monkeypatch.setattr(execution, "_read_tool", lambda *_a: seen.append(ca.pinned_access()) or offered.tool)
+    offered.tool = _Tool("{}")
+    pinned = ca.Access([], [], [], ["aurora"])
+    token = ca.push_connector_access(pinned)
+    try:
+        execution.judge(_CHECK, "u1", "c1")
+    finally:
+        ca.pop_connector_access(token)
+    execution.judge(_CHECK, "u1", "c1")
+    assert seen == [pinned, None]

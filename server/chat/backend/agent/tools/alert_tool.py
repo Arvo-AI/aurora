@@ -40,6 +40,15 @@ _ONLY_MAKES = ("from here alerts can be made, and nothing else. Changing, muting
                "by text")
 
 
+def _with_parts(count: int) -> str:
+    """What a delete of a system takes with it."""
+    if not count:
+        return ""
+    if count == 1:
+        return " and the monitor of its one part"
+    return " and the %d monitors of its parts" % count
+
+
 def _then(act: str) -> Optional[str]:
     """What is true once it is done, for the model to pass on rather than guess."""
     if act == "delete":
@@ -83,6 +92,9 @@ class ReportServicesArgs(BaseModel):
     gone: list[str] = Field(default_factory=list, description="Assets of by_discovery monitors whose service no longer exists.")
     unreadable: list[str] = Field(default_factory=list, description="Accounts that could not be read in this run.")
     seen: list[str] = Field(default_factory=list, description="Assets of by_discovery monitors whose service was seen running.")
+    found: int = Field(default=0, description="How many systems you found in all, the idle ones included.")
+    covered: int = Field(default=0, description="How many of those already had an alert that can fire.")
+    read: list[str] = Field(default_factory=list, description="Each account or cluster you did read in this run, by its id.")
 
 
 def _a_person_asked(state) -> bool:
@@ -153,6 +165,24 @@ def _confirm(user_id: str, summary: str) -> None:
             _ONLY_MAKES if gate.code == "BACKGROUND_DENIED" else gate.block_reason, summary))
 
 
+def _said(account: str) -> str:
+    return " ".join(account.split())[:80]
+
+
+def _stopped(org_id: str, state) -> Optional[dict]:
+    """Why the run that makes monitors must make and report nothing more, as its answer, or None. Things change
+    while it goes: another run took the organization, or the person it is for left (run_auto_monitors writes
+    the hold and that person into the run's metadata)."""
+    from services.actions import auto_monitors
+
+    meta = getattr(state, "trigger_metadata", None) or {}
+    if auto_monitors.taken_over(org_id, str(meta.get("hold") or "")):
+        return dict(auto_monitors.TAKEN_OVER)
+    if auto_monitors.asker_lost(org_id, str(meta.get("asked_by") or ""), meta.get("trigger") == auto_monitors.ASKED):
+        return dict(auto_monitors.ASKER_LOST)
+    return None
+
+
 def _monitor_on(cur, org_id: str, asset: str) -> Optional[dict]:
     from services.actions.monitor_checks import load_action
 
@@ -172,6 +202,12 @@ def _create(cur, org_id: str, user_id: str, asset: str, watch: str, account: str
     # One at a time per org, so two runs cannot both make the same monitor.
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("make-monitor:" + org_id,))
     found = _monitor_on(cur, org_id, asset)
+    other = auto_monitors.elsewhere(cur, org_id, found["id"], account) if found and session_id else None
+    if other:
+        # Not "exists": the run would take the second system for watched, and nobody would hear of it.
+        return {"status": "name taken", "why": (
+            "The monitor named '%s' watches the one in %s. If the one in %s is another system, make its monitor with "
+            "the account in the asset, such as '%s (%s)'." % (asset, other, _said(account), asset, _said(account)))}
     if found:
         return {"status": "exists", "alert_id": found["id"], "on": found["enabled"], "muted": is_muted(found["trigger_config"])}
     if session_id and not (why.strip() and account.strip()):
@@ -179,7 +215,7 @@ def _create(cur, org_id: str, user_id: str, asset: str, watch: str, account: str
         raise IntrospectionError("This needs account (where it runs, by its id) and why (one plain sentence on why "
                                  "the monitor is needed).")
     if session_id:
-        refused = auto_monitors.refusal(cur, org_id, session_id, asset)
+        refused = auto_monitors.refusal(cur, org_id, session_id, asset, account)
         if refused:
             return {"status": "skipped", "why": refused}
     if waiting_yes.on():  # by text every change waits for a YES
@@ -193,6 +229,33 @@ def _create(cur, org_id: str, user_id: str, asset: str, watch: str, account: str
     if session_id:
         auto_monitors.record(cur, org_id, session_id, asset, account, why, alert_id)
     return {"status": "created", "alert_id": alert_id, "then": _then("create")}
+
+
+def _say_who_made(alerts: list, its: dict) -> None:
+    """Mark the ones Aurora set up by itself, with why, and which system a part belongs to."""
+    names = {alert["alert_id"]: alert["asset"] for alert in alerts}
+    for alert in alerts:
+        made = its.get(alert["alert_id"])
+        if made:
+            alert.update(by_discovery=True, why=made["why"])
+            if names.get(made["system"]):
+                alert["part_of"] = names[made["system"]]
+
+
+def _for_its_run(alerts: list, its: dict) -> list:
+    """The list for the run that makes monitors: it looks at systems, so the monitors of parts are names under theirs."""
+    listed = {alert["alert_id"]: alert for alert in alerts}
+    shown = []
+    for alert in alerts:
+        made = its.get(alert["alert_id"])
+        system = listed.get(made["system"]) if made else None
+        if system:
+            system.setdefault("parts", []).append(alert["asset"])
+            continue
+        if made:
+            alert.update(by_discovery=True, why=made["why"], account=made["account"])
+        shown.append(alert)
+    return shown
 
 
 def _mute_end(until: str) -> datetime:
@@ -223,8 +286,9 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
     from chat.backend.agent.tools.cloud_tools import get_state_context
     from routes.audit_routes import record_audit_event
     from services.actions import auto_monitors, monitor_checks
+    from utils.auth.enforcer import enforce_with_reload
 
-    monitor = None
+    monitor, parts = None, 0
     with _cursor(user_id) as (cur, org_id):
         if op == "list":
             cur.execute("SELECT id, name, instructions, enabled, trigger_config FROM actions "
@@ -234,18 +298,16 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
                       for m in fetch_dicts(cur)]
             state = get_state_context()
             in_run = auto_monitors.is_its_run(state)
-            # Someone under a borrowed id hears what list always said, and no more.
-            if not (in_run or (auto_monitors.enabled() and not _borrowed(state))):
+            # Someone under a borrowed id hears what list always said, and no more. Nor does someone who may not
+            # open the Monitoring page: why a monitor was made and how the latest run went name systems and accounts.
+            if not (in_run or (auto_monitors.enabled() and not _borrowed(state)
+                               and enforce_with_reload(user_id, org_id, "actions", "read"))):
                 return {"alerts": alerts}
             # Which ones Aurora set up by itself and why. The run that does that also needs where, and what people deleted.
             its, deleted = auto_monitors.known(cur, org_id)
-            for alert in alerts:
-                if alert["alert_id"] in its:
-                    alert.update(by_discovery=True, why=its[alert["alert_id"]]["why"])
-                    if in_run:
-                        alert["account"] = its[alert["alert_id"]]["account"]
             if in_run:
-                return {"alerts": alerts, "deleted": deleted}
+                return {"alerts": _for_its_run(alerts, its), "deleted": deleted}
+            _say_who_made(alerts, its)
             # A person's chat also hears how the latest run that sets monitors up ended, or that it is still going.
             run = auto_monitors.last_run(cur, org_id)
             return {"alerts": alerts, "last_run_by_aurora": run} if run else {"alerts": alerts}
@@ -258,12 +320,16 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
         if op == "create":
             state = get_state_context()
             run = str(getattr(state, "session_id", "") or "") if auto_monitors.is_its_run(state) else ""
+            stopped = _stopped(org_id, state) if run else None
+            if stopped:
+                return stopped
             done = _create(cur, org_id, user_id, asset, watch, account, why, run)
             cur.connection.commit()
         elif source == "aurora" and op != "scan":
             monitor = monitor_checks.load_action(cur, org_id, alert_id) if is_valid_uuid(alert_id) else None
             if not monitor or not (monitor["trigger_config"] or {}).get("monitor") or op in ("ack", "close"):
                 raise IntrospectionError("Aurora has no such alert, or cannot do that to it. Use op='list'.")
+            parts = auto_monitors.parts_count(cur, org_id, alert_id) if op == "delete" else 0
     if op == "create":
         if done["status"] == "created":
             # *run*: Aurora set it up by itself, under the admin its monitors belong to.
@@ -284,16 +350,20 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
             return {"status": "already running", "then": "A run is already queued or going, and this request adds nothing "
                                                          "to it. Its monitors show on the Monitoring page when it is "
                                                          "done. Ask later how it went."}
+        if started == auto_monitors.TOO_MANY:
+            return {"status": "not started", "why": "They started too many background runs in the last few minutes. "
+                                                    "They can ask again in five minutes."}
         if started != auto_monitors.STARTED:
             return {"status": "not started", "why": "This organization has no admin who can own monitors. An admin "
                                                     "has to set that up first."}
         record_audit_event(org_id, user_id, "alert_scan", "aurora", "", {})
-        return {"status": "started", "then": (
-            "Aurora is checking what nothing watches and sets up a monitor for each, %d at most in one go, what "
-            "customers use first. It takes a few minutes. The monitors show on the Monitoring page as they are made%s%s."
+        return {"status": "started", "run": reply.get("run") or "", "then": (
+            "Aurora is checking what nothing watches and sets up a monitor for each system, %d at most in one go, what "
+            "customers use first. That takes a few minutes. It then studies each one, which takes longer, and adds a monitor for "
+            "each of its parts. They show on the Monitoring page as they are made%s."
             % (auto_monitors.MAX_NEW_PER_RUN,
                # Only these are answered where they asked (auto_monitors._answer).
-               "" if reply["source"] in _NO_LATE_ANSWER else ", and the result is added to this conversation when it is done", ". What it sets up is also posted in the Slack incidents channel" if auto_monitors.will_post(user_id) else ""))}
+               "" if reply["source"] in _NO_LATE_ANSWER else ", and the result is added to this conversation when it is done"))}
 
     end = _mute_end(until) if op == "mute" else None
     watch, to = " ".join(watch.split())[:500], ""
@@ -310,7 +380,7 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
             to = theirs.set_threshold(threshold) if op == "change" else ""
         summary = {"mute": "Mute %s until %s" % (name, _where_they_are(end, user_id) if end else ""),
                    "change": "Change %s to: %s" % (name, to), "ack": "Acknowledge %s" % name}.get(
-                       op, "%s %s" % (op.capitalize(), name))
+                       op, "%s %s%s" % (op.capitalize(), name, _with_parts(parts)))
         _confirm(user_id, summary)
         if not monitor:
             theirs.apply(end)
@@ -328,15 +398,25 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
         else:
             sql = "UPDATE actions SET trigger_config = trigger_config || %s::jsonb, updated_at = NOW()"
             values = (json.dumps({MUTED_UNTIL: (end or datetime.now(timezone.utc)).isoformat()}),)
+        closed = []
         with _cursor(user_id) as (cur, org_id):
+            if op == "delete":
+                parts, closed = auto_monitors.deleted_by_hand(cur, org_id, alert_id, user_id)
             cur.execute(sql + " WHERE id = %s AND org_id = %s AND instructions = %s",
                         values + (alert_id, org_id, monitor["instructions"]))
             gone = not cur.rowcount
-            cur.connection.commit()
+            if gone:
+                # Nothing was deleted, so nothing is remembered as deleted.
+                cur.connection.rollback()
+            else:
+                cur.connection.commit()
         if gone:
             raise IntrospectionError("Nothing was changed: someone changed or deleted that alert meanwhile.")
+        auto_monitors.announce_closed(user_id, org_id, closed)
     record_audit_event(org_id, user_id, "alert_" + op, source, alert_id, {
         "summary": summary, "before": monitor and {"watch": monitor["instructions"], "config": monitor["trigger_config"]}})
+    if parts:
+        summary = "Delete %s%s" % (name, _with_parts(parts))  # a part may have been added or deleted since they were asked
     then = _then(op) if monitor else None
     if then and op == "change" and is_muted(monitor["trigger_config"]):
         then = "It stays muted. The new sentence is studied when the mute ends."
@@ -345,7 +425,7 @@ def manage_alert(op: str, source: str = "aurora", alert_id: str = "", account: s
 
 @introspection_tool
 def report_services(idle: Optional[list] = None, gone: Optional[list] = None, unreadable: Optional[list] = None,
-                    seen: Optional[list] = None, *, user_id: str, **_) -> dict:
+                    seen: Optional[list] = None, read: Optional[list] = None, found: int = 0, covered: int = 0, *, user_id: str, **_) -> dict:
     """The last call of the run that makes monitors after discovery (services/actions/auto_monitors.py)."""
     from chat.backend.agent.tools.cloud_tools import get_state_context
     from services.actions import auto_monitors
@@ -354,7 +434,11 @@ def report_services(idle: Optional[list] = None, gone: Optional[list] = None, un
     if not auto_monitors.is_its_run(state) or not auto_monitors.enabled():
         raise IntrospectionError("Only the run that makes monitors after discovery reports this.")
     with _cursor(user_id) as (cur, org_id):
+        stopped = _stopped(org_id, state)
+        if stopped:
+            return stopped
         done = auto_monitors.report(cur, org_id, str(getattr(state, "session_id", "") or ""), idle or [], gone or [],
-                                    unreadable or [], tuple(seen or ()))
+                                    unreadable or [], tuple(seen or ()), read=tuple(read or ()),
+                                    counts={"found": found, "covered": covered})
         cur.connection.commit()
     return done

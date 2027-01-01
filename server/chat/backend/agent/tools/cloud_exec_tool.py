@@ -1781,15 +1781,9 @@ def _explicit_gcp_projects(command: str) -> Optional[list]:
 
 def _gcp_granted_scopes(access) -> Optional[list]:
     """Scope ids this role holds, or None when GCP is not limited."""
-    if access.credentials("gcp") is None:
-        return None
-    override = [
-        g for g in access.team_rules
-        if g.connector == "gcp" and g.team_id in access.team_ids
-    ]
-    rows = override or [g for g in access.grants if g.connector == "gcp"]
-    roles = set(access.roles)
-    return [g.scope_id for g in rows if g.role in roles]
+    from utils.auth.connector_access import granted_scopes
+
+    return granted_scopes(access, "gcp")
 
 
 def _gcp_denied(

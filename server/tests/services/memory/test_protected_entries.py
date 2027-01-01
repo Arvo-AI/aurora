@@ -256,3 +256,22 @@ def test_agent_can_rename_unprotected_entry(memory_tool):
         user_id=USER_ID,
     ))
     assert result["status"] == "ok"
+
+
+def test_a_run_nobody_stands_behind_is_offered_no_tool_that_changes_memory(monkeypatch):
+    import re
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from chat.backend.agent.tools import memory_tool
+
+    source = Path(memory_tool.__file__).read_text(encoding="utf-8")
+    guarded = {re.match(r"(\w+)\(", part).group(1) for part in source.split("\ndef ")[1:] if ":= _reject_edit(" in part}
+    assert guarded == memory_tool.WRITE_TOOLS
+    tools = [SimpleNamespace(name=name) for name in ("read_memory", *sorted(guarded), "write_artifact")]
+    for person, offered in (("", ["read_memory", "write_artifact"]), ("editor", [t.name for t in tools])):
+        monkeypatch.setattr("utils.auth.connector_access.role_account", lambda _uid, person=person: person)
+        assert [t.name for t in memory_tool.offered_tools("admin", tools)] == offered
+    # The list every run gets goes through it.
+    cloud_tools = Path(memory_tool.__file__).with_name("cloud_tools.py").read_text(encoding="utf-8")
+    assert "tools = offered_tools(user_id, tools)" in cloud_tools

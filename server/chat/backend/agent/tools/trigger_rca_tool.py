@@ -145,11 +145,16 @@ def trigger_rca(
         "triggered_from_session": session_id,
         "triggered_at": timestamp_str,
     }
-    from utils.auth.connector_access import pinned_roles, running_as_aurora
+    from utils.auth.connector_access import aurora_run_marks, pinned_roles, running_as_aurora
     as_general_viewer = pinned_roles() is not None
+    # Aurora's access, and held to the person who asked when the run this comes from is.
+    access_marks = {}
     if as_general_viewer:
-        # Kept on the incident: a continuation of its investigation has the same access.
-        alert_metadata["access_as"] = "general_viewer"
+        access_marks = {"access_as": "general_viewer"}
+    elif running_as_aurora():
+        access_marks = aurora_run_marks()
+    # Kept on the incident: a continuation of its investigation has the same access.
+    alert_metadata.update(access_marks)
 
     from utils.db.connection_pool import db_pool
 
@@ -227,12 +232,8 @@ def trigger_rca(
         trigger_metadata = {"source": "chat", "incident_id": incident_id}
         if by_aurora:
             trigger_metadata["by_aurora"] = True
-        from utils.run_identity import AURORA_ID
         # The child task is a new process, so the pin does not follow it.
-        if as_general_viewer:
-            trigger_metadata["access_as"] = "general_viewer"
-        elif running_as_aurora():
-            trigger_metadata["access_as"] = AURORA_ID
+        trigger_metadata.update(access_marks)
 
         chat_title = f"RCA: {incident_title}"
         rca_session_id = create_background_chat_session(

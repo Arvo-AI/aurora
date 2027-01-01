@@ -111,7 +111,7 @@ def test_the_status_route_says_which_version_and_whether_there_is_a_page(monkeyp
 
     monkeypatch.setenv("MONITORING_VERSION", version)
     monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
-    monkeypatch.delenv("AUTO_MONITORS_ENABLED", raising=False)
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "false")
     with Flask(__name__).test_request_context("/api/detection/status"):
         answer = routes.get_status.__wrapped__("user-1").get_json()
     assert answer == {"enabled": enabled, "version": version, "auto_monitors": False}

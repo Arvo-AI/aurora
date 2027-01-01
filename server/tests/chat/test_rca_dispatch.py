@@ -446,7 +446,8 @@ def test_a_prediscovery_run_does_not_consume_the_alert_rca_budget(monkeypatch, s
 
     assert result["status"] == "completed", result
     # The map is fresh: the run that sets up missing monitors is started, as this user's organization.
-    monitors.assert_called_once_with(USER)
+    # Someone connected something, so it is held to what they may read.
+    monitors.assert_called_once_with(USER, by=USER)
     limiter.assert_not_called()
     dispatch.assert_not_called()
     assert store.usage() == before

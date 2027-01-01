@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from services.actions.monitor_incidents import later_lines as incident_later_lines, raised as raised_incidents
+from services.actions.monitor_parts import for_run
 from services.actions.monitor_study import first_run_lines, later_run_lines, saved_study
 from services.actions.monitor_verdict import MONITOR_MODE, marked_monitor, monitor_prompt_lines, monitors_are_actions
 from services.actions.monitor_wake import SECOND_LOOK, SOURCE as CHECKS_SOURCE
@@ -77,12 +78,14 @@ def dispatch_action(
         )
 
     # A monitor's first run is the study, every later run is handed it.
-    study = None
+    study = system = None
     trigger_context.pop("study", None)
     if is_monitor:
         study = saved_study(user_id, action)
         if study is None:
             trigger_context["study"] = True
+        # One Aurora made of a whole system is studied part by part, and then leaves the parts to their own monitors.
+        system, study = for_run(user_id, action, study)
 
     # A monitor's PROBLEM opens an incident: every run is handed what it raised before.
     raised = None
@@ -92,7 +95,7 @@ def dispatch_action(
         except Exception:
             logger.exception("[Actions] Could not load the incidents of monitor %s", action_id)
 
-    full_prompt, rail_text = build_action_prompt(action, trigger_context, study, raised)
+    full_prompt, rail_text = build_action_prompt(action, trigger_context, study, raised, system)
 
     run_id = _create_run(
         action_id, org_id, user_id,
@@ -231,12 +234,14 @@ def build_action_prompt(
     trigger_context: Dict[str, Any],
     study: Optional[str] = None,
     raised: Optional[list] = None,
+    system: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """Build (full_prompt, rail_text) for an action run.
 
     study is a monitor's saved study, for a run after its first.
     trigger_context["study"] marks the run that writes it.
     raised is the incidents the monitor's earlier runs opened, with what each investigation found.
+    system is set for the study of a monitor Aurora made of a whole system (monitor_parts.py).
     """
     rail_text = action["instructions"]
 
@@ -280,7 +285,7 @@ def build_action_prompt(
 
     if monitor:
         if trigger_context.get("study") is True:
-            parts += ["", "## Study", *first_run_lines(action)]
+            parts += ["", "## Study", *first_run_lines(action, system)]
         elif study:
             parts += ["", "## Study", *later_run_lines(study)]
         before = incident_later_lines(raised)

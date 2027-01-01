@@ -148,7 +148,7 @@ def _finish(db, verdict_line, open_incident=None, config=None, alert=None):
 
     open_incident is the open incident this monitor opened, alert an alert attached to it.
     """
-    run = ("Watch shop", "Watch the shop", CONFIG if config is None else config, _messages(verdict_line))
+    run = ("Watch shop", "Watch the shop", CONFIG if config is None else config, _messages(verdict_line), None)
     db.cur.fetchone.side_effect = [run, open_incident, alert]
     return monitor_incidents.after_run("u1", "a1", "run-1", "s1")
 
@@ -254,17 +254,25 @@ def test_ok_closes_the_open_incident_without_a_person(db):
 
 def test_a_monitor_about_to_be_deleted_closes_the_incident_it_has_open(db):
     db.cur.fetchone.side_effect = [("i-open", "investigating"), None]
-    assert monitor_incidents.close_for_deleted("u1", "a1") == "i-open"
+    assert monitor_incidents.close_for_deleted(db.cur, "org-1", "u1", "a1") == "i-open"
     closed = [c for c in db.cur.execute.call_args_list if "SET status = 'resolved'" in c.args[0]]
     assert closed[0].args[1] == ("i-open", "org-1")
     event = [c for c in db.cur.execute.call_args_list if "INSERT INTO incident_lifecycle_events" in c.args[0]][0]
     assert json.loads(event.args[1][4]) == {"by": "monitor", "action_id": "a1", "run_id": ""}
+    # One at a time with the monitor's runs, so a run that ends now cannot open another beside it.
+    assert any("pg_advisory_xact_lock" in s for s in _statements(db))
+    # In the caller's transaction: it is the caller that commits, and says so afterwards.
+    db.conn.commit.assert_not_called()
+    db.sse.assert_not_called()
+    monitor_incidents.announce_closed("u1", "org-1", "i-open")
+    db.sse.assert_called_once()
 
 
 def test_ok_leaves_an_incident_open_when_a_real_alert_is_attached_to_it(db):
     assert _finish(db, "VERDICT: OK orders are flowing.", open_incident=("i-open", "investigating"), alert=(1,)) is None
     looked = [c for c in db.cur.execute.call_args_list if "FROM incident_alerts" in c.args[0]]
-    assert looked and looked[0].args[1] == ("i-open",)
+    assert len(looked) == 1
+    assert looked[0].args[1] == ("i-open", "monitor")
     assert not _wrote(db, "UPDATE") and not _wrote(db, "INSERT")
     db.sse.assert_not_called()
 
@@ -315,7 +323,7 @@ def test_an_incident_that_could_not_be_opened_leaves_the_run_unlinked_so_the_nex
 
 def test_settings_and_messages_stored_as_text_are_read(db):
     run = ("Watch shop", "Watch the shop", json.dumps(CONFIG),
-           json.dumps(_messages("VERDICT: PROBLEM orders stopped.")))
+           json.dumps(_messages("VERDICT: PROBLEM orders stopped.")), None)
     db.cur.fetchone.side_effect = [run, None, (True,)]
     assert monitor_incidents.after_run("u1", "a1", "run-1", "s1") == ("opened", "i-new")
 
@@ -359,6 +367,7 @@ def rig(monkeypatch):
     rig.raised = MagicMock(return_value=[_raised()])
     monkeypatch.setattr(executor, "raised_incidents", rig.raised)
     monkeypatch.setattr(executor, "saved_study", MagicMock(return_value=None))
+    monkeypatch.setattr(executor, "for_run", lambda user_id, action, study: (None, study))  # made by a person
     return rig
 
 

@@ -64,6 +64,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import List, Optional, Union
 
+from utils.run_identity import AUTO_MONITORS
+
 logger = logging.getLogger(__name__)
 
 _gate_inflight_command: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
@@ -236,6 +238,9 @@ def gate_command(
         # still enforce their own auth.
         return _ALLOWED
 
+    if _no_shell_in_this_run(tool_name):
+        return _block("READ_ONLY_MODE", "%s is not available in this run. Use cloud_exec and the read tools." % tool_name)
+
     cmd_hash = _hash(command)
     if _gate_inflight_command.get() == cmd_hash:
         # Re-entry for the same command (e.g. terminal_exec -> cloud_exec).
@@ -322,6 +327,17 @@ def _told_by_token(mode: str) -> bool:
     from utils.cloud.cloud_utils import get_state_context
     state = get_state_context()
     return getattr(state, "trigger_source", None) == "chat_messages_route" and state.mode == mode
+
+
+# They run whatever program a command names, so no reading of it says for certain that it only reads.
+SHELL_TOOLS = ("terminal_exec", "tailscale_ssh")
+
+
+def _no_shell_in_this_run(tool_name: str) -> bool:
+    """The run that makes automatic monitors (services/actions/auto_monitors.py) is not offered these (cloud_tools.py):
+    nobody is there to be asked about a change. Refused here as well, should it call one all the same."""
+    from utils.cloud.cloud_utils import get_state_context
+    return tool_name in SHELL_TOOLS and getattr(get_state_context(), "trigger_source", None) == AUTO_MONITORS
 
 
 def gate_action(

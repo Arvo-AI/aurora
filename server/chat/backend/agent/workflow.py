@@ -60,6 +60,33 @@ def _get_input_rail_text(question: Any, message_content: Any) -> str:
     return extract_text_from_content(message_content)
 
 
+def _begins_with_saved_question(existing: list, to_append: list) -> bool:
+    """Whether the turn's first message is the question that was saved when it was received."""
+    return bool(
+        to_append
+        and existing
+        and isinstance(existing[-1], dict)
+        and to_append[0].get('sender') == 'user'
+        and existing[-1].get('sender') == 'user'
+        and (existing[-1].get('text') or '') == (to_append[0].get('text') or '')
+    )
+
+
+def _results_added_this_turn(existing: list, to_append: list) -> tuple:
+    """The chat without the results of background runs (late_reply) that were added since this
+    turn's question was saved, and those results.
+
+    Such a result is not the question: the turn's messages go above it, so that it never sits
+    above the message that started its run. One that was there before the turn began stays put.
+    """
+    kept, late = list(existing), []
+    while kept and isinstance(kept[-1], dict) and kept[-1].get('late_reply'):
+        late.insert(0, kept.pop())
+    if late and _begins_with_saved_question(kept, to_append):
+        return kept, late
+    return existing, []
+
+
 class Workflow:
     def __init__(self, agent: Agent, session_id: str):
         self.agent = agent
@@ -1376,18 +1403,21 @@ class Workflow:
                 try:
                     from services.memory.collector import extract_memories_from_session
                     from services.memory.personal import asked_in_person, personal_owner
+                    from utils.auth.connector_access import role_account
                     access_as = (getattr(self, "_trigger_metadata", None) or {}).get("access_as")
-                    extract_memories_from_session.delay(
-                        session_id=session_id,
-                        user_id=user_id,
-                        access_as=access_as,
-                        # Personal memory is for a person's own chat. Only this
-                        # process knows whether that is what this run was.
-                        personal=(
-                            asked_in_person(input_state)
-                            and personal_owner(user_id) is not None
-                        ),
-                    )
+                    # The task would judge the account's role. A run that must not use it saves nothing.
+                    if role_account(user_id) == user_id:
+                        extract_memories_from_session.delay(
+                            session_id=session_id,
+                            user_id=user_id,
+                            access_as=access_as,
+                            # Personal memory is for a person's own chat. Only this
+                            # process knows whether that is what this run was.
+                            personal=(
+                                asked_in_person(input_state)
+                                and personal_owner(user_id) is not None
+                            ),
+                        )
                 except Exception:
                     logger.debug("[WORKFLOW FINAL] Memory save enqueue failed")
 
@@ -1923,22 +1953,16 @@ class Workflow:
                 # end saves what was read and not yet saved.
                 from chat.background.context_updates import cards_not_in_chat
                 to_append = cards_not_in_chat(existing, list(turn_ui_messages))
-                if (
-                    to_append
-                    and existing
-                    and isinstance(existing[-1], dict)
-                    and to_append[0].get('sender') == 'user'
-                    and existing[-1].get('sender') == 'user'
-                    and (existing[-1].get('text') or '') == (to_append[0].get('text') or '')
-                ):
+                existing, late = _results_added_this_turn(existing, to_append)
+                if _begins_with_saved_question(existing, to_append):
                     to_append = to_append[1:]
 
                 next_num = len(existing) + 1
-                for m in to_append:
+                for m in to_append + late:
                     m['message_number'] = next_num
                     next_num += 1
 
-                merged = existing + to_append
+                merged = existing + to_append + late
 
                 if ui_state is not None:
                     cursor.execute(

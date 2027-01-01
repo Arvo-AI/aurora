@@ -21,7 +21,9 @@ _ACTIONS_QUERY = """
            a.trigger_config->>'interval_seconds' AS interval_seconds,
            MAX(r.started_at) AS last_run_at, a.is_system, a.created_at,
            COALESCE(a.trigger_config->>'monitor', '') = 'true' AS marked_monitor,
-           a.trigger_config->>'muted_until' AS muted_until
+           a.trigger_config->>'muted_until' AS muted_until,
+           EXISTS (SELECT 1 FROM auto_monitors m WHERE m.action_id = a.id AND m.org_id = a.org_id
+                   AND m.kind = 'monitor' AND m.parent_id IS NOT NULL) AS is_part
     FROM actions a
     LEFT JOIN action_runs r ON r.action_id = a.id
     WHERE a.trigger_type = 'on_schedule' AND a.enabled = true
@@ -112,7 +114,7 @@ def backfill_missing_system_actions() -> int:
 
 
 def _first_run_at(action_id, created_at, interval_seconds):
-    """When a built-in action that has never run is first due.
+    """When a built-in action, or the monitor of a system's part, that has never run is first due.
 
     Built-ins are seeded into every org at once (a new release adds one to all
     of them within a minute), and an action with no run would otherwise be due
@@ -217,14 +219,16 @@ def run_scheduled_actions():
 
     version = monitoring_version()
     for (action_id, org_id, created_by, system_key, interval_text, last_run_at, is_system, created_at,
-         marked_monitor, mute_end) in rows:
+         marked_monitor, mute_end, is_part) in rows:
         if not _version_runs(version, system_key, marked_monitor):
             continue
         # Read as text and checked here: a saved value outside the rule counts as not scheduled.
         interval_seconds = stored_interval(interval_text)
         if not (_is_due(interval_seconds, last_run_at, now) or _mute_ended(mute_end, last_run_at, now)):
             continue
-        if (is_system and last_run_at is None and created_at is not None
+        # A system's study makes the monitors of its parts together, each studied already and with checks that run
+        # meanwhile (services/actions/monitor_parts.py): their first runs spread over the day as well.
+        if ((is_system or is_part) and last_run_at is None and created_at is not None
                 and now < _first_run_at(action_id, created_at, interval_seconds)):
             continue
         try:

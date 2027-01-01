@@ -25,6 +25,10 @@ export interface ActionItem {
   made_by_aurora?: boolean;
   /** Why it did, in one sentence. */
   made_why?: string | null;
+  /** The id of the system's monitor, when this one watches one part of a system. */
+  part_of?: string | null;
+  /** How many monitors of its parts a system's monitor has. */
+  parts?: number;
   /** Its checks run between its runs and can start one early. */
   has_checks?: boolean;
   checks?: MonitorCheck[];
@@ -77,6 +81,10 @@ export interface Question {
   by_aurora: boolean;
   /** Why Aurora set it up, when it did. */
   why: string | null;
+  /** It watches one part of a system Aurora studied: it has checks before its first run. */
+  is_part: boolean;
+  /** How many monitors of its parts are deleted with it. */
+  parts: number;
   /** When the person who set it up gets a Slack message. */
   notify_maker: NotifyMaker;
   /** Whether its checks can start a run before the next one is due. */

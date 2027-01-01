@@ -17,7 +17,7 @@ from typing import Iterable, Optional
 
 from utils.auth import ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER
 from utils.log_sanitizer import sanitize
-from utils.run_identity import AURORA_ID, AURORA_NAME, uses_aurora_access
+from utils.run_identity import AURORA_ID, AURORA_NAME, AUTO_MONITORS, MONITOR_RUN_SOURCES, uses_aurora_access
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +240,9 @@ def load_grants(user_id: str) -> list:
 class Access:
     """One user's grants, loaded once per tool build."""
 
+    # True in a run where no person's role may count, not even that of the account it runs as (role_account).
+    nobody = False
+
     def __init__(
         self,
         grants: list,
@@ -290,6 +293,10 @@ class Access:
         return f"general {role}"
 
     def revision(self) -> str:
+        # Such a run has fewer tools, so its list must not be shared with one that has the same grants.
+        return self._grants_revision() + ("|nobody" if self.nobody else "")
+
+    def _grants_revision(self) -> str:
         if self.unavailable:
             return "unavailable"
         role_part = "open" if not self.grants else ",".join(sorted(
@@ -422,6 +429,25 @@ def pinned_roles() -> list | None:
     return list(override.roles)
 
 
+def pinned_access() -> Optional["Access"]:
+    """The pin itself, for work handed to a thread of its own, which starts without it. None when nothing is pinned."""
+    return _ACCESS_OVERRIDE.get()
+
+
+def role_account(user_id: str) -> str:
+    """Whose role decides what this task may audit and whether it may change memory, or "" for nobody's.
+
+    The account it runs as, except in a run a person asked Aurora for (that person), and in one that makes
+    automatic monitors or is a run of one: an admin owns it, and nobody is asking."""
+    return "" if nobody_is_behind() else pinned_asker() or user_id
+
+
+def nobody_is_behind() -> bool:
+    """Whether this is a run in which nothing of the account it runs as may count: no role, no laptop, no login."""
+    override = _ACCESS_OVERRIDE.get()
+    return override is not None and override.nobody
+
+
 @contextmanager
 def pin_sender_access(user_id: str, access_as: str | None):
     """Re-apply a Slack guest pin in a task that did not inherit it."""
@@ -445,16 +471,168 @@ def aurora_access(user_id: str) -> "Access":
     return Access([], [ROLE_ADMIN], rules, [AURORA_ID])
 
 
+_NO_SUCH_SCOPE = "\0"
+
+
+class _Both(Access):
+    """Aurora's access, less what the person who asked for the run may not use themselves."""
+
+    def __init__(self, aurora: Access, asker: Access, asked_by: str):
+        super().__init__(aurora.grants, aurora.roles, aurora.team_rules, aurora.team_ids,
+                         aurora.unavailable or asker.unavailable)
+        self._aurora, self._asker = aurora, asker
+        # Passed on to a run this one starts (pinned_asker), which is held to the same.
+        self.asked_by = asked_by
+
+    def credentials(self, connector: str, scope_id: str = "") -> Optional[frozenset]:
+        if self.unavailable:
+            return frozenset()
+        mine, theirs = self._aurora.credentials(connector, scope_id), self._asker.credentials(connector, scope_id)
+        # None is "not limited": the other side's answer stands.
+        if mine is None or theirs is None:
+            return theirs if mine is None else mine
+        return mine & theirs
+
+    def scopes(self, connector: str) -> Optional[list]:
+        if self.unavailable:
+            return []
+        mine, theirs = granted_scopes(self._aurora, connector), granted_scopes(self._asker, connector)
+        if mine is None or theirs is None:
+            return theirs if mine is None else mine
+        # Each scope either names, kept when the two share a credential for it. "" is every scope: it is
+        # asked about under a name no grant has, which only a grant for every scope answers.
+        return [scope for scope in dict.fromkeys(mine + theirs)
+                if self.credentials(connector, scope or _NO_SUCH_SCOPE) != frozenset()]
+
+    def _grants_revision(self) -> str:
+        # With the asker: two people with the same grants do not have the same laptops.
+        return "unavailable" if self.unavailable else "%s&%s&%s" % (
+            self._aurora.revision(), self._asker.revision(), self.asked_by)
+
+
+def granted_scopes(access: Access, connector: str) -> Optional[list]:
+    """Scope ids this access holds for the connector ("" is every scope), or None when it is not limited."""
+    if isinstance(access, _Both):
+        return access.scopes(connector)
+    if access.credentials(connector) is None:
+        return None
+    override = [g for g in access.team_rules if g.connector == connector and g.team_id in access.team_ids]
+    rows = override or [g for g in access.grants if g.connector == connector]
+    roles = set(access.roles)
+    return [g.scope_id for g in rows if g.role in roles]
+
+
+def _own_access(user_id: str) -> Access:
+    """This user's own grants, whatever is pinned."""
+    try:
+        grants = load_grants(user_id)
+        team_ids, team_rules = load_team_rules(user_id)
+    except GrantLoadError:
+        # Empty grants mean unlimited. A failed read has to deny instead.
+        logger.warning("Connector access unavailable; denying connectors for user %s", sanitize(user_id))
+        return Access([], [], unavailable=True)
+    # Role lookup only matters once an admin has limited something.
+    roles = _roles_for(user_id) if grants or team_rules else []
+    return Access(grants, roles, team_rules, team_ids)
+
+
+def pinned_asker() -> str:
+    """Who asked for the run of Aurora's that is going, or "" when nobody did."""
+    return "" if nobody_is_behind() else _held_to()
+
+
+def _held_to() -> str:
+    """Whose access limits this run, whether or not they asked for it."""
+    return str(getattr(_ACCESS_OVERRIDE.get(), "asked_by", "") or "")
+
+
+def aurora_run_marks() -> dict:
+    """What a run started from inside a run of Aurora's carries in its metadata. It is a new
+    process, where nothing is pinned: these have run_access decide the same for it."""
+    asker = _held_to()
+    return {"access_as": AURORA_ID, **({"asked_by": asker} if asker else {}),
+            **({"nobody": True} if nobody_is_behind() else {})}
+
+
+def saved_run_marks(metadata: dict | None) -> dict:
+    """The access marks trigger_rca kept on an incident, for the metadata of a run that carries its investigation on."""
+    saved = metadata if isinstance(metadata, dict) else {}
+    if saved.get("access_as") == "general_viewer":
+        return {"access_as": "general_viewer"}
+    if saved.get("access_as") != AURORA_ID:
+        return {}
+    return {key: saved[key] for key in ("access_as", "asked_by", "nobody") if saved.get(key)}
+
+
 def running_as_aurora() -> bool:
     override = _ACCESS_OVERRIDE.get()
     return override is not None and override.is_aurora
+
+
+def _nobodys(access: "Access") -> "Access":
+    access.nobody = True
+    return access
+
+
+def _made_by_aurora(user_id: str, action_id: str) -> Optional[bool]:
+    """Whether Aurora made this monitor, of a system or of a part of one. None when that cannot be read."""
+    from utils.auth.stateless_auth import set_rls_context
+    from utils.db.connection_pool import db_pool
+
+    try:
+        with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
+            org_id = set_rls_context(cur, conn, user_id, log_prefix="[MonitorAccess]")
+            if not org_id:
+                return None
+            cur.execute("SELECT 1 FROM auto_monitors WHERE org_id = %s AND kind = 'monitor' AND action_id::text = %s",
+                        (org_id, str(action_id)))
+            return cur.fetchone() is not None
+    except Exception:
+        logger.exception("Could not read who made the monitor of a run of user %s", sanitize(user_id))
+        return None
+
+
+def _monitor_access(user_id: str, meta: dict) -> Optional["Access"]:
+    """Aurora's access for every run of a monitor Aurora made, None for any other run.
+
+    An admin owns such a monitor only because something has to: the person it was made for, and an editor who
+    rewrites what it says, must not read with that admin's access. Whoever made it is read from the database on
+    each run, never from the metadata or the action, which an editor can change."""
+    if meta.get("source") not in MONITOR_RUN_SOURCES or not meta.get("action_id"):
+        return None
+    made = _made_by_aurora(user_id, meta["action_id"])
+    if made is None:
+        # Unknown: only what both Aurora and the owner may use, so neither kind of monitor reads more than it should.
+        return _nobodys(_Both(aurora_access(user_id), _own_access(user_id), user_id))
+    return _nobodys(aurora_access(user_id)) if made else None
 
 
 def run_access(user_id: str, trigger_metadata: dict | None) -> Optional["Access"]:
     """The Access to pin for a background run: a Slack guest's, Aurora's, or None for the user's own."""
     if (trigger_metadata or {}).get("access_as") == "general_viewer":
         return general_viewer_access(user_id)
-    return aurora_access(user_id) if uses_aurora_access(trigger_metadata) else None
+    if not uses_aurora_access(trigger_metadata):
+        return _monitor_access(user_id, trigger_metadata or {})
+    # A run of Aurora's that a person asked for (asked_by, written by the server) reads nothing that
+    # person may not: else anyone who can ask could read with Aurora's access whenever they like.
+    meta = trigger_metadata or {}
+    asker = str(meta.get("asked_by") or "")
+    # Passed on by aurora_run_marks. It only ever takes away, so it needs no proof.
+    nobody = meta.get("nobody") is True or (meta.get("source") == AUTO_MONITORS and not asker)
+    access = _asked_access(user_id, asker) if asker else aurora_access(user_id)
+    return _nobodys(access) if nobody else access
+
+
+def _asked_access(user_id: str, asker: str) -> "Access":
+    """What both Aurora and *asker* may use."""
+    from utils.auth.stateless_auth import get_org_id_for_user
+
+    # Someone who left since has no grants to read, which would look like "not limited": nothing is allowed then.
+    # The same when neither organization can be read: two unknowns are not one organization.
+    org_id = get_org_id_for_user(user_id)
+    theirs = (_own_access(asker) if org_id and get_org_id_for_user(asker, fresh=True) == org_id
+              else Access([], [], unavailable=True))
+    return _Both(aurora_access(user_id), theirs, asker)
 
 
 @contextmanager
@@ -514,17 +692,7 @@ def access_for(user_id: str) -> Access:
     # One skill pass asks for the same user many times.
     if cache is not None and user_id in cache:
         return cache[user_id]
-    try:
-        grants = load_grants(user_id)
-        team_ids, team_rules = load_team_rules(user_id)
-    except GrantLoadError:
-        # Empty grants mean unlimited. A failed read has to deny instead.
-        logger.warning("Connector access unavailable; denying connectors for user %s", sanitize(user_id))
-        access = Access([], [], unavailable=True)
-    else:
-        # Role lookup only matters once an admin has limited something.
-        roles = _roles_for(user_id) if grants or team_rules else []
-        access = Access(grants, roles, team_rules, team_ids)
+    access = _own_access(user_id)
     if cache is not None:
         cache[user_id] = access
     return access
@@ -626,6 +794,10 @@ def _caller_line(level: str, teams: list, *, guest: bool) -> str:
 
 def denial_text(user_id: str, connector: str) -> str:
     access = access_for(user_id)
+    if pinned_asker():
+        # Either side of the overlap may be what refused it, so it names neither as the cause.
+        return (f"This run may not use {connector}: it reads only what both Aurora and the person it runs for "
+                "may use. An admin can change either permission in org Settings, on the Access tab.")
     names = _team_names(user_id, access.team_ids) if access.team_ids else {}
     return denial_message(connector, access.checked_as(names))
 
