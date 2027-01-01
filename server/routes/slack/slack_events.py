@@ -549,6 +549,16 @@ def process_interaction(payload: dict) -> dict:
                     channel_id=channel_id
                 )
 
+            # "Delete" / "Keep" on the question about a service that is gone
+            if action_id in _AUTO_MONITOR_ACTIONS:
+                return _handle_auto_monitor_answer(
+                    payload=payload,
+                    action=action,
+                    slack_user_id=slack_user_id,
+                    team_id=team_id,
+                    channel_id=channel_id
+                )
+
             # Handle "Dismiss" on a right-sizing recommendation card
             if action_id.startswith(_HPA_VPA_DISMISS_PREFIX):
                 return _handle_hpa_vpa_dismiss(
@@ -1201,6 +1211,74 @@ def _handle_detection_nudge(payload: dict, action: dict, slack_user_id: str, tea
         return {"text": ""}
     except Exception:
         logger.exception("Error handling a worth-a-look answer")
+        return {"text": ""}
+
+
+# The two answers to "X seems to be gone. Delete its monitor?" (services/actions/auto_monitors.py).
+_AUTO_MONITOR_ACTIONS = ("auto_monitor_delete", "auto_monitor_keep")
+_AUTO_MONITOR_REPLIES = {"deleted": "<@%s> deleted its monitor.", "kept": "<@%s> kept its monitor."}
+# What replaces the buttons when the question no longer stands.
+_AUTO_MONITOR_VOID = {
+    "back": "Aurora found it again since this was asked, so its monitor stays.",
+    "missing": "Its monitor was already deleted.",
+}
+_AUTO_MONITOR_NOTES = {
+    "already": "Someone already answered that.",
+    "not_allowed": "Answering this needs the editor role in Aurora. Ask an editor.",
+    "missing": "That monitor no longer exists. Nothing to do.",
+}
+
+
+def _close_auto_monitor_question(client, payload: dict, channel_id: str, note: str) -> None:
+    """Rewrite the question without its buttons, with what came of it underneath."""
+    message = payload.get("message") or {}
+    section = next((b for b in message.get("blocks") or [] if b.get("type") == "section"), None)
+    blocks = ([section] if section else []) + [{"type": "context", "elements": [{"type": "mrkdwn", "text": note}]}]
+    if client and message.get("ts"):
+        try:
+            client.update_message(channel_id, message["ts"], text=(message.get("text") or "") + "\n" + note, blocks=blocks)
+        except Exception:
+            logger.exception("Failed to rewrite the question about a service that is gone")
+
+
+def _handle_auto_monitor_answer(payload: dict, action: dict, slack_user_id: str, team_id: str, channel_id: str) -> dict:
+    """Apply the answer, then rewrite the question without its buttons.
+
+    Returns an empty body always: a non-empty one would replace the post.
+    """
+    from services.actions import auto_monitors
+    from utils.auth.enforcer import enforce_with_reload
+    from utils.auth.stateless_auth import get_org_id_for_user
+    from utils.validation import is_valid_uuid
+
+    try:
+        clicker_user_id = aurora_user_for_slack_sender(slack_user_id, team_id)
+        if not clicker_user_id:
+            _warn_unauthenticated_clicker(slack_user_id, team_id, channel_id)
+            return {"text": ""}
+        client = _slack_client_for_feedback(clicker_user_id, team_id)
+        row_id = (action.get("value") or "").strip()
+        org_id = get_org_id_for_user(clicker_user_id)
+        if not is_valid_uuid(row_id) or not org_id:
+            _send_ephemeral(client, channel_id, slack_user_id, _AUTO_MONITOR_NOTES["missing"])
+            return {"text": ""}
+        delete = action.get("action_id") == auto_monitors.ACTION_DELETE
+        # Either answer ends the question for everyone, so both need the role a delete needs anywhere.
+        may_answer = enforce_with_reload(clicker_user_id, org_id, "actions", "write")
+        done, service = auto_monitors.decide(clicker_user_id, row_id, delete, may_answer)
+        # "missing" with a service: the monitor was deleted elsewhere. Without one the row is not this org's.
+        void = _AUTO_MONITOR_VOID.get(done) if service else None
+        if done not in _AUTO_MONITOR_REPLIES and not void:
+            _send_ephemeral(client, channel_id, slack_user_id, _AUTO_MONITOR_NOTES.get(done, "Nothing changed."))
+            return {"text": ""}
+
+        note = void or _AUTO_MONITOR_REPLIES[done] % slack_user_id
+        if done == "deleted":
+            note += " If the service comes back, Aurora will watch it again."
+        _close_auto_monitor_question(client, payload, channel_id, note)
+        return {"text": ""}
+    except Exception:
+        logger.exception("Error handling the answer about a service that is gone")
         return {"text": ""}
 
 

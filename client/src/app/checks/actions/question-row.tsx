@@ -171,7 +171,10 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
           <span className={COL.priority}>
             {q.priority ? <PriorityTag priority={q.priority} /> : <span className="text-xs text-zinc-700">—</span>}
           </span>
-          <span className={COL.status}>{statusTag}</span>
+          <span className={`${COL.status} flex items-center gap-1.5`}>
+            {statusTag}
+            {q.by_aurora && <Tag tone="zinc" title="Aurora set this up by itself, because nothing was watching it">By Aurora</Tag>}
+          </span>
         </button>
         <span className={`${COL.checked} flex items-center justify-end gap-1.5`}>
           <button
@@ -226,7 +229,10 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                 </>
               )}
             </Field>
-            <Field label="Set up by">{q.maker ?? 'Unknown'}</Field>
+            <Field label="Set up by">
+              {q.by_aurora ? 'Aurora, by itself: nothing was watching this' : q.maker ?? 'Unknown'}
+              {q.by_aurora && q.why && <span className="block text-zinc-500">{q.why}</span>}
+            </Field>
             {q.checks.length > 0 && (
               <div className="sm:col-span-2">
                 <Field label={`Checks (${q.checks.length})`}>
@@ -246,7 +252,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                 </Field>
               </div>
             )}
-            <Field label="Slack message to the person who set it up">
+            {!q.by_aurora && <Field label="Slack message to the person who set it up">
               <Select
                 value={notify}
                 onValueChange={(v) => void saveNotify(v as NotifyMaker)}
@@ -260,7 +266,7 @@ export function QuestionRow({ question: q, canEdit, askError = '', onChanged }: 
                 </SelectContent>
               </Select>
               <span className="mt-1 block text-xs text-zinc-500">{notifyMakerHelp(notify, 'them')}</span>
-            </Field>
+            </Field>}
           </div>
 
           <div className="flex min-h-9 items-end justify-between gap-3">

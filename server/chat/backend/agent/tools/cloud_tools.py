@@ -2406,8 +2406,17 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             _manage = with_completion_notification(with_user_context(_alerts.manage_alert))
             tools.append(StructuredTool.from_function(
                 func=wrap_func_with_capture(_manage, "manage_alert") if tool_capture else _manage,
-                name="manage_alert", description=_alerts.DESCRIPTION, args_schema=_alerts.ManageAlertArgs,
+                name="manage_alert", description=_alerts.description(), args_schema=_alerts.ManageAlertArgs,
             ))
+            from services.actions import auto_monitors as _auto_monitors
+            if _auto_monitors.enabled() and _auto_monitors.is_its_run(state_context):
+                _report = with_completion_notification(with_user_context(_alerts.report_services))
+                tools.append(StructuredTool.from_function(
+                    func=wrap_func_with_capture(_report, _auto_monitors.REPORT_TOOL) if tool_capture else _report,
+                    name=_auto_monitors.REPORT_TOOL, args_schema=_alerts.ReportServicesArgs,
+                    description="Only for the run that makes monitors after discovery: its last call, with what it "
+                                "skipped as idle, which monitored services are gone or were seen, and which accounts it could not read.",
+                ))
 
     # The answer tool of a chat-report investigation. Only background sessions
     # get it, and it only works inside the session started for that report.

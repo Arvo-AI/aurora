@@ -1993,6 +1993,34 @@ def initialize_tables():
                         ADD COLUMN IF NOT EXISTS lost JSONB NOT NULL DEFAULT '[]'::jsonb,
                         ADD COLUMN IF NOT EXISTS look_again BOOLEAN NOT NULL DEFAULT FALSE;
                 """,
+                # What the run after discovery made or skipped (services/actions/auto_monitors.py).
+                #   kind       -- monitor (one it made), gone (one deleted because its service was gone), run (one
+                #                 per run, naming its chat), or from the last run: idle (a service skipped) and
+                #                 unreadable (an account it could not read)
+                #   action_id  -- the monitor. No foreign key: the row outlives a monitor a person
+                #                 deleted, so that it is not made again
+                #   session_id -- the run that wrote the row
+                #   missed, missed_at -- runs in a row that did not find the service, and the last one counted
+                #   asked_at, answer  -- the Slack question about a service that is gone: asked once; delete or keep
+                "auto_monitors": """
+                    CREATE TABLE IF NOT EXISTS auto_monitors (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        org_id VARCHAR(255) NOT NULL,
+                        kind VARCHAR(16) NOT NULL DEFAULT 'monitor',
+                        service VARCHAR(255) NOT NULL,
+                        account VARCHAR(255) NOT NULL DEFAULT '',
+                        why TEXT NOT NULL DEFAULT '',
+                        action_id UUID,
+                        session_id VARCHAR(255),
+                        missed INTEGER NOT NULL DEFAULT 0,
+                        missed_at TIMESTAMPTZ,
+                        asked_at TIMESTAMPTZ,
+                        answer VARCHAR(16),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_monitors_service
+                        ON auto_monitors(org_id, kind, lower(service));
+                """,
                 # Detection memory (services/detection). A check is a read-only command
                 # plus an assertion on its output, run on a schedule with no model.
                 #
@@ -2447,6 +2475,7 @@ def initialize_tables():
             rls_tables.append("actions")
             rls_tables.append("action_runs")
             rls_tables.append("monitor_checks")
+            rls_tables.append("auto_monitors")
             rls_tables.append("postmortem_versions")
             rls_tables.append("artifacts")
             rls_tables.append("artifact_versions")

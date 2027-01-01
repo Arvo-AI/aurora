@@ -7,7 +7,7 @@ are saved to org memory for fast retrieval during RCA investigations.
 """
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from celery_config import celery_app
 from chat.investigation_timeout import (
@@ -320,6 +320,12 @@ def run_prediscovery(
             start_after_prediscovery(user_id, trigger)
         except Exception:
             logger.exception("[Prediscovery] Could not schedule the coverage scan")
+        # And make the monitors nothing else covers, where that is switched on.
+        try:
+            from services.actions import auto_monitors
+            auto_monitors.start(user_id)
+        except Exception:
+            logger.exception("[Prediscovery] Could not start the automatic monitors")
         return {"status": "completed", "session_id": session_id, "user_id": user_id}
 
     except SoftTimeLimitExceeded:
@@ -328,6 +334,105 @@ def run_prediscovery(
     except Exception as e:
         logger.exception(f"[Prediscovery] Failed for user {user_id}: {e}")
         return {"status": "error", "user_id": user_id, "error": str(e)}
+
+
+@celery_app.task(
+    bind=True,
+    name="chat.background.prediscovery_task.run_auto_monitors",
+    time_limit=_INVESTIGATION_HARD_TIMEOUT,
+    soft_time_limit=_INVESTIGATION_SOFT_TIMEOUT,
+)
+def run_auto_monitors(self, user_id: str, trigger: str = "discovery", reply: Optional[Dict[str, Any]] = None,
+                      org_id: Optional[str] = None) -> Dict[str, Any]:
+    """Discovery's last step: make a monitor for each system nothing watches.
+
+    Started by services.actions.auto_monitors.start, as the admin the monitors will
+    belong to. A run of its own, so that discovery keeps its whole time limit.
+    *reply*: where the person who asked for it gets the result.
+    *org_id*: the organization start() holds for this run, which is freed here however the run ends.
+    """
+    from celery.exceptions import SoftTimeLimitExceeded
+    from chat.background.liveness import run_watched
+    from chat.background.rca_prompt_builder import get_user_providers
+    from chat.background.task import (
+        _execute_background_chat,
+        _update_session_status,
+        create_background_chat_session,
+    )
+    from services.actions import auto_monitors
+    from utils.auth.connector_access import pin_run_access
+    from utils.auth.stateless_auth import get_org_id_for_user
+    from utils.hooks import get_hook
+
+    session_id = None
+    finished_ok = False
+    try:
+        org_id = org_id or get_org_id_for_user(user_id)
+        if not auto_monitors.enabled():
+            return {"status": "off"}
+        # It waited in a queue: the admin it runs as may have left or lost the role since.
+        if auto_monitors.owner(org_id) != user_id:
+            return {"status": "no_owner"}
+        with auto_monitors.held(org_id):
+            hook_allowed, hook_message = get_hook("before_llm_call")(org_id, user_id)
+            if not hook_allowed:
+                logger.warning(f"[AutoMonitors] Hook blocked for user {user_id}: {hook_message}")
+                return {"status": "hook_blocked", "error": hook_message}
+            trigger_metadata = {"source": auto_monitors.SOURCE, "trigger": trigger, "task_id": self.request.id}
+            session_id = create_background_chat_session(
+                user_id=user_id, title=_auto_monitors_title(reply), trigger_metadata=trigger_metadata,
+            )
+            auto_monitors.began(user_id, session_id)
+            with pin_run_access(user_id, trigger_metadata):
+                result = run_watched(
+                    _execute_background_chat(
+                        user_id=user_id,
+                        session_id=session_id,
+                        initial_message=auto_monitors.PROMPT,
+                        trigger_metadata=trigger_metadata,
+                        provider_preference=get_user_providers(user_id),
+                        mode="ask",
+                        rail_text="",
+                    ),
+                    session_id,
+                    user_id,
+                )
+        # The chat ends without raising when the model call failed or a guardrail stopped it: that is not "looked and found nothing".
+        result = result if isinstance(result, dict) else {}
+        finished_ok = (result.get("workflow_succeeded") is not False and not result.get("guardrail_blocked")
+                       and auto_monitors.ended_ok(user_id, session_id))
+        if not finished_ok:
+            return {"status": "incomplete", "session_id": session_id, "user_id": user_id}
+        _update_session_status(session_id, "completed", user_id=user_id)
+        return {"status": "completed", "session_id": session_id, "user_id": user_id}
+    except SoftTimeLimitExceeded:
+        logger.error(f"[AutoMonitors] Timeout for user {user_id}")
+        return {"status": "timeout", "user_id": user_id}
+    except Exception as e:
+        logger.exception(f"[AutoMonitors] Failed for user {user_id}: {e}")
+        return {"status": "error", "user_id": user_id, "error": str(e)}
+    finally:
+        auto_monitors.finished(org_id)
+        if session_id and not finished_ok:
+            # Its chat says so at once, to the Activity page and to a chat asked how the run went.
+            try:
+                _update_session_status(session_id, "failed", user_id=user_id)
+            except Exception:
+                logger.exception("[AutoMonitors] Could not mark the run's chat as failed")
+        # Whatever the run made before it ended is there: people hear of it either way.
+        if session_id:
+            auto_monitors.after_run(user_id, session_id, reply, finished_ok)
+        elif reply:
+            auto_monitors.after_run_not_started(reply)
+
+
+def _auto_monitors_title(reply: Optional[Dict[str, Any]]) -> str:
+    """What the Activity page lists the run as."""
+    from services.actions import auto_monitors
+
+    if not reply:
+        return "Set up monitors (after discovery)"
+    return "Set up monitors (asked by %s)" % (auto_monitors.person_name(reply.get("user_id") or "") or "a person")
 
 
 DEFAULT_INTERVAL_HOURS = 24

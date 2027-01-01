@@ -82,6 +82,7 @@ export const slackManageConfig: ChatPlatformManageConfig = {
     slack_rca_pin_in_incident_channel: true,
     slack_incident_channel_announcements: false,
     slack_monitor_found_notifications: false,
+    slack_auto_monitor_notifications: true,
     slack_action_start_notifications: true,
     slack_action_complete_notifications: true,
   },

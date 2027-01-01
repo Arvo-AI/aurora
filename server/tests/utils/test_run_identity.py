@@ -18,6 +18,9 @@ CASES = [
     ({"source": "prediscovery", "trigger": "scheduled"}, True),
     ({"source": "prediscovery", "trigger": "manual"}, False),
     ({"source": "prediscovery", "trigger": "new_connector"}, False),
+    # The run that makes monitors is Aurora's, asked for or not: it runs as an admin the asker may not be.
+    ({"source": "auto_monitors", "trigger": "discovery"}, True),
+    ({"source": "auto_monitors", "trigger": "asked"}, True),
     ({"source": "monitor_checks"}, True),                # a check's fixer
     ({"source": "monitor_question", "trigger": "schedule"}, True),
     ({"source": "monitor_question", "trigger": "manual"}, False),

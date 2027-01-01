@@ -252,6 +252,15 @@ def test_ok_closes_the_open_incident_without_a_person(db):
     assert not _wrote(db, "UPDATE action_runs")
 
 
+def test_a_monitor_about_to_be_deleted_closes_the_incident_it_has_open(db):
+    db.cur.fetchone.side_effect = [("i-open", "investigating"), None]
+    assert monitor_incidents.close_for_deleted("u1", "a1") == "i-open"
+    closed = [c for c in db.cur.execute.call_args_list if "SET status = 'resolved'" in c.args[0]]
+    assert closed[0].args[1] == ("i-open", "org-1")
+    event = [c for c in db.cur.execute.call_args_list if "INSERT INTO incident_lifecycle_events" in c.args[0]][0]
+    assert json.loads(event.args[1][4]) == {"by": "monitor", "action_id": "a1", "run_id": ""}
+
+
 def test_ok_leaves_an_incident_open_when_a_real_alert_is_attached_to_it(db):
     assert _finish(db, "VERDICT: OK orders are flowing.", open_incident=("i-open", "investigating"), alert=(1,)) is None
     looked = [c for c in db.cur.execute.call_args_list if "FROM incident_alerts" in c.args[0]]

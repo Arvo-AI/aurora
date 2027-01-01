@@ -168,6 +168,16 @@ def _started_by(trigger_context):
             "second_look": source == SECOND_LOOK}
 
 
+def _attach_made_by_aurora(cur, rows) -> None:
+    """Mark the monitors Aurora set up by itself, with why (services/actions/auto_monitors.py)."""
+    cur.execute("SELECT action_id::text, why FROM auto_monitors WHERE kind = 'monitor' AND action_id IS NOT NULL")
+    why = dict(cur.fetchall())
+    for r in rows:
+        if r["id"] in why:
+            r["made_by_aurora"] = True
+            r["made_why"] = why[r["id"]] or ""
+
+
 def _attach_monitor_results(cur, actions):
     """Add last_verdict, last_summary, last_run_session_id, last_run_started_by, checks and has_checks to monitor Actions.
 
@@ -339,6 +349,7 @@ def list_actions(user_id):
                 for r in rows:
                     r["id"] = str(r["id"])
                 _attach_monitor_results(cur, rows)
+                _attach_made_by_aurora(cur, rows)
 
         for r in rows:
             r["id"] = str(r["id"])

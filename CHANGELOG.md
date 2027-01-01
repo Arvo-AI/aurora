@@ -35,6 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   access alerts are investigated with, and show other members what is
   happening instead of the setup steps. When that admin moves to another
   organization, the connection stays and passes to a member who remains.
+- Automatic monitors (`AUTO_MONITORS_ENABLED`, off by default, with
+  `MONITORING_VERSION=actions`). After each infrastructure discovery, Aurora
+  compares what is running with the monitors and alerts that exist and makes a
+  monitor for each system nothing watches: 10 at most per run, what customers
+  use first, then security, then internal tools. It skips a system that a
+  working alert already covers and one that did no real work in the last 7
+  days. The monitors belong to an admin. Asking Aurora to watch for things
+  breaking without naming a service ("tell me when my services go down")
+  starts the same run, from chat, Slack, a text or the CLI, and Aurora no
+  longer asks which service; the result comes back where they asked. The
+  Slack incidents channel gets what was made and why, what was left alone as
+  idle and what could not be checked. The Monitoring page marks these monitors
+  **By Aurora** and shows why each was made. When a service is missing from
+  two daily discoveries in a row, the channel is asked once whether to delete
+  its monitor (**Delete** or **Keep**); a monitor a person deleted is not made
+  again. **Posts about monitors Aurora sets up by itself**, on the Slack page,
+  turns the posts and the question off. These runs only make monitors: they
+  never change, mute or delete one.
+  `python -m services.actions.auto_monitors_reset`, run in the server container
+  with the switch off, removes everything the feature made after showing it and
+  asking for a yes.
 
 ## [1.5.42] - 2026-12-31
 

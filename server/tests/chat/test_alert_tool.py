@@ -194,3 +194,165 @@ def test_a_chat_a_token_asked_to_read_only_makes_no_alert(rig, monkeypatch):
     monkeypatch.setattr(command_gate, "_told_by_token", lambda mode: mode == "ask")
     assert "read only" in rig.call("create", asset="search", watch="Search works.")["error"]
     assert "alerts" in rig.call("list")
+
+
+# --- the run that makes monitors after discovery, and asking for it ------------------------------------
+
+@pytest.fixture
+def discovery(rig, monkeypatch):
+    """The run after discovery, with automatic monitors switched on."""
+    from services.actions import auto_monitors
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    rig.state = SimpleNamespace(trigger_metadata={"source": auto_monitors.SOURCE, "trigger": "scheduled"},
+                                is_background=True, mode="ask", session_id="run-1")
+    rig.recorded, rig.refusal = [], None
+    monkeypatch.setattr(tool, "_monitor_on", lambda cur, org, asset: None)
+    monkeypatch.setattr(auto_monitors, "refusal", lambda cur, org, session, asset: rig.refusal)
+    monkeypatch.setattr(auto_monitors, "record", lambda cur, *row: rig.recorded.append(row))
+    monkeypatch.setattr(auto_monitors, "known", lambda cur, org: (
+        {MONITOR: {"account": "aws 111", "why": "Nothing watched it."}}, ["old-shop"]))
+    return rig
+
+
+def test_the_run_after_discovery_makes_a_monitor_and_keeps_why(discovery):
+    made = discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")
+    assert made["status"] == "created"
+    assert discovery.recorded == [("org-1", "run-1", "checkout", "aws 111", "Nothing watched it.", MONITOR)]
+    assert discovery.asked == []
+
+
+def test_the_run_after_discovery_must_say_where_and_why_and_skips_what_it_may_not_make(discovery):
+    assert "needs account" in discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111")["error"]
+    assert "needs account" in discovery.call("create", asset="checkout", watch="People can pay.", why="Nothing watched it.")["error"]
+    discovery.refusal = "This run has made its 10 monitors."
+    skipped = discovery.call("create", asset="checkout", watch="People can pay.", account="aws 111", why="Nothing watched it.")
+    assert skipped == {"status": "skipped", "why": "This run has made its 10 monitors."}
+    assert discovery.recorded == []
+
+
+@pytest.mark.parametrize("op, more", [
+    ("change", {"alert_id": MONITOR, "watch": "x"}), ("mute", {"alert_id": MONITOR, "until": "2999-01-01T00:00:00Z"}),
+    ("unmute", {"alert_id": MONITOR}), ("delete", {"alert_id": MONITOR}), ("scan", {}),
+    ("mute", {"source": "datadog", "alert_id": "7", "until": "2999-01-01T00:00:00Z"}),
+])
+def test_the_run_after_discovery_changes_mutes_and_deletes_nothing(discovery, op, more):
+    assert "Discovery only makes alerts" in discovery.call(op, **more)["error"]
+    assert not [sql for sql, _ in discovery.sql if sql.startswith(("UPDATE", "DELETE"))]
+
+
+def test_with_the_switch_off_or_without_the_role_the_run_makes_nothing(discovery, monkeypatch):
+    discovery.role = False
+    assert "editor role" in discovery.call("create", asset="a", watch="b", why="c")["error"]
+    discovery.role = True
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "false")
+    assert "Discovery only makes alerts" in discovery.call("create", asset="a", watch="b", why="c")["error"]
+    assert discovery.recorded == []
+
+
+def test_the_run_after_discovery_is_told_what_it_made_and_what_people_deleted(discovery, monkeypatch):
+    monkeypatch.setattr(tool, "fetch_dicts", lambda cur: [
+        {"id": MONITOR, "name": "checkout", "instructions": "People can pay.", "enabled": True, "trigger_config": {}},
+        {"id": "other", "name": "billing", "instructions": "Invoices go out.", "enabled": True, "trigger_config": {}}])
+    listed = discovery.call("list")
+    assert listed["deleted"] == ["old-shop"]
+    assert [(a["asset"], a.get("by_discovery"), a.get("account")) for a in listed["alerts"]] == [
+        ("checkout", True, "aws 111"), ("billing", None, None)]
+    plain = [{"alert_id": a["alert_id"], "asset": a["asset"], "watch": a["watch"], "on": True, "muted_until": None}
+             for a in listed["alerts"]]
+    # A person's chat hears which ones Aurora set up and why, and not what the run alone needs.
+    discovery.state.trigger_metadata = {"source": "slack"}
+    from services.actions import auto_monitors
+
+    monkeypatch.setattr(auto_monitors, "last_run", lambda cur, org: {"state": "running"})
+    theirs = discovery.call("list")
+    assert "deleted" not in theirs
+    assert theirs["last_run_by_aurora"] == {"state": "running"}
+    assert theirs["alerts"][0]["why"] == "Nothing watched it."
+    # Where it runs is for the run alone.
+    assert "account" not in theirs["alerts"][0]
+    # A guest, and anyone in Teams, hears what list always said and no more: they act under someone else's id.
+    discovery.guest = frozenset({"viewer"})
+    assert discovery.call("list") == {"alerts": plain}
+    discovery.guest, discovery.state.trigger_metadata = None, {"source": "teams"}
+    assert discovery.call("list") == {"alerts": plain}
+
+
+@pytest.mark.parametrize("started, status", [("started", "started"), ("running", "already running"), ("no_owner", "not started")])
+def test_asked_to_watch_everything_aurora_starts_the_run_in_ask_mode_too(rig, monkeypatch, started, status):
+    from services.actions import auto_monitors
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    calls = []
+    monkeypatch.setattr(auto_monitors, "start", lambda user, asked, reply: calls.append((user, asked, reply)) or started)
+    monkeypatch.setattr(auto_monitors, "will_post", lambda user: False)
+    rig.state.mode, rig.state.session_id = "ask", "chat-1"
+    rig.state.trigger_metadata = {"source": "text", "phone": "+15550100", "chat_id": "c"}
+    done = rig.call("scan")
+    assert done["status"] == status
+    # The result goes back where they asked.
+    assert calls == [("u1", True, {"user_id": "u1", "org_id": "org-1", "session_id": "chat-1", "source": "text",
+                                   "phone": "+15550100"})]
+    assert [entry[2] for entry in rig.audit] == (["alert_scan"] if started == "started" else [])
+    if started == "started":
+        assert "added to this conversation when it is done." in done["then"]
+        assert "Slack" not in done["then"]
+        # Where no answer can be sent back later, none is promised.
+        rig.state.trigger_metadata = {"source": "google_chat"}
+        assert "this conversation" not in rig.call("scan")["then"]
+    if started == "running":
+        assert "queued or going" in done["then"]
+    assert "never ask them what to watch" in tool.description()
+    assert "when they named none, call op='scan' and make none yourself (which alerts" in tool.description()
+    assert "ask which" not in tool.description()
+
+
+def test_with_the_switch_off_aurora_still_asks_which_service(rig, monkeypatch):
+    from services.actions import auto_monitors
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "false")
+    monkeypatch.setattr(auto_monitors, "start", lambda *a: pytest.fail("started with the switch off"))
+    assert "is off on this install" in rig.call("scan")["error"]
+    assert tool.description() == tool.DESCRIPTION
+    assert "ask which" in tool.DESCRIPTION
+
+
+def test_a_viewer_and_a_run_nobody_asked_for_start_no_scan(rig, monkeypatch):
+    from services.actions import auto_monitors
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    monkeypatch.setattr(auto_monitors, "start", lambda *a: pytest.fail("started"))
+    rig.role = False
+    assert "editor role" in rig.call("scan")["error"]
+    rig.role, rig.state.is_background, rig.state.trigger_metadata = True, True, {"source": "action", "action_id": "a"}
+    assert "Only a person" in rig.call("scan")["error"]
+
+
+def test_by_text_the_scan_waits_for_a_yes(rig, monkeypatch):
+    from services.actions import auto_monitors
+    from utils.auth import waiting_yes
+
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    monkeypatch.setattr(waiting_yes, "on", lambda: True)
+    monkeypatch.setattr(auto_monitors, "start", lambda *a: pytest.fail("started without a yes"))
+    rig.yes = False
+    assert "Not done" in rig.call("scan")["error"]
+    assert rig.asked == ["Find the systems nothing watches and set up a monitor for each, 10 at most"]
+
+
+def test_only_the_run_after_discovery_reports_services(discovery, monkeypatch):
+    from services.actions import auto_monitors
+
+    got = []
+    monkeypatch.setattr(auto_monitors, "report", lambda cur, org, session, idle, gone, unreadable, seen:
+                        got.append((org, session, idle, gone, unreadable, seen)) or {"status": "saved"})
+    report = lambda **k: json.loads(tool.report_services(user_id="u1", **k))
+    assert report(idle=[{"service": "old"}], gone=["shop"], seen=["billing"]) == {"status": "saved"}
+    assert got == [("org-1", "run-1", [{"service": "old"}], ["shop"], [], ("billing",))]
+    discovery.state.trigger_metadata = {"source": "slack"}
+    assert "Only the run" in report(gone=["shop"])["error"]
+    assert len(got) == 1

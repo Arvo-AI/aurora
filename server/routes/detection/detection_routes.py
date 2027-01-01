@@ -59,8 +59,13 @@ def get_status(user_id):
     """Whether Monitoring is on for this install, and which version of it.
 
     The sidebar hides the page when it is not; the page shows the version named here.
+    auto_monitors: whether Aurora makes monitors by itself after discovery (AUTO_MONITORS_ENABLED);
+    the Slack page shows that feature's setting only then.
     """
-    return jsonify({"enabled": monitoring_enabled(), "version": monitoring_version()})
+    from services.actions import auto_monitors
+
+    return jsonify({"enabled": monitoring_enabled(), "version": monitoring_version(),
+                    "auto_monitors": auto_monitors.enabled()})
 
 
 @detection_bp.route("/checks", methods=["GET"])

@@ -696,6 +696,11 @@ def _has_active_token_row(cursor, org_id: Optional[str], provider: str) -> bool:
         return False
 
 
+def schedule_prediscovery(user_id: str) -> None:
+    """For a connector that keeps no token here (AWS by role): map what it opened up, as for any new connector."""
+    _schedule_prediscovery(user_id)
+
+
 def _schedule_prediscovery(user_id: str) -> None:
     """Schedule prediscovery with 10-minute debounce after new connector setup."""
     try:

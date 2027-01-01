@@ -23,6 +23,17 @@ CLOUDFORMATION_TEMPLATE_URL = "https://aurora-cfn-templates-390403884122.s3.ca-c
 onboarding_bp = Blueprint("aws_onboarding_bp", __name__)
 
 
+def _discover_soon(user_id: str) -> None:
+    """An AWS account was just connected: discovery maps it in ten minutes, as it does for other connectors.
+
+    A role keeps no token, so store_tokens_in_db, which starts discovery for them, never sees it.
+    Whatever follows discovery (the coverage scan, automatic monitors) follows this one too.
+    """
+    from utils.auth.token_management import schedule_prediscovery
+
+    schedule_prediscovery(user_id)
+
+
 @onboarding_bp.route('/aws/env/check', methods=['GET'])
 @require_permission("connectors", "read")
 def check_aws_environment(_user_id):
@@ -207,6 +218,7 @@ def set_aws_role(user_id, workspace_id):
             read_only_role_arn=read_only_role_arn,
         )
 
+        _discover_soon(user_id)
         logger.info(
             "Set AWS role for workspace %s: %s (read-only: %s) - saved to user_connections",
             sanitize(workspace_id),
@@ -493,6 +505,8 @@ def bulk_register_aws_accounts(user_id, workspace_id):
 
         succeeded = sum(1 for r in results if r["success"])
         failed = len(results) - succeeded
+        if succeeded:
+            _discover_soon(user_id)
         logger.info(
             "Bulk register for workspace %s: %d succeeded, %d failed out of %d",
             sanitize(workspace_id), succeeded, failed, len(results),
@@ -618,6 +632,7 @@ def reconnect_aws_account(user_id, workspace_id, account_id):
         )
         if not saved:
             return jsonify({"error": "Failed to persist reconnection"}), 500
+        _discover_soon(user_id)
 
         return jsonify({"success": True, "message": f"Account {account_id} reconnected."})
 

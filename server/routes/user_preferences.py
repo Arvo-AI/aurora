@@ -26,6 +26,7 @@ BOOLEAN_KEYS = SOURCE_REPLY_KEYS | {
     'slack_rca_pin_in_incident_channel',
     'slack_incident_channel_announcements',
     'slack_monitor_found_notifications',
+    'slack_auto_monitor_notifications',
     ALERT_PREFERENCE,
 }
 ORG_SCOPED_PREFERENCE_KEYS = frozenset({
@@ -47,6 +48,8 @@ ORG_SCOPED_PREFERENCE_KEYS = frozenset({
     'slack_action_complete_notifications',
     # Slack manage page: a post in the incidents channel when a monitor finds a problem.
     'slack_monitor_found_notifications',
+    # Slack manage page: what Aurora's automatic monitors post, and the question about a service that is gone.
+    'slack_auto_monitor_notifications',
     # Slack manage page: may a person with no Aurora account @mention Aurora.
     'slack_allow_unregistered',
     'google_chat_investigation_notifications',

@@ -14,6 +14,7 @@ let pending: Promise<boolean> | null = null;
 // and does not render the "not known yet" layout for a frame first.
 let known: boolean | undefined;
 let knownVersion: MonitoringVersion | undefined;
+let knownAutoMonitors = false;
 
 function load(): Promise<boolean> {
   pending ??= fetch("/api/detection/status", { credentials: "include" })
@@ -24,6 +25,7 @@ function load(): Promise<boolean> {
     })
     .then((data) => {
       known = Boolean(data?.enabled);
+      knownAutoMonitors = data?.auto_monitors === true;
       knownVersion = VERSIONS.includes(data?.version) ? (data.version as MonitoringVersion) : DEFAULT_VERSION;
       return known;
     })
@@ -72,4 +74,23 @@ export function useMonitoringVersion(): MonitoringVersion | undefined {
     };
   }, []);
   return version;
+}
+
+/** Whether Aurora makes monitors by itself after discovery on this install. False until known. */
+export function useAutoMonitorsEnabled(): boolean {
+  const [on, setOn] = useState(() => knownAutoMonitors);
+  useEffect(() => {
+    let cancelled = false;
+    load()
+      .then(() => {
+        if (!cancelled) setOn(knownAutoMonitors);
+      })
+      .catch(() => {
+        // load() resolves on failure too; nothing to do if it ever rejects.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return on;
 }

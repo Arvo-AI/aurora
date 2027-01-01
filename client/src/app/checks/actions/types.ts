@@ -21,6 +21,10 @@ export interface ActionItem {
   last_run_session_id?: string | null;
   /** The name of the person who set it up. */
   created_by_name?: string | null;
+  /** Aurora set it up by itself, after discovery or when someone asked it to watch everything. */
+  made_by_aurora?: boolean;
+  /** Why it did, in one sentence. */
+  made_why?: string | null;
   /** Its checks run between its runs and can start one early. */
   has_checks?: boolean;
   checks?: MonitorCheck[];
@@ -69,6 +73,10 @@ export interface Question {
   session_id: string | null;
   /** Who set it up, or null when that person is gone. */
   maker: string | null;
+  /** Aurora set it up by itself: nobody chose it, so there is no maker to message. */
+  by_aurora: boolean;
+  /** Why Aurora set it up, when it did. */
+  why: string | null;
   /** When the person who set it up gets a Slack message. */
   notify_maker: NotifyMaker;
   /** Whether its checks can start a run before the next one is due. */

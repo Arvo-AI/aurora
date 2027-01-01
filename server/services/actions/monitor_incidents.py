@@ -340,6 +340,11 @@ def _close(user_id: str, action_id: str, run_id: str) -> Optional[str]:
     return incident_id
 
 
+def close_for_deleted(user_id: str, action_id: str) -> Optional[str]:
+    """Close the incident a monitor has open, before the monitor is deleted: its runs are what link the two."""
+    return _close(user_id, action_id, "")
+
+
 def after_run(user_id: str, action_id: str, run_id: str,
               session_id: Optional[str] = None) -> Optional[Tuple[str, str]]:
     """Act on the verdict of a monitor run that just finished. Never raises.
