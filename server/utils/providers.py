@@ -44,6 +44,7 @@ CONNECTOR_DIRS: frozenset = frozenset({
     "rabbitmq",
     "railway",
     "redis",
+    "rootly",
     "scaleway",
     "sentry",
     "servicenow",

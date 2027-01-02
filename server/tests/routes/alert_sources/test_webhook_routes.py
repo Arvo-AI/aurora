@@ -23,6 +23,7 @@ OTHER_USER = "99999999-2222-3333-4444-555555555555"
 SECRET = "s3cr3t-" + "x" * 30
 
 GCP_BODY = {"version": "1.2", "incident": {"incident_id": "inc-1", "state": "open", "policy_name": "p"}}
+ROOTLY_BODY = {"event": {"id": "evt-1", "type": "incident.created"}, "data": {"id": "inc-1", "title": "Checkout down"}}
 VERCEL_BODY = {"id": "evt_1", "type": "alerts.triggered", "payload": {"projectId": "prj_1", "alerts": []}}
 RAILWAY_BODY = {"type": "Deployment.crashed", "resource": {}, "timestamp": "2026-12-15T23:48:42.311Z"}
 
@@ -36,16 +37,31 @@ def _signed(body: bytes, secret=SECRET):
             "Content-Type": "application/json"}
 
 
+def _rootly_signed(body: bytes, secret=SECRET, timestamp="1492774588"):
+    signature = hmac.new(secret.encode(), timestamp.encode() + body, hashlib.sha256).hexdigest()
+    return {"X-Rootly-Signature": f"t={timestamp},v1={signature}", "Content-Type": "application/json"}
+
+
+def _credentials(provider, raw, secret=SECRET):
+    """The headers with which *provider* proves it holds *secret*."""
+    if provider == "gcpmonitoring":
+        return _basic(secret)
+    if provider == "railway":
+        return {"Authorization": f"Bearer {secret}"}
+    return (_rootly_signed if provider == "rootly" else _signed)(raw, secret)
+
+
 SOURCES = {
     "gcpmonitoring": ("routes.gcpmonitoring.gcpmonitoring_routes", "gcpmonitoring_bp", "process_gcpmonitoring_alert"),
     "vercel": ("routes.vercel.vercel_routes", "vercel_bp", "process_vercel_event"),
     "railway": ("routes.railway.railway_routes", "railway_bp", "process_railway_event"),
+    "rootly": ("routes.rootly.rootly_routes", "rootly_bp", "process_rootly_event"),
 }
 
 
 @pytest.fixture
 def site(monkeypatch):
-    """A Flask app with the three blueprints, one connected user, and the queue recorded."""
+    """A Flask app with every blueprint, one connected user, and the queue recorded."""
     from services.alert_sources import connection
 
     application = flask.Flask(__name__)
@@ -167,20 +183,71 @@ def test_railway_refuses_a_missing_or_wrong_secret(site, headers):
     assert _enqueued(site) == []
 
 
-# --- All three ------------------------------------------------------------------
+# --- Rootly: signature over the timestamp and the raw body --------------------
+
+def test_rootly_accepts_a_signed_body_and_enqueues(site):
+    body = json.dumps(ROOTLY_BODY).encode()
+    resp = site.test_client().post(f"/rootly/webhook/{USER}", data=body, headers=_rootly_signed(body))
+
+    assert resp.status_code == 200
+    assert _enqueued(site) == [("rootly", ROOTLY_BODY, USER)]
+
+
+@pytest.mark.parametrize("event_type, private", [("incident.updated", False), ("incident.created", True)])
+def test_rootly_event_nothing_will_come_of_is_accepted_and_not_queued(site, event_type, private):
+    body = json.dumps({"event": {"id": "e", "type": event_type}, "data": {"id": "inc-1", "private": private}}).encode()
+    resp = site.test_client().post(f"/rootly/webhook/{USER}", data=body, headers=_rootly_signed(body))
+
+    assert resp.status_code == 200
+    assert _enqueued(site) == []
+
+
+def test_rootly_signature_covers_the_body_and_the_timestamp(site):
+    body = json.dumps(ROOTLY_BODY).encode()
+    headers = _rootly_signed(body)
+    later = {**headers, "X-Rootly-Signature": headers["X-Rootly-Signature"].replace("t=1492774588", "t=1492774589")}
+
+    for raw, sent in ((body.replace(b"inc-1", b"inc-2"), headers), (body, later)):
+        assert site.test_client().post(f"/rootly/webhook/{USER}", data=raw, headers=sent).status_code == 401
+    assert _enqueued(site) == []
+
+
+def test_rootly_signature_parts_may_come_in_any_order_with_spaces(site):
+    body = json.dumps(ROOTLY_BODY).encode()
+    timestamp, signature = _rootly_signed(body)["X-Rootly-Signature"].split(",")
+    resp = site.test_client().post(f"/rootly/webhook/{USER}", data=body,
+                                   headers={"X-Rootly-Signature": f"{signature}, {timestamp}"})
+    assert resp.status_code == 200
+
+
+@pytest.mark.parametrize("header", [
+    "", "t=1492774588", "v1=" + "0" * 64, "t=1492774588,v1=", "t=1492774588,v1=" + "0" * 64, "=,=", ",,,", "nonsense",
+])
+def test_rootly_refuses_a_malformed_or_wrong_signature(site, header):
+    body = json.dumps(ROOTLY_BODY).encode()
+    resp = site.test_client().post(f"/rootly/webhook/{USER}", data=body, headers={"X-Rootly-Signature": header})
+    assert resp.status_code == 401
+
+
+def test_rootly_refuses_a_signature_that_leaves_the_timestamp_out(site):
+    """A bare HMAC of the body, with no timestamp to go with it, is not Rootly's scheme."""
+    body = json.dumps(ROOTLY_BODY).encode()
+    bare = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    for header in (f"v1={bare}", f"t=,v1={bare}"):
+        resp = site.test_client().post(f"/rootly/webhook/{USER}", data=body, headers={"X-Rootly-Signature": header})
+        assert resp.status_code == 401
+
+
+# --- Every source -------------------------------------------------------------------------
 
 def _valid_request(provider, body=None):
     """(raw body, headers) for a request the source accepts."""
-    payload = {"gcpmonitoring": GCP_BODY, "vercel": VERCEL_BODY, "railway": RAILWAY_BODY}[provider] \
+    payload = {"gcpmonitoring": GCP_BODY, "vercel": VERCEL_BODY, "railway": RAILWAY_BODY,
+               "rootly": ROOTLY_BODY}[provider] \
         if body is None else body
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     headers = {"Content-Type": "application/json"}
-    if provider == "gcpmonitoring":
-        headers.update(_basic(SECRET))
-    elif provider == "vercel":
-        headers.update(_signed(raw))
-    else:
-        headers["Authorization"] = f"Bearer {SECRET}"
+    headers.update(_credentials(provider, raw))
     return raw, headers
 
 
@@ -215,10 +282,12 @@ GCP_TEST_NOTIFICATION = {"version": "test", "incident": {
 
 
 @pytest.mark.parametrize("provider, body", [
-    ("gcpmonitoring", None), ("gcpmonitoring", GCP_TEST_NOTIFICATION), ("vercel", None), ("railway", None),
+    ("gcpmonitoring", None), ("gcpmonitoring", GCP_TEST_NOTIFICATION), ("vercel", None), ("railway", None), ("rootly", None),
     # Marked before the body is looked at: the platform proved it holds the secret.
     # Railway's "Test Webhook" sample is not documented, so nothing may depend on it.
-    ("gcpmonitoring", b"not json"), ("vercel", b"not json"), ("railway", b"not json"),
+    ("gcpmonitoring", b"not json"), ("vercel", b"not json"), ("railway", b"not json"), ("rootly", b"not json"),
+    # An event Aurora has no use for still shows that the webhook works.
+    ("rootly", {"event": {"id": "e", "type": "incident.updated"}, "data": {"id": "inc-1"}}),
 ])
 def test_a_request_with_the_right_secret_marks_the_source_verified(site, provider, body):
     raw, headers = _valid_request(provider, body)
@@ -230,8 +299,7 @@ def test_a_request_with_the_right_secret_marks_the_source_verified(site, provide
 @pytest.mark.parametrize("provider", SOURCES)
 def test_a_request_with_the_wrong_secret_marks_nothing(site, provider):
     raw, _ = _valid_request(provider)
-    wrong = {"gcpmonitoring": _basic("wrong"), "vercel": _signed(raw, secret="wrong"),
-             "railway": {"Authorization": "Bearer wrong"}}[provider]
+    wrong = _credentials(provider, raw, "wrong")
     for user, headers in ((USER, wrong), (USER, {}), (OTHER_USER, _valid_request(provider)[1])):
         resp = site.test_client().post(f"/{provider}/webhook/{user}", data=raw, headers=headers)
         assert resp.status_code == 401
@@ -351,6 +419,9 @@ def _good_request(provider):
     if provider == "vercel":
         body = json.dumps(VERCEL_BODY).encode()
         return {"data": body, "headers": _signed(body)}
+    if provider == "rootly":
+        body = json.dumps(ROOTLY_BODY).encode()
+        return {"data": body, "headers": _rootly_signed(body)}
     return {"json": {"type": "Deployment.crashed"}, "headers": {"Authorization": f"Bearer {SECRET}"}}
 
 
@@ -389,7 +460,7 @@ def test_an_unreadable_owner_asks_the_platform_to_retry(site, provider, monkeypa
     ("POST", "/gcpmonitoring/connect"), ("GET", "/gcpmonitoring/webhook-url"),
     ("POST", "/gcpmonitoring/webhook-secret/rotate"),
     ("POST", "/railway/connect"), ("GET", "/railway/webhook-url"), ("POST", "/railway/webhook-secret/rotate"),
-    ("POST", "/vercel/connect"),
+    ("POST", "/vercel/connect"), ("POST", "/rootly/connect"), ("DELETE", "/rootly/disconnect"),
     ("DELETE", "/gcpmonitoring/disconnect"), ("DELETE", "/railway/disconnect"), ("DELETE", "/vercel/disconnect"),
 ])
 def test_only_an_admin_can_set_up_a_source_take_it_down_or_see_its_secret(site, monkeypatch, method, path):

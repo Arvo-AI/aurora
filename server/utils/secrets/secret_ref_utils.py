@@ -80,6 +80,7 @@ SUPPORTED_SECRET_PROVIDERS: Set[str] = {
     "ocimonitoring",  # Oracle Cloud Monitoring webhook secret
     "vercel",    # Vercel webhook signing secret
     "railway",   # Railway webhook secret
+    "rootly",    # Rootly webhook signing secret
     "flyio",    # Fly.io connector tokens
     "oci",      # Oracle Cloud Infrastructure API signing key
     "kubeconfig", # Kubernetes kubeconfig uploads

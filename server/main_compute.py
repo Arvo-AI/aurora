@@ -284,6 +284,7 @@ _OPEN_PREFIXES = (
     "/ocimonitoring/webhook/",
     "/vercel/webhook/",
     "/railway/webhook/",
+    "/rootly/webhook/",
     "/ovh_api/ovh/oauth2/callback",
     "/azure/setup-script",
     "/azure/setup-script-ps1",
@@ -576,7 +577,7 @@ from routes.dynatrace import bp as dynatrace_bp  # noqa: F401
 import routes.dynatrace.tasks  # noqa: F401
 app.register_blueprint(dynatrace_bp, url_prefix="/dynatrace")
 
-# --- Webhook alert sources: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel, Railway ---
+# --- Webhook alert sources: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel, Railway, Rootly ---
 from routes.gcpmonitoring import bp as gcpmonitoring_bp  # noqa: F401
 app.register_blueprint(gcpmonitoring_bp, url_prefix="/gcpmonitoring")
 
@@ -588,6 +589,8 @@ app.register_blueprint(vercel_bp, url_prefix="/vercel")
 
 from routes.railway import bp as railway_bp  # noqa: F401
 app.register_blueprint(railway_bp, url_prefix="/railway")
+from routes.rootly import bp as rootly_bp  # noqa: F401
+app.register_blueprint(rootly_bp, url_prefix="/rootly")
 
 # --- BigPanda Integration Routes ---
 from routes.bigpanda import bp as bigpanda_bp  # noqa: F401

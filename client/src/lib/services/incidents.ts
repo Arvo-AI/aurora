@@ -8,7 +8,7 @@ import { apiGet, apiPost, apiRequest, type ApiError } from '@/lib/services/api-c
 // streaming thoughts, and copy-pasteable post-mortems
 // ============================================================================
 
-export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'railway' | 'chat' | 'monitor';
+export type AlertSource = 'netdata' | 'datadog' | 'grafana' | 'prometheus' | 'pagerduty' | 'splunk' | 'elastic' | 'dynatrace' | 'coroot' | 'bigpanda' | 'servicenow' | 'cloudwatch' | 'gcpmonitoring' | 'ocimonitoring' | 'vercel' | 'railway' | 'rootly' | 'chat' | 'monitor';
 
 export function getSourceIconSrc(source: string): string | null {
   // A person or one of Aurora's own monitors opened it: there is no provider to show.
@@ -19,7 +19,7 @@ export function getSourceIconSrc(source: string): string | null {
   return `/${source}.svg`;
 }
 
-const _WHITE_BG_ICONS = new Set(['bigpanda', 'cloudwatch', 'vercel', 'railway']);
+const _WHITE_BG_ICONS = new Set(['bigpanda', 'cloudwatch', 'vercel', 'railway', 'rootly']);
 
 export function getSourceIconBgColor(source: string): string {
   return `object-contain${_WHITE_BG_ICONS.has(source) ? ' bg-white rounded-sm p-0.5' : ''}`;

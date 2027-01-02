@@ -2,11 +2,11 @@
 sidebar_position: 7
 ---
 
-# Platform Alerts: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel, Railway
+# Platform Alerts: Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel, Railway, Rootly
 
 Aurora can take alerts straight from the platform your services run on, with no alerting tool in between. Each of these platforms sends its alerts to a webhook; Aurora opens an incident for each alert, folds related alerts into one incident, and starts a root cause analysis.
 
-Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, the Oracle Cloud connector for Oracle Cloud Monitoring, and an optional access token for Vercel and for Railway. In every case Aurora only reads.
+Receiving an alert and being able to look into it are two things, and each connector page shows both. The webhook only delivers alerts. To investigate one, Aurora reads from the platform: through the Google Cloud connector for Cloud Monitoring, the Oracle Cloud connector for Oracle Cloud Monitoring, and an optional access token for Vercel and for Railway. In every case Aurora only reads. Rootly manages incidents rather than running services, so there is nothing to read from it: Aurora investigates its incidents with your other connected tools.
 
 ## What Each Platform Does
 
@@ -16,6 +16,7 @@ Receiving an alert and being able to look into it are two things, and each conne
 | **Oracle Cloud Monitoring** | An alarm fires (`OK_TO_FIRING`), or an Events rule sends an event | An event whose type ends in `.information` | The alarm returns to OK (`FIRING_TO_OK`) or is reset (`RESET`). Events have no end: someone resolves them in Aurora |
 | **Vercel** | An alert triggers (`alerts.triggered`) | A deployment fails (`deployment.error`) | Someone resolves it in Aurora |
 | **Railway** | A deployment crashes or is killed for running out of memory; a monitor or volume alert triggers | A deployment fails to build or start; any event in a pull-request environment | A crashed deployment: the next successful deployment of the same service in the same environment. Monitor and volume alerts: Railway reports the alert resolved |
+| **Rootly** | An incident is created (`incident.created`) | | The incident is resolved, closed, cancelled or deleted in Rootly |
 
 Aurora resolves an incident only when the platform sends something that means the problem is over. Vercel sends no such event, so its incidents stay open until you resolve them in Aurora. Guessing would close incidents that are still happening.
 
@@ -33,6 +34,7 @@ A webhook URL alone is not a credential. Every request is checked before its bod
 | **Oracle Cloud Monitoring** | HTTP basic auth, with a password Aurora creates when you connect. Oracle Notifications takes it as part of the subscription URL and sends it only when challenged, so a request without credentials gets a `401` that asks for them, and Oracle repeats it with them |
 | **Vercel** | The `x-vercel-signature` header: an HMAC-SHA1 of the request body under the secret Vercel shows when you create the webhook. You paste that secret into Aurora |
 | **Railway** | Railway does not sign webhooks, so you add a custom header, `Authorization: Bearer <secret>`, with a secret Aurora creates when you connect |
+| **Rootly** | The `X-Rootly-Signature` header: an HMAC-SHA256 of its timestamp and the request body under the secret Rootly shows when you create the webhook. You paste that secret into Aurora |
 
 Secrets are stored in Vault. A delivery that is sent twice is acted on once. Bodies over 1 MiB are refused.
 
@@ -159,13 +161,32 @@ There is no tool that deploys, redeploys, restarts or changes a service, and non
 
 **Plan limits.** Railway keeps logs for 3 days on Free, 7 days on Trial and Hobby, 30 days on Pro and up to 90 days on Enterprise. Railway also limits API requests per hour by plan (100 on Free, 1,000 on Hobby, 10,000 on Pro); an investigation makes a handful.
 
+## Rootly
+
+1. In Aurora, open **Connectors > Rootly** and copy the endpoint URL.
+2. In Rootly, open **Settings > Webhooks** and choose **New Webhook**. Enter a name and paste the endpoint URL.
+3. Select `incident.created`, `incident.resolved`, `incident.cancelled` and `incident.deleted`, and `incident.closed` if it is listed. With no event selected, Rootly sends all of them; Aurora ignores the ones it does not use.
+4. Save the webhook. Rootly shows its signing secret once. Paste it into Aurora and choose **Save signing secret**. The page changes to **Connected** when the first event arrives; create an incident in Rootly to send one.
+
+**Mitigated is not resolved.** `incident.mitigated` leaves the incident open in Aurora, because the cause may still be there.
+
+**Reopening does not carry over.** Rootly sends no event of its own when an incident is reopened, so its incident in Aurora stays resolved.
+
+**Private incidents never open in Aurora.** Everyone in your Aurora organization can read its incidents, and a private Rootly incident is limited to the people it names. If an incident is made private after it opened in Aurora, what Aurora already has stays. When it ends, Aurora takes only its ID and times, to resolve it.
+
+**What is left out.** The fields that hold meeting links, email addresses and phone numbers are removed before Aurora stores an event. Text that people wrote, such as a title or a summary, is kept as written.
+
+**Not live, not investigated.** Test, example, backfilled and scheduled (maintenance) incidents open nothing. If an incident becomes one of these after it opened in Aurora, it still resolves when it ends. An incident that is already over when it is created opens nothing either.
+
+Aurora takes the incident as it was when it was created. Severity, services or a summary added in Rootly later do not reach Aurora. Rootly alerts (`alert.created`) open nothing: connect the tool that raises them.
+
 ## Replies in Slack
 
 For Google Cloud Monitoring and Vercel: if the platform's own Slack app posts the alert in a channel Aurora is in, Aurora replies under that post when the investigation finishes. Turn this off per platform on its connector page, or for all platforms in the Slack settings.
 
 ## Rotating a Secret
 
-For Google Cloud Monitoring, Oracle Cloud Monitoring and Railway, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. An Oracle subscription's URL cannot be edited: delete the subscription and create it again with the new URL. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret.
+For Google Cloud Monitoring, Oracle Cloud Monitoring and Railway, choose **Rotate secret** on the connector page. The old secret stops working immediately, so update it on the platform straight away: alerts are refused until you do. An Oracle subscription's URL cannot be edited: delete the subscription and create it again with the new URL. For Vercel, the secret is Vercel's; create a new webhook there and paste its secret. For Rootly, regenerate the secret on the webhook's edit form and paste the new one with **Replace signing secret**.
 
 ## Disconnecting
 
@@ -175,7 +196,7 @@ For Google Cloud Monitoring, Oracle Cloud Monitoring and Railway, choose **Rotat
 
 | Symptom | Likely cause |
 |---|---|
-| The platform reports `401` | Wrong or missing secret. For Vercel, the pasted secret belongs to a different webhook |
+| The platform reports `401` | Wrong or missing secret. For Vercel and Rootly, the pasted secret belongs to a different webhook |
 | The platform reports `503` | Aurora could not read its secret store or its queue. The platform retries, and a retried delivery is acted on once |
 | The platform reports `413` | The body is over 1 MiB, which is not an alert |
 | A Google Cloud test notification opens no incident | Expected: a test is not an incident |
@@ -190,3 +211,4 @@ For Google Cloud Monitoring, Oracle Cloud Monitoring and Railway, choose **Rotat
 | A Railway crash loop opens no incident | With the restart policy **On Failure** (Railway's default), Railway sends **Deployment Crashed** only once it stops restarting the service, after its retries. Check that the webhook includes that event. If a crashed deployment still sends nothing, a monitor on the service catches the same failure |
 | Railway stopped sending after a secret was rotated | Railway pauses a webhook for 24 hours after repeated failures. Update the header in Railway; deliveries resume when the pause ends |
 | A Railway build failure opens no incident | Expected: only a crash of a running deployment does |
+| A Rootly incident did not open | It is private, or a test, example, backfilled or scheduled incident, or the webhook does not send `incident.created` |

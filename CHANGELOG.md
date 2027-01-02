@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing that deploys or changes a service, and nothing that reads
   variables. A monitor's checks can call these tools too, except the logs
   one. See `website/docs/integrations/platform-alerts.md`.
+- Rootly connector. Aurora receives Rootly incidents through a signed webhook,
+  opens and investigates an incident for each one created, unless it is folded
+  into an existing Aurora incident, and resolves it when it is resolved, closed,
+  cancelled or deleted in Rootly and no other alert linked to it is still open.
+  As for the other platform sources, only admins can connect it, and alerts
+  are investigated as the admin who connected it.
+  A mitigated incident stays open. Private incidents never open in Aurora, and
+  test, example, backfilled and scheduled incidents are ignored. See
+  `website/docs/integrations/platform-alerts.md`.
 
 ### Changed
 - Google Cloud Monitoring, Oracle Cloud Monitoring, Vercel and Railway alerts
