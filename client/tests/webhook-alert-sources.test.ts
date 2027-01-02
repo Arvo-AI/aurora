@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectionPhase, copyFields, investigates, WEBHOOK_ALERT_SOURCES } from '../src/lib/webhook-alert-sources';
 
-const { gcpmonitoring, ocimonitoring, vercel, railway } = WEBHOOK_ALERT_SOURCES;
+const { gcpmonitoring, ocimonitoring, vercel, railway, rootly } = WEBHOOK_ALERT_SOURCES;
 
 test('Google Cloud Monitoring shows the basic-auth user name and password', () => {
   const fields = copyFields(gcpmonitoring, {
@@ -40,6 +40,13 @@ test('Oracle Cloud Monitoring shows one URL with the password in it, as a secret
 test('Vercel shows only the URL: its secret is never sent back', () => {
   const fields = copyFields(vercel, { webhookUrl: 'https://api.example.test/vercel/webhook/u1' });
   assert.deepEqual(fields.map((f) => f.label), ['Endpoint URL']);
+});
+
+test('Rootly shows only the URL, and offers no access to Rootly itself', () => {
+  const fields = copyFields(rootly, { webhookUrl: 'https://api.example.test/rootly/webhook/u1' });
+  assert.deepEqual(fields.map((f) => f.label), ['Endpoint URL']);
+  assert.equal(rootly.secret, 'pasted');
+  assert.equal(investigates(rootly), false);
 });
 
 test('every source says when its incidents are resolved', () => {

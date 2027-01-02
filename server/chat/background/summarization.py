@@ -88,6 +88,11 @@ _WEBHOOK_SOURCE_DETAILS = {
         ("Event", "eventType"), ("Project", "projectName"), ("Environment", "environment"),
         ("Deployment", "deploymentId"),
     ),
+    "rootly": (
+        ("Incident number", "incidentNumber"), ("Summary", "summary"), ("Severity", "severityName"),
+        ("Services", "services"), ("Functionalities", "functionalities"), ("Environments", "environments"),
+        ("Incident types", "incidentTypes"), ("Teams", "teams"), ("Incident URL", "incidentUrl"),
+    ),
 }
 
 

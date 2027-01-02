@@ -947,6 +947,6 @@ def test_the_shared_routes_leave_these_sources_to_the_organization():
     """A member who moves does not take one along, and the generic disconnect route refuses them."""
     from routes import account_management, org_routes
 
-    sources = {"gcpmonitoring", "ocimonitoring", "vercel", "railway"}
+    sources = {"gcpmonitoring", "ocimonitoring", "vercel", "railway", "rootly"}
     assert sources <= set(org_routes._ORG_OWNED_PROVIDERS)
     assert sources <= account_management.OWN_DISCONNECT_ONLY

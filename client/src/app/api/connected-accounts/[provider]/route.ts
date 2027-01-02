@@ -23,6 +23,7 @@ const DELETE_DISCONNECT_PROVIDERS = new Set([
   'rabbitmq',
   'railway',
   'redis',
+  'rootly',
   'sentry',
   'servicenow',
   'sharepoint',

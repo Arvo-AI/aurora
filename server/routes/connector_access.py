@@ -39,6 +39,7 @@ _NAMES = {
     "ocimonitoring": "Oracle Cloud Monitoring",
     "vercel": "Vercel",
     "railway": "Railway",
+    "rootly": "Rootly",
     "newrelic": "New Relic",
     "sentry": "Sentry",
     "pagerduty": "PagerDuty",
