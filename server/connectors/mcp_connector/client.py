@@ -9,6 +9,7 @@ execution.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from mcp import ClientSession
@@ -302,9 +303,10 @@ async def probe(
 def flatten_content(result: Any) -> str:
     """Flatten an MCP CallToolResult into text for the LLM."""
     parts: List[str] = []
+    placeholders: List[str] = []
     for item in getattr(result, "content", None) or []:
         text = getattr(item, "text", None)
-        if text:
+        if text is not None:
             parts.append(text)
             continue
         resource = getattr(item, "resource", None)
@@ -312,10 +314,15 @@ def flatten_content(result: Any) -> str:
         if res_text:
             parts.append(res_text)
         elif resource is not None and getattr(resource, "blob", None):
-            parts.append("[binary content omitted]")
+            placeholders.append("[binary content omitted]")
         else:
-            parts.append(str(item))
+            placeholders.append(str(item))
     joined = "\n".join(p for p in parts if p)
+    structured = getattr(result, "structuredContent", None)
+    if not joined and structured is not None:
+        joined = json.dumps(structured)
+    if not joined:
+        joined = "\n".join(p for p in placeholders if p)
     if getattr(result, "isError", False):
         return f"Tool reported an error: {joined or 'no detail provided'}"
     return joined or "(tool returned no content)"
