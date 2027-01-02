@@ -257,6 +257,7 @@ def site(monkeypatch):
     seen = {"alerts": [], "confirmations": [], "marked": [], "rejected": []}
     monkeypatch.setattr(connection, "stored",
                         lambda user_id, source: {"webhook_secret": SECRET} if user_id == USER else None)
+    monkeypatch.setattr(connection, "owner", lambda user_id, source: user_id)
     monkeypatch.setattr(connection, "mark_verified", lambda user_id, source, secret: seen["marked"].append(user_id))
     monkeypatch.setattr(connection, "note_rejected", lambda user_id, source: seen["rejected"].append(user_id))
     monkeypatch.setattr(module, "process_ocimonitoring_alert", SimpleNamespace(

@@ -36,7 +36,7 @@ def status(user_id):
 
 
 @vercel_bp.route("/connect", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def connect(user_id):
     """Store the signing secret Vercel showed when the webhook was created."""
     data = request.get_json(silent=True)
@@ -63,7 +63,7 @@ def remove_access_token(user_id):
 
 
 @vercel_bp.route("/disconnect", methods=["POST", "DELETE"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # setting it up is an admin's, and so is taking it down
 def disconnect(user_id):
     body, code = connection.disconnect(user_id, SOURCE)
     return jsonify(body), code
@@ -102,9 +102,14 @@ def webhook(user_id: str):
     payload = connection.json_object(raw)
     if payload is None:
         return jsonify({"error": "Invalid or missing JSON payload"}), 400
+    try:
+        # The member who connected the source, not whoever the URL names.
+        investigated_as = connection.owner(user_id, SOURCE)
+    except connection.StoreUnavailable:
+        return jsonify(connection.unavailable(SOURCE)[0]), 503
 
     try:
-        process_vercel_event.delay(payload, user_id=user_id)
+        process_vercel_event.delay(payload, user_id=investigated_as)
     except Exception:
         logger.exception("[VERCEL] Failed to enqueue an event")
         return jsonify({"error": "could not enqueue webhook for processing"}), 503

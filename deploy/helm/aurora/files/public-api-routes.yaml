@@ -56,3 +56,4 @@ callbackPrefix:
   - /gcpmonitoring/webhook
   - /ocimonitoring/webhook
   - /vercel/webhook
+  - /railway/webhook

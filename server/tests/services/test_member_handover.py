@@ -348,8 +348,8 @@ def test_what_an_admin_took_over_stays_when_they_join_another_organization(org, 
     assert _rows(org_id, first, "kubectl_agent_tokens", "token") == [(token, first)]
     with db_pool.get_admin_connection() as conn, conn.cursor() as cur:
         set_rls_context(cur, conn, first, org_id=org_id)
-        cur.execute("INSERT INTO user_tokens (user_id, org_id, provider) VALUES (%s, %s, 'aurora_ssh_k1'), (%s, %s, 'datadog') "
-                    "RETURNING id", (first, org_id, first, org_id))
+        cur.execute("INSERT INTO user_tokens (user_id, org_id, provider) VALUES (%s, %s, 'aurora_ssh_k1'), (%s, %s, 'datadog'), "
+                    "(%s, %s, 'railway') RETURNING id", (first, org_id) * 3)
         cur.execute("UPDATE user_manual_vms SET ssh_key_id = %s WHERE org_id = %s", (cur.fetchone()[0], org_id))
         cur.execute("INSERT INTO rca_notification_emails (user_id, org_id, email, is_verified) VALUES (%s, %s, %s, TRUE)",
                     (first, org_id, f"{first}@example.com"))
@@ -368,8 +368,9 @@ def test_what_an_admin_took_over_stays_when_they_join_another_organization(org, 
 
     assert _rows(org_id, second, "user_manual_vms", "ip_address") == [("10.0.0.5", second)]
     assert _rows(org_id, second, "kubectl_agent_tokens", "token") == [(token, second)]
-    # The key the server connects with went along; the leaver's other credentials did not.
-    assert _rows(org_id, second, "user_tokens", "provider") == [("aurora_ssh_k1", second)]
+    # The key the server connects with and the organization's alert source stayed; the leaver's
+    # other credentials did not.
+    assert _rows(org_id, second, "user_tokens", "provider") == [("aurora_ssh_k1", second), ("railway", second)]
     assert _rows(org_id, second, "artifacts", "title") == [("Runbook", second)]
     assert _rows(org_id, second, "artifact_versions", "version_number") == [(1, second)]
     # A member's report address stays on, the leaver's own goes, and one nobody vouches for is off.

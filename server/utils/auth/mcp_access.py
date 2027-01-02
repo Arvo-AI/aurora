@@ -38,7 +38,7 @@ _PATH_CONNECTORS = {
         "elastic", "github", "gitlab", "grafana", "incidentio", "jenkins", "jira",
         "netdata", "newrelic", "notion", "opsgenie", "pagerduty", "rabbitmq", "redis",
         "sentry", "servicenow", "sharepoint", "spinnaker", "splunk", "sqlserver", "thousandeyes",
-        "bigpanda", "gcpmonitoring", "ocimonitoring", "vercel",
+        "bigpanda", "gcpmonitoring", "ocimonitoring", "vercel", "railway",
         "slack", "teams", "aws", "azure", "cloudflare",
     )
 }

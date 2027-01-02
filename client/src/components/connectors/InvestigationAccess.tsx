@@ -21,22 +21,27 @@ import { useToast } from "@/hooks/use-toast";
 import { commandPolicyService } from "@/lib/services/command-policies";
 import type { InvestigationState, webhookAlertSourceService } from "@/lib/services/webhook-alert-source";
 import { getUserFriendlyError } from "@/lib/utils";
-import type { ConnectionPhase, InvestigatedSource } from "@/lib/webhook-alert-sources";
+import type { AccessTokenGuide, ConnectionPhase, InvestigatedSource } from "@/lib/webhook-alert-sources";
 
 type Service = ReturnType<typeof webhookAlertSourceService>;
 
-const TOKENS_URL = "https://vercel.com/account/tokens";
 const CARD_ID = "investigation-access";
 // "Keep the current token" goes back to the button that opened the form.
 const REPLACE_ID = "investigation-access-replace";
-// The same rule the command policy templates carry. An organization whose
-// allow list was set up before Vercel existed does not have it.
-const READ_RULE = {
-  mode: "allow" as const,
-  pattern: String.raw`^(vercel|vc)\s+(logs|metrics|list|ls|inspect|alerts)\b`,
-  description: "Vercel read-only operations",
-  priority: 138,
-};
+
+// What the saved token reaches, as a clause: " for the team acme".
+function reach(state: InvestigationState): string {
+  if (state.team) return ` for the team ${state.team}`;
+  if (state.project) {
+    const environment = state.environment ? `, environment ${state.environment}` : "";
+    return ` for the project ${state.project}${environment}`;
+  }
+  if (state.workspaces?.length) {
+    const noun = state.workspaces.length > 1 ? "workspaces" : "workspace";
+    return ` for the ${noun} ${state.workspaces.join(", ")}`;
+  }
+  return "";
+}
 
 // A dialog opened from state, not from a trigger, gives focus back to nobody.
 // This returns it to the control that opened the dialog, or to *fallbackId*
@@ -93,8 +98,9 @@ function ConnectorAccess({ source, state }: Readonly<{ source: InvestigatedSourc
   );
 }
 
-function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }: Readonly<{
+function TokenForm({ source, guide, service, savedTeam, replacing, onSaved, onCancel }: Readonly<{
   source: InvestigatedSource;
+  guide: AccessTokenGuide;
   service: Service;
   savedTeam: string;
   replacing: boolean;
@@ -108,7 +114,7 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
   const [error, setError] = useState<string | null>(null);
   const errorBox = useRef<HTMLParagraphElement>(null);
   // The answer can land below the fold, where nothing would seem to have happened.
-  // The button is disabled while Vercel is asked, which drops focus: put it on
+  // The button is disabled while the platform is asked, which drops focus: put it on
   // the field the answer is about.
   useEffect(() => {
     if (!error) return;
@@ -141,26 +147,21 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
   return (
     <form className="space-y-4" onSubmit={(event) => void save(event)}>
       <NotReady>
-        <span className="font-medium">Vercel tokens are not read-only:</span> this token can change anything in
-        its scope. Aurora runs only read commands with it, so keep its scope to one team or project.
+        <span className="font-medium">{source.name} tokens are not read-only:</span> {guide.warning}
       </NotReady>
       <ol className="list-decimal list-inside space-y-2 text-sm">
-        <li>
-          In Vercel, open{" "}
-          <a href={TOKENS_URL} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1">
-            Account Settings, then Tokens <ExternalLink className="h-3 w-3" />
-          </a>
-          , and create a token.
-        </li>
-        <li>
-          Under Scope, choose the team these alerts come from, or one project in it.{" "}
-          <span className="font-medium">Do not choose Full Account.</span>
-        </li>
-        <li>
-          Choose an expiration you are comfortable with. When the token expires, investigations go back to
-          the alert alone until you save a new one.
-        </li>
-        <li>Copy the token (Vercel shows it once), paste it below and enter the team.</li>
+        {guide.steps.map((step) => (
+          <li key={step.text}>
+            {step.text}
+            {step.link && (
+              <a href={step.link.href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1">
+                {step.link.label} <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+            {step.after}
+            {step.strong && <span className="font-medium">{step.strong}</span>}
+          </li>
+        ))}
       </ol>
       <div className="space-y-2">
         <Label htmlFor={`${source.id}-access-token`}>Access token</Label>
@@ -168,7 +169,7 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
           id={`${source.id}-access-token`}
           type="password"
           autoComplete="off"
-          placeholder="Paste the token Vercel showed"
+          placeholder={`Paste the token ${source.name} showed`}
           // Opened on request: the field is what was asked for.
           autoFocus={replacing}
           aria-invalid={error ? true : undefined}
@@ -180,27 +181,25 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
           onChange={(e) => edit(setToken, e.target.value)}
         />
       </div>
-      <div className="space-y-2">
-        <Label htmlFor={`${source.id}-team`}>Team slug or ID</Label>
-        <Input
-          id={`${source.id}-team`}
-          autoComplete="off"
-          placeholder="my-team"
-          aria-describedby={`${source.id}-team-hint`}
-          value={team}
-          readOnly={busy}
-          aria-busy={busy}
-          className={busy ? "opacity-60" : undefined}
-          onChange={(e) => edit(setTeam, e.target.value)}
-        />
-        <p id={`${source.id}-team-hint`} className="text-xs text-muted-foreground">
-          The slug is the last part of the team&apos;s URL, vercel.com/<span className="font-medium">my-team</span>;
-          the ID starts with team_ and is in the team&apos;s Settings, under General. Pasting the team&apos;s URL
-          works too. Leave it empty only for a Full Account token (not recommended).
-        </p>
-      </div>
+      {guide.scopeField && (
+        <div className="space-y-2">
+          <Label htmlFor={`${source.id}-team`}>{guide.scopeField.label}</Label>
+          <Input
+            id={`${source.id}-team`}
+            autoComplete="off"
+            placeholder={guide.scopeField.placeholder}
+            aria-describedby={`${source.id}-team-hint`}
+            value={team}
+            readOnly={busy}
+            aria-busy={busy}
+            className={busy ? "opacity-60" : undefined}
+            onChange={(e) => edit(setTeam, e.target.value)}
+          />
+          <p id={`${source.id}-team-hint`} className="text-xs text-muted-foreground">{guide.scopeField.hint}</p>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">
-        Aurora checks the token with Vercel before saving it, stores it encrypted and never shows it again.
+        Aurora checks the token with {source.name} before saving it, stores it encrypted and never shows it again.
         {replacing && " The saved token stays in use until a new one is accepted."}
       </p>
       {error && (
@@ -211,7 +210,7 @@ function TokenForm({ source, service, savedTeam, replacing, onSaved, onCancel }:
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !token.trim()}>
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {busy ? "Checking with Vercel" : "Check and save token"}
+          {busy ? `Checking with ${source.name}` : "Check and save token"}
         </Button>
         {replacing && (
           <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
@@ -236,6 +235,9 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
   const saved = state.ready || Boolean(state.blockedByPolicy);
   const focus = useReturnFocus(CARD_ID);
   const backToCard = () => setTimeout(() => document.getElementById(CARD_ID)?.focus(), 0);
+  const guide = source.investigation.token;
+  if (!guide) return null;
+  const readRule = guide.readRule;
 
   const run = async (action: () => Promise<void>, failure: string, hint = "") => {
     setBusy(true);
@@ -249,14 +251,16 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
   };
 
   const allow = () => run(async () => {
-    await commandPolicyService.createPolicy(READ_RULE);
+    if (!readRule) return;
+    const rule = { mode: "allow" as const, ...readRule };
+    await commandPolicyService.createPolicy(rule);
     const next = await service.getStatus();
     if (next?.investigation) onChange(next.investigation);
     // The button that was pressed is gone once the rule exists.
     backToCard();
     toast({
       title: "Allow rule added",
-      description: `"${READ_RULE.description}" is now on your organization's allow list. Remove it in Settings, Security.`,
+      description: `"${rule.description}" is now on your organization's allow list. Remove it in Settings, Security.`,
     });
   }, "Could not add the allow rule", " Changing the command policy needs an admin.");
 
@@ -269,6 +273,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
     return (
       <TokenForm
         source={source}
+        guide={guide}
         service={service}
         savedTeam={state.team ?? ""}
         replacing={replacing}
@@ -281,18 +286,18 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
     <div className="space-y-4">
       {state.ready ? (
         <Ready>
-          An access token is saved{state.team ? ` for the team ${state.team}` : ""}, so an investigation reads{" "}
-          {source.investigation.reads}. If the token expires or is revoked in {source.name}, the report says
-          that {source.name} could not be checked.
+          An access token is saved{reach(state)}, so an investigation reads {source.investigation.reads}.
+          {state.kind === "project" && " Alerts from other projects are investigated without it."}
+          {" "}If {source.name} stops accepting the token, the report says that {source.name} could not be checked.
         </Ready>
       ) : (
         <NotReady>
           <span className="font-medium">
-            The token is saved{state.team ? ` for the team ${state.team}` : ""}. One more step:
+            The token is saved{reach(state)}. One more step:
           </span>{" "}
           your organization lets Aurora
-          run only the commands on its allow list, and the {source.name} read commands (logs, metrics, list,
-          inspect, alerts) are not on it yet. Adding them puts one rule on the allow list for the whole
+          run only the commands on its allow list, and the {source.name} read commands ({guide.readCommands})
+          are not on it yet. Adding them puts one rule on the allow list for the whole
           organization, and needs an admin. It can be removed in{" "}
           <Link href="/settings?tab=security" className="font-medium text-blue-600 hover:underline">
             Settings, Security, Command Policies
@@ -301,7 +306,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
         </NotReady>
       )}
       <div className="flex flex-wrap gap-2">
-        {state.blockedByPolicy && (
+        {state.blockedByPolicy && readRule && (
           <Button onClick={() => void allow()} disabled={busy} className="h-auto min-h-9 whitespace-normal text-left">
             Add {source.name} read commands to the allow list
           </Button>
@@ -318,7 +323,7 @@ function TokenAccess({ source, state, service, onChange }: Readonly<{
           <AlertDialogHeader>
             <AlertDialogTitle>Remove the access token?</AlertDialogTitle>
             <AlertDialogDescription>
-              Investigations go back to the alert and your other connected tools. {source.name} alerts are not
+              Investigations go back to the alert and the other tools connected to Aurora. {source.name} alerts are not
               affected. To undo this you need a new token from {source.name}: Aurora cannot show the saved one.
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -62,14 +62,14 @@ def status(user_id):
 
 
 @ocimonitoring_bp.route("/connect", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def connect(user_id):
     body, code = connection.connect(user_id, SOURCE)
     return jsonify(body), code
 
 
 @ocimonitoring_bp.route("/disconnect", methods=["POST", "DELETE"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # setting it up is an admin's, and so is taking it down
 def disconnect(user_id):
     body, code = connection.disconnect(user_id, SOURCE)
     return jsonify(body), code
@@ -82,7 +82,7 @@ def subscription_url(webhook_url: str, secret: str) -> str:
 
 
 @ocimonitoring_bp.route("/webhook-url", methods=["GET"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def get_webhook_url(user_id):
     """The subscription URL, which carries the basic-auth password.
 
@@ -104,7 +104,7 @@ def get_webhook_url(user_id):
 
 
 @ocimonitoring_bp.route("/webhook-secret/rotate", methods=["POST"])
-@require_permission("connectors", "write")
+@require_permission("admin", "access")  # whoever holds the secret posts alerts investigated as the owner
 def rotate_webhook_secret(user_id):
     body, code = connection.rotate(user_id, SOURCE)
     return jsonify(body), code
@@ -140,12 +140,14 @@ def webhook(user_id: str):
     payload = connection.json_object(raw)
     if payload is None:
         return jsonify({"error": "Invalid or missing JSON payload"}), 400
-
     try:
         if request.headers.get("X-OCI-NS-MessageType") == _CONFIRMATION or "ConfirmationURL" in payload:
             confirm_subscription.delay(payload.get("ConfirmationURL"))
         else:
-            process_ocimonitoring_alert.delay(payload, user_id=user_id)
+            # The member who connected the source, not whoever the URL names.
+            process_ocimonitoring_alert.delay(payload, user_id=connection.owner(user_id, SOURCE))
+    except connection.StoreUnavailable:
+        return jsonify(connection.unavailable(SOURCE)[0]), 503
     except Exception:
         # 503 so Notifications retries the delivery; the delivery key makes that safe.
         logger.exception("[OCIMONITORING] Failed to enqueue a delivery")

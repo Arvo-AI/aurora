@@ -1,6 +1,6 @@
 """One pipeline for alerts that arrive by webhook from a platform's own alerting.
 
-Google Cloud Monitoring and Vercel each send a different payload and
+Google Cloud Monitoring, Vercel and Railway each send a different payload and
 then need the same thing done with it: store the delivery once, fold the alert
 into an incident that is already open for the same problem or open a new one,
 start the investigation, and close the incident when the platform says the
@@ -108,6 +108,9 @@ class AlertEvent:
     closed_at: Optional[datetime] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
     payload: Dict[str, Any] = field(default_factory=dict)
+    # False when nothing in the alert says what failed (a Railway deployment
+    # that names no service): folding it into another incident would be a guess.
+    correlate: bool = True
 
 
 def _naive_utc(moment: Optional[datetime]) -> Optional[datetime]:
@@ -406,19 +409,20 @@ def _apply(cursor, user_id: str, org_id: str, event: AlertEvent, metadata: Dict[
         unstarted = _unstarted_incident(cursor, org_id, event) if event.state == STATE_OPEN else None
         return DUPLICATE, [unstarted] if unstarted else []
     if event.state == STATE_CLOSED:
-        # An incident can hold alerts with different external ids. Two closes
-        # applied at once would each still see the other's alert as open and
-        # leave the incident open for good, so closes of one source run one at
-        # a time; the statement below then sees every close committed before it.
+        # An incident can hold alerts with different external ids, from any
+        # source. Two closes applied at once would each still see the other's
+        # alert as open and leave the incident open for good, so an org's
+        # closes run one at a time; the statement below then sees every close
+        # committed before it.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                       (f"{org_id}:{event.source}:closing",))
+                       (f"{org_id}:alert-closing",))
         resolved = _resolve_incidents(cursor, user_id, org_id, event, event_id)
         return (RESOLVED if resolved else NOTHING_TO_RESOLVE), resolved
     if event.state != STATE_OPEN:
         return STORED, []
     if _closed_before_it_opened(cursor, org_id, event):
         return ALREADY_CLOSED, []
-    if _correlated(cursor, user_id, org_id, event, event_id, metadata):
+    if event.correlate and _correlated(cursor, user_id, org_id, event, event_id, metadata):
         return CORRELATED, []
     incident_id = _open_incident(cursor, user_id, org_id, event, event_id, metadata, received_at)
     return (OPENED, [incident_id]) if incident_id else (STORED, [])
