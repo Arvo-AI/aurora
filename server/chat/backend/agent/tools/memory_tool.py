@@ -19,7 +19,7 @@ from functools import wraps
 
 from pydantic import BaseModel, Field
 
-from services.memory import MEMORY_CATEGORIES, ALL_CATEGORIES, PROTECTED_ENTRIES
+from services.memory import MEMORY_CATEGORIES, ALL_CATEGORIES, PROTECTED_ENTRIES, SYSTEM_CATEGORY
 from services.memory import personal
 from services.memory.personal import PERSONAL_CATEGORY
 from services.artifacts.store import create_version
@@ -64,6 +64,19 @@ def _memory_connection(user_id: str, operation: str):
             yield cursor, conn, org_id
 
 
+# The tools here that change memory (_reject_edit guards each).
+WRITE_TOOLS = frozenset({"write_memory", "append_to_memory", "edit_memory", "rename_memory", "delete_memory"})
+
+
+def offered_tools(user_id: str | None, tools: list) -> list:
+    """*tools*, less those that change memory in a run nobody's role stands behind: each call would be refused."""
+    from utils.auth.connector_access import role_account
+
+    if not user_id or role_account(user_id):
+        return tools
+    return [tool for tool in tools if tool.name not in WRITE_TOOLS]
+
+
 def _validate_category(category: str, allow_empty: bool = False) -> str | None:
     """Validate category, return error JSON string if invalid, None if OK."""
     if allow_empty and not category:
@@ -82,6 +95,14 @@ def _validate_title(title: str) -> str | None:
     if len(title.strip()) > _MAX_TITLE:
         return json.dumps({"error": "Title exceeds maximum length (500 chars)."})
     return None
+
+
+def _validate_not_study(category: str, *titles: str) -> str | None:
+    """Block a change to a monitor's study, or an entry that would take its place, outside that monitor's study run."""
+    from services.actions.monitor_study import study_refusal
+
+    refusal = study_refusal(*titles) if category == SYSTEM_CATEGORY else ""
+    return json.dumps({"error": refusal}) if refusal else None
 
 
 def _reject_edit(user_id: str | None) -> str | None:
@@ -294,6 +315,8 @@ def write_memory(
         return err
     if err := _validate_title(title):
         return err
+    if err := _validate_not_study(category, title):
+        return err
     if not content or not content.strip():
         return json.dumps({"error": "content cannot be empty."})
     if len(content) > _AGENT_WRITE_LIMIT:
@@ -401,6 +424,8 @@ def append_to_memory(
     if err := _validate_category(category):
         return err
     if err := _validate_title(title):
+        return err
+    if err := _validate_not_study(category, title):
         return err
     if not content or not content.strip():
         return json.dumps({"error": "content cannot be empty."})
@@ -515,6 +540,8 @@ def edit_memory(
     if err := _validate_category(category):
         return err
     if err := _validate_title(title):
+        return err
+    if err := _validate_not_study(category, title):
         return err
     if not old_text:
         return json.dumps({"error": "old_text is required (the text to find and replace)."})
@@ -759,6 +786,8 @@ def rename_memory(
         return err
     if err := _validate_title(title):
         return err
+    if err := _validate_not_study(category, title, new_title):
+        return err
     if new_title and (err := _validate_title(new_title)):
         return err
     if not new_title and not new_description:
@@ -834,6 +863,8 @@ def delete_memory(
     if err := _validate_category(category):
         return err
     if err := _validate_title(title):
+        return err
+    if err := _validate_not_study(category, title):
         return err
     if err := _validate_not_protected(category, title, "deleted"):
         return err

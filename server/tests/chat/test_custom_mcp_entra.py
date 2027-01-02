@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -104,13 +105,43 @@ def agent(monkeypatch):
     return control
 
 
-def test_a_chat_message_run_in_the_background_is_a_person_started_run(agent):
+def test_a_chat_message_run_in_the_background_is_a_person_started_run(agent, monkeypatch):
     agent.trigger = "chat_messages_route"
     assert cmt._person_started(is_background=True)
     agent.trigger = "grafana"
     assert not cmt._person_started(is_background=True)
     agent.trigger = None
     assert not cmt._person_started(is_background=True)
+    # The investigation a monitor Aurora made opens.
+    agent.trigger = "chat"
+    assert cmt._person_started(is_background=True)
+    monkeypatch.setattr(cmt, "nobody_is_behind", lambda: True)
+    assert not cmt._person_started(is_background=True)
+
+
+def test_a_run_of_aurora_s_that_a_person_is_behind_uses_that_person_s_link_and_never_the_app_s(agent, monkeypatch):
+    whose, app = [], []
+    monkeypatch.setattr(cmt.user_tokens, "as_user", lambda user_id, server: whose.append(user_id) or _listed(server))
+    monkeypatch.setattr(cmt.user_tokens, "as_app", lambda user_id, server: app.append(user_id) or _listed(server))
+    agent.trigger = "auto_monitors"
+    monkeypatch.setattr(cmt, "pinned_asker", lambda: "editor")
+    cmt._servers(USER, is_background=True, only="docs")
+    # A run nobody is behind keeps the app's token.
+    monkeypatch.setattr(cmt, "pinned_asker", lambda: "")
+    cmt._servers(USER, is_background=True, only="docs")
+    assert (whose, app) == (["editor"], [USER])
+
+
+def test_the_hint_to_link_a_server_is_about_the_person_the_run_is_for(agent, monkeypatch):
+    whose = []
+    monkeypatch.setattr(cmt.user_tokens, "as_user", lambda user_id, server: None)
+    monkeypatch.setattr(cmt.user_tokens, "link_status",
+                        lambda user_id, server: whose.append(user_id) or cmt.LinkStatus.NOT_LINKED, raising=False)
+    agent.trigger = "auto_monitors"
+    monkeypatch.setattr(cmt, "pinned_asker", lambda: "editor")
+    listed = json.loads(cmt._list_tools(USER, is_background=True, is_pr_review=False, mode="ask"))
+    assert listed["not_connected"] == ["docs", "wiki"]
+    assert set(whose) == {"editor"}
 
 
 def test_a_call_to_one_server_resolves_only_that_server(agent):

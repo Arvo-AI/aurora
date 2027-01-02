@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useUser } from "@/hooks/useAuthHooks";
 import { canWrite as checkCanWrite, isAdmin as checkIsAdmin } from "@/lib/roles";
 import { useCanEditMemory } from "@/hooks/useCanEditMemory";
+import { useAutoMonitorsEnabled } from "@/hooks/useDetectionEnabled";
 import { DisconnectConfirmDialog } from "@/components/ui/disconnect-confirm-dialog";
 import { queryClient, jsonFetcher } from "@/lib/query";
 import { apiErrorMessage } from "@/lib/services/api-client";
@@ -86,6 +87,7 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [showDisconnectDialog, setShowDisconnectDialog] = useState(false);
 
+  const autoMonitorsEnabled = useAutoMonitorsEnabled();
   const [preferences, setPreferences] = useState<Record<PreferenceKey, boolean>>(
     () => ({ ...config.defaultPreferences }),
   );
@@ -684,7 +686,8 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
   // A monitor's "found a problem" post goes to the card channel too.
   const anyCardEventEnabled = notificationGroups.some(
     (g) => modeFromBooleans(preferences[g.startKey], preferences[g.endKey]) !== "never",
-  ) || (config.id === "slack" && preferences.slack_monitor_found_notifications);
+  ) || (config.id === "slack" && (preferences.slack_monitor_found_notifications
+    || (autoMonitorsEnabled && preferences.slack_auto_monitor_notifications)));
   const activateQ = activateQuery.trim().toLowerCase();
   const activateMatches = activateQ
     ? inactiveChannels.filter((c) => (c.channel_name || c.channel_id).toLowerCase().includes(activateQ))
@@ -937,6 +940,23 @@ export function ChatPlatformManagePage({ config }: { config: ChatPlatformManageC
                   onCheckedChange={(enabled) =>
                     saveSlackSwitch("slack_monitor_found_notifications", enabled, "Couldn't save the monitor setting")}
                   disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_monitor_found_notifications || !canWrite}
+                />
+              </div>
+            )}
+            {config.id === "slack" && autoMonitorsEnabled && (
+              <div className="flex items-center justify-between gap-4 p-4 border rounded-lg">
+                <div>
+                  <h4 className="font-medium text-sm">Posts about monitors Aurora sets up by itself</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Post in the card channel when Aurora cannot read an account, and ask before deleting a monitor whose service is gone. The monitors Aurora makes show on the Monitoring page. Off: Aurora still makes them, posts nothing and never asks, so the monitor of a service that is gone stays until someone deletes it.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Posts about monitors Aurora sets up by itself"
+                  checked={preferences.slack_auto_monitor_notifications}
+                  onCheckedChange={(enabled) =>
+                    saveSlackSwitch("slack_auto_monitor_notifications", enabled, "Couldn't save the automatic monitors setting")}
+                  disabled={!prefsLoaded || isLoadingPrefs || savingPrefs.slack_auto_monitor_notifications || !canWrite}
                 />
               </div>
             )}

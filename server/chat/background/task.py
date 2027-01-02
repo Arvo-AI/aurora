@@ -350,7 +350,10 @@ _RCA_SOURCES = {'cloudwatch', 'sentry', 'grafana', 'datadog', 'netdata', 'splunk
                 'monitor_question',
                 # The writer of a monitor's checks: the connected integrations' skills,
                 # to find and run the commands it saves (services/actions/monitor_checks.py).
-                'monitor_checks'}
+                'monitor_checks',
+                # The run that makes monitors after discovery: the connected integrations' skills,
+                # to see what runs and what already has an alert (services/actions/auto_monitors.py).
+                'auto_monitors'}
 
 def _monitor_model_for_run() -> str:
     """Model for a monitor Action run: MONITOR_MODEL, else Haiku where the provider mode has it."""
@@ -1405,7 +1408,7 @@ _JIRA_TOOL_NAMES = frozenset(('jira_add_comment', 'jira_create_issue'))
 
 # A look for the Monitoring page is given an investigation's context to read
 # with. It is not an incident's investigation, so it has no findings to file.
-_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question', 'monitor_checks'})
+_MONITORING_SOURCES = frozenset({'monitor_request', 'monitor_question', 'monitor_checks', 'auto_monitors'})
 
 
 def _should_file_in_jira(rca_context: Optional[Dict[str, Any]], session_id: str, user_id: str) -> bool:
@@ -1880,7 +1883,7 @@ async def _execute_background_chat(
         # Slack/Google Chat messages are user-authored and should NOT be hidden.
         # Action prompts should also be visible to the user in the chat UI.
         source = trigger_metadata.get("source", "") if trigger_metadata else ""
-        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action', 'text', 'monitor_request', 'monitor_question')
+        is_scaffold = source in _RCA_SOURCES and source not in ('slack', 'teams', 'google_chat', 'chat', 'action', 'text', 'monitor_request', 'monitor_question', 'auto_monitors')
         human_message = HumanMessage(
             content=initial_message,
             additional_kwargs={"is_rca_scaffold": is_scaffold},
@@ -2299,11 +2302,11 @@ async def _execute_background_chat(
 TERMINAL_SESSION_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
-def _append_block_message(session_id: str, user_id: str, text: str) -> bool:
+def _append_block_message(session_id: str, user_id: str, text: str, **marks: Any) -> bool:
     """Append a visible bot message to the session so the chat isn't empty.
 
     True only when the message was saved: the session row existed and the
-    write committed.
+    write committed. *marks* are stored on the message beside its text.
     """
     try:
         with db_pool.get_admin_connection() as conn:
@@ -2319,7 +2322,7 @@ def _append_block_message(session_id: str, user_id: str, text: str) -> bool:
                     messages = json.loads(raw)
                 else:
                     messages = []
-                messages.append({"sender": "bot", "text": text, "message_number": len(messages) + 1})
+                messages.append({**marks, "sender": "bot", "text": text, "message_number": len(messages) + 1})
                 cursor.execute(
                     "UPDATE chat_sessions SET messages = %s::jsonb, updated_at = %s WHERE id = %s",
                     (json.dumps(messages), datetime.now(), session_id),
@@ -2946,10 +2949,9 @@ def _is_alert_card(msg: dict) -> bool:
 
 def _newest_answer(messages: list, this_turn: bool) -> Optional[str]:
     for msg in reversed(messages):
-        if not isinstance(msg, dict):
-            continue
-        # An alert can be saved after the answer; it is not what the run said.
-        if _is_alert_card(msg):
+        # An alert can be saved after the answer; it is not what the run said. Nor is the result of a
+        # background run that was added to the chat meanwhile (late_reply): that went out by itself.
+        if not isinstance(msg, dict) or _is_alert_card(msg) or msg.get("late_reply"):
             continue
         if msg.get("sender") in ("bot", "assistant"):
             text = msg.get("text") or msg.get("content")

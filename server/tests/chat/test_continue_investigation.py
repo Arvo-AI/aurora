@@ -88,10 +88,10 @@ def db(monkeypatch):
     return state
 
 
-def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION, access_as=None,
+def _row(aurora_status="complete", status="analyzed", reason="time_limit", used=0, session=SESSION, marks=None,
          owner_is_a_member=True):
     return (OWNER, session, aurora_status, status, reason, used, "Root cause not determined. Not Checked: db.",
-            "High 5xx rate on checkout", access_as, owner_is_a_member)
+            "High 5xx rate on checkout", {"service": "checkout", **(marks or {})}, owner_is_a_member)
 
 
 def _sql(state):
@@ -138,7 +138,7 @@ def test_an_rca_limited_to_a_general_viewer_stays_limited_when_continued(db, mon
     monkeypatch.setattr(ca, "load_grants", lambda _uid: [ca.Grant("aws", "", "", "admin")])
     monkeypatch.setattr(ca, "load_team_rules", lambda _uid: (set(), []))
     monkeypatch.setattr(ca, "_roles_for", lambda _uid: ["admin"])
-    db.pool(_row(access_as=access_as))
+    db.pool(_row(marks={"access_as": access_as} if access_as else None))
     continue_investigation(INCIDENT, CLICKER, "org-1")
 
     job = db.enqueued[0]
@@ -147,6 +147,28 @@ def test_an_rca_limited_to_a_general_viewer_stays_limited_when_continued(db, mon
     with ca.pin_run_access(job["user_id"], job["trigger_metadata"]):
         assert ca.may_use(OWNER, "aws") is may_use_aws
         assert ca.may_use(OWNER, "github") is True
+
+
+@pytest.mark.parametrize("marks", [
+    {"access_as": "aurora", "nobody": True}, {"access_as": "aurora", "asked_by": CLICKER}, {"access_as": "aurora"}])
+def test_an_rca_that_ran_with_auroras_access_has_it_again_when_continued(db, monkeypatch, marks):
+    from utils.auth import connector_access as ca
+
+    monkeypatch.setattr(ca, "load_team_grants", lambda _uid, team: [ca.Grant("aws", "", "", ca.RESTRICTED_MARKER, "aurora")])
+    monkeypatch.setattr(ca, "load_grants", lambda _uid: [])
+    monkeypatch.setattr(ca, "load_team_rules", lambda _uid: (set(), []))
+    monkeypatch.setattr(ca, "_roles_for", lambda _uid: ["admin"])
+    monkeypatch.setattr("utils.auth.stateless_auth.get_org_id_for_user", lambda _uid, fresh=False: "org-1")
+    db.pool(_row(marks={**marks, "by_aurora": True}))
+    continue_investigation(INCIDENT, CLICKER, "org-1")
+
+    job = db.enqueued[0]
+    assert job["trigger_metadata"] == {"source": CONTINUE_SOURCE, "requested_by": CLICKER, **marks}
+    with ca.pin_run_access(job["user_id"], job["trigger_metadata"]):
+        assert ca.running_as_aurora() is True
+        assert ca.may_use(OWNER, "aws") is False
+        assert ca.nobody_is_behind() is (marks.get("nobody") is True)
+        assert ca.aurora_run_marks() == marks
 
 
 @pytest.mark.parametrize("row, words, status", [

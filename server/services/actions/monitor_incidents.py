@@ -12,6 +12,11 @@ The run that opened it is marked (trigger_context "opened_incident"). An inciden
 is the monitor's own only when one of its runs opened it: one a run was merely
 started from is never added to, shown to later runs or closed.
 
+The monitors of one system (the system's own and those of its parts, monitor_parts.py) share an
+open incident: the PROBLEM of one is added to the incident another of them has open, as an alert
+would be, and starts no second investigation. Only the monitor that opened it closes it. If
+another still has a problem then, its next PROBLEM opens a new one.
+
 An OK does not close an incident that a real alert has been attached to: the
 monitor's OK is about what the monitor watches, not about that alert.
 """
@@ -167,8 +172,11 @@ def raised(user_id: str, action_id: str) -> List[Dict[str, Any]]:
         ]
 
 
+# The last column: the system this monitor belongs to, itself included. NULL for one a person made.
 _RUN_SQL = """
-    SELECT a.name, a.instructions, a.trigger_config, s.messages
+    SELECT a.name, a.instructions, a.trigger_config, s.messages,
+           (SELECT COALESCE(m.parent_id, m.action_id) FROM auto_monitors m
+            WHERE m.action_id = a.id AND m.org_id = a.org_id AND m.kind = 'monitor')
     FROM action_runs r
     JOIN actions a ON a.id = r.action_id
     LEFT JOIN chat_sessions s ON s.id = r.chat_session_id
@@ -184,6 +192,17 @@ _OPEN_SQL = """
     ORDER BY i.started_at DESC LIMIT 1
 """
 
+
+# The incident any monitor of a system opened, for one of them that has none of its own open.
+_OPEN_IN_SYSTEM_SQL = """
+    SELECT i.id, i.status
+    FROM auto_monitors m JOIN action_runs r ON r.action_id = m.action_id AND r.org_id = m.org_id
+    JOIN incidents i ON i.id = r.incident_id AND i.org_id = m.org_id
+    WHERE m.org_id = %s AND m.kind = 'monitor' AND (m.action_id = %s OR m.parent_id = %s)
+      AND r.""" + _IS_OPENER + """
+      AND i.status IN ('investigating', 'analyzed')
+    ORDER BY i.started_at DESC LIMIT 1
+"""
 
 _MONITOR_OF_SQL = """
     SELECT a.id, a.name, a.instructions, a.created_by, u.name, u.email,
@@ -231,9 +250,41 @@ def _open_incident(cur, org_id: str, action_id: str) -> Optional[Tuple[str, str]
     return (str(row[0]), row[1]) if row else None
 
 
+def _open_in_system(cur, org_id: str, system: Optional[str]) -> Optional[Tuple[str, str]]:
+    """The same for any monitor of this system. None for a monitor a person made, which belongs to none."""
+    if not system:
+        return None
+    cur.execute(_OPEN_IN_SYSTEM_SQL, (org_id, system, system))
+    row = cur.fetchone()
+    return (str(row[0]), row[1]) if row else None
+
+
+def _add_finding(cur, org_id: str, user_id: str, action: Dict[str, Any], incident_id: str,
+                 summary: Optional[str], said: Optional[str]) -> None:
+    """Put what another monitor of the system found on the open incident, as a correlated alert is: on its page, and
+    handed to an investigation that is still going. Once for each monitor, not on every run that says it again."""
+    from services.correlation.alert_correlator import CorrelationResult, handle_correlated_alert
+
+    cur.execute("SELECT 1 FROM incident_alerts WHERE incident_id = %s AND source_type = %s AND alert_metadata->>'action_id' = %s",
+                (incident_id, MONITOR_SOURCE, action["id"]))
+    if cur.fetchone():
+        return
+    title = incident_title(action["name"], summary)
+    handle_correlated_alert(
+        cur, user_id, incident_id, MONITOR_SOURCE,
+        0,  # no row of an alert table stands behind it
+        title, action["name"], "medium",
+        CorrelationResult(is_correlated=True, incident_id=incident_id, score=1.0, strategy="same_system"),
+        {"action_id": action["id"]},
+        {"title": title, "details": incident_description(action, summary, said)},
+        org_id=org_id,
+    )
+
+
 def _one_at_a_time(cur, action_id: str) -> None:
     # Held until this transaction ends, so two runs of one monitor that finish
-    # together cannot both find nothing open and open two incidents.
+    # together cannot both find nothing open and open two incidents. For the
+    # monitors of one system this is the system's id, so that holds between them too.
     cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("monitor-incident:%s" % action_id,))
 
 
@@ -245,8 +296,13 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
     from chat.backend.agent.tools.trigger_rca_tool import trigger_rca
 
     with _org_cursor(user_id, "raise") as (cur, conn, org_id):
-        _one_at_a_time(cur, action["id"])
+        system = action.get("system")
+        _one_at_a_time(cur, system or action["id"])
         found = _open_incident(cur, org_id, action["id"])
+        others = None if found else _open_in_system(cur, org_id, system)
+        if others:
+            _add_finding(cur, org_id, user_id, action, others[0], summary, said)
+            found = others
         if found:
             what, incident_id = ADDED, found[0]
             cur.execute(
@@ -295,40 +351,57 @@ def _raise(user_id: str, action: Dict[str, Any], run_id: str, session_id: Option
     return what, incident_id
 
 
-def _close(user_id: str, action_id: str, run_id: str) -> Optional[str]:
+def _close(user_id: str, action_id: str, run_id: str, system: Optional[str] = None) -> Optional[str]:
     """Close the incident this monitor has open, if any. Returns its id.
 
     Not when an alert is attached to it. An incident a monitor opens has none of
     its own, so one that is there was put there by the alert correlator or the
     recurrence fold: a real alert (Datadog, PagerDuty, ...) that may still be
-    firing. A person, or that alert's own path, closes it.
+    firing. A person, or that alert's own path, closes it. What another monitor
+    of the same system added (_add_finding) is no such alert.
     """
     with _org_cursor(user_id, "close") as (cur, conn, org_id):
-        _one_at_a_time(cur, action_id)
-        found = _open_incident(cur, org_id, action_id)
-        if not found:
-            return None
-        incident_id, was = found
-        cur.execute("SELECT 1 FROM incident_alerts WHERE incident_id = %s LIMIT 1", (incident_id,))
-        if cur.fetchone():
-            logger.info("%s Monitor %s said OK; incident %s has an alert attached and stays open",
-                        _LOG, sanitize(action_id), sanitize(incident_id))
-            return None
-        # An investigation still running keeps going; its report lands on the closed incident.
-        cur.execute(
-            """UPDATE incidents
-               SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-               WHERE id = %s AND org_id = %s AND status IN ('investigating', 'analyzed')""",
-            (incident_id, org_id),
-        )
-        cur.execute(
-            """INSERT INTO incident_lifecycle_events
-               (incident_id, user_id, org_id, event_type, previous_value, new_value, metadata)
-               VALUES (%s, %s, %s, 'resolved', %s, 'resolved', %s)""",
-            (incident_id, user_id, org_id, was,
-             json.dumps({"by": "monitor", "action_id": action_id, "run_id": run_id})),
-        )
+        incident_id = _close_in(cur, org_id, user_id, action_id, run_id, system)
         conn.commit()
+    if not incident_id:
+        return None
+    announce_closed(user_id, org_id, incident_id)
+    logger.info("%s Monitor %s: run closed incident %s", _LOG, sanitize(action_id), sanitize(incident_id))
+    return incident_id
+
+
+def _close_in(cur, org_id: str, user_id: str, action_id: str, run_id: str, system: Optional[str] = None) -> Optional[str]:
+    """The same, in the caller's transaction and without its commit."""
+    _one_at_a_time(cur, system or action_id)
+    found = _open_incident(cur, org_id, action_id)
+    if not found:
+        return None
+    incident_id, was = found
+    cur.execute("SELECT 1 FROM incident_alerts WHERE incident_id = %s AND source_type <> %s LIMIT 1",
+                (incident_id, MONITOR_SOURCE))
+    if cur.fetchone():
+        logger.info("%s Monitor %s said OK; incident %s has an alert attached and stays open",
+                    _LOG, sanitize(action_id), sanitize(incident_id))
+        return None
+    # An investigation still running keeps going; its report lands on the closed incident.
+    cur.execute(
+        """UPDATE incidents
+           SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE id = %s AND org_id = %s AND status IN ('investigating', 'analyzed')""",
+        (incident_id, org_id),
+    )
+    cur.execute(
+        """INSERT INTO incident_lifecycle_events
+           (incident_id, user_id, org_id, event_type, previous_value, new_value, metadata)
+           VALUES (%s, %s, %s, 'resolved', %s, 'resolved', %s)""",
+        (incident_id, user_id, org_id, was,
+         json.dumps({"by": "monitor", "action_id": action_id, "run_id": run_id})),
+    )
+    return incident_id
+
+
+def announce_closed(user_id: str, org_id: str, incident_id: str) -> None:
+    """Tell open pages that the incident closed, once that is committed. Never raises."""
     try:
         from routes.incidents_sse import broadcast_incident_update_to_user_connections
         broadcast_incident_update_to_user_connections(
@@ -336,8 +409,15 @@ def _close(user_id: str, action_id: str, run_id: str) -> Optional[str]:
         )
     except Exception:
         logger.debug("%s Could not announce that incident %s closed", _LOG, sanitize(incident_id), exc_info=True)
-    logger.info("%s Monitor %s: run closed incident %s", _LOG, sanitize(action_id), sanitize(incident_id))
-    return incident_id
+
+
+def close_for_deleted(cur, org_id: str, user_id: str, action_id: str, system: Optional[str] = None) -> Optional[str]:
+    """Close the incident a monitor has open, before the monitor is deleted: its runs are what link the two.
+
+    In the caller's transaction, so a delete that fails leaves the incident open. The caller commits,
+    then calls announce_closed with the id this returns.
+    """
+    return _close_in(cur, org_id, user_id, action_id, "", system)
 
 
 def after_run(user_id: str, action_id: str, run_id: str,
@@ -355,7 +435,8 @@ def after_run(user_id: str, action_id: str, run_id: str,
         config = _json(row[2])
         if not is_monitor(config):
             return None
-        action = {"id": action_id, "name": row[0], "instructions": row[1], "trigger_config": config}
+        action = {"id": action_id, "name": row[0], "instructions": row[1], "trigger_config": config,
+                  "system": str(row[4]) if row[4] else None}
         said = final_assistant_text(_json(row[3]))
         verdict, summary = parse_verdict(said)
         if verdict == "problem":
@@ -363,7 +444,7 @@ def after_run(user_id: str, action_id: str, run_id: str,
                 return None
             return _raise(user_id, action, run_id, session_id, summary, said)
         if verdict == "ok":
-            closed = _close(user_id, action_id, run_id)
+            closed = _close(user_id, action_id, run_id, action["system"])
             return (CLOSED, closed) if closed else None
         return None
     except Exception:

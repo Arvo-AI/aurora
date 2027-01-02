@@ -111,9 +111,10 @@ def test_the_status_route_says_which_version_and_whether_there_is_a_page(monkeyp
 
     monkeypatch.setenv("MONITORING_VERSION", version)
     monkeypatch.delenv("DETECTION_CHECKS_ENABLED", raising=False)
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "false")
     with Flask(__name__).test_request_context("/api/detection/status"):
         answer = routes.get_status.__wrapped__("user-1").get_json()
-    assert answer == {"enabled": enabled, "version": version}
+    assert answer == {"enabled": enabled, "version": version, "auto_monitors": False}
 
 
 @pytest.mark.parametrize("version, counts", [("actions", True), ("legacy", False), ("off", False)])
@@ -201,3 +202,15 @@ def test_the_assets_offered_include_watched_ones_on_legacy_monitoring_only(monke
     monkeypatch.setenv("MONITORING_VERSION", "legacy")
     assert chat_signals.known_assets(cursor, "org-1") == ["checkout", "api"]
     assert "detection_checks" in cursor.execute.call_args[0][0]
+
+
+@pytest.mark.parametrize("version, told", [("actions", True), ("legacy", False)])
+def test_the_status_route_says_whether_aurora_makes_monitors_by_itself(monkeypatch, version, told):
+    from flask import Flask
+
+    import routes.detection.detection_routes as routes
+
+    monkeypatch.setenv("MONITORING_VERSION", version)
+    monkeypatch.setenv("AUTO_MONITORS_ENABLED", "true")
+    with Flask(__name__).test_request_context("/api/detection/status"):
+        assert routes.get_status.__wrapped__("user-1").get_json()["auto_monitors"] is told

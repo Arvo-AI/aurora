@@ -75,7 +75,7 @@ def test_filing_skips_without_jira(task, monkeypatch):
     assert task._should_file_in_jira(None, "sess-1", "uid-1") is False
 
 
-@pytest.mark.parametrize("source", ["monitor_request", "monitor_question"])
+@pytest.mark.parametrize("source", ["monitor_request", "monitor_question", "auto_monitors"])
 def test_a_look_for_the_monitoring_page_files_nothing(task, monkeypatch, source):
     monkeypatch.setattr(
         "routes.jira.jira_routes.jira_comment_back_enabled", lambda user_id: True,

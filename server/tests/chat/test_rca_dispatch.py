@@ -436,10 +436,18 @@ def test_a_prediscovery_run_does_not_consume_the_alert_rca_budget(monkeypatch, s
     monkeypatch.setattr(task_mod, "_update_session_status", lambda *_a, **_k: None)
     monkeypatch.setattr(liveness, "run_watched", lambda *_a, **_k: None)
 
+    # What follows discovery is stood in for: with a database at hand the coverage scan would really be dispatched.
+    monitors = MagicMock()
+    monkeypatch.setattr(importlib.import_module("services.actions.auto_monitors"), "start", monitors)
+    monkeypatch.setattr(importlib.import_module("services.actions.coverage_scan_action"), "start_after_prediscovery", MagicMock())
+
     before = store.usage()
     result = pre.run_prediscovery.run(USER, trigger="new_connector")
 
     assert result["status"] == "completed", result
+    # The map is fresh: the run that sets up missing monitors is started, as this user's organization.
+    # Someone connected something, so it is held to what they may read.
+    monitors.assert_called_once_with(USER, by=USER)
     limiter.assert_not_called()
     dispatch.assert_not_called()
     assert store.usage() == before

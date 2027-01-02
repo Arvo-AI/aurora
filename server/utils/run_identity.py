@@ -8,7 +8,8 @@ never from a request: ``ui_state`` can be edited by the chat's owner and is
 replaced when a run is continued, so audit views must not read it for this.
 
 A run Aurora started for an alert or an event is also checked as the Aurora team
-(``uses_aurora_access``). One that follows instructions somebody wrote is not.
+(``uses_aurora_access``). One that follows instructions somebody wrote is not,
+except a run of a monitor Aurora made (``connector_access.run_access``).
 """
 
 from typing import Any, Dict, Optional
@@ -50,6 +51,12 @@ def started_by_aurora(trigger_metadata: Optional[Dict[str, Any]]) -> bool:
 # fixer of a monitor's checks, or a monitor question. With Aurora's access, its author could have it do what
 # their own access doesn't allow.
 WRITTEN_SOURCES = ("action", "monitor_checks", "monitor_question")
+
+# The run that makes automatic monitors, and the sources a run of a monitor can have. One Aurora made runs with
+# Aurora's access although its instructions can be rewritten: the account it runs as is an admin's, who wrote
+# nothing (connector_access.run_access reads from the database which monitors those are).
+AUTO_MONITORS = "auto_monitors"
+MONITOR_RUN_SOURCES = ("action", "monitor_checks")
 
 
 def uses_aurora_access(trigger_metadata: Optional[Dict[str, Any]]) -> bool:

@@ -28,7 +28,7 @@ export const COL = {
   monitor: 'min-w-0 flex-1',
   system: 'hidden w-44 shrink-0 sm:block',
   priority: 'w-[4.5rem] shrink-0',
-  status: 'w-[4.5rem] shrink-0',
+  status: 'w-24 shrink-0',
   // When it last ran, and right beside it the icon that runs it again.
   checked: 'w-36 shrink-0',
   end: 'flex w-7 shrink-0 justify-center',

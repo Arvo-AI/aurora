@@ -82,8 +82,8 @@ def test_the_scheduler_query_does_not_cast_the_saved_interval():
 
 
 def _row(action_id, interval_text):
-    # id, org_id, created_by, system_key, interval (text), last_run_at, is_system, created_at, marked_monitor, muted_until
-    return (action_id, "org-1", "user-1", None, interval_text, None, False, None, False, None)
+    # id, org_id, created_by, system_key, interval (text), last_run_at, is_system, created_at, marked_monitor, muted_until, is_part
+    return (action_id, "org-1", "user-1", None, interval_text, None, False, None, False, None, False)
 
 
 @pytest.fixture
@@ -131,8 +131,8 @@ def test_an_action_with_a_usable_interval_that_never_ran_is_started(scheduled):
     assert scheduled([_row("a", "300"), _row("b", str(MAX_INTERVAL_SECONDS))]) == ["a", "b"]
 
 
-def _monitor_row(action_id):
-    return (action_id, "org-1", "user-1", None, "300", None, False, None, True, None)
+def _monitor_row(action_id, created_at=None, is_part=False, interval="300"):
+    return (action_id, "org-1", "user-1", None, interval, None, False, created_at, True, None, is_part)
 
 
 def test_a_monitor_waits_while_its_owner_is_over_the_background_chat_cap(scheduled, monkeypatch):
@@ -144,3 +144,17 @@ def test_a_monitor_waits_while_its_owner_is_over_the_background_chat_cap(schedul
 def test_a_monitor_starts_once_there_is_room(scheduled, monkeypatch):
     monkeypatch.setenv("MONITORING_VERSION", "actions")
     assert scheduled([_monitor_row("monitor")], has_room=True) == ["monitor"]
+
+
+def test_the_first_runs_of_a_systems_parts_spread_over_their_interval(scheduled, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("MONITORING_VERSION", "actions")
+    now = datetime.now(timezone.utc)
+    parts = ["part-%d" % n for n in range(40)]
+    # Just made, hardly any is due; half a day on about half are; a day on, all. A hand-made one never waits.
+    started = lambda age: scheduled([_monitor_row(p, now - age, True, "86400") for p in parts])  # noqa: E731
+    assert len(started(timedelta(0))) == 0
+    assert 8 < len(started(timedelta(hours=12))) < 32
+    assert started(timedelta(hours=24)) == parts
+    assert scheduled([_monitor_row("by-hand", now, False, "86400")]) == ["by-hand"]

@@ -122,7 +122,10 @@ def get_memory_entries(user_id: str, limit: int = 200) -> List[Dict]:
     """Fetch memory entry metadata (no content) for the user's org.
 
     Returns a list of dicts with: category, title, description, updated_at.
-    Ordered by most recently updated first.
+    Ordered by most recently updated first. The study and the document of a monitor that
+    watches one part of a system are left out: there are many, and they would crowd out
+    what people wrote. They are still read by title. The document is matched by the run that first
+    wrote it, never by a name: a person can give a monitor the name of another entry.
     """
     try:
         with db_pool.get_admin_connection() as conn:
@@ -135,6 +138,14 @@ def get_memory_entries(user_id: str, limit: int = 200) -> List[Dict]:
                     """SELECT category, title, description, updated_at
                        FROM artifacts
                        WHERE org_id = %s AND category = ANY(%s)
+                         AND NOT (category = 'artifact' AND EXISTS (
+                             SELECT 1 FROM auto_monitors m
+                             WHERE m.org_id = artifacts.org_id AND m.kind = 'monitor' AND m.parent_id IS NOT NULL
+                               AND (starts_with(artifacts.title, 'Monitor study: ' || m.action_id || ' ')
+                                    OR EXISTS (SELECT 1 FROM action_runs r
+                                               JOIN artifact_versions v ON v.generation_session_id = r.chat_session_id
+                                               WHERE r.action_id = m.action_id AND r.org_id = m.org_id
+                                                 AND v.artifact_id = artifacts.id AND v.version_number = 1))))
                        ORDER BY updated_at DESC
                        LIMIT %s""",
                     (org_id, list(MEMORY_CATEGORIES), limit),

@@ -288,7 +288,7 @@ def as_app_role(db):
         db.cur.execute("CREATE ROLE %s NOLOGIN NOSUPERUSER NOBYPASSRLS" % _PROBE_ROLE)
     db.cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON monitor_checks TO %s" % _PROBE_ROLE)
     # UPDATE, as the app's own role has: a save locks the action's row (FOR SHARE).
-    db.cur.execute("GRANT SELECT, UPDATE ON actions TO %s" % _PROBE_ROLE)
+    db.cur.execute("GRANT SELECT, UPDATE ON actions, auto_monitors TO %s" % _PROBE_ROLE)
     _claim(db)
     mc.save(db.a_user, db.action, db.old, [_CHECK])
     db.cur.execute("SET LOCAL ROLE %s" % _PROBE_ROLE)

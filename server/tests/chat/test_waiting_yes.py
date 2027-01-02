@@ -435,6 +435,27 @@ def test_a_question_over_mcp_only_reads_whatever_the_organizations_rules_allow(w
         assert command_gate.gate_command(user_id="ed", tool_name="terminal_exec", command="helm rollback api 3").code == code
 
 
+@pytest.mark.parametrize("source, mode, refused", [
+    ("auto_monitors", "ask", True), ("auto_monitors", "agent", True),
+    # Any other run, those of monitors and chats too: as before.
+    ("monitor_checks", "ask", False), ("action", "ask", False), ("prediscovery", "ask", False), ("grafana", "ask", False),
+    (None, "agent", False),
+])
+def test_only_the_run_that_makes_monitors_may_not_use_the_terminal_or_ssh(world, source, mode, refused):
+    from utils.cloud import cloud_utils as context
+    context.set_user_context("ed", "chat", mode=mode, state=SimpleNamespace(
+        user_id="ed", session_id="chat", mode=mode, is_background=True, trigger_source=source, trigger_metadata={},
+        permitted_tools=None))
+    gate = lambda tool: command_gate.gate_command(user_id="ed", tool_name=tool, command="uptime")
+    for tool in ("terminal_exec", "tailscale_ssh"):
+        decision = gate(tool)
+        assert decision.allowed is not refused
+        if refused:
+            assert "not available in this run. Use cloud_exec" in decision.block_reason
+    assert gate("laptop_exec").allowed
+    assert gate("cloud_exec").allowed
+
+
 def test_a_change_in_aurora_is_asked_about_in_plain_words():
     kept = {"tool": "call_aurora", "summary": "PUT /api/actions/3f2a", "says": "Update action: Nightly report", "args": {
         "method": "PUT", "path": "/api/actions/3f2a", "query": {}, "body": {"enabled": False, "trigger_config": {"interval_seconds": 60}}}}

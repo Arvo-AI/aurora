@@ -150,7 +150,7 @@ def may_audit_chats(user_id: str, org_id: str) -> bool:
     if not user_id or not org_id:
         return False
     try:
-        from utils.auth.connector_access import pinned_roles
+        from utils.auth.connector_access import pinned_roles, role_account
         from utils.auth.enforcer import get_user_roles_in_org, request_capped_to_viewer
 
         if request_capped_to_viewer():
@@ -159,7 +159,9 @@ def may_audit_chats(user_id: str, org_id: str) -> bool:
         # owner's role leak to the guest.
         if pinned_roles() is not None:
             return False
-        names = {str(role) for role in (get_user_roles_in_org(user_id, org_id) or []) if role}
+        # A run of Aurora's keeps an admin's id: whoever asked for it is the one to judge.
+        person = role_account(user_id)
+        names = {str(role) for role in (get_user_roles_in_org(person, org_id) or []) if role} if person else set()
     except Exception:
         logger.exception("Could not resolve audit access for org %s", sanitize(org_id))
         return False
@@ -258,10 +260,13 @@ def viewer_may_run(user_id: str, org_id: str) -> bool:
 
 def _memory_role(user_id: str, org_id: str) -> tuple[str | None, bool]:
     """The role memory edits are checked against, and whether it is a Slack guest pin."""
-    from utils.auth.connector_access import pinned_roles
+    from utils.auth.connector_access import pinned_roles, role_account
     from utils.auth.enforcer import get_user_roles_in_org
 
     pinned = pinned_roles()
+    user_id = role_account(user_id)
+    if not user_id:
+        return None, False
     # A Slack guest keeps the connector owner's id. The pin is the role to check.
     roles = pinned if pinned is not None else get_user_roles_in_org(user_id, org_id)
     names = {str(role) for role in roles or [] if role}

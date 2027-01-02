@@ -76,6 +76,15 @@ def _ran_on(install) -> Dict[str, Any]:
     }
 
 
+def _whose(user_id: str) -> str:
+    """Whose laptops this call may use. A run of Aurora's that a person is behind runs under an admin's
+    account: the admin's own laptop is not that person's to use, so it is theirs and the shared ones. In a
+    run nobody is behind, such as one of a monitor Aurora made, this is "", which owns none: the shared ones only."""
+    from utils.auth.connector_access import role_account
+
+    return role_account(user_id)
+
+
 def _org_of(user_id: str) -> Optional[str]:
     from utils.auth.stateless_auth import resolve_org_id
     try:
@@ -102,7 +111,7 @@ def is_laptop_connected(user_id: str) -> bool:
         if not runner_enabled():
             return False
         org_id = _org_of(user_id)
-        return bool(org_id) and has_usable_install(usable_installs(user_id, org_id))
+        return bool(org_id) and has_usable_install(usable_installs(_whose(user_id), org_id))
     except Exception:
         logger.debug("laptop connection check failed for user %s", user_id)
         return False
@@ -179,7 +188,7 @@ def get_laptop_tools(**kwargs) -> str:
 
         org_id = _org_of(user_id)
         connected = org_installs(user_id, org_id) if org_id else []
-        installs = usable(connected, user_id)
+        installs = usable(connected, _whose(user_id))
         if not installs:
             return json.dumps({"laptops": [], "message": (
                 "No laptop is connected." if not connected else
@@ -279,7 +288,7 @@ def laptop_exec(
     if not org_id:
         return _refusal(command, "No organization for this user", "NO_ORG")
     argv: List[str] = shlex.split(command)
-    route = routing.pick(user_id, org_id, argv)
+    route = routing.pick(_whose(user_id), org_id, argv)
     if route.install is None:
         return _refusal(command, route.reason, route.code)
 

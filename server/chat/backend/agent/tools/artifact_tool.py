@@ -146,6 +146,10 @@ def write_artifact(
     if len(title.strip()) > _MAX_TITLE:
         return json.dumps({"error": "Title exceeds maximum length (500 chars)."})
 
+    from services.actions.monitor_study import study_refusal
+    if refusal := study_refusal(title):
+        return json.dumps({"error": refusal})
+
     if not content or not content.strip():
         return json.dumps({"error": "content cannot be empty."})
 

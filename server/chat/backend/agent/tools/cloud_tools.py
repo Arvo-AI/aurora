@@ -1104,9 +1104,15 @@ def get_cloud_tools():
     # and gets the fixer's tool in its place.
     from services.actions.monitor_checks import SOURCE as _CHECKS_SOURCE
     from services.actions.monitor_fixer import is_fixer
+    from services.actions.monitor_parts import is_system_writer as _is_system_writer
     _checks_run = (getattr(state_context, 'trigger_source', None) == _CHECKS_SOURCE) if state_context else False
     is_check_fixer = _checks_run and is_fixer(getattr(state_context, 'trigger_metadata', None))
     is_checks_writer = _checks_run and not is_check_fixer
+    # A system's writer saves a list for each of its parts: the same tool, with two arguments more.
+    is_system_writer = is_checks_writer and _is_system_writer(getattr(state_context, 'trigger_metadata', None))
+    # The run that makes monitors has no shell tool and opens no investigation.
+    from services.actions.auto_monitors import is_its_run as _is_monitors_run
+    makes_monitors = _is_monitors_run(state_context)
     is_rca_context = _is_background_rca(state_context, is_background)
     _action_id = getattr(state_context, 'trigger_action_id', None) if state_context else None
     _incident_id = getattr(state_context, 'incident_id', None) if state_context else None
@@ -1155,7 +1161,7 @@ def get_cloud_tools():
                         exc_info=True)
         _laptop_route_incident = None
 
-    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:alert={','.join(i for i, _ in _alert_incidents)}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:railway={int(railway_connected)}:sqlserver={int(sqlserver_connected)}:redis={int(redis_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}:checks_writer={int(is_checks_writer)}:check_fixer={int(is_check_fixer)}"
+    cache_key = f"{user_id}:{capture_tag}:{mode_suffix}:text_route={_text_route_incident or ''}:laptop_route={_laptop_route_incident or ''}:alert={','.join(i for i, _ in _alert_incidents)}:background={is_background}:rca={rca_flag}:postmortem={is_postmortem_action}:hpa_vpa={is_hpa_vpa_action}:is_rca_ctx={is_rca_context}:pr_review={is_pr_review}:action_id={_action_id}:incident={_incident_id}:mcp={mcp_fingerprint(user_id)}:access={access.revision()}:rabbitmq={int(rabbitmq_connected)}:railway={int(railway_connected)}:sqlserver={int(sqlserver_connected)}:redis={int(redis_connected)}:monreq={int(is_monitor_request)}:question={int(is_question_look)}:checks_writer={int(is_checks_writer)}:system_writer={int(is_system_writer)}:check_fixer={int(is_check_fixer)}:makes_monitors={int(makes_monitors)}"
     
     current_time = time.time()
     if (
@@ -1450,7 +1456,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
 
     # List of (function, name) tuples — always-available tools
     tool_functions = [
-        (terminal_exec, "terminal_exec"),
+        *([] if makes_monitors else [(terminal_exec, "terminal_exec")]),
         (analyze_zip_file, "analyze_zip_file"),
         # (web_search, "web_search"),  # Moved to dedicated registration below with explicit args_schema
     ]
@@ -1463,7 +1469,10 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
 
     # trigger_rca: available when user clicked the RCA button (UI) OR when
     # running as a background agent (Slack, Celery) where there's no UI to gate it.
-    if is_background or (state_context and getattr(state_context, 'trigger_rca_requested', False)):
+    # Not the run that sets up monitors: it only makes monitors, and an investigation it opened
+    # would be followed by runs that are not held to the person the run is for.
+    if (is_background and not makes_monitors) or (
+            state_context and getattr(state_context, 'trigger_rca_requested', False)):
         tool_functions.append((trigger_rca, "trigger_rca"))
 
     # trigger_action: only when an action id is pinned (UI /action or background action run).
@@ -1494,7 +1503,7 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             tool_functions.append((github_fix, "github_fix"))
         logging.info(f"Added GitHub tools for user {user_id} (github_fix={'included' if is_rca_context else 'excluded (not RCA)'})")
 
-    if _safe_connected(is_tailscale_connected, "Tailscale") and _open("tailscale") and not is_pr_review:
+    if _safe_connected(is_tailscale_connected, "Tailscale") and _open("tailscale") and not is_pr_review and not makes_monitors:
         tool_functions.append((tailscale_ssh, "tailscale_ssh"))
         logging.info(f"Added Tailscale SSH tool for user {user_id}")
 
@@ -2382,7 +2391,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                     "check is run once first and is not saved if it cannot run."
                 )
             else:
-                _func, _name, _schema = _mct.save_monitor_checks, _monitor_checks.SAVE_TOOL, _mct.SaveMonitorChecksArgs
+                _func, _name, _schema = _mct.save_monitor_checks, _monitor_checks.SAVE_TOOL, (
+                    _mct.SaveSystemChecksArgs if is_system_writer else _mct.SaveMonitorChecksArgs)
                 _description = (
                     "Only for the run Aurora starts to write a monitor's checks: save the full list of "
                     "read-only commands Aurora runs every 15 minutes with no model, each with its healthy "
@@ -2406,8 +2416,18 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
             _manage = with_completion_notification(with_user_context(_alerts.manage_alert))
             tools.append(StructuredTool.from_function(
                 func=wrap_func_with_capture(_manage, "manage_alert") if tool_capture else _manage,
-                name="manage_alert", description=_alerts.DESCRIPTION, args_schema=_alerts.ManageAlertArgs,
+                name="manage_alert", description=_alerts.description(), args_schema=_alerts.ManageAlertArgs,
             ))
+            from services.actions import auto_monitors as _auto_monitors
+            if _auto_monitors.enabled() and _auto_monitors.is_its_run(state_context):
+                _report = with_completion_notification(with_user_context(_alerts.report_services))
+                tools.append(StructuredTool.from_function(
+                    func=wrap_func_with_capture(_report, _auto_monitors.REPORT_TOOL) if tool_capture else _report,
+                    name=_auto_monitors.REPORT_TOOL, args_schema=_alerts.ReportServicesArgs,
+                    description="Only for the run that makes monitors after discovery: its last call, with what it "
+                                "skipped as idle, which monitored services are gone or were seen, which accounts it could "
+                                "not read, and how many systems it found and already had an alert.",
+                ))
 
     # The answer tool of a chat-report investigation. Only background sessions
     # get it, and it only works inside the session started for that report.
@@ -3884,6 +3904,8 @@ Once you identify which account has the issue, pass account_id (e.g. 'account') 
                 func=wrap_func_with_capture(with_completion_notification(with_user_context(getattr(aurora_tool, _name))), _name),
                 name=_name, description=_about, args_schema=_schema))
     tools = ModeAccessController.filter_tools(mode, tools)
+    from .memory_tool import offered_tools
+    tools = offered_tools(user_id, tools)
     if mode == waiting_yes.MODE:
         tools = waiting_yes.ask_first(tools, record=wrap_func_with_capture)
     

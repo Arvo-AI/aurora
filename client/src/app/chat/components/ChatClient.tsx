@@ -28,6 +28,7 @@ import { useStreamingMessages } from '@/hooks/useStreamingMessages';
 import { useMessageHandler } from '@/hooks/useMessageHandler';
 import { SimpleChatUiState } from '@/hooks/useSessionPersistence';
 import { useSessionLoader } from '@/hooks/useSessionLoader';
+import { useLateReply } from '@/hooks/useLateReply';
 import { useChatExpansion } from '@/app/components/ClientShell';
 import { useChatCancellation } from '@/hooks/useChatCancellation';
 import SessionUsagePanel from "@/components/SessionUsagePanel";
@@ -241,6 +242,9 @@ export default function ChatClient({ initialSessionId, shouldStartNewChat, initi
     onUiStateLoaded,
     onClearMessages,
   });
+
+  // The result of a run Aurora started from this chat shows when it arrives, without a reload.
+  useLateReply(currentSessionId, messages, isSending, onMessagesLoaded);
 
   // Note: UI state is now saved by the backend with each message
   // No need for frontend auto-save anymore

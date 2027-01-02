@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
 
-from services.actions import monitor_checks, monitor_fixer
+from services.actions import monitor_checks, monitor_fixer, monitor_parts
 from services.detection import STATUS_ERROR, STATUS_FAIL, window
 from utils.log_sanitizer import sanitize
 
@@ -77,6 +77,14 @@ class SaveMonitorChecksArgs(BaseModel):
     checks: List[MonitorCheck] = Field(description=(
         "The full list, at most %d. It replaces the list saved before." % monitor_checks.MAX_CHECKS
     ))
+
+
+class SaveSystemChecksArgs(SaveMonitorChecksArgs):
+    """For a system Aurora watches, whose parts become monitors (services/actions/monitor_parts.py)."""
+    part: str = Field(default="", description=(
+        "The part these checks are for, named as in the study. Leave empty for the system's own list, which comes last."
+    ))
+    watch: str = Field(default="", description="With part: one plain sentence saying what must keep working there.")
 
 
 def _checks_meta() -> Dict[str, Any]:
@@ -157,16 +165,46 @@ def _run_all(user_id: str, action_id: str, checks: List[Dict[str, Any]]):
 
 
 def _org_full(room: int) -> str:
-    """What the writer is told when the org's cap leaves *room* checks for this monitor."""
-    cap = monitor_checks.MAX_CHECKS_PER_ORG
+    """What the writer is told when the org's other monitors leave *room* checks for this one."""
     if not room:
-        return json.dumps({"error": "This organization's other monitors already have %d checks, the most it may "
-                                    "have, so nothing was saved. Stop: this monitor runs on its schedule." % cap})
-    return json.dumps({"error": "Not saved: this organization may have %d checks across its monitors, and this "
-                                "monitor has room for %d. Send only the %d that cover the most." % (cap, room, room)})
+        return json.dumps({"error": "This organization's other monitors leave no room for more checks, so nothing was "
+                                    "saved. Stop: this monitor runs on its schedule."})
+    return json.dumps({"error": "Not saved: with the checks this organization's other monitors have, this monitor "
+                                "has room for %d. Send only the %d that cover the most." % (room, room)})
 
 
-def save_monitor_checks(checks: Optional[List[Any]] = None, user_id: Optional[str] = None, **_kwargs) -> str:
+def _tried(user_id: str, action_id: str, checks: Optional[List[Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str]:
+    """Run each check once: (those that can be saved, what the answer says of the rest, '') or ([], {}, the error)."""
+    raw = [c.model_dump() if isinstance(c, BaseModel) else c for c in (checks or [])]
+    if not raw:
+        return [], {}, json.dumps({"error": "Send at least one check."})
+    if len(raw) > monitor_checks.MAX_CHECKS:
+        return [], {}, json.dumps({"error": "At most %d checks. Keep the ones that cover the most." % monitor_checks.MAX_CHECKS})
+    cleaned, refused = monitor_checks.clean_commands(raw)
+    try:
+        kept, not_run, off = _run_all(user_id, action_id, cleaned)
+    except Exception:
+        logger.exception("%s Could not run the checks of monitor %s", _LOG, sanitize(action_id))
+        return [], {}, json.dumps({"error": "The checks could not be run. Try again."})
+    refused += not_run
+    if not kept:
+        return [], {}, json.dumps({"error": "None of these checks could be saved.", "refused": refused})
+    notes: Dict[str, Any] = {"refused": refused} if refused else {}
+    if off:
+        notes["off_now"] = off
+        notes["note"] = ("These are off right now and were saved as they are. Correct a healthy answer, "
+                         "unless what it shows is a real problem, and send the full list again.")
+    return kept, notes, ""
+
+
+_STALE = json.dumps({"error": "This monitor's sentence was changed, or the monitor deleted, while you were "
+                              "writing, so nothing was saved. Stop: if it is still there, its next run "
+                              "studies it again and starts a new writer."})
+_SAVE_FAILED = json.dumps({"error": "The checks could not be saved. Try again."})
+
+
+def save_monitor_checks(checks: Optional[List[Any]] = None, user_id: Optional[str] = None, part: str = "",
+                        watch: str = "", **_kwargs) -> str:
     """Run each check once and save the ones that ran, replacing the monitor's list."""
     if not user_id:
         return _NO_USER_CTX
@@ -176,40 +214,65 @@ def save_monitor_checks(checks: Optional[List[Any]] = None, user_id: Optional[st
     if writer is None:
         return _NOT_WRITER
     action_id, mark = writer
-    raw = [c.model_dump() if isinstance(c, BaseModel) else c for c in (checks or [])]
-    if not raw:
-        return json.dumps({"error": "Send at least one check."})
-    if len(raw) > monitor_checks.MAX_CHECKS:
-        return json.dumps({"error": "At most %d checks. Keep the ones that cover the most." % monitor_checks.MAX_CHECKS})
-
-    cleaned, refused = monitor_checks.clean_commands(raw)
-    try:
-        kept, not_run, off = _run_all(user_id, action_id, cleaned)
-    except Exception:
-        logger.exception("%s Could not run the checks of monitor %s", _LOG, sanitize(action_id))
-        return json.dumps({"error": "The checks could not be run. Try again."})
-    refused += not_run
-    if not kept:
-        return json.dumps({"error": "None of these checks could be saved.", "refused": refused})
+    of_part = " ".join(part.split()) if monitor_parts.is_system_writer(_checks_meta()) else ""
+    if of_part and not watch.strip():
+        return json.dumps({"error": "With part, send watch: one plain sentence saying what must keep working there."})
+    kept, notes, error = _tried(user_id, action_id, checks)
+    if error:
+        return error
+    if of_part:
+        return _save_part(user_id, action_id, mark, of_part, watch, kept, notes)
     try:
         saved = monitor_checks.save(user_id, action_id, mark, kept)
     except monitor_checks.OrgFull as full:
         return _org_full(full.room)
     except Exception:
         logger.exception("%s Could not save the checks of monitor %s", _LOG, sanitize(action_id))
-        return json.dumps({"error": "The checks could not be saved. Try again."})
-    if not saved:
-        return json.dumps({"error": "This monitor's sentence was changed, or the monitor deleted, while you were "
-                                    "writing, so nothing was saved. Stop: if it is still there, its next run "
-                                    "studies it again and starts a new writer."})
-    answer: Dict[str, Any] = {"saved": len(kept)}
-    if refused:
-        answer["refused"] = refused
-    if off:
-        answer["off_now"] = off
-        answer["note"] = ("These are off right now and were saved as they are. Correct a healthy answer, "
-                          "unless what it shows is a real problem, and send the full list again.")
-    return json.dumps(answer)
+        return _SAVE_FAILED
+    return json.dumps({"saved": len(kept), **notes}) if saved else _STALE
+
+
+def _save_part(user_id: str, action_id: str, mark: str, part: str, watch: str, kept: List[Dict[str, Any]],
+               notes: Dict[str, Any]) -> str:
+    """Save the list of one part of a system, which makes its monitor. The answer names the parts still to save."""
+    from utils.cloud.cloud_utils import get_state_context
+
+    session_id = str(getattr(get_state_context(), "session_id", "") or "")
+    try:
+        done = monitor_parts.save_part(user_id, session_id, action_id, mark, part, watch, kept)
+    except Exception:
+        logger.exception("%s Could not save a part of monitor %s", _LOG, sanitize(action_id))
+        return _SAVE_FAILED
+    if done["status"] == monitor_parts.STALE:
+        return _STALE
+    if done.get("made"):
+        _audit_part(user_id, done["alert_id"], watch)
+    answer = dict({"saved": len(kept), **notes} if done["status"] == monitor_parts.SAVED else _not_saved(done))
+    return json.dumps(dict(answer, part=part, still_to_save=done["left"] or "only the system's own list, without part"))
+
+
+def _not_saved(done: Dict[str, Any]) -> Dict[str, Any]:
+    if done["status"] == monitor_parts.EXISTS:
+        return {"not_saved": "This part has a monitor from before, which stays as it is. Go on with the next."}
+    if done["status"] == monitor_parts.DELETED:
+        return {"not_saved": "A person deleted the monitor of this part, so it is not made again. Go on with the next."}
+    if done["status"] != monitor_parts.FULL:
+        return {"error": "The study has no part of that name. Use a name from its headings."}
+    if done["why"] == "parts":
+        return {"not_saved": "This system has %d parts with a monitor, the most it may have. Go on with its own list."
+                             % monitor_parts.MAX_PARTS}
+    if not done["room"]:
+        return {"not_saved": "There is no room for more checks in this organization. Go on with the system's own list."}
+    return {"not_saved": "There is room for %d checks here. Send the %d that cover the most, or go on with the next part."
+                         % (done["room"], done["room"])}
+
+
+def _audit_part(user_id: str, alert_id: str, watch: str) -> None:
+    from routes.audit_routes import record_audit_event
+    from utils.auth.stateless_auth import get_org_id_for_user
+
+    record_audit_event(get_org_id_for_user(user_id), user_id, "alert_create", "aurora", alert_id,
+                       {"watch": watch, "by": "auto_monitors"})
 
 
 # --- the fixer's tool ----------------------------------------------------------------------------

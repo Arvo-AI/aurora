@@ -479,6 +479,10 @@ config:
   # for each monitor and runs every 15 minutes with no model, to start its run
   # early. false: monitors run on their schedule only.
   MONITOR_CHECKS_ENABLED: "true"
+  # Automatic monitors: after each discovery Aurora makes a monitor for each system
+  # nothing watches (10 at most per run) and, from its study, one for each of its parts. Together they use at most
+  # half of MONITOR_CHECKS_MAX_PER_ORG. On by default; "false" turns it off.
+  AUTO_MONITORS_ENABLED: "true"
   # The most checks one monitor may have (1 to 50), and the most across all of
   # an organization's monitors.
   MONITOR_CHECKS_MAX: "25"

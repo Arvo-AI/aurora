@@ -14,6 +14,7 @@ import psycopg2.errors
 from flask import Blueprint, jsonify, request
 
 from routes.audit_routes import record_audit_event
+from services.actions.monitor_study import STUDY_REFUSAL, is_study_title
 from services.artifacts.store import create_version, upsert_artifact_by_title
 from utils.auth.rbac_decorators import require_permission
 from utils.auth.stateless_auth import get_org_id_from_request, set_rls_context
@@ -50,6 +51,7 @@ def _serialize_artifact(row, *, include_content: bool) -> dict:
 def with_artifact(fn):
     """Validate artifact_id, resolve org_id, open DB, set RLS, confirm the
     artifact exists. Injects org_id, conn, cursor as keyword args. 404 if absent.
+    A monitor's study can be read and never changed here (services/actions/monitor_study.py).
     """
     @wraps(fn)
     def wrapper(user_id, artifact_id, *args, **kwargs):
@@ -67,11 +69,14 @@ def with_artifact(fn):
                         return jsonify({"error": "Unable to resolve organization context"}), 500
 
                     cursor.execute(
-                        "SELECT id FROM artifacts WHERE id = %s AND org_id = %s",
+                        "SELECT title FROM artifacts WHERE id = %s AND org_id = %s",
                         (artifact_id, org_id),
                     )
-                    if not cursor.fetchone():
+                    row = cursor.fetchone()
+                    if not row:
                         return jsonify({"error": _ARTIFACT_NOT_FOUND}), 404
+                    if request.method != "GET" and is_study_title(row[0]):
+                        return jsonify({"error": STUDY_REFUSAL}), 403
 
                     return fn(
                         user_id, artifact_id, *args,
@@ -142,6 +147,8 @@ def create_artifact(user_id):
         return jsonify({"error": "Title is required"}), 400
     if len(title) > _MAX_TITLE:
         return jsonify({"error": f"Title exceeds maximum length of {_MAX_TITLE} characters"}), 400
+    if is_study_title(title):
+        return jsonify({"error": STUDY_REFUSAL}), 403
     if not isinstance(content, str) or not content.strip():
         return jsonify({"error": "Content is required"}), 400
     if len(content) > _MAX_CONTENT:
@@ -200,6 +207,8 @@ def update_artifact(user_id, artifact_id, *, org_id, conn, cursor, **kwargs):
     new_title = new_title.strip() if isinstance(new_title, str) and new_title.strip() else None
     if new_title and len(new_title) > _MAX_TITLE:
         return jsonify({"error": f"Title exceeds maximum length of {_MAX_TITLE} characters"}), 400
+    if is_study_title(new_title):
+        return jsonify({"error": STUDY_REFUSAL}), 403
 
     # No pre-edit snapshot needed: the prior content is already the current
     # version row, so create_version below records this edit as the new

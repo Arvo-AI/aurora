@@ -6,10 +6,11 @@ from pydantic import BaseModel, ConfigDict
 
 
 # Background runs that are given a job to do rather than an incident to explain:
-# an Action, and a monitor someone asked for on the Monitoring page. They get the
+# an Action, a monitor someone asked for on the Monitoring page, and the run that
+# makes monitors after discovery. They get the
 # full toolkit and every connected integration's skills, as an RCA does, without
 # the RCA's own mandates (a root cause, an incident report).
-JOB_SOURCES = frozenset({"action", "monitor_request"})
+JOB_SOURCES = frozenset({"action", "monitor_request", "auto_monitors"})
 
 # Background looks that follow the RCA's investigation rules but answer a
 # question instead of explaining an alert (services/detection/questions.py), and

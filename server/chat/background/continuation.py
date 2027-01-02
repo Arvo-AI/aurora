@@ -102,7 +102,8 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
     The caller has already checked that *requested_by* may write incidents in
     *org_id*; RLS scopes the claim (and its undo) to that same org. Runs as the incident's
     owner, like the original RCA, so it uses the same connectors and session. An
-    RCA that was limited to what a general viewer may use stays limited to it.
+    RCA that was limited to what a general viewer may use stays limited to it, and one that
+    ran with Aurora's access has that again, never the owner's own.
     Raises ContinueRefused when the investigation cannot be continued.
     """
     # A refusal is raised after the connection is released: raised inside, the
@@ -116,7 +117,7 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
                 cursor.execute(
                     """SELECT user_id, aurora_chat_session_id, aurora_status, status,
                               rca_unfinished_reason, rca_continuations, aurora_summary, alert_title,
-                              alert_metadata->>'access_as',
+                              alert_metadata,
                               EXISTS (SELECT 1 FROM users u
                                       WHERE u.id = incidents.user_id AND u.org_id = incidents.org_id)
                        FROM incidents WHERE id = %s FOR UPDATE OF incidents""",
@@ -125,7 +126,7 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
                 row = cursor.fetchone()
             session_status = None
             if row:
-                (owner_id, session_id, aurora_status, status, reason, used, report, alert, access_as,
+                (owner_id, session_id, aurora_status, status, reason, used, report, alert, alert_metadata,
                  owner_is_a_member) = row
                 refusal = _refusal(status, aurora_status, reason, session_id, used, owner_is_a_member)
                 if refusal is None:
@@ -169,9 +170,9 @@ def continue_investigation(incident_id: str, requested_by: str, org_id: str) -> 
 
     from chat.background.task import run_background_chat
 
-    trigger_metadata = {"source": CONTINUE_SOURCE, "requested_by": requested_by}
-    if access_as == "general_viewer":
-        trigger_metadata["access_as"] = access_as
+    from utils.auth.connector_access import saved_run_marks
+
+    trigger_metadata = {"source": CONTINUE_SOURCE, "requested_by": requested_by, **saved_run_marks(alert_metadata)}
     try:
         run_background_chat.delay(
             user_id=owner_id,

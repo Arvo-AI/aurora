@@ -43,6 +43,10 @@ function toRow(a: ActionItem): Question {
     running,
     session_id: a.last_run_session_id ?? null,
     maker: a.created_by_name ?? null,
+    by_aurora: a.made_by_aurora === true,
+    why: a.made_why || null,
+    is_part: Boolean(a.part_of),
+    parts: a.parts ?? 0,
     notify_maker: notifyMakerOf(a.trigger_config?.notify_maker),
     has_checks: a.has_checks === true,
     checks: a.checks ?? [],
@@ -61,6 +65,8 @@ async function monitorsFetcher(key: string, signal: AbortSignal): Promise<Checks
 // The status filter: every state a listed monitor can be in.
 const STATUS_FILTERS = ['all', 'firing', 'error', 'stale', 'ok', 'paused', 'pending'] as const;
 type StatusFilter = typeof STATUS_FILTERS[number];
+// Those rows' badges say "Watching" or "Being studied", never "Pending".
+const STATUS_FILTER_LABEL: Record<StatusFilter, string> = { ...HEALTH_LABEL, all: 'All', pending: 'Not run yet' };
 
 const PRIORITY_FILTERS = ['any', ...PRIORITIES] as const;
 type PriorityFilter = typeof PRIORITY_FILTERS[number];
@@ -228,7 +234,7 @@ export default function ChecksPage() {
             options={STATUS_FILTERS.map((value) => {
               const count = value === 'all' ? matchingQuestions.length : countOf(value);
               // A status with nothing in it is not a choice: it would only show an empty list.
-              return { value, label: value === 'all' ? 'All' : HEALTH_LABEL[value], count, disabled: value !== 'all' && count === 0 };
+              return { value, label: STATUS_FILTER_LABEL[value], count, disabled: value !== 'all' && count === 0 };
             })}
           />
           <FilterPills
